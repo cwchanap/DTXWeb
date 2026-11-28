@@ -8016,6 +8016,86 @@ describe('PR365 review assignment regressions', () => {
 		]);
 	});
 
+	it('does not let a missing reference supersede a verified stem match', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE 01.dtx\n#L2LABEL ADV\n#L2FILE 01.dtx\n#L3LABEL ADV\n#L3FILE 02.dtx\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 50\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/adv.dtx'
+		]);
+	});
+
+	it('retries late exact slot matches after stem reservations are released', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 50 },
+					{ label: 'HARD', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/adv.dtx',
+			'https://cdn.example.test/42/hard.dtx',
+			'https://cdn.example.test/42/nested/a.dtx'
+		]);
+	});
+
+	it('keeps capacity probes from publishing exact ratings before slot matching', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def': '#L3LABEL ADV\n#L3FILE nested/01.dtx\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/nested/01.dtx': '#TITLE: Song\n#DLEVEL: 70\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 40 },
+					{ label: 'HARD', level: 50 },
+					{ label: 'ADV', level: 40 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/adv.dtx',
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/hard.dtx'
+		]);
+	});
+
 	it('excludes an unrated placeholder when counting fallback capacity', async () => {
 		const discovery = await discoverCatalogFiles(
 			makeChartBucket({

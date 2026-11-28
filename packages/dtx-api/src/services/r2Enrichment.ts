@@ -995,6 +995,7 @@ export const discoverCatalogFiles = async (
 				// A missing reference is stronger than no fallback, but it must not
 				// hide a resolved preferred candidate once a nested alias is waiting.
 				if (!sharedObject && firstIneligibleAliasIndex !== -1) continue;
+				if (!sharedObject && hasAvailableExactStemMatch(index)) continue;
 				// A later stem pass can learn a definitive rating by object key
 				// after the short per-ref probe proved inconclusive. Retries must
 				// honor that object-level evidence — especially a confirmed zero —
@@ -1737,10 +1738,9 @@ export const discoverCatalogFiles = async (
 				)
 					return;
 				const level = await probeChartLevel(key);
-				if (typeof level === 'number') probedLevelByKey.set(key, level);
-				else if (level === null) probedLevelByKey.set(key, 0);
-				if ((level === 0 || level === null) && !hasUnclaimedLevelZeroRow()) {
-					usedDtxKeys.add(key);
+				if (level === 0 || level === null) {
+					probedLevelByKey.set(key, 0);
+					if (!hasUnclaimedLevelZeroRow()) usedDtxKeys.add(key);
 				}
 			})
 		);
@@ -2725,7 +2725,14 @@ export const discoverCatalogFiles = async (
 			usedDtxKeys.add(key);
 		}
 	};
-	claimLateExactSlotMatches(true);
+	const claimLateExactSlotMatchesUntilStable = (ignoreStemOwner: boolean): void => {
+		for (;;) {
+			const claimedBefore = rowsClaimedBySetDef.size;
+			claimLateExactSlotMatches(ignoreStemOwner);
+			if (rowsClaimedBySetDef.size === claimedBefore) return;
+		}
+	};
+	claimLateExactSlotMatchesUntilStable(true);
 
 	// Re-rated leftovers: with exact-rating claims settled, a unique stem
 	// match whose probed rating names no catalog row is still likely the
@@ -2801,33 +2808,37 @@ export const discoverCatalogFiles = async (
 		}
 	}
 
-	claimLateExactSlotMatches(false);
+	claimLateExactSlotMatchesUntilStable(false);
 
-	for (const row of fallbackRows) {
-		if (rowsClaimedBySetDef.has(row.index)) continue;
-		const rowLevel = normalizeLevel(row.file.level);
-		const isRetainedCopy = (key: string): boolean =>
-			sameStemAlternativeKeys.has(key) ||
-			(rowLevel === 0 && retainedLevelZeroRootKeys.has(key));
-		const key = dtxObjectKeys
-			.filter(
-				(candidate) =>
-					!usedDtxKeys.has(candidate) &&
-					isCatalogEligibleKey(candidate) &&
-					probedLevelByKey.get(candidate) === rowLevel
-			)
-			.sort(
-				(a, b) =>
-					Number(isRetainedCopy(a)) - Number(isRetainedCopy(b)) ||
-					(dtxKeyOrder.get(a) ?? Number.MAX_SAFE_INTEGER) -
-						(dtxKeyOrder.get(b) ?? Number.MAX_SAFE_INTEGER)
-			)
-			.find((candidate) => canUseLateExactKeyForRow(candidate, row.index));
-		if (key) {
-			rowsClaimedBySetDef.add(row.index);
-			matchedKeysByRowIndex.set(row.index, key);
-			usedDtxKeys.add(key);
+	for (;;) {
+		const claimedBeforeExactMatches = rowsClaimedBySetDef.size;
+		for (const row of fallbackRows) {
+			if (rowsClaimedBySetDef.has(row.index)) continue;
+			const rowLevel = normalizeLevel(row.file.level);
+			const isRetainedCopy = (key: string): boolean =>
+				sameStemAlternativeKeys.has(key) ||
+				(rowLevel === 0 && retainedLevelZeroRootKeys.has(key));
+			const key = dtxObjectKeys
+				.filter(
+					(candidate) =>
+						!usedDtxKeys.has(candidate) &&
+						isCatalogEligibleKey(candidate) &&
+						probedLevelByKey.get(candidate) === rowLevel
+				)
+				.sort(
+					(a, b) =>
+						Number(isRetainedCopy(a)) - Number(isRetainedCopy(b)) ||
+						(dtxKeyOrder.get(a) ?? Number.MAX_SAFE_INTEGER) -
+							(dtxKeyOrder.get(b) ?? Number.MAX_SAFE_INTEGER)
+				)
+				.find((candidate) => canUseLateExactKeyForRow(candidate, row.index));
+			if (key) {
+				rowsClaimedBySetDef.add(row.index);
+				matchedKeysByRowIndex.set(row.index, key);
+				usedDtxKeys.add(key);
+			}
 		}
+		if (rowsClaimedBySetDef.size === claimedBeforeExactMatches) break;
 	}
 
 	// What remains is genuinely positional: rows arrive in id order —

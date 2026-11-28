@@ -8016,6 +8016,31 @@ describe('PR365 review assignment regressions', () => {
 		]);
 	});
 
+	it('excludes an unrated placeholder when counting fallback capacity', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def': '#L2LABEL HARD\n#L2FILE nested/01.dtx\n',
+				'42/nested/01.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/zero.dtx': '#TITLE: Song\n#DLEVEL: 0\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 50 },
+					{ label: 'HARD', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/hard.dtx',
+			'https://cdn.example.test/42/nested/01.dtx'
+		]);
+	});
+
 	it('uses distinct repeated-label aliases instead of counting only the first', async () => {
 		const discovery = await discoverCatalogFiles(
 			makeChartBucket({

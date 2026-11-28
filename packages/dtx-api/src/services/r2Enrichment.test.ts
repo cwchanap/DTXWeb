@@ -8178,4 +8178,139 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/00.dtx'
 		]);
 	});
+
+	it('preserves an earlier nested alias when a later shared raw ref is another label’s sole reference', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL ADV\n#L1FILE nested/a.dtx\n#L2LABEL ADV\n#L2FILE 01.dtx\n#L3LABEL HARD\n#L3FILE 01.dtx\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 70\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'ADV', level: 50 },
+					{ label: 'HARD', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/a.dtx',
+			'https://cdn.example.test/42/01.dtx'
+		]);
+	});
+
+	it('ignores an unrated nested alias so the row keeps its playable stem chart', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def': '#L1LABEL HARD\n#L1FILE nested/01.dtx\n',
+				'42/nested/01.dtx': '#TITLE: Song\n#DLEVEL: 0\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'ADV', level: 60 },
+					{ label: 'HARD', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			null,
+			'https://cdn.example.test/42/hard.dtx'
+		]);
+	});
+
+	it('protects ordinary fallback capacity across distinct-level stem claims', async () => {
+		for (const hardLevel of [60, 40]) {
+			const discovery = await discoverCatalogFiles(
+				makeChartBucket({
+					'42/set.def': '#L1LABEL HARD\n#L1FILE nested/01.dtx\n',
+					'42/nested/01.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+					'42/hard.dtx': `#TITLE: Song\n#DLEVEL: ${hardLevel}\n`
+				}),
+				{
+					simfileId: 42,
+					dtxFiles: [
+						{ label: 'HARD', level: 60 },
+						{ label: 'BASIC', level: 50 }
+					],
+					publicBaseUrl: 'https://cdn.example.test'
+				},
+				silentLogger
+			);
+
+			expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+				'https://cdn.example.test/42/nested/01.dtx',
+				'https://cdn.example.test/42/hard.dtx'
+			]);
+		}
+	});
+
+	it('lets an exact rating override a differently rated stem reservation when no alternative exists', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/nested/01.dtx': '#TITLE: Song\n#DLEVEL: 50\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'HARD', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/01.dtx',
+			'https://cdn.example.test/42/basic.dtx'
+		]);
+	});
+
+	it('assigns shared nested aliases via augmenting paths at the final fallback', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def': [
+					'#L1LABEL D',
+					'#L1FILE nested/z.dtx',
+					'#L2LABEL A',
+					'#L2FILE nested/x.dtx',
+					'#L3LABEL A',
+					'#L3FILE nested/y.dtx',
+					'#L4LABEL B',
+					'#L4FILE nested/x.dtx'
+				].join('\n'),
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/nested/x.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/nested/y.dtx': '#TITLE: Song\n#DLEVEL: 61\n',
+				'42/nested/z.dtx': '#TITLE: Song\n#DLEVEL: 62\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'D', level: 50 },
+					{ label: 'A', level: 50 },
+					{ label: 'B', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/nested/y.dtx',
+			'https://cdn.example.test/42/nested/x.dtx'
+		]);
+	});
 });

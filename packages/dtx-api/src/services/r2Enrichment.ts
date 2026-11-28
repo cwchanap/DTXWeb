@@ -1721,6 +1721,30 @@ export const discoverCatalogFiles = async (
 				uniqueUnclaimedStemOwnerIndex(key) === rowIndex
 		);
 	const stemDeepProbedKeys = new Set<string>();
+	const countsAsOrdinaryFallbackCapacity = (key: string): boolean =>
+		!usedDtxKeys.has(key) &&
+		isCatalogEligibleKey(key) &&
+		!sameStemAlternativeKeys.has(key) &&
+		(hasUnclaimedLevelZeroRow() || probedLevelByKey.get(key) !== 0);
+	const probePotentialOrdinaryFallbacks = async (): Promise<void> => {
+		await Promise.all(
+			dtxObjectKeys.map(async (key) => {
+				if (
+					usedDtxKeys.has(key) ||
+					!isCatalogEligibleKey(key) ||
+					sameStemAlternativeKeys.has(key) ||
+					probedLevelByKey.has(key)
+				)
+					return;
+				const level = await probeChartLevel(key);
+				if (typeof level === 'number') probedLevelByKey.set(key, level);
+				else if (level === null) probedLevelByKey.set(key, 0);
+				if ((level === 0 || level === null) && !hasUnclaimedLevelZeroRow()) {
+					usedDtxKeys.add(key);
+				}
+			})
+		);
+	};
 	const claimStemMatchedRows = async (
 		exactOnly: boolean,
 		skipRowsWithOrdinaryExactMatches = false
@@ -1798,11 +1822,12 @@ export const discoverCatalogFiles = async (
 			);
 			const outsideOrdinaryDemand =
 				otherUnclaimedRowIndexes.length - maximumAliasCoverage(otherUnclaimedRowIndexes);
+			const rowHasUsableAlias = hasUsableIneligibleAlias(rows[0]);
+			if (rowHasUsableAlias && outsideOrdinaryDemand > 0) {
+				await probePotentialOrdinaryFallbacks();
+			}
 			const ordinaryKeyCount = dtxObjectKeys.filter(
-				(key) =>
-					!usedDtxKeys.has(key) &&
-					isCatalogEligibleKey(key) &&
-					!sameStemAlternativeKeys.has(key)
+				(key) => key !== stemKey && countsAsOrdinaryFallbackCapacity(key)
 			).length;
 			const equalLevelRowsWithoutAlias = otherUnclaimedRowIndexes.filter(
 				(index) =>
@@ -1817,11 +1842,11 @@ export const discoverCatalogFiles = async (
 					probedLevelByKey.get(key) === rowLevel
 			).length;
 			const aliasRowMustYieldExactStem =
-				hasUsableIneligibleAlias(rows[0]) &&
+				rowHasUsableAlias &&
 				((effectiveProbed === rowLevel &&
 					equalLevelRowsWithoutAlias > 0 &&
 					exactOrdinaryKeyCount <= equalLevelRowsWithoutAlias) ||
-					(outsideOrdinaryDemand > 0 && ordinaryKeyCount - 1 < outsideOrdinaryDemand));
+					(outsideOrdinaryDemand > 0 && ordinaryKeyCount < outsideOrdinaryDemand));
 			if (
 				typeof effectiveProbed === 'number' &&
 				!namesDifferentRow &&
@@ -1885,7 +1910,16 @@ export const discoverCatalogFiles = async (
 				// Stem-claim candidates already carry a deeper probe result —
 				// re-reading the shorter window could only downgrade a found
 				// #DLEVEL to "unprobed".
-				if (usedDtxKeys.has(key) || probedLevelByKey.has(key)) return;
+				if (usedDtxKeys.has(key) || probedLevelByKey.has(key)) {
+					if (
+						!usedDtxKeys.has(key) &&
+						probedLevelByKey.get(key) === 0 &&
+						!hasUnclaimedLevelZeroRow()
+					) {
+						usedDtxKeys.add(key);
+					}
+					return;
+				}
 				// Below both catalog dirs a chart can never claim a row, so
 				// probing its header spends an R2 read no pass consumes.
 				if (!isCatalogEligibleKey(key)) return;
@@ -1994,12 +2028,7 @@ export const discoverCatalogFiles = async (
 			const groupAliasKeys = new Set(
 				groupRows.flatMap((row) => usableAliasKeysFor(row.index))
 			);
-			const ordinaryKeyCount = dtxObjectKeys.filter(
-				(key) =>
-					!usedDtxKeys.has(key) &&
-					isCatalogEligibleKey(key) &&
-					!sameStemAlternativeKeys.has(key)
-			).length;
+			const ordinaryKeyCount = dtxObjectKeys.filter(countsAsOrdinaryFallbackCapacity).length;
 			const outsideOrdinaryDemand = ordinaryDemandCountExcluding(groupRowIndexes);
 			const exactOrdinaryKeyCount = dtxObjectKeys.filter(
 				(key) =>
@@ -2194,7 +2223,7 @@ export const discoverCatalogFiles = async (
 						(key) => !usedDtxKeys.has(key) && isCatalogEligibleKey(key)
 					);
 					const ordinaryKeyCount = remainingEligibleKeys.filter(
-						(key) => !sameStemAlternativeKeys.has(key)
+						countsAsOrdinaryFallbackCapacity
 					).length;
 					const outsideOrdinaryDemand = ordinaryDemandCountExcluding(groupRowIndexes);
 					const ordinaryConsumptionCap =

@@ -661,6 +661,7 @@ export const discoverCatalogFiles = async (
 		ref.file.toLowerCase() === r2FileName(key).toLowerCase();
 	const keysDeferredForExactMatch = new Set<string>();
 	const pendingSetDefClaims = new Set<number>();
+	const exactStemKeyByRowIndex = new Map<number, string>();
 	// The reference that stopped the last claim attempt for a pending row.
 	// The stem guard only yields to a direct reference deferred by a rating
 	// conflict, not to one hidden behind an earlier alias block.
@@ -683,6 +684,10 @@ export const discoverCatalogFiles = async (
 		}
 		return false;
 	};
+	const hasAvailableExactStemMatch = (rowIndex: number): boolean => {
+		const key = exactStemKeyByRowIndex.get(rowIndex);
+		return Boolean(key && !usedDtxKeys.has(key) && !keyIsAssignedToRow(key));
+	};
 
 	const keyHasUnclaimedRawOwner = (key: string): boolean => {
 		for (const [ownerIndex, owner] of dtxFiles.entries()) {
@@ -700,6 +705,13 @@ export const discoverCatalogFiles = async (
 		return false;
 	};
 
+	const selectUniqueStemKey = (keys: string[]): string | undefined => {
+		const rootKeys =
+			keys.length > 1 ? keys.filter((candidate) => isTopLevelR2Key(candidate, prefix)) : keys;
+		const stemKeys = rootKeys.length === 1 ? rootKeys : keys;
+		return stemKeys.length === 1 ? stemKeys[0] : undefined;
+	};
+
 	const uniqueUnclaimedStemOwnerIndex = (key: string): number => {
 		if (!isCatalogEligibleKey(key)) return -1;
 		const stem = r2FileName(key)
@@ -712,10 +724,7 @@ export const discoverCatalogFiles = async (
 					.replace(/\.dtx$/i, '')
 					.toLowerCase() === stem
 		);
-		const rootKeys =
-			keys.length > 1 ? keys.filter((candidate) => isTopLevelR2Key(candidate, prefix)) : keys;
-		const stemKeys = rootKeys.length === 1 ? rootKeys : keys;
-		if (stemKeys.length !== 1 || stemKeys[0] !== key) return -1;
+		if (selectUniqueStemKey(keys) !== key) return -1;
 		const ownerRowIndexes = dtxFiles.flatMap((owner, ownerIndex) =>
 			owner.label.toLowerCase() === stem && !rowsClaimedBySetDef.has(ownerIndex)
 				? [ownerIndex]
@@ -766,7 +775,8 @@ export const discoverCatalogFiles = async (
 		if (namesRowInLabel) return undefined;
 		if (
 			!isDirectRawRef(setDefRef, object.key) &&
-			keyHasStemOwnerWithoutRatingConflict(object.key, probed, rowIndex)
+			(keyHasStemOwnerWithoutRatingConflict(object.key, probed, rowIndex) ||
+				keyHasUnclaimedRawOwner(object.key))
 		) {
 			return undefined;
 		}
@@ -1104,6 +1114,19 @@ export const discoverCatalogFiles = async (
 					stemOwnerBlockedClaim = true;
 					continue;
 				}
+				// A verified exact stem match is stronger than dependence on a
+				// shared non-exact reference. Leave the shared object available
+				// so the stem pass can settle the row's own chart first.
+				if (
+					sharedObject &&
+					sharedLabels &&
+					sharedLabels.size > 1 &&
+					exactStemKeyByRowIndex.get(index) !== sharedObject.key &&
+					hasAvailableExactStemMatch(index) &&
+					probed !== rowLevel
+				) {
+					continue;
+				}
 				// Do not consume a shared reference when this row has another
 				// usable candidate (including a deferred nested alias) and
 				// another unclaimed row has only this reference left.
@@ -1127,6 +1150,11 @@ export const discoverCatalogFiles = async (
 								continue;
 							const otherLabel = otherFile.label.toLowerCase();
 							if (otherLabel === label || !sharedLabels.has(otherLabel)) continue;
+							if (
+								exactStemKeyByRowIndex.get(otherIndex) !== sharedObject.key &&
+								hasAvailableExactStemMatch(otherIndex)
+							)
+								continue;
 							const otherRefs = filesByLabel.get(otherLabel);
 							if (!otherRefs?.length) continue;
 							const otherLevel = normalizeLevel(otherFile.level);
@@ -1163,7 +1191,46 @@ export const discoverCatalogFiles = async (
 								break;
 							}
 						}
-						if (soleRefNeededElsewhere) continue;
+						if (soleRefNeededElsewhere) {
+							if (
+								!isCatalogEligibleKey(sharedObject.key) &&
+								!isDirectRawRef(ref, sharedObject.key) &&
+								firstIneligibleAliasIndex === -1
+							) {
+								firstIneligibleAliasIndex = candidateIndex;
+							}
+							continue;
+						}
+					}
+				}
+				// A stem-only row has no SET.def reference to retry. When this
+				// row has another usable candidate, do not let a later raw
+				// reference consume the stem-only row's filenamesake chart.
+				if (sharedObject) {
+					const stemOwnerIndex = uniqueUnclaimedStemOwnerIndex(sharedObject.key);
+					if (stemOwnerIndex !== -1 && stemOwnerIndex !== index) {
+						const ownerHasSetDefRefs = filesByLabel.has(
+							dtxFiles[stemOwnerIndex].label.toLowerCase()
+						);
+						const rowHasOtherUsableCandidate =
+							firstIneligibleAliasIndex !== -1 ||
+							refs.some((otherRef, otherRefIndex) => {
+								if (otherRefIndex === candidateIndex) return false;
+								const otherObject = isSetDefRefUsableForRow(
+									otherRef,
+									index,
+									label,
+									rowLevel
+								);
+								return Boolean(otherObject && otherObject.key !== sharedObject.key);
+							});
+						if (
+							!ownerHasSetDefRefs &&
+							rowHasOtherUsableCandidate &&
+							keyHasStemOwnerWithoutRatingConflict(sharedObject.key, probed, index)
+						) {
+							continue;
+						}
 					}
 				}
 				// A nested copy can still serve a row with no better SET.def
@@ -1215,6 +1282,49 @@ export const discoverCatalogFiles = async (
 		}
 	};
 	claimSetDefRows(true);
+	// Shared non-exact references are weaker evidence than a filename stem
+	// whose probed rating exactly matches the row. Verify those stem matches
+	// before the non-exact pass decides that a row depends on the shared file.
+	const unclaimedRowCountByLabel = new Map<string, number>();
+	dtxFiles.forEach((file, index) => {
+		if (rowsClaimedBySetDef.has(index)) return;
+		const label = file.label.toLowerCase();
+		unclaimedRowCountByLabel.set(label, (unclaimedRowCountByLabel.get(label) ?? 0) + 1);
+	});
+	await Promise.all(
+		dtxFiles.map(async (file, rowIndex) => {
+			if (rowsClaimedBySetDef.has(rowIndex)) return;
+			const label = file.label.toLowerCase();
+			if (unclaimedRowCountByLabel.get(label) !== 1) return;
+			const refs = filesByLabel.get(label);
+			const hasSharedRef = refs?.some((ref) => {
+				const object = resolveSetDefObject(ref);
+				return Boolean(object && (labelsByResolvedKey.get(object.key)?.size ?? 0) > 1);
+			});
+			if (!hasSharedRef) return;
+			const stemKeys = dtxObjectKeys.filter(
+				(key) =>
+					!usedDtxKeys.has(key) &&
+					!keyIsAssignedToRow(key) &&
+					isCatalogEligibleKey(key) &&
+					r2FileName(key)
+						.replace(/\.dtx$/i, '')
+						.toLowerCase() === label
+			);
+			const stemKey = selectUniqueStemKey(stemKeys);
+			if (!stemKey) return;
+			const cachedProbed = probedLevelByKey.get(stemKey);
+			const probed =
+				cachedProbed !== undefined
+					? cachedProbed
+					: await probeChartLevel(stemKey, CHART_LEVEL_DEEP_PROBE_BYTES);
+			const effectiveProbed = probed === null ? 0 : probed;
+			if (effectiveProbed === normalizeLevel(file.level)) {
+				probedLevelByKey.set(stemKey, effectiveProbed);
+				exactStemKeyByRowIndex.set(rowIndex, stemKey);
+			}
+		})
+	);
 	claimSetDefRows(false, true);
 	claimSetDefRows(false, true, true);
 	// Legacy/manual catalog rows can carry level 0 even though the desktop
@@ -1822,15 +1932,8 @@ export const discoverCatalogFiles = async (
 		// (e.g. Expert/80) clears its slot and key before equal-rated shortage
 		// fills run.
 		const deferredGroups: (typeof fallbackRows)[] = [];
-		const usableAliasKeyFor = (rowIndex: number): string | undefined => {
-			const deferral = pendingSetDefClaimDeferrals.get(rowIndex);
-			if (!deferral || deferral.reason !== 'ineligibleAlias') return undefined;
-			const object = resolveSetDefObject(deferral.ref);
-			if (!object || keyIsAssignedToRow(object.key)) return undefined;
-			return usableIneligibleAliasKeysFor(rowIndex).includes(object.key)
-				? object.key
-				: undefined;
-		};
+		const usableAliasKeyFor = (rowIndex: number): string | undefined =>
+			usableIneligibleAliasKeysFor(rowIndex)[0];
 		const usableAliasKeysFor = usableIneligibleAliasKeysFor;
 		const ordinaryDemandCountExcluding = (excludedRowIndexes: ReadonlySet<number>): number => {
 			const demandRows = fallbackRows.filter(

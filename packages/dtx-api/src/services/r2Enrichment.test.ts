@@ -8096,6 +8096,31 @@ describe('PR365 review assignment regressions', () => {
 		]);
 	});
 
+	it('does not let a missing reference supersede a stem-owner block', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE ./adv.dtx\n#L2LABEL BASIC\n#L2FILE missing.dtx\n#L3LABEL ADV\n#L3FILE ./basic.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 50 },
+					{ label: 'ADV', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/adv.dtx'
+		]);
+	});
+
 	it('excludes an unrated placeholder when counting fallback capacity', async () => {
 		const discovery = await discoverCatalogFiles(
 			makeChartBucket({

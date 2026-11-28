@@ -995,7 +995,8 @@ export const discoverCatalogFiles = async (
 				// A missing reference is stronger than no fallback, but it must not
 				// hide a resolved preferred candidate once a nested alias is waiting.
 				if (!sharedObject && firstIneligibleAliasIndex !== -1) continue;
-				if (!sharedObject && hasAvailableExactStemMatch(index)) continue;
+				if (!sharedObject && (hasAvailableExactStemMatch(index) || stemOwnerBlockedClaim))
+					continue;
 				// A later stem pass can learn a definitive rating by object key
 				// after the short per-ref probe proved inconclusive. Retries must
 				// honor that object-level evidence — especially a confirmed zero —

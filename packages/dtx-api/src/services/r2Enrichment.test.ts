@@ -8734,4 +8734,29 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/spare.dtx'
 		]);
 	});
+
+	it('keeps a shared alias pending when its exact stem claim must yield', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL HARD\n#L1FILE nested/a.dtx\n#L2LABEL EXTRA\n#L2FILE nested/a.dtx\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 50\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 40 },
+					{ label: 'HARD', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/hard.dtx',
+			'https://cdn.example.test/42/nested/a.dtx'
+		]);
+	});
 });

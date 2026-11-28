@@ -8451,6 +8451,84 @@ describe('PR365 review assignment regressions', () => {
 		]);
 	});
 
+	it('does not treat another row’s directly listed chart as a stem fallback', async () => {
+		const longHeader = `#TITLE: ${'x'.repeat(16390)}\n#DLEVEL: 60\n`;
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL B\n#L1FILE 01.dtx\n#L2LABEL A\n#L2FILE b.dtx\n#L3LABEL A\n#L3FILE ./01.dtx\n',
+				'42/01.dtx': longHeader,
+				'42/b.dtx': longHeader
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'B', level: 60 },
+					{ label: 'A', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/b.dtx'
+		]);
+	});
+
+	it('reuses a known SET.def rating in the exact stem prepass', async () => {
+		const bucket = makeChartBucket({
+			'42/set.def':
+				'#L1LABEL B\n#L1FILE 01.dtx\n#L2LABEL A\n#L2FILE ./b.dtx\n#L3LABEL A\n#L3FILE ./01.dtx\n',
+			'42/01.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+			'42/b.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+		});
+
+		await discoverCatalogFiles(
+			bucket,
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'B', level: 60 },
+					{ label: 'A', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(vi.mocked(bucket.get)).not.toHaveBeenCalledWith('42/b.dtx', {
+			range: { offset: 0, length: 1024 * 1024 + 1 }
+		});
+	});
+
+	it('protects a stem owner whose only SET.def reference is unrated', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE zero.dtx\n#L2LABEL ADV\n#L2FILE nested/01.dtx\n#L3LABEL ADV\n#L3FILE basic.dtx\n',
+				'42/zero.dtx': '#TITLE: Song\n#DLEVEL: 0\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 80\n',
+				'42/nested/01.dtx': '#TITLE: Song\n#DLEVEL: 70\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/nested/01.dtx'
+		]);
+	});
+
 	it('settles an exact stem match before reserving a shared reference', async () => {
 		const discovery = await discoverCatalogFiles(
 			makeChartBucket({

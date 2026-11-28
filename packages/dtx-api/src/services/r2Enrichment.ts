@@ -1128,6 +1128,7 @@ export const discoverCatalogFiles = async (
 			let firstIneligibleAliasIndex = -1;
 			let deferClaim = false;
 			let stemOwnerBlockedClaim = false;
+			let exactStemPreferenceBlockedClaim = false;
 			for (const [candidateIndex, ref] of refs.entries()) {
 				if (!isRefUnassigned(ref)) continue;
 				const sharedObject = resolveSetDefObject(ref);
@@ -1271,7 +1272,8 @@ export const discoverCatalogFiles = async (
 				}
 				// A verified exact stem match is stronger than dependence on a
 				// shared non-exact reference. Leave the shared object available
-				// so the stem pass can settle the row's own chart first.
+				// so the stem pass can settle the row's own chart first. Keep the
+				// row pending in case capacity protection makes that stem claim yield.
 				if (
 					sharedObject &&
 					sharedLabels &&
@@ -1280,6 +1282,7 @@ export const discoverCatalogFiles = async (
 					hasAvailableExactStemMatch(index) &&
 					probed !== rowLevel
 				) {
+					exactStemPreferenceBlockedClaim = true;
 					continue;
 				}
 				// Do not consume a shared reference when this row has another
@@ -1432,7 +1435,11 @@ export const discoverCatalogFiles = async (
 					}
 				}
 			}
-			if (deferClaim || deferIneligibleAlias || (refIndex === -1 && stemOwnerBlockedClaim)) {
+			if (
+				deferClaim ||
+				deferIneligibleAlias ||
+				(refIndex === -1 && (stemOwnerBlockedClaim || exactStemPreferenceBlockedClaim))
+			) {
 				pendingSetDefClaims.add(index);
 				if (!deferClaim && !deferIneligibleAlias) pendingSetDefClaimDeferrals.delete(index);
 				continue;

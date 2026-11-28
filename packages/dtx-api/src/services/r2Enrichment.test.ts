@@ -8313,4 +8313,167 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/nested/x.dtx'
 		]);
 	});
+
+	it('keeps a stem chart when a later rating deferral masks a usable alias', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def': '#L1LABEL C\n#L1FILE nested/x.dtx\n#L2LABEL C\n#L2FILE ./01.dtx\n',
+				'42/a.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/nested/x.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/nested/y.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'A', level: 70 },
+					{ label: 'B', level: 50 },
+					{ label: 'C', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/a.dtx',
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/nested/x.dtx'
+		]);
+	});
+
+	it('does not count a raw-owned alias as a usable alternative', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL A\n#L1FILE 01.dtx\n#L2LABEL A\n#L2FILE ./02.dtx\n' +
+					'#L3LABEL B\n#L3FILE 01.dtx\n#L4LABEL C\n#L4FILE 02.dtx\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 71\n',
+				'42/b.dtx': '#TITLE: Song\n#DLEVEL: 50\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'A', level: 40 },
+					{ label: 'B', level: 50 },
+					{ label: 'C', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/b.dtx',
+			'https://cdn.example.test/42/02.dtx'
+		]);
+	});
+
+	it('retries shared aliases skipped while protecting other rows', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL A\n#L1FILE nested/y.dtx\n#L2LABEL A\n#L2FILE nested/x.dtx\n' +
+					'#L3LABEL B\n#L3FILE nested/x.dtx\n#L4LABEL C\n#L4FILE nested/y.dtx\n',
+				'42/c.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/nested/x.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/nested/y.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'A', level: 50 },
+					{ label: 'B', level: 50 },
+					{ label: 'C', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/y.dtx',
+			'https://cdn.example.test/42/nested/x.dtx',
+			'https://cdn.example.test/42/c.dtx'
+		]);
+	});
+
+	it('protects a stem-only row before preferring a later raw reference', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL ADV\n#L1FILE nested/01.dtx\n#L2LABEL ADV\n#L2FILE basic.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 80\n',
+				'42/nested/01.dtx': '#TITLE: Song\n#DLEVEL: 70\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/nested/01.dtx'
+		]);
+	});
+
+	it('protects a stem-only row when surplus ordinary capacity remains', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL ADV\n#L1FILE nested/01.dtx\n#L2LABEL ADV\n#L2FILE basic.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 80\n',
+				'42/zzz.dtx': '#TITLE: Song\n#DLEVEL: 90\n',
+				'42/nested/01.dtx': '#TITLE: Song\n#DLEVEL: 70\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/nested/01.dtx'
+		]);
+	});
+
+	it('settles an exact stem match before reserving a shared reference', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL A\n#L1FILE nested/x.dtx\n#L2LABEL A\n#L2FILE 01.dtx\n#L3LABEL B\n#L3FILE 01.dtx\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/b.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/nested/x.dtx': '#TITLE: Song\n#DLEVEL: 80\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'A', level: 40 },
+					{ label: 'B', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/b.dtx'
+		]);
+	});
 });

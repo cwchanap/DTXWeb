@@ -587,6 +587,7 @@ export const discoverCatalogFiles = async (
 		}
 	}
 	const fileLevelByRef = new Map<SetDefFileRef, number>();
+	const fileLevelByKey = new Map<string, number>();
 	const levelProbes: Promise<void>[] = [];
 	for (const [label, refs] of filesByLabel) {
 		const rows = rowCountByLabel.get(label) ?? 0;
@@ -617,7 +618,9 @@ export const discoverCatalogFiles = async (
 					// the same as an explicit `#DLEVEL 0`. Only an unprobed
 					// result (undefined) stays out of the map.
 					if (level !== undefined) {
-						fileLevelByRef.set(ref, level ?? 0);
+						const probedLevel = level ?? 0;
+						fileLevelByRef.set(ref, probedLevel);
+						fileLevelByKey.set(object.key, probedLevel);
 					}
 				})()
 			);
@@ -684,14 +687,9 @@ export const discoverCatalogFiles = async (
 		}
 		return false;
 	};
-	const hasAvailableExactStemMatch = (rowIndex: number): boolean => {
-		const key = exactStemKeyByRowIndex.get(rowIndex);
-		return Boolean(key && !usedDtxKeys.has(key) && !keyIsAssignedToRow(key));
-	};
-
-	const keyHasUnclaimedRawOwner = (key: string): boolean => {
+	const keyHasUnclaimedRawOwner = (key: string, excludedRowIndex?: number): boolean => {
 		for (const [ownerIndex, owner] of dtxFiles.entries()) {
-			if (rowsClaimedBySetDef.has(ownerIndex)) continue;
+			if (ownerIndex === excludedRowIndex || rowsClaimedBySetDef.has(ownerIndex)) continue;
 			const ownerRefs = filesByLabel.get(owner.label.toLowerCase());
 			if (
 				ownerRefs?.some(
@@ -703,6 +701,15 @@ export const discoverCatalogFiles = async (
 			}
 		}
 		return false;
+	};
+	const hasAvailableExactStemMatch = (rowIndex: number): boolean => {
+		const key = exactStemKeyByRowIndex.get(rowIndex);
+		return Boolean(
+			key &&
+			!usedDtxKeys.has(key) &&
+			!keyIsAssignedToRow(key) &&
+			!keyHasUnclaimedRawOwner(key, rowIndex)
+		);
 	};
 
 	const selectUniqueStemKey = (keys: string[]): string | undefined => {
@@ -1203,14 +1210,24 @@ export const discoverCatalogFiles = async (
 						}
 					}
 				}
-				// A stem-only row has no SET.def reference to retry. When this
+				// A stem-only row has no usable SET.def reference to retry. When this
 				// row has another usable candidate, do not let a later raw
 				// reference consume the stem-only row's filenamesake chart.
 				if (sharedObject) {
 					const stemOwnerIndex = uniqueUnclaimedStemOwnerIndex(sharedObject.key);
 					if (stemOwnerIndex !== -1 && stemOwnerIndex !== index) {
-						const ownerHasSetDefRefs = filesByLabel.has(
-							dtxFiles[stemOwnerIndex].label.toLowerCase()
+						const ownerLabel = dtxFiles[stemOwnerIndex].label.toLowerCase();
+						const ownerLevel = normalizeLevel(dtxFiles[stemOwnerIndex].level);
+						const ownerHasUsableSetDefRef = (filesByLabel.get(ownerLabel) ?? []).some(
+							(ownerRef) =>
+								Boolean(
+									isSetDefRefUsableForRow(
+										ownerRef,
+										stemOwnerIndex,
+										ownerLabel,
+										ownerLevel
+									)
+								)
 						);
 						const rowHasOtherUsableCandidate =
 							firstIneligibleAliasIndex !== -1 ||
@@ -1225,7 +1242,7 @@ export const discoverCatalogFiles = async (
 								return Boolean(otherObject && otherObject.key !== sharedObject.key);
 							});
 						if (
-							!ownerHasSetDefRefs &&
+							!ownerHasUsableSetDefRef &&
 							rowHasOtherUsableCandidate &&
 							keyHasStemOwnerWithoutRatingConflict(sharedObject.key, probed, index)
 						) {
@@ -1313,7 +1330,8 @@ export const discoverCatalogFiles = async (
 			);
 			const stemKey = selectUniqueStemKey(stemKeys);
 			if (!stemKey) return;
-			const cachedProbed = probedLevelByKey.get(stemKey);
+			const cachedProbed = probedLevelByKey.get(stemKey) ?? fileLevelByKey.get(stemKey);
+			if (cachedProbed !== undefined) probedLevelByKey.set(stemKey, cachedProbed);
 			const probed =
 				cachedProbed !== undefined
 					? cachedProbed

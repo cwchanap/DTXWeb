@@ -8791,6 +8791,34 @@ describe('PR365 review assignment regressions', () => {
 		]);
 	});
 
+	it('preserves a releasable stem alias before consuming another row stem', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL ADV\n#L1FILE ./basic.dtx\n#L2LABEL BASIC\n#L2FILE 01.dtx\n#L3LABEL ADV\n#L3FILE hard.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 40\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 50 },
+					{ label: 'HARD', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/hard.dtx'
+		]);
+	});
+
 	it('keeps a later direct reference when other fallback capacity remains', async () => {
 		const discovery = await discoverCatalogFiles(
 			makeChartBucket({

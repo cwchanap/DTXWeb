@@ -903,10 +903,16 @@ export const discoverCatalogFiles = async (
 	const keyHasStemOwnerWithoutRatingConflict = (
 		key: string,
 		probed: number | undefined,
-		claimingRowIndex: number
+		claimingRowIndex: number,
+		releasableStemOwnerIndex = -1
 	): boolean => {
 		const ownerIndex = uniqueUnclaimedStemOwnerIndex(key);
-		if (ownerIndex === -1 || ownerIndex === claimingRowIndex) return false;
+		if (
+			ownerIndex === -1 ||
+			ownerIndex === claimingRowIndex ||
+			ownerIndex === releasableStemOwnerIndex
+		)
+			return false;
 		const ownerLevel = normalizeLevel(dtxFiles[ownerIndex].level);
 		if (typeof probed !== 'number') return true;
 		return !(
@@ -925,7 +931,8 @@ export const discoverCatalogFiles = async (
 		setDefRef: SetDefFileRef,
 		rowIndex: number,
 		rowLabel: string,
-		rowLevel: number
+		rowLevel: number,
+		releasableStemOwnerIndex?: number
 	): R2ObjectMeta | undefined => {
 		const object = resolveSetDefObject(setDefRef);
 		if (!object || keyIsAssignedToRow(object.key)) return undefined;
@@ -942,7 +949,12 @@ export const discoverCatalogFiles = async (
 		if (namesRowInLabel) return undefined;
 		if (
 			!isDirectRawRef(setDefRef, object.key) &&
-			(keyHasStemOwnerWithoutRatingConflict(object.key, probed, rowIndex) ||
+			(keyHasStemOwnerWithoutRatingConflict(
+				object.key,
+				probed,
+				rowIndex,
+				releasableStemOwnerIndex
+			) ||
 				keyHasUnclaimedRawOwner(object.key))
 		) {
 			return undefined;
@@ -1357,11 +1369,15 @@ export const discoverCatalogFiles = async (
 							const otherUsableKeys = new Set<string>();
 							let sharedKeyClaimable = false;
 							for (const otherRef of otherRefs) {
+								// This row has another usable candidate, so its stem
+								// reservation is releasable while measuring the other
+								// row's demand for the shared reference.
 								const otherObject = isSetDefRefUsableForRow(
 									otherRef,
 									otherIndex,
 									otherLabel,
-									otherLevel
+									otherLevel,
+									index
 								);
 								if (!otherObject) continue;
 								otherUsableKeys.add(otherObject.key);

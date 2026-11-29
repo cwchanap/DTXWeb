@@ -1203,9 +1203,14 @@ export const discoverCatalogFiles = async (
 				if (!isRefUnassigned(ref)) continue;
 				const sharedObject = resolveSetDefObject(ref);
 				// A missing reference is stronger than no fallback, but it must not
-				// hide a resolved preferred candidate once a nested alias is waiting.
-				if (!sharedObject && firstIneligibleAliasIndex !== -1) continue;
-				if (!sharedObject && (hasAvailableExactStemMatch(index) || stemOwnerBlockedClaim))
+				// hide a resolved candidate the row can actually load — even when
+				// that nested alias comes later in slot order.
+				if (
+					!sharedObject &&
+					(hasUsableIneligibleAlias(index) ||
+						hasAvailableExactStemMatch(index) ||
+						stemOwnerBlockedClaim)
+				)
 					continue;
 				// A later stem pass can learn a definitive rating by object key
 				// after the short per-ref probe proved inconclusive. Retries must
@@ -1474,6 +1479,10 @@ export const discoverCatalogFiles = async (
 							keyHasStemOwnerWithoutRatingConflict(sharedObject.key, probed, index)
 						) {
 							preservedStemKeyByRowIndex.set(stemOwnerIndex, sharedObject.key);
+							// The row must stay pending like any other stem-owner
+							// block, or a later missing reference claims it with no
+							// key before its usable fallback is considered.
+							stemOwnerBlockedClaim = true;
 							continue;
 						}
 					}

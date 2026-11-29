@@ -9133,4 +9133,33 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/hard.dtx'
 		]);
 	});
+
+	it('keeps a row pending when a missing reference follows a preserved stem owner', async () => {
+		// hard.dtx belongs to the HARD stem owner, so BASIC's scan preserves it.
+		// The missing reference that follows must not permanently claim BASIC
+		// before its usable nested alias is considered.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE hard.dtx\n#L2LABEL BASIC\n#L2FILE missing.dtx\n#L3LABEL BASIC\n#L3FILE nested/b.dtx\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 70\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 40 },
+					{ label: 'HARD', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/b.dtx',
+			'https://cdn.example.test/42/hard.dtx'
+		]);
+	});
 });

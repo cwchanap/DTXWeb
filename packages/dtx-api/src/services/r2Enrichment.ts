@@ -982,7 +982,7 @@ export const discoverCatalogFiles = async (
 				!usedDtxKeys.has(key) &&
 				!isCatalogEligibleKey(key) &&
 				!sameStemAlternativeKeys.has(key) &&
-				!referencedKeys.has(key)
+				(!referencedKeys.has(key) || keysDeferredForExactMatch.has(key))
 		).length;
 		return deepFallbackKeyCount !== outsideOrdinaryDemand - ordinaryCoverage;
 	};
@@ -3221,6 +3221,21 @@ export const discoverCatalogFiles = async (
 	// SET.def reference. Retry those references before positional pairing
 	// treats the referenced chart as reserved.
 	await claimSetDefRows(false, true, true, undefined, true);
+	// Exact-evidence keys whose owner has since claimed another chart are
+	// not positional capacity; reserve them before the final pairing.
+	for (const key of keysLeftForExactMatch) {
+		if (usedDtxKeys.has(key)) continue;
+		const stem = r2FileName(key)
+			.replace(/\.dtx$/i, '')
+			.toLowerCase();
+		const stemOwnerClaimedElsewhere = dtxFiles.some(
+			(file, index) =>
+				file.label.toLowerCase() === stem &&
+				rowsClaimedBySetDef.has(index) &&
+				matchedKeysByRowIndex.get(index) !== key
+		);
+		if (stemOwnerClaimedElsewhere) usedDtxKeys.add(key);
+	}
 
 	// What remains is genuinely positional: rows arrive in id order —
 	// the uploader's filename order (parse_dtx_folder emits rows in

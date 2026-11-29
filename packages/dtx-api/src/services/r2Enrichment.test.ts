@@ -8791,6 +8791,32 @@ describe('PR365 review assignment regressions', () => {
 		]);
 	});
 
+	it('counts a deferred alias in the residual deep fallback pool', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE nested/a.dtx\n#L2LABEL EXTRA\n#L2FILE nested/a.dtx\n#L3LABEL EXTRA\n#L3FILE basic.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 40\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'HARD', level: 40 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/a.dtx',
+			'https://cdn.example.test/42/nested/b.dtx'
+		]);
+	});
+
 	it('accounts for cross-group alias contention before exact slots', async () => {
 		const discovery = await discoverCatalogFiles(
 			makeChartBucket({

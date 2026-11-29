@@ -1199,6 +1199,7 @@ export const discoverCatalogFiles = async (
 			let deferClaim = false;
 			let stemOwnerBlockedClaim = false;
 			let exactStemPreferenceBlockedClaim = false;
+			let sharedRefBlockedClaim = false;
 			for (const [candidateIndex, ref] of refs.entries()) {
 				if (!isRefUnassigned(ref)) continue;
 				const sharedObject = resolveSetDefObject(ref);
@@ -1209,7 +1210,8 @@ export const discoverCatalogFiles = async (
 					!sharedObject &&
 					(hasUsableIneligibleAlias(index) ||
 						hasAvailableExactStemMatch(index) ||
-						stemOwnerBlockedClaim)
+						stemOwnerBlockedClaim ||
+						sharedRefBlockedClaim)
 				)
 					continue;
 				// A later stem pass can learn a definitive rating by object key
@@ -1385,11 +1387,6 @@ export const discoverCatalogFiles = async (
 								continue;
 							const otherLabel = otherFile.label.toLowerCase();
 							if (otherLabel === label || !sharedLabels.has(otherLabel)) continue;
-							if (
-								exactStemKeyByRowIndex.get(otherIndex) !== sharedObject.key &&
-								hasAvailableExactStemMatch(otherIndex)
-							)
-								continue;
 							const otherRefs = filesByLabel.get(otherLabel);
 							if (!otherRefs?.length) continue;
 							const otherLevel = normalizeLevel(otherFile.level);
@@ -1431,6 +1428,10 @@ export const discoverCatalogFiles = async (
 							}
 						}
 						if (soleRefNeededElsewhere) {
+							// The skipped ref is usable and reserved for another
+							// row, so a later missing ref must not claim this row
+							// before its remaining resolved candidates are scanned.
+							sharedRefBlockedClaim = true;
 							if (
 								!isCatalogEligibleKey(sharedObject.key) &&
 								!isDirectRawRef(ref, sharedObject.key) &&
@@ -1524,7 +1525,10 @@ export const discoverCatalogFiles = async (
 			if (
 				deferClaim ||
 				deferIneligibleAlias ||
-				(refIndex === -1 && (stemOwnerBlockedClaim || exactStemPreferenceBlockedClaim))
+				(refIndex === -1 &&
+					(stemOwnerBlockedClaim ||
+						exactStemPreferenceBlockedClaim ||
+						sharedRefBlockedClaim))
 			) {
 				pendingSetDefClaims.add(index);
 				if (!deferClaim && !deferIneligibleAlias) pendingSetDefClaimDeferrals.delete(index);

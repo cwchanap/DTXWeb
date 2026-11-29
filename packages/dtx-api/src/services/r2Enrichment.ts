@@ -845,9 +845,30 @@ export const discoverCatalogFiles = async (
 			otherUnclaimedRowIndexes.length - maximumAliasCoverage(otherUnclaimedRowIndexes);
 		if (outsideOrdinaryDemand <= 0) return false;
 		await probePotentialOrdinaryFallbacks();
-		const ordinaryKeyCount = dtxObjectKeys.filter(
+		const remainingRows = otherUnclaimedRowIndexes.map((index) => dtxFiles[index]);
+		const ordinaryCandidates = dtxObjectKeys.filter(
 			(key) => key !== directKey && countsAsOrdinaryFallbackCapacity(key)
-		).length;
+		);
+		const availableCandidates = await Promise.all(
+			ordinaryCandidates.map(async (key) => {
+				const refLabels = labelsByResolvedKey.get(key);
+				if (!refLabels || keysDeferredForExactMatch.has(key)) return true;
+				const stem = r2FileName(key)
+					.replace(/\.dtx$/i, '')
+					.toLowerCase();
+				if (remainingRows.some((row) => refLabels.has(row.label.toLowerCase())))
+					return true;
+				if (remainingRows.filter((row) => row.label.toLowerCase() === stem).length === 1)
+					return true;
+				// A leftover reference stays available when its rating names an unclaimed row.
+				const level =
+					fileLevelByKey.get(key) ??
+					probedLevelByKey.get(key) ??
+					(await probeChartLevel(key));
+				return remainingRows.some((row) => normalizeLevel(row.level) === level);
+			})
+		);
+		const ordinaryKeyCount = availableCandidates.filter(Boolean).length;
 		return ordinaryKeyCount < outsideOrdinaryDemand;
 	};
 

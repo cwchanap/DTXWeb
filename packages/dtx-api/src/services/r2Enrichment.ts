@@ -950,6 +950,21 @@ export const discoverCatalogFiles = async (
 		return object;
 	};
 
+	// A row can fall back to any usable SET.def reference, not only an
+	// ineligible nested alias. The stem pass must account for that reference
+	// before claiming the stem chart, or it can leave a no-fallback row
+	// without a positional candidate.
+	const hasUsableSetDefFallback = (rowIndex: number, excludedKey: string): boolean => {
+		if (hasUsableIneligibleAlias(rowIndex)) return true;
+		const row = dtxFiles[rowIndex];
+		const label = row.label.toLowerCase();
+		const rowLevel = normalizeLevel(row.level);
+		return (filesByLabel.get(label) ?? []).some((ref) => {
+			const object = isSetDefRefUsableForRow(ref, rowIndex, label, rowLevel);
+			return Boolean(object && object.key !== excludedKey);
+		});
+	};
+
 	const claimSetDefRows = async (
 		exactOnly: boolean,
 		deferBlockedClaims = false,
@@ -1301,6 +1316,10 @@ export const discoverCatalogFiles = async (
 					hasAvailableExactStemMatch(index) &&
 					probed !== rowLevel
 				) {
+					// Keep the shared object out of the leftover reservations so
+					// the row can retry it when capacity protection makes the
+					// exact stem claim yield.
+					keysDeferredForExactMatch.add(sharedObject.key);
 					exactStemPreferenceBlockedClaim = true;
 					continue;
 				}
@@ -1906,8 +1925,8 @@ export const discoverCatalogFiles = async (
 			);
 			const outsideOrdinaryDemand =
 				otherUnclaimedRowIndexes.length - maximumAliasCoverage(otherUnclaimedRowIndexes);
-			const rowHasUsableAlias = hasUsableIneligibleAlias(rows[0]);
-			if (rowHasUsableAlias && outsideOrdinaryDemand > 0) {
+			const rowHasUsableFallback = hasUsableSetDefFallback(rows[0], stemKey);
+			if (rowHasUsableFallback && outsideOrdinaryDemand > 0) {
 				await probePotentialOrdinaryFallbacks();
 			}
 			const ordinaryKeyCount = dtxObjectKeys.filter(
@@ -1926,11 +1945,17 @@ export const discoverCatalogFiles = async (
 					probedLevelByKey.get(key) === rowLevel
 			).length;
 			const aliasRowMustYieldExactStem =
-				rowHasUsableAlias &&
+				rowHasUsableFallback &&
 				((effectiveProbed === rowLevel &&
 					equalLevelRowsWithoutAlias > 0 &&
 					exactOrdinaryKeyCount <= equalLevelRowsWithoutAlias) ||
 					(outsideOrdinaryDemand > 0 && ordinaryKeyCount < outsideOrdinaryDemand));
+			if (aliasRowMustYieldExactStem) {
+				// The SET.def reference is this row's plan now; drop the stem
+				// preference so the pending retry can claim it instead of
+				// deferring the reference again.
+				exactStemKeyByRowIndex.delete(rows[0]);
+			}
 			if (
 				typeof effectiveProbed === 'number' &&
 				!namesDifferentRow &&

@@ -8994,4 +8994,32 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/hard.dtx'
 		]);
 	});
+
+	it('keeps a direct shared reference ahead of a stem claim that would strand a row', async () => {
+		// ADV's exact stem (adv.dtx/60) must yield to its shared direct
+		// reference because refusing 01.dtx leaves the stem-only BASIC row
+		// unplayable. The shared ref must also stay out of leftover
+		// reservations so the pending retry can claim it.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def': '#L1LABEL HARD\n#L1FILE 01.dtx\n#L2LABEL ADV\n#L2FILE 01.dtx\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/adv.dtx',
+			'https://cdn.example.test/42/01.dtx'
+		]);
+	});
 });

@@ -9658,4 +9658,34 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/nested/b.dtx'
 		]);
 	});
+
+	it('keeps an unused root chart positional after its stem owner settles elsewhere', async () => {
+		// EXTRA's hard.dtx reference is exact evidence for ADV, but exact
+		// matching gives ADV basic.dtx and HARD adv.dtx. hard.dtx must stay
+		// positional so BASIC remains linked instead of being discarded as surplus.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def': '#L1LABEL EXTRA\n#L1FILE hard.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 40\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 40 },
+					{ label: 'HARD', level: 70 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/hard.dtx',
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/adv.dtx'
+		]);
+	});
 });

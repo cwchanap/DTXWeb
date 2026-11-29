@@ -2363,7 +2363,6 @@ export const discoverCatalogFiles = async (
 						outsideOrdinaryDemand > 0
 							? Math.max(0, ordinaryKeyCount - outsideOrdinaryDemand)
 							: Number.MAX_SAFE_INTEGER;
-					let ordinaryKeysClaimed = 0;
 					const positionalKeys = [...remainingEligibleKeys].sort(
 						(a, b) =>
 							Number(sameStemAlternativeKeys.has(a)) -
@@ -2463,6 +2462,11 @@ export const discoverCatalogFiles = async (
 						if (!unique && !stem && shared) return 1;
 						return 2;
 					};
+					// Nested aliases do not consume the ordinary catalog pool; stem
+					// and direct-reference fallbacks do. When that pool is scarce,
+					// rows without an alias must be satisfied before alias-backed rows.
+					const hasCapacityFreeFallback = (rowIndex: number): boolean =>
+						hasUniqueAlias(rowIndex) || hasSharedAliasFallback(rowIndex);
 					const consumesOtherRowsFilename = (key: string): boolean => {
 						const ownerIndex = uniqueUnclaimedStemOwnerIndex(key);
 						if (ownerIndex === -1 || groupRowIndexes.has(ownerIndex)) return false;
@@ -2500,13 +2504,24 @@ export const discoverCatalogFiles = async (
 						);
 					const assignedKeys = new Set<string>();
 					const rowsByIndex = [...unclaimedGroupRows].sort((a, b) => a.index - b.index);
-					const noFallbackRowCount = unclaimedGroupRows.filter(
-						(row) => needScore(row.index) === 0
+					const ordinaryOnlyRowCount = unclaimedGroupRows.filter(
+						(row) => !hasCapacityFreeFallback(row.index)
 					).length;
 					const fallbackSlotAllowance =
 						outsideOrdinaryDemand > 0
-							? Math.max(0, ordinaryConsumptionCap - noFallbackRowCount)
+							? Math.max(0, ordinaryConsumptionCap - ordinaryOnlyRowCount)
 							: Number.MAX_SAFE_INTEGER;
+					const capacityFreeRowCount = unclaimedGroupRows.length - ordinaryOnlyRowCount;
+					const capacityConstrained =
+						outsideOrdinaryDemand > 0 && fallbackSlotAllowance < capacityFreeRowCount;
+					const exactAllocationScore = (rowIndex: number): number => {
+						if (!capacityConstrained) return needScore(rowIndex);
+						if (!hasCapacityFreeFallback(rowIndex)) {
+							return hasStemFallback(rowIndex) ? 1 : 0;
+						}
+						if (!hasUniqueAlias(rowIndex) && hasSharedAliasFallback(rowIndex)) return 2;
+						return 3;
+					};
 					let fallbackSlotClaims = 0;
 					// On-slot exacts settle first; a no-fallback row can still
 					// reclaim one later if its slot owner has an alternative.
@@ -2514,7 +2529,7 @@ export const discoverCatalogFiles = async (
 						if (rowsClaimedBySetDef.has(row.index)) continue;
 						if (
 							outsideOrdinaryDemand > 0 &&
-							needScore(row.index) !== 0 &&
+							hasCapacityFreeFallback(row.index) &&
 							fallbackSlotClaims >= fallbackSlotAllowance
 						)
 							continue;
@@ -2530,13 +2545,17 @@ export const discoverCatalogFiles = async (
 						rowsClaimedBySetDef.add(row.index);
 						matchedKeysByRowIndex.set(row.index, slotKey);
 						usedDtxKeys.add(slotKey);
-						if (!isRetainedCopyKey(slotKey, groupLevel)) {
-							ordinaryKeysClaimed += 1;
-							if (needScore(row.index) !== 0) fallbackSlotClaims += 1;
+						if (
+							!isRetainedCopyKey(slotKey, groupLevel) &&
+							hasCapacityFreeFallback(row.index)
+						) {
+							fallbackSlotClaims += 1;
 						}
 					}
 					const rowsByNeed = [...unclaimedGroupRows].sort(
-						(a, b) => needScore(a.index) - needScore(b.index) || a.index - b.index
+						(a, b) =>
+							exactAllocationScore(a.index) - exactAllocationScore(b.index) ||
+							a.index - b.index
 					);
 					for (const row of rowsByNeed) {
 						if (rowsClaimedBySetDef.has(row.index)) continue;
@@ -2544,16 +2563,21 @@ export const discoverCatalogFiles = async (
 							(candidate) =>
 								!assignedKeys.has(candidate) &&
 								candidateRank(candidate) === 0 &&
-								(needScore(row.index) === 0 ||
+								(!hasCapacityFreeFallback(row.index) ||
 									isRetainedCopyKey(candidate, groupLevel) ||
-									ordinaryKeysClaimed < ordinaryConsumptionCap)
+									fallbackSlotClaims < fallbackSlotAllowance)
 						);
 						if (!key) break;
 						assignedKeys.add(key);
 						rowsClaimedBySetDef.add(row.index);
 						matchedKeysByRowIndex.set(row.index, key);
 						usedDtxKeys.add(key);
-						if (!isRetainedCopyKey(key, groupLevel)) ordinaryKeysClaimed += 1;
+						if (
+							!isRetainedCopyKey(key, groupLevel) &&
+							hasCapacityFreeFallback(row.index)
+						) {
+							fallbackSlotClaims += 1;
+						}
 					}
 					// Move an exact file from a fallback row to a row with no
 					// fallback, so the fallback row can use its own chart.

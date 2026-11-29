@@ -2614,10 +2614,23 @@ export const discoverCatalogFiles = async (
 						rowsWithAliasCount > 0 &&
 						maximumAliasCoverage(unclaimedGroupRows.map((row) => row.index)) >=
 							rowsWithAliasCount;
-					const hasUniqueAlias = (rowIndex: number): boolean =>
-						aliasesCanCoverEveryAliasedRow
+					// Alias capacity is global, not per rating group. Give earlier
+					// fallback rows priority in the same maximum assignment used for
+					// ordinary demand so a shared alias cannot justify exact slots in
+					// two groups at once.
+					const crossGroupAliasAssignment = maximumKeyCoverage(
+						fallbackRows.flatMap((row) =>
+							rowsClaimedBySetDef.has(row.index) ? [] : [row.index]
+						),
+						usableIneligibleAliasKeysFor
+					);
+					const crossGroupAliasCoveredRows = new Set(crossGroupAliasAssignment.values());
+					const hasUniqueAlias = (rowIndex: number): boolean => {
+						if (!crossGroupAliasCoveredRows.has(rowIndex)) return false;
+						return aliasesCanCoverEveryAliasedRow
 							? usableAliasKeysFor(rowIndex).length > 0
 							: aliasCountsForRow(rowIndex).some((count) => count === 1);
+					};
 					const sharedAliasKeyFor = (rowIndex: number): string | undefined => {
 						if (aliasesCanCoverEveryAliasedRow) return undefined;
 						const deferral = pendingSetDefClaimDeferrals.get(rowIndex);
@@ -3204,6 +3217,10 @@ export const discoverCatalogFiles = async (
 		}
 		if (rowsClaimedBySetDef.size === claimedBeforeExactMatches) break;
 	}
+	// A late exact assignment can clear the conflict that deferred a pending
+	// SET.def reference. Retry those references before positional pairing
+	// treats the referenced chart as reserved.
+	await claimSetDefRows(false, true, true, undefined, true);
 
 	// What remains is genuinely positional: rows arrive in id order —
 	// the uploader's filename order (parse_dtx_folder emits rows in

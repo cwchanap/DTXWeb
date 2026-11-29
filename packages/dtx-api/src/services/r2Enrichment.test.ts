@@ -8791,6 +8791,62 @@ describe('PR365 review assignment regressions', () => {
 		]);
 	});
 
+	it('accounts for cross-group alias contention before exact slots', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE ./nested/a.dtx\n#L2LABEL ADV\n#L2FILE nested/b.dtx\n#L3LABEL HARD\n#L3FILE nested/b.dtx\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 50\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 40 },
+					{ label: 'HARD', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/a.dtx',
+			'https://cdn.example.test/42/nested/b.dtx',
+			'https://cdn.example.test/42/01.dtx'
+		]);
+	});
+
+	it('retries pending references after late exact assignments', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL HARD\n#L1FILE ./hard.dtx\n#L2LABEL HARD\n#L2FILE 02.dtx\n#L3LABEL BASIC\n#L3FILE nested/a.dtx\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 50 },
+					{ label: 'ADV', level: 50 },
+					{ label: 'HARD', level: 40 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/a.dtx',
+			'https://cdn.example.test/42/hard.dtx',
+			'https://cdn.example.test/42/02.dtx'
+		]);
+	});
+
 	it('preserves a releasable stem alias before consuming another row stem', async () => {
 		const discovery = await discoverCatalogFiles(
 			makeChartBucket({

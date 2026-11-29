@@ -1106,6 +1106,34 @@ export const discoverCatalogFiles = async (
 	// ineligible nested alias. The stem pass must account for that reference
 	// before claiming the stem chart, or it can leave a no-fallback row
 	// without a positional candidate.
+	const stemOwnerHasUsableSetDefFallback = (ownerIndex: number, stemKey: string): boolean => {
+		const owner = dtxFiles[ownerIndex];
+		const ownerLabel = owner.label.toLowerCase();
+		const ownerLevel = normalizeLevel(owner.level);
+		return (filesByLabel.get(ownerLabel) ?? []).some((ownerRef) => {
+			const object = isSetDefRefUsableForRow(ownerRef, ownerIndex, ownerLabel, ownerLevel);
+			return Boolean(object && object.key !== stemKey);
+		});
+	};
+	const isSetDefRefUsableWithReleasableStemOwner = (
+		ref: SetDefFileRef,
+		rowIndex: number,
+		rowLabel: string,
+		rowLevel: number
+	): R2ObjectMeta | undefined => {
+		const unresolvedObject = resolveSetDefObject(ref);
+		const stemOwnerIndex = unresolvedObject
+			? uniqueUnclaimedStemOwnerIndex(unresolvedObject.key)
+			: -1;
+		const releasableStemOwnerIndex =
+			unresolvedObject &&
+			stemOwnerIndex !== -1 &&
+			stemOwnerIndex !== rowIndex &&
+			stemOwnerHasUsableSetDefFallback(stemOwnerIndex, unresolvedObject.key)
+				? stemOwnerIndex
+				: undefined;
+		return isSetDefRefUsableForRow(ref, rowIndex, rowLabel, rowLevel, releasableStemOwnerIndex);
+	};
 	const hasUsableSetDefFallback = (rowIndex: number, excludedKey: string): boolean => {
 		if (hasUsableIneligibleAlias(rowIndex)) return true;
 		const row = dtxFiles[rowIndex];
@@ -1597,7 +1625,7 @@ export const discoverCatalogFiles = async (
 							firstIneligibleAliasIndex !== -1 ||
 							refs.some((otherRef, otherRefIndex) => {
 								if (otherRefIndex === candidateIndex) return false;
-								const otherObject = isSetDefRefUsableForRow(
+								const otherObject = isSetDefRefUsableWithReleasableStemOwner(
 									otherRef,
 									index,
 									label,

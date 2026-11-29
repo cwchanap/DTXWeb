@@ -2336,6 +2336,23 @@ export const discoverCatalogFiles = async (
 			const allUsableAliasKeys = new Set(
 				fallbackRows.flatMap((row) => usableAliasKeysFor(row.index))
 			);
+			// Aliases on rows this exact assignment claims are abandoned. They
+			// cannot satisfy ordinary demand themselves, but they still join the
+			// final deep-only positional pool and can break its one-to-one count.
+			const usableAliasKeysOutsideGroup = new Set(
+				fallbackRows.flatMap((row) =>
+					groupRowIndexes.has(row.index) || rowsClaimedBySetDef.has(row.index)
+						? []
+						: usableAliasKeysFor(row.index)
+				)
+			);
+			const abandonedAliasKeyCount = dtxObjectKeys.filter(
+				(key) =>
+					allUsableAliasKeys.has(key) &&
+					!usableAliasKeysOutsideGroup.has(key) &&
+					!usedDtxKeys.has(key) &&
+					!sameStemAlternativeKeys.has(key)
+			).length;
 			const nestedFallbackKeyCount = dtxObjectKeys.filter(
 				(key) =>
 					!usedDtxKeys.has(key) &&
@@ -2346,7 +2363,8 @@ export const discoverCatalogFiles = async (
 			const exactMatchExhaustsEligiblePool =
 				ordinaryKeyCount === groupSize &&
 				exactOrdinaryKeyCount >= groupSize &&
-				nestedFallbackKeyCount === outsideOrdinaryDemand;
+				nestedFallbackKeyCount === outsideOrdinaryDemand &&
+				abandonedAliasKeyCount === 0;
 			const aliasGroupNeedsDeferredAssignment =
 				groupAliasKeys.size > 0 &&
 				ordinaryKeyCount - groupSize < outsideOrdinaryDemand &&

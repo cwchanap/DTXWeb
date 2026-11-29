@@ -1614,6 +1614,19 @@ export const discoverCatalogFiles = async (
 				}
 				const leftoverRatingAgrees =
 					typeof leftoverLevel === 'number' && leftoverLevel === stemRowLevel;
+				// A stem row that can still fall back to its own unused alias must
+				// not take the only ordinary chart another unclaimed row needs.
+				const leftoverWouldStrandAliasRow =
+					stemRowIndexes.length === 1 &&
+					!leftoverNamesAnotherRow &&
+					leftoverRatingAgrees &&
+					(await aliasBackedDirectClaimWouldStrandRow(stemRowIndexes[0], object.key));
+				if (leftoverWouldStrandAliasRow) {
+					keysLeftForExactMatch.add(object.key);
+					if (typeof leftoverLevel === 'number') {
+						probedLevelByKey.set(object.key, leftoverLevel);
+					}
+				}
 				deferForStemRow =
 					stemRowIndexes.length === 1 &&
 					!leftoverNamesAnotherRow &&
@@ -1621,7 +1634,8 @@ export const discoverCatalogFiles = async (
 				if (
 					stemRowIndexes.length === 1 &&
 					!leftoverNamesAnotherRow &&
-					leftoverRatingAgrees
+					leftoverRatingAgrees &&
+					!leftoverWouldStrandAliasRow
 				) {
 					let claimObject = object;
 					if (!isTopLevelR2Key(object.key, prefix)) {

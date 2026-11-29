@@ -1234,23 +1234,21 @@ export const discoverCatalogFiles = async (
 					sharedObject !== undefined &&
 					isDirectRawRef(ref, sharedObject.key) &&
 					(rowCountByLabel.get(label) ?? 0) === 1;
-				const unambiguousDirectClaim =
+				const directClaimWouldStrandRow =
 					directClaimIsUnambiguous &&
-					!(
-						ratingNamesUnclaimedRow &&
-						sharedObject !== undefined &&
-						(await aliasBackedDirectClaimWouldStrandRow(index, sharedObject.key))
-					);
+					sharedObject !== undefined &&
+					(await aliasBackedDirectClaimWouldStrandRow(index, sharedObject.key));
 				if (
 					sharedObject &&
 					typeof probed === 'number' &&
 					probed !== 0 &&
 					isCatalogEligibleKey(sharedObject.key) &&
-					!unambiguousDirectClaim &&
-					(ratingNamesUnclaimedRow ||
-						(!exactRatingFallbackComplete &&
-							ratingNamesAnotherRow &&
-							!settledRatingConflicts?.has(index)))
+					(directClaimWouldStrandRow ||
+						(!directClaimIsUnambiguous &&
+							(ratingNamesUnclaimedRow ||
+								(!exactRatingFallbackComplete &&
+									ratingNamesAnotherRow &&
+									!settledRatingConflicts?.has(index)))))
 				) {
 					keysDeferredForExactMatch.add(sharedObject.key);
 					if (deferBlockedClaims) {
@@ -1794,13 +1792,28 @@ export const discoverCatalogFiles = async (
 		return !namesUnclaimedRow && namesClaimedRow;
 	};
 	const rowHasOwnStemFallback = (rowIndex: number): boolean =>
-		dtxObjectKeys.some(
-			(key) =>
-				!usedDtxKeys.has(key) &&
-				!keyIsAssignedToRow(key) &&
-				isCatalogEligibleKey(key) &&
-				uniqueUnclaimedStemOwnerIndex(key) === rowIndex
-		);
+		dtxObjectKeys.some((key) => {
+			if (
+				usedDtxKeys.has(key) ||
+				keyIsAssignedToRow(key) ||
+				!isCatalogEligibleKey(key) ||
+				uniqueUnclaimedStemOwnerIndex(key) !== rowIndex
+			)
+				return false;
+			const level = probedLevelByKey.get(key) ?? fileLevelByKey.get(key);
+			const rowLevel = normalizeLevel(dtxFiles[rowIndex].level);
+			if (level === 0 && rowLevel !== 0) return false;
+			return (
+				level === undefined ||
+				level === rowLevel ||
+				!dtxFiles.some(
+					(other, index) =>
+						index !== rowIndex &&
+						!rowsClaimedBySetDef.has(index) &&
+						normalizeLevel(other.level) === level
+				)
+			);
+		});
 	const stemDeepProbedKeys = new Set<string>();
 	const claimStemMatchedRows = async (
 		exactOnly: boolean,

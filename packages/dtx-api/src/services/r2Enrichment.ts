@@ -969,6 +969,23 @@ export const discoverCatalogFiles = async (
 				probed !== rowLevel
 		);
 		if (namesRowInLabel) return undefined;
+		// A rating that identifies another unclaimed row's chart disqualifies
+		// the ref as this row's fallback, matching the claim loop's rating
+		// conflict deferral. A bare filename in a single-row label is the
+		// uploader's direct ownership evidence and keeps its claim.
+		const namesAnotherUnclaimedRow =
+			typeof probed === 'number' &&
+			probed !== rowLevel &&
+			!(
+				isDirectRawRef(setDefRef, object.key) && (rowCountByLabel.get(rowLabel) ?? 0) === 1
+			) &&
+			dtxFiles.some(
+				(other, otherIndex) =>
+					otherIndex !== rowIndex &&
+					!rowsClaimedBySetDef.has(otherIndex) &&
+					normalizeLevel(other.level) === probed
+			);
+		if (namesAnotherUnclaimedRow) return undefined;
 		if (
 			!isDirectRawRef(setDefRef, object.key) &&
 			(keyHasStemOwnerWithoutRatingConflict(
@@ -1563,7 +1580,11 @@ export const discoverCatalogFiles = async (
 				const object = resolveSetDefObject(ref);
 				return Boolean(object && (labelsByResolvedKey.get(object.key)?.size ?? 0) > 1);
 			});
-			if (!hasSharedRef) return;
+			// An unresolved reference is weaker than a verified stem fallback,
+			// even when no other label shares a ref: the claim loop needs the
+			// exact stem match to keep the row pending past its missing file.
+			const hasUnresolvedRef = refs?.some((ref) => !resolveSetDefObject(ref));
+			if (!hasSharedRef && !hasUnresolvedRef) return;
 			const stemKeys = dtxObjectKeys.filter(
 				(key) =>
 					!usedDtxKeys.has(key) &&

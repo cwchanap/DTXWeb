@@ -3222,7 +3222,10 @@ export const discoverCatalogFiles = async (
 	// treats the referenced chart as reserved.
 	await claimSetDefRows(false, true, true, undefined, true);
 	// Exact-evidence keys whose owner has since claimed another chart are
-	// not positional capacity; reserve them before the final pairing.
+	// not positional capacity when the deep-only fallback can cover the
+	// remaining rows without them. Reserve them only in that case: otherwise
+	// an otherwise usable root chart is the last positional link for a row.
+	const stemClaimedExactKeys = new Set<string>();
 	for (const key of keysLeftForExactMatch) {
 		if (usedDtxKeys.has(key)) continue;
 		const stem = r2FileName(key)
@@ -3234,7 +3237,26 @@ export const discoverCatalogFiles = async (
 				rowsClaimedBySetDef.has(index) &&
 				matchedKeysByRowIndex.get(index) !== key
 		);
-		if (stemOwnerClaimedElsewhere) usedDtxKeys.add(key);
+		if (stemOwnerClaimedElsewhere) stemClaimedExactKeys.add(key);
+	}
+	if (stemClaimedExactKeys.size > 0) {
+		const positionalRowCount = fallbackRows.filter(
+			({ index }) => !rowsClaimedBySetDef.has(index)
+		).length;
+		const unusedKeysAfterReservation = dtxObjectKeys.filter(
+			(key) => !usedDtxKeys.has(key) && !stemClaimedExactKeys.has(key)
+		);
+		const ordinaryUnusedKeysAfterReservation = unusedKeysAfterReservation.filter(
+			(key) => !sameStemAlternativeKeys.has(key)
+		);
+		const eligibleUnusedKeyCount =
+			ordinaryUnusedKeysAfterReservation.filter(isCatalogEligibleKey).length;
+		if (
+			eligibleUnusedKeyCount === 0 &&
+			ordinaryUnusedKeysAfterReservation.length === positionalRowCount
+		) {
+			for (const key of stemClaimedExactKeys) usedDtxKeys.add(key);
+		}
 	}
 
 	// What remains is genuinely positional: rows arrive in id order —

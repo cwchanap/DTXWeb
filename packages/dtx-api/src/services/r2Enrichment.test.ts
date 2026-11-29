@@ -9162,4 +9162,62 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/hard.dtx'
 		]);
 	});
+
+	it('keeps scanning past a missing reference after yielding a shared reference', async () => {
+		// ADV solely needs 01.dtx, so BASIC yields it. The missing ref that
+		// follows must not claim BASIC before its later usable 02.dtx ref.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE 01.dtx\n#L2LABEL BASIC\n#L2FILE missing.dtx\n#L3LABEL BASIC\n#L3FILE 02.dtx\n#L4LABEL ADV\n#L4FILE 01.dtx\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 70\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 40 },
+					{ label: 'ADV', level: 70 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/02.dtx',
+			'https://cdn.example.test/42/01.dtx'
+		]);
+	});
+
+	it('keeps fallback capacity when another row also demands the shared reference', async () => {
+		// ADV's exact stem (adv.dtx) must not dismiss its demand for 01.dtx:
+		// HARD taking 01.dtx reserves 02.dtx and strands stem-only BASIC.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL HARD\n#L1FILE 01.dtx\n#L2LABEL HARD\n#L2FILE 02.dtx\n#L3LABEL ADV\n#L3FILE 01.dtx\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 50 },
+					{ label: 'ADV', level: 40 },
+					{ label: 'HARD', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/adv.dtx',
+			'https://cdn.example.test/42/02.dtx'
+		]);
+	});
 });

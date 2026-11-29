@@ -9075,4 +9075,31 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/01.dtx'
 		]);
 	});
+
+	it('prioritizes a stem-dependent row over an alias-backed equal-rated row', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def': '#L1LABEL ADV\n#L1FILE nested/b.dtx\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 50\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 40 },
+					{ label: 'HARD', level: 40 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/hard.dtx',
+			'https://cdn.example.test/42/nested/b.dtx',
+			'https://cdn.example.test/42/01.dtx'
+		]);
+	});
 });

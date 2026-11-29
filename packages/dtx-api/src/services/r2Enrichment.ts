@@ -869,7 +869,20 @@ export const discoverCatalogFiles = async (
 			})
 		);
 		const ordinaryKeyCount = availableCandidates.filter(Boolean).length;
-		return ordinaryKeyCount < outsideOrdinaryDemand;
+		if (ordinaryKeyCount >= outsideOrdinaryDemand) return false;
+		if (ordinaryKeyCount > 0) return true;
+		// With no ordinary candidates left, the positional fallback can still
+		// complete a one-to-one legacy deep-chart assignment. Referenced deep
+		// keys are claimed or reserved by SET.def, not free deep capacity.
+		const deepFallbackKeyCount = dtxObjectKeys.filter(
+			(key) =>
+				key !== directKey &&
+				!usedDtxKeys.has(key) &&
+				!isCatalogEligibleKey(key) &&
+				!sameStemAlternativeKeys.has(key) &&
+				!referencedKeys.has(key)
+		).length;
+		return deepFallbackKeyCount !== outsideOrdinaryDemand;
 	};
 
 	const selectUniqueStemKey = (keys: string[]): string | undefined => {

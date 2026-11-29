@@ -1557,10 +1557,10 @@ export const discoverCatalogFiles = async (
 					}
 				}
 				// Shared-reference demand settles first; after that, direct ownership
-				// still yields when taking this ordinary chart strands other rows.
+				// and eligible aliases still yield when taking this ordinary chart
+				// strands other rows.
 				if (
 					sharedObject &&
-					directClaimIsUnambiguous &&
 					typeof probed === 'number' &&
 					probed !== 0 &&
 					isCatalogEligibleKey(sharedObject.key) &&

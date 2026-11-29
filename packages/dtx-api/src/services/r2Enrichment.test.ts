@@ -9281,4 +9281,35 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/hard.dtx'
 		]);
 	});
+
+	it('keeps an exact-rated ordinary reference for its owner after preserving a stem', async () => {
+		// basic.dtx is BASIC's exact stem match, so ADV must skip it. ADV's
+		// next direct reference (02.dtx) is HARD's exact chart; the later
+		// 01.dtx reference is the only assignment that keeps every row linked.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL ADV\n#L1FILE basic.dtx\n#L2LABEL ADV\n#L2FILE 02.dtx\n#L3LABEL ADV\n#L3FILE 01.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 40 },
+					{ label: 'ADV', level: 70 },
+					{ label: 'HARD', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/02.dtx'
+		]);
+	});
 });

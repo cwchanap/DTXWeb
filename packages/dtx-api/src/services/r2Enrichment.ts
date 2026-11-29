@@ -793,10 +793,13 @@ export const discoverCatalogFiles = async (
 			.filter((key): key is string => Boolean(key));
 	const hasUsableIneligibleAlias = (rowIndex: number): boolean =>
 		usableIneligibleAliasRefsFor(rowIndex).length > 0;
-	const maximumAliasCoverage = (rowIndexes: readonly number[]): number => {
+	const maximumKeyCoverage = (
+		rowIndexes: readonly number[],
+		keysForRow: (rowIndex: number) => string[]
+	): Map<string, number> => {
 		const keyOwner = new Map<string, number>();
 		const assign = (rowIndex: number, seenKeys: Set<string>): boolean => {
-			for (const key of usableIneligibleAliasKeysFor(rowIndex)) {
+			for (const key of keysForRow(rowIndex)) {
 				if (seenKeys.has(key)) continue;
 				seenKeys.add(key);
 				const owner = keyOwner.get(key);
@@ -808,8 +811,10 @@ export const discoverCatalogFiles = async (
 			return false;
 		};
 		for (const rowIndex of rowIndexes) assign(rowIndex, new Set());
-		return keyOwner.size;
+		return keyOwner;
 	};
+	const maximumAliasCoverage = (rowIndexes: readonly number[]): number =>
+		maximumKeyCoverage(rowIndexes, usableIneligibleAliasKeysFor).size;
 	const countsAsOrdinaryFallbackCapacity = (key: string): boolean =>
 		!usedDtxKeys.has(key) &&
 		isCatalogEligibleKey(key) &&
@@ -834,46 +839,82 @@ export const discoverCatalogFiles = async (
 		);
 	};
 	// Direct raw-filename ownership can override a stale rating, but not when the
-	// row has a usable alias and taking the chart would leave too few ordinary
-	// charts for the other unclaimed rows.
-	const aliasBackedDirectClaimWouldStrandRow = async (
+	// row has another usable reference and taking the chart would leave too few
+	// ordinary charts for the other unclaimed rows. Count feasible row-to-chart
+	// assignments rather than files: two remaining files can both fit the same
+	// row while leaving another row without capacity.
+	const fallbackBackedDirectClaimWouldStrandRow = async (
 		rowIndex: number,
 		directKey: string
 	): Promise<boolean> => {
-		if (!hasUsableIneligibleAlias(rowIndex)) return false;
+		if (!hasUsableSetDefFallback(rowIndex, directKey)) return false;
 		const otherUnclaimedRowIndexes = dtxFiles.flatMap((_, index) =>
 			index !== rowIndex && !rowsClaimedBySetDef.has(index) ? [index] : []
 		);
-		const outsideOrdinaryDemand =
-			otherUnclaimedRowIndexes.length - maximumAliasCoverage(otherUnclaimedRowIndexes);
+		const aliasAssignment = maximumKeyCoverage(
+			otherUnclaimedRowIndexes,
+			usableIneligibleAliasKeysFor
+		);
+		const aliasCoveredRows = new Set(aliasAssignment.values());
+		const ordinaryDemandRowIndexes = otherUnclaimedRowIndexes.filter(
+			(index) => !aliasCoveredRows.has(index) && !rowHasPreservedStemAlternative(index)
+		);
+		const outsideOrdinaryDemand = ordinaryDemandRowIndexes.length;
 		if (outsideOrdinaryDemand <= 0) return false;
 		await probePotentialOrdinaryFallbacks();
-		const remainingRows = otherUnclaimedRowIndexes.map((index) => dtxFiles[index]);
-		const ordinaryCandidates = dtxObjectKeys.filter(
-			(key) => key !== directKey && countsAsOrdinaryFallbackCapacity(key)
+		const preservedStemKeys = new Set(
+			[...preservedStemKeyByRowIndex]
+				.filter(([index]) => rowHasPreservedStemAlternative(index))
+				.map(([, key]) => key)
 		);
-		const availableCandidates = await Promise.all(
-			ordinaryCandidates.map(async (key) => {
+		const ordinaryCandidates = dtxObjectKeys.filter(
+			(key) =>
+				key !== directKey &&
+				!preservedStemKeys.has(key) &&
+				countsAsOrdinaryFallbackCapacity(key)
+		);
+		const compatibleKeysByRow = new Map<number, string[]>();
+		for (const demandRowIndex of ordinaryDemandRowIndexes) {
+			const row = dtxFiles[demandRowIndex];
+			const rowLabel = row.label.toLowerCase();
+			const compatibleKeys: string[] = [];
+			for (const key of ordinaryCandidates) {
 				const refLabels = labelsByResolvedKey.get(key);
-				if (!refLabels || keysDeferredForExactMatch.has(key)) return true;
+				if (!refLabels) {
+					compatibleKeys.push(key);
+					continue;
+				}
 				const stem = r2FileName(key)
 					.replace(/\.dtx$/i, '')
 					.toLowerCase();
-				if (remainingRows.some((row) => refLabels.has(row.label.toLowerCase())))
-					return true;
-				if (remainingRows.filter((row) => row.label.toLowerCase() === stem).length === 1)
-					return true;
-				// A leftover reference stays available when its rating names an unclaimed row.
+				if (refLabels.has(rowLabel)) {
+					compatibleKeys.push(key);
+					continue;
+				}
+				if (
+					rowLabel === stem &&
+					otherUnclaimedRowIndexes.filter(
+						(index) => dtxFiles[index].label.toLowerCase() === stem
+					).length === 1
+				) {
+					compatibleKeys.push(key);
+					continue;
+				}
+				// A leftover reference stays available when its rating names the row.
 				const level =
 					fileLevelByKey.get(key) ??
 					probedLevelByKey.get(key) ??
 					(await probeChartLevel(key));
-				return remainingRows.some((row) => normalizeLevel(row.level) === level);
-			})
-		);
-		const ordinaryKeyCount = availableCandidates.filter(Boolean).length;
-		if (ordinaryKeyCount >= outsideOrdinaryDemand) return false;
-		if (ordinaryKeyCount > 0) return true;
+				if (normalizeLevel(row.level) === level) compatibleKeys.push(key);
+			}
+			compatibleKeysByRow.set(demandRowIndex, compatibleKeys);
+		}
+		const ordinaryCoverage = maximumKeyCoverage(
+			ordinaryDemandRowIndexes,
+			(index) => compatibleKeysByRow.get(index) ?? []
+		).size;
+		if (ordinaryCoverage >= outsideOrdinaryDemand) return false;
+		if (ordinaryCoverage > 0) return true;
 		// With no ordinary candidates left, the positional fallback can still
 		// complete a one-to-one legacy deep-chart assignment. Referenced deep
 		// keys are claimed or reserved by SET.def, not free deep capacity.
@@ -1307,21 +1348,16 @@ export const discoverCatalogFiles = async (
 					sharedObject !== undefined &&
 					isDirectRawRef(ref, sharedObject.key) &&
 					(rowCountByLabel.get(label) ?? 0) === 1;
-				const directClaimWouldStrandRow =
-					directClaimIsUnambiguous &&
-					sharedObject !== undefined &&
-					(await aliasBackedDirectClaimWouldStrandRow(index, sharedObject.key));
 				if (
 					sharedObject &&
 					typeof probed === 'number' &&
 					probed !== 0 &&
 					isCatalogEligibleKey(sharedObject.key) &&
-					(directClaimWouldStrandRow ||
-						(!directClaimIsUnambiguous &&
-							(ratingNamesUnclaimedRow ||
-								(!exactRatingFallbackComplete &&
-									ratingNamesAnotherRow &&
-									!settledRatingConflicts?.has(index)))))
+					!directClaimIsUnambiguous &&
+					(ratingNamesUnclaimedRow ||
+						(!exactRatingFallbackComplete &&
+							ratingNamesAnotherRow &&
+							!settledRatingConflicts?.has(index)))
 				) {
 					keysDeferredForExactMatch.add(sharedObject.key);
 					if (deferBlockedClaims) {
@@ -1459,6 +1495,24 @@ export const discoverCatalogFiles = async (
 							continue;
 						}
 					}
+				}
+				// Shared-reference demand settles first; after that, direct ownership
+				// still yields when taking this ordinary chart strands other rows.
+				if (
+					sharedObject &&
+					directClaimIsUnambiguous &&
+					typeof probed === 'number' &&
+					probed !== 0 &&
+					isCatalogEligibleKey(sharedObject.key) &&
+					(await fallbackBackedDirectClaimWouldStrandRow(index, sharedObject.key))
+				) {
+					keysDeferredForExactMatch.add(sharedObject.key);
+					if (deferBlockedClaims) {
+						pendingSetDefClaimDeferrals.set(index, { ref, reason: 'rating' });
+						deferClaim = true;
+						break;
+					}
+					continue;
 				}
 				// A stem-only row has no usable SET.def reference to retry. When this
 				// row has another usable candidate, do not let a later raw
@@ -1712,7 +1766,7 @@ export const discoverCatalogFiles = async (
 					stemRowIndexes.length === 1 &&
 					!leftoverNamesAnotherRow &&
 					leftoverRatingAgrees &&
-					(await aliasBackedDirectClaimWouldStrandRow(stemRowIndexes[0], object.key));
+					(await fallbackBackedDirectClaimWouldStrandRow(stemRowIndexes[0], object.key));
 				if (leftoverWouldStrandAliasRow) {
 					keysLeftForExactMatch.add(object.key);
 					if (typeof leftoverLevel === 'number') {

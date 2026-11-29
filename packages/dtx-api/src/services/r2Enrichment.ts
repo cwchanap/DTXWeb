@@ -2252,11 +2252,11 @@ export const discoverCatalogFiles = async (
 		const aliasKeyCounts = new Map<string, number>();
 		for (const rowIndex of pendingSetDefClaims) {
 			if (rowsClaimedBySetDef.has(rowIndex)) continue;
-			const deferral = pendingSetDefClaimDeferrals.get(rowIndex);
-			if (!deferral || deferral.reason !== 'ineligibleAlias') continue;
-			const object = resolveSetDefObject(deferral.ref);
-			if (!object || keyIsAssignedToRow(object.key)) continue;
-			aliasKeyCounts.set(object.key, (aliasKeyCounts.get(object.key) ?? 0) + 1);
+			// A row's latest deferral may be a later rating-blocked reference,
+			// but its earlier nested aliases are still usable fallbacks.
+			for (const key of usableIneligibleAliasKeysFor(rowIndex)) {
+				aliasKeyCounts.set(key, (aliasKeyCounts.get(key) ?? 0) + 1);
+			}
 		}
 		// Pass 2: for equal-rated groups with an exact-match shortage, only fill
 		// from unprobed keys whose remaining uploader-position slot belongs to
@@ -2271,15 +2271,10 @@ export const discoverCatalogFiles = async (
 			);
 			if (unclaimedGroupRows.length === 0) continue;
 			{
-				const aliasCountForRow = (rowIndex: number): number => {
-					const deferral = pendingSetDefClaimDeferrals.get(rowIndex);
-					if (!deferral || deferral.reason !== 'ineligibleAlias') return 0;
-					const object = resolveSetDefObject(deferral.ref);
-					if (!object || keyIsAssignedToRow(object.key)) return 0;
-					return aliasKeyCounts.get(object.key) ?? 0;
-				};
+				const aliasCountsForRow = (rowIndex: number): number[] =>
+					usableAliasKeysFor(rowIndex).map((key) => aliasKeyCounts.get(key) ?? 0);
 				const hasAnyFallback = unclaimedGroupRows.some((row) => {
-					if (aliasCountForRow(row.index) > 0) return true;
+					if (aliasCountsForRow(row.index).length > 0) return true;
 					const deferral = pendingSetDefClaimDeferrals.get(row.index);
 					if (deferral?.reason === 'rating') {
 						const object = resolveSetDefObject(deferral.ref);
@@ -2365,7 +2360,7 @@ export const discoverCatalogFiles = async (
 					const hasUniqueAlias = (rowIndex: number): boolean =>
 						aliasesCanCoverEveryAliasedRow
 							? usableAliasKeysFor(rowIndex).length > 0
-							: aliasCountForRow(rowIndex) === 1;
+							: aliasCountsForRow(rowIndex).some((count) => count === 1);
 					const sharedAliasKeyFor = (rowIndex: number): string | undefined => {
 						if (aliasesCanCoverEveryAliasedRow) return undefined;
 						const deferral = pendingSetDefClaimDeferrals.get(rowIndex);
@@ -2886,6 +2881,9 @@ export const discoverCatalogFiles = async (
 		}
 	}
 	await claimSetDefRows(false, true, true, undefined, true);
+	// Assigning a shared alias can clear the capacity check that made a
+	// row's stem claim yield earlier — retry it before positional pairing.
+	await claimStemMatchedRows(false);
 	if (!hasUnclaimedLevelZeroRow()) {
 		for (const key of dtxObjectKeys) {
 			if (!usedDtxKeys.has(key) && probedLevelByKey.get(key) === 0) usedDtxKeys.add(key);

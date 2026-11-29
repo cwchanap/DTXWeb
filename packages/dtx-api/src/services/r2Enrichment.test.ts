@@ -8931,4 +8931,67 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/nested/a.dtx'
 		]);
 	});
+
+	it('counts a usable alias when a later reference recorded the deferral', async () => {
+		// ADV lists nested/a.dtx before hard.dtx. HARD claims hard.dtx by
+		// stem, so ADV's recorded deferral is the later rating conflict, but
+		// its nested alias is still a fallback: ADV must leave 01.dtx to the
+		// unlisted BASIC row.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL ADV\n#L1FILE nested/a.dtx\n#L2LABEL ADV\n#L2FILE hard.dtx\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 70\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 40 },
+					{ label: 'ADV', level: 60 },
+					{ label: 'HARD', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/nested/a.dtx',
+			'https://cdn.example.test/42/hard.dtx'
+		]);
+	});
+
+	it('retries a stem claim after a shared alias is assigned', async () => {
+		// ADV and HARD share the nested/a.dtx alias, which makes HARD's
+		// hard.dtx stem claim yield. Once ADV is assigned that alias, HARD
+		// has no other fallback, so the stem claim must be retried.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL ADV\n#L1FILE nested/a.dtx\n#L2LABEL HARD\n#L2FILE nested/a.dtx\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 70\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 50 },
+					{ label: 'HARD', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/b.dtx',
+			'https://cdn.example.test/42/nested/a.dtx',
+			'https://cdn.example.test/42/hard.dtx'
+		]);
+	});
 });

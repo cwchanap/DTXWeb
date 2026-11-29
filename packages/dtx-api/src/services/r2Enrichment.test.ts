@@ -9102,4 +9102,35 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/01.dtx'
 		]);
 	});
+
+	it('preserves ordinary stem alternatives when skipping a stem-owned reference', async () => {
+		// hard.dtx belongs to HARD by stem, but adv.dtx is also ADV's only
+		// ordinary chart. BASIC must use its final basic.dtx reference instead
+		// of consuming adv.dtx and leaving ADV without a fallback.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE hard.dtx\n#L2LABEL BASIC\n#L2FILE adv.dtx\n#L3LABEL BASIC\n#L3FILE basic.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 50\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 40 },
+					{ label: 'HARD', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/adv.dtx',
+			'https://cdn.example.test/42/hard.dtx'
+		]);
+	});
 });

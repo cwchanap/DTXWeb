@@ -665,6 +665,9 @@ export const discoverCatalogFiles = async (
 	const keysDeferredForExactMatch = new Set<string>();
 	const pendingSetDefClaims = new Set<number>();
 	const exactStemKeyByRowIndex = new Map<number, string>();
+	// A reference the claim loop leaves to a stem-only row is that row's
+	// ordinary fallback capacity while later references are evaluated.
+	const preservedStemKeyByRowIndex = new Map<number, string>();
 	// The reference that stopped the last claim attempt for a pending row.
 	// The stem guard only yields to a direct reference deferred by a rating
 	// conflict, not to one hidden behind an earlier alias block.
@@ -913,6 +916,11 @@ export const discoverCatalogFiles = async (
 		return ownerRowIndexes.length === 1 ? ownerRowIndexes[0] : -1;
 	};
 
+	const rowHasPreservedStemAlternative = (rowIndex: number): boolean => {
+		if (rowsClaimedBySetDef.has(rowIndex)) return false;
+		const key = preservedStemKeyByRowIndex.get(rowIndex);
+		return Boolean(key && !usedDtxKeys.has(key) && !keyIsAssignedToRow(key));
+	};
 	const keyHasStemOwnerWithoutRatingConflict = (
 		key: string,
 		probed: number | undefined,
@@ -935,6 +943,7 @@ export const discoverCatalogFiles = async (
 					index !== ownerIndex &&
 					!rowsClaimedBySetDef.has(index) &&
 					index !== claimingRowIndex &&
+					!rowHasPreservedStemAlternative(index) &&
 					normalizeLevel(file.level) === probed
 			)
 		);
@@ -1464,6 +1473,7 @@ export const discoverCatalogFiles = async (
 							rowHasOtherUsableCandidate &&
 							keyHasStemOwnerWithoutRatingConflict(sharedObject.key, probed, index)
 						) {
+							preservedStemKeyByRowIndex.set(stemOwnerIndex, sharedObject.key);
 							continue;
 						}
 					}

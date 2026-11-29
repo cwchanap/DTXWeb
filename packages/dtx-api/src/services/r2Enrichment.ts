@@ -914,10 +914,10 @@ export const discoverCatalogFiles = async (
 			(index) => compatibleKeysByRow.get(index) ?? []
 		).size;
 		if (ordinaryCoverage >= outsideOrdinaryDemand) return false;
-		if (ordinaryCoverage > 0) return true;
-		// With no ordinary candidates left, the positional fallback can still
-		// complete a one-to-one legacy deep-chart assignment. Referenced deep
-		// keys are claimed or reserved by SET.def, not free deep capacity.
+		// Deep positional capacity can cover rows ordinary matching leaves
+		// behind, but only when the residual rows and deep files pair one-to-one.
+		// Referenced deep keys are claimed or reserved by SET.def, not free deep
+		// capacity.
 		const deepFallbackKeyCount = dtxObjectKeys.filter(
 			(key) =>
 				key !== directKey &&
@@ -926,7 +926,7 @@ export const discoverCatalogFiles = async (
 				!sameStemAlternativeKeys.has(key) &&
 				!referencedKeys.has(key)
 		).length;
-		return deepFallbackKeyCount !== outsideOrdinaryDemand;
+		return deepFallbackKeyCount !== outsideOrdinaryDemand - ordinaryCoverage;
 	};
 
 	const selectUniqueStemKey = (keys: string[]): string | undefined => {

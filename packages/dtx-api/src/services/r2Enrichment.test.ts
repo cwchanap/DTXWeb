@@ -9345,4 +9345,146 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/nested/b.dtx'
 		]);
 	});
+
+	it('does not count deep capacity that positional pairing cannot consume', async () => {
+		// BASIC's direct 02.dtx claim is only safe here when the leftover
+		// positional rows can actually be paired. The unreferenced deep
+		// nested/b.dtx cannot join that pairing while ordinary basic.dtx
+		// remains, so it is not fallback capacity for HARD.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE nested/a.dtx\n#L2LABEL BASIC\n#L2FILE 02.dtx\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 50\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 70 },
+					{ label: 'HARD', level: 70 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/a.dtx',
+			'https://cdn.example.test/42/02.dtx',
+			'https://cdn.example.test/42/basic.dtx'
+		]);
+	});
+
+	it('counts exact and stem evidence independently of positional key order', async () => {
+		// hard.dtx and exact.dtx are ordinary positional candidates in uploader
+		// order, but evidence consumes both before positional pairing: exact.dtx
+		// is ADV's exact chart and hard.dtx is HARD's filenamesake. The remaining
+		// deep chart can then pair one-to-one with EXTRA, so BASIC keeps 02.dtx.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE nested/a.dtx\n#L2LABEL BASIC\n#L2FILE 02.dtx\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/exact.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 50\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 70 },
+					{ label: 'HARD', level: 60 },
+					{ label: 'EXTRA', level: 80 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/02.dtx',
+			'https://cdn.example.test/42/exact.dtx',
+			'https://cdn.example.test/42/hard.dtx',
+			'https://cdn.example.test/42/nested/b.dtx'
+		]);
+	});
+
+	it('does not treat a referenced stem survivor as reserved capacity', async () => {
+		// ADV can use its nested alias, so the referenced adv.dtx stem chart
+		// survives to positional pairing. It blocks both deep charts from the
+		// deep-only positional branch; BASIC must yield 02.dtx so HARD and
+		// EXTRA can pair with the two ordinary charts instead.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE nested/a.dtx\n#L2LABEL BASIC\n#L2FILE 02.dtx\n#L3LABEL ADV\n#L3FILE nested/x.dtx\n#L4LABEL BASIC\n#L4FILE adv.dtx\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 80\n',
+				'42/nested/x.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/nested/c.dtx': '#TITLE: Song\n#DLEVEL: 40\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 70 },
+					{ label: 'HARD', level: 70 },
+					{ label: 'EXTRA', level: 70 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/a.dtx',
+			'https://cdn.example.test/42/nested/x.dtx',
+			'https://cdn.example.test/42/02.dtx',
+			'https://cdn.example.test/42/adv.dtx'
+		]);
+	});
+
+	it('does not let a referenced row claim displace exact evidence into positional pairing', async () => {
+		// ADV claims its directly referenced refadv.dtx before exact fallback,
+		// so exact.dtx cannot be consumed as ADV's exact chart. It survives as
+		// an ordinary positional key and blocks the deep chart; BASIC must yield
+		// 02.dtx so HARD and EXTRA receive the two ordinary positional files.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE nested/a.dtx\n#L2LABEL BASIC\n#L2FILE 02.dtx\n#L3LABEL ADV\n#L3FILE refadv.dtx\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 90\n',
+				'42/refadv.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/exact.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 40\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 70 },
+					{ label: 'HARD', level: 80 },
+					{ label: 'EXTRA', level: 80 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/a.dtx',
+			'https://cdn.example.test/42/refadv.dtx',
+			'https://cdn.example.test/42/02.dtx',
+			'https://cdn.example.test/42/exact.dtx'
+		]);
+	});
 });

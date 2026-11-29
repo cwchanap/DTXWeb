@@ -874,11 +874,17 @@ export const discoverCatalogFiles = async (
 				countsAsOrdinaryFallbackCapacity(key)
 		);
 		const compatibleKeysByRow = new Map<number, string[]>();
+		const ordinaryLevelByKey = new Map<string, number | null | undefined>();
 		for (const demandRowIndex of ordinaryDemandRowIndexes) {
 			const row = dtxFiles[demandRowIndex];
 			const rowLabel = row.label.toLowerCase();
 			const compatibleKeys: string[] = [];
 			for (const key of ordinaryCandidates) {
+				const level =
+					fileLevelByKey.get(key) ??
+					probedLevelByKey.get(key) ??
+					(await probeChartLevel(key));
+				ordinaryLevelByKey.set(key, level);
 				const refLabels = labelsByResolvedKey.get(key);
 				if (!refLabels) {
 					compatibleKeys.push(key);
@@ -901,10 +907,6 @@ export const discoverCatalogFiles = async (
 					continue;
 				}
 				// A leftover reference stays available when its rating names the row.
-				const level =
-					fileLevelByKey.get(key) ??
-					probedLevelByKey.get(key) ??
-					(await probeChartLevel(key));
 				if (normalizeLevel(row.level) === level) compatibleKeys.push(key);
 			}
 			compatibleKeysByRow.set(demandRowIndex, compatibleKeys);
@@ -914,6 +916,62 @@ export const discoverCatalogFiles = async (
 			(index) => compatibleKeysByRow.get(index) ?? []
 		).size;
 		if (ordinaryCoverage >= outsideOrdinaryDemand) return false;
+		// Referenced keys are reserved unless exact-rating or filename-stem
+		// evidence keeps them available for another row. Those keys — and every
+		// unreferenced key — must be consumed before positional pairing; any
+		// survivor prevents the deep-only positional branch from running. Match
+		// that evidence as a bipartite problem because keys can share one owner.
+		const stemOwnerAfterDirectClaimByKey = new Map<string, number>();
+		const stemOwnerAfterDirectClaim = (key: string): number => {
+			const cached = stemOwnerAfterDirectClaimByKey.get(key);
+			if (cached !== undefined) return cached;
+			const ownerIndex = uniqueUnclaimedStemOwnerIndex(key, rowIndex);
+			stemOwnerAfterDirectClaimByKey.set(key, ownerIndex);
+			return ownerIndex;
+		};
+		const keyHasPrePositionalEvidence = (key: string): boolean => {
+			if (stemOwnerAfterDirectClaim(key) !== -1) return true;
+			const level = ordinaryLevelByKey.get(key);
+			return otherUnclaimedRowIndexes.some(
+				(index) => normalizeLevel(dtxFiles[index].level) === level
+			);
+		};
+		// Rows consume their directly referenced ordinary candidates before
+		// exact-rating fallback. Keep those rows out of the evidence matching so
+		// a displaced exact or stem chart is not counted as pre-positional capacity.
+		const referencedClaimAssignment = maximumKeyCoverage(ordinaryDemandRowIndexes, (index) => {
+			const rowLabel = dtxFiles[index].label.toLowerCase();
+			return ordinaryCandidates.filter((key) => labelsByResolvedKey.get(key)?.has(rowLabel));
+		});
+		const referencedClaimedRows = new Set(referencedClaimAssignment.values());
+		const referencedClaimedKeys = new Set(referencedClaimAssignment.keys());
+		const positionalRiskKeys = ordinaryCandidates.filter(
+			(key) =>
+				!referencedClaimedKeys.has(key) &&
+				(!referencedKeys.has(key) || keyHasPrePositionalEvidence(key))
+		);
+		if (positionalRiskKeys.length > 0) {
+			const evidenceRowIndexes = ordinaryDemandRowIndexes.filter(
+				(index) => !referencedClaimedRows.has(index)
+			);
+			const evidenceKeysByRow = new Map<number, string[]>();
+			for (const demandRowIndex of evidenceRowIndexes) {
+				const rowLevel = normalizeLevel(dtxFiles[demandRowIndex].level);
+				evidenceKeysByRow.set(
+					demandRowIndex,
+					positionalRiskKeys.filter(
+						(key) =>
+							ordinaryLevelByKey.get(key) === rowLevel ||
+							stemOwnerAfterDirectClaim(key) === demandRowIndex
+					)
+				);
+			}
+			const prePositionalConsumption = maximumKeyCoverage(
+				evidenceRowIndexes,
+				(index) => evidenceKeysByRow.get(index) ?? []
+			).size;
+			if (prePositionalConsumption < positionalRiskKeys.length) return true;
+		}
 		// Deep positional capacity can cover rows ordinary matching leaves
 		// behind, but only when the residual rows and deep files pair one-to-one.
 		// Referenced deep keys are claimed or reserved by SET.def, not free deep
@@ -936,7 +994,7 @@ export const discoverCatalogFiles = async (
 		return stemKeys.length === 1 ? stemKeys[0] : undefined;
 	};
 
-	const uniqueUnclaimedStemOwnerIndex = (key: string): number => {
+	const uniqueUnclaimedStemOwnerIndex = (key: string, claimedRowIndex = -1): number => {
 		if (!isCatalogEligibleKey(key)) return -1;
 		const stem = r2FileName(key)
 			.replace(/\.dtx$/i, '')
@@ -950,7 +1008,9 @@ export const discoverCatalogFiles = async (
 		);
 		if (selectUniqueStemKey(keys) !== key) return -1;
 		const ownerRowIndexes = dtxFiles.flatMap((owner, ownerIndex) =>
-			owner.label.toLowerCase() === stem && !rowsClaimedBySetDef.has(ownerIndex)
+			owner.label.toLowerCase() === stem &&
+			!rowsClaimedBySetDef.has(ownerIndex) &&
+			ownerIndex !== claimedRowIndex
 				? [ownerIndex]
 				: []
 		);

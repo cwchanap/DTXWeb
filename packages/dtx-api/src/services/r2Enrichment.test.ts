@@ -8853,4 +8853,57 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/03.dtx'
 		]);
 	});
+
+	it.each([40, 80])('preserves fallback capacity for direct rating %i', async (directLevel) => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def': '#L1LABEL ADV\n#L1FILE nested/a.dtx\n#L2LABEL ADV\n#L2FILE 01.dtx\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/01.dtx': `#TITLE: Song\n#DLEVEL: ${directLevel}\n`,
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 40\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 50 },
+					{ label: 'HARD', level: 40 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/nested/a.dtx',
+			'https://cdn.example.test/42/hard.dtx'
+		]);
+	});
+
+	it('releases cyclic stem reservations before positional fallback', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 70\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 50 },
+					{ label: 'HARD', level: 40 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/a.dtx',
+			'https://cdn.example.test/42/hard.dtx',
+			'https://cdn.example.test/42/adv.dtx'
+		]);
+	});
 });

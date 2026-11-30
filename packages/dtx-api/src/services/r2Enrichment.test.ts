@@ -9688,4 +9688,64 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/adv.dtx'
 		]);
 	});
+
+	it('excludes the claiming zero-level row when counting fallback capacity', async () => {
+		// BASIC's nested alias leaves basic.dtx for ADV. Counting adv.dtx as
+		// spare capacity only because BASIC itself is still unclaimed lets BASIC
+		// consume basic.dtx first; after that no zero-level row remains to use
+		// adv.dtx, so ADV is stranded.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def': '#L1LABEL BASIC\n#L1FILE nested/b.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 10\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 0\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 30\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 0 },
+					{ label: 'ADV', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/b.dtx',
+			'https://cdn.example.test/42/basic.dtx'
+		]);
+	});
+
+	it('checks leftover reservations before yielding a shared reference', async () => {
+		// ADV can fall back to basic.dtx, but that is BASIC's only stem chart.
+		// HARD can use its own hard.dtx stem even though EXTRA references it, so
+		// yielding 02.dtx to HARD leaves no complete assignment for all rows.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL ADV\n#L1FILE 02.dtx\n#L2LABEL EXTRA\n#L2FILE hard.dtx\n#L3LABEL ADV\n#L3FILE basic.dtx\n#L4LABEL HARD\n#L4FILE 02.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 90\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 80\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 80\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 40 },
+					{ label: 'ADV', level: 50 },
+					{ label: 'HARD', level: 70 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/02.dtx',
+			'https://cdn.example.test/42/hard.dtx'
+		]);
+	});
 });

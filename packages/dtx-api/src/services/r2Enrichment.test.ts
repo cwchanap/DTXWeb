@@ -9748,4 +9748,67 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/hard.dtx'
 		]);
 	});
+
+	it('accounts for pending direct claims when estimating ordinary coverage', async () => {
+		// The ordinary matching graph can pair ADV with 01.dtx and HARD with
+		// 02.dtx, but HARD's later direct reference will consume 01.dtx and
+		// EXTRA will reserve 02.dtx. BASIC must use its nested alias so
+		// hard.dtx remains available for ADV, matching the parent behavior.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL EXTRA\n#L1FILE ./02.dtx\n#L2LABEL BASIC\n#L2FILE nested/b.dtx\n#L3LABEL HARD\n#L3FILE 01.dtx\n#L4LABEL BASIC\n#L4FILE hard.dtx\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 70 },
+					{ label: 'ADV', level: 40 },
+					{ label: 'HARD', level: 70 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/b.dtx',
+			'https://cdn.example.test/42/hard.dtx',
+			'https://cdn.example.test/42/01.dtx'
+		]);
+	});
+
+	it('keeps a viable re-rated stem ahead of a missing reference', async () => {
+		// adv.dtx initially probes at HARD's rating, so it is not an exact stem
+		// match for ADV. Once HARD claims 01.dtx, that rating no longer names an
+		// unclaimed row and the ADV stem becomes viable; the missing reference
+		// must not claim ADV first.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL ADV\n#L1FILE ./01.dtx\n#L2LABEL ADV\n#L2FILE missing.dtx\n#L3LABEL HARD\n#L3FILE nested/b.dtx\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 70\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'ADV', level: 70 },
+					{ label: 'HARD', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/adv.dtx',
+			'https://cdn.example.test/42/01.dtx'
+		]);
+	});
 });

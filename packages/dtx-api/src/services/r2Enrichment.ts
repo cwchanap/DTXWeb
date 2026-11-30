@@ -815,11 +815,14 @@ export const discoverCatalogFiles = async (
 	};
 	const maximumAliasCoverage = (rowIndexes: readonly number[]): number =>
 		maximumKeyCoverage(rowIndexes, usableIneligibleAliasKeysFor).size;
-	const countsAsOrdinaryFallbackCapacity = (key: string): boolean =>
+	const countsAsOrdinaryFallbackCapacity = (
+		key: string,
+		levelZeroRowsRemain = hasUnclaimedLevelZeroRow()
+	): boolean =>
 		!usedDtxKeys.has(key) &&
 		isCatalogEligibleKey(key) &&
 		!sameStemAlternativeKeys.has(key) &&
-		(hasUnclaimedLevelZeroRow() || probedLevelByKey.get(key) !== 0);
+		(levelZeroRowsRemain || probedLevelByKey.get(key) !== 0);
 	const probePotentialOrdinaryFallbacks = async (): Promise<void> => {
 		await Promise.all(
 			dtxObjectKeys.map(async (key) => {
@@ -867,11 +870,14 @@ export const discoverCatalogFiles = async (
 				.filter(([index]) => rowHasPreservedStemAlternative(index))
 				.map(([, key]) => key)
 		);
+		const levelZeroRowsRemainAfterClaim = otherUnclaimedRowIndexes.some(
+			(index) => normalizeLevel(dtxFiles[index].level) === 0
+		);
 		const ordinaryCandidates = dtxObjectKeys.filter(
 			(key) =>
 				key !== directKey &&
 				!preservedStemKeys.has(key) &&
-				countsAsOrdinaryFallbackCapacity(key)
+				countsAsOrdinaryFallbackCapacity(key, levelZeroRowsRemainAfterClaim)
 		);
 		const compatibleKeysByRow = new Map<number, string[]>();
 		const ordinaryLevelByKey = new Map<string, number | null | undefined>();
@@ -1114,6 +1120,18 @@ export const discoverCatalogFiles = async (
 			const object = isSetDefRefUsableForRow(ownerRef, ownerIndex, ownerLabel, ownerLevel);
 			return Boolean(object && object.key !== stemKey);
 		});
+	};
+	const stemOnlyFallbackOwnerIndex = (
+		key: string,
+		probed: number | undefined,
+		claimingRowIndex: number
+	): number => {
+		const stemOwnerIndex = uniqueUnclaimedStemOwnerIndex(key);
+		if (stemOwnerIndex === -1 || stemOwnerIndex === claimingRowIndex) return -1;
+		if (stemOwnerHasUsableSetDefFallback(stemOwnerIndex, key)) return -1;
+		return keyHasStemOwnerWithoutRatingConflict(key, probed, claimingRowIndex)
+			? stemOwnerIndex
+			: -1;
 	};
 	const isSetDefRefUsableWithReleasableStemOwner = (
 		ref: SetDefFileRef,
@@ -1519,7 +1537,14 @@ export const discoverCatalogFiles = async (
 								label,
 								rowLevel
 							);
-							return Boolean(otherObject && otherObject.key !== sharedObject.key);
+							if (!otherObject || otherObject.key === sharedObject.key) return false;
+							const otherProbed =
+								fileLevelByRef.get(otherRef) ??
+								probedLevelByKey.get(otherObject.key);
+							return (
+								stemOnlyFallbackOwnerIndex(otherObject.key, otherProbed, index) ===
+								-1
+							);
 						});
 					if (rowHasOtherUsableCandidate) {
 						let soleRefNeededElsewhere = false;
@@ -1606,21 +1631,12 @@ export const discoverCatalogFiles = async (
 				// row has another usable candidate, do not let a later raw
 				// reference consume the stem-only row's filenamesake chart.
 				if (sharedObject) {
-					const stemOwnerIndex = uniqueUnclaimedStemOwnerIndex(sharedObject.key);
-					if (stemOwnerIndex !== -1 && stemOwnerIndex !== index) {
-						const ownerLabel = dtxFiles[stemOwnerIndex].label.toLowerCase();
-						const ownerLevel = normalizeLevel(dtxFiles[stemOwnerIndex].level);
-						const ownerHasUsableSetDefRef = (filesByLabel.get(ownerLabel) ?? []).some(
-							(ownerRef) =>
-								Boolean(
-									isSetDefRefUsableForRow(
-										ownerRef,
-										stemOwnerIndex,
-										ownerLabel,
-										ownerLevel
-									)
-								)
-						);
+					const stemOwnerIndex = stemOnlyFallbackOwnerIndex(
+						sharedObject.key,
+						probed,
+						index
+					);
+					if (stemOwnerIndex !== -1) {
 						const rowHasOtherUsableCandidate =
 							firstIneligibleAliasIndex !== -1 ||
 							refs.some((otherRef, otherRefIndex) => {
@@ -1633,11 +1649,7 @@ export const discoverCatalogFiles = async (
 								);
 								return Boolean(otherObject && otherObject.key !== sharedObject.key);
 							});
-						if (
-							!ownerHasUsableSetDefRef &&
-							rowHasOtherUsableCandidate &&
-							keyHasStemOwnerWithoutRatingConflict(sharedObject.key, probed, index)
-						) {
+						if (rowHasOtherUsableCandidate) {
 							preservedStemKeyByRowIndex.set(stemOwnerIndex, sharedObject.key);
 							// The row must stay pending like any other stem-owner
 							// block, or a later missing reference claims it with no
@@ -2144,8 +2156,13 @@ export const discoverCatalogFiles = async (
 			if (rowHasUsableFallback && outsideOrdinaryDemand > 0) {
 				await probePotentialOrdinaryFallbacks();
 			}
+			const levelZeroRowsRemainAfterClaim = otherUnclaimedRowIndexes.some(
+				(index) => normalizeLevel(dtxFiles[index].level) === 0
+			);
 			const ordinaryKeyCount = dtxObjectKeys.filter(
-				(key) => key !== stemKey && countsAsOrdinaryFallbackCapacity(key)
+				(key) =>
+					key !== stemKey &&
+					countsAsOrdinaryFallbackCapacity(key, levelZeroRowsRemainAfterClaim)
 			).length;
 			const equalLevelRowsWithoutAlias = otherUnclaimedRowIndexes.filter(
 				(index) =>
@@ -2352,7 +2369,9 @@ export const discoverCatalogFiles = async (
 			const groupAliasKeys = new Set(
 				groupRows.flatMap((row) => usableAliasKeysFor(row.index))
 			);
-			const ordinaryKeyCount = dtxObjectKeys.filter(countsAsOrdinaryFallbackCapacity).length;
+			const ordinaryKeyCount = dtxObjectKeys.filter((key) =>
+				countsAsOrdinaryFallbackCapacity(key)
+			).length;
 			const outsideOrdinaryDemand = ordinaryDemandCountExcluding(groupRowIndexes);
 			const exactOrdinaryKeyCount = dtxObjectKeys.filter(
 				(key) =>
@@ -2559,8 +2578,8 @@ export const discoverCatalogFiles = async (
 					const remainingEligibleKeys = dtxObjectKeys.filter(
 						(key) => !usedDtxKeys.has(key) && isCatalogEligibleKey(key)
 					);
-					const ordinaryKeyCount = remainingEligibleKeys.filter(
-						countsAsOrdinaryFallbackCapacity
+					const ordinaryKeyCount = remainingEligibleKeys.filter((key) =>
+						countsAsOrdinaryFallbackCapacity(key)
 					).length;
 					const outsideOrdinaryDemand = ordinaryDemandCountExcluding(groupRowIndexes);
 					const ordinaryConsumptionCap =

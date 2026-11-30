@@ -9864,4 +9864,54 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/04.dtx'
 		]);
 	});
+
+	it('preserves missing-reference protection after a stem owner claims the blocked ref', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE ./adv.dtx\n#L2LABEL BASIC\n#L2FILE missing.dtx\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 40 },
+					{ label: 'ADV', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/adv.dtx'
+		]);
+	});
+
+	it('counts releasable reserved references in stem fallback capacity', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE ./basic.dtx\n#L2LABEL BASIC\n#L2FILE 04.dtx\n#L3LABEL ADV\n#L3FILE ./04.dtx\n#L4LABEL ADV\n#L4FILE basic.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/04.dtx': '#TITLE: Song\n#DLEVEL: 70\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 40 },
+					{ label: 'ADV', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/04.dtx'
+		]);
+	});
 });

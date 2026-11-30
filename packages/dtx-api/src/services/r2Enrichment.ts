@@ -664,6 +664,15 @@ export const discoverCatalogFiles = async (
 		ref.file.toLowerCase() === r2FileName(key).toLowerCase();
 	const keysDeferredForExactMatch = new Set<string>();
 	const pendingSetDefClaims = new Set<number>();
+	// A missing reference that trails a stem-owner or shared-reference block
+	// must stay protected across pending retries even after another row claims
+	// that earlier blocked reference.
+	const blockedRefsByRowIndex = new Map<number, Set<SetDefFileRef>>();
+	const recordBlockedRef = (rowIndex: number, ref: SetDefFileRef): void => {
+		const blockedRefs = blockedRefsByRowIndex.get(rowIndex);
+		if (blockedRefs) blockedRefs.add(ref);
+		else blockedRefsByRowIndex.set(rowIndex, new Set([ref]));
+	};
 	const exactStemKeyByRowIndex = new Map<number, string>();
 	// A reference the claim loop leaves to a stem-only row is that row's
 	// ordinary fallback capacity while later references are evaluated.
@@ -844,6 +853,42 @@ export const discoverCatalogFiles = async (
 			})
 		);
 	};
+	const collectReleasableReservedReferenceKeys = (
+		targetRowIndexes: readonly number[],
+		claimingRowIndex: number,
+		claimedKey: string
+	): Set<string> => {
+		const releasableKeys = new Set<string>();
+		for (const index of targetRowIndexes) {
+			const row = dtxFiles[index];
+			const label = row.label.toLowerCase();
+			const rowLevel = normalizeLevel(row.level);
+			for (const ref of filesByLabel.get(label) ?? []) {
+				const object = resolveSetDefObject(ref);
+				if (
+					!object ||
+					object.key === claimedKey ||
+					!usedDtxKeys.has(object.key) ||
+					keyIsAssignedToRow(object.key) ||
+					!isCatalogEligibleKey(object.key) ||
+					sameStemAlternativeKeys.has(object.key)
+				)
+					continue;
+				if (
+					isSetDefRefUsableForRow(
+						ref,
+						index,
+						label,
+						rowLevel,
+						undefined,
+						claimingRowIndex
+					)
+				)
+					releasableKeys.add(object.key);
+			}
+		}
+		return releasableKeys;
+	};
 	// Direct raw-filename ownership can override a stale rating, but not when the
 	// row has another usable reference and taking the chart would leave too few
 	// ordinary charts for the other unclaimed rows. Count feasible row-to-chart
@@ -896,26 +941,11 @@ export const discoverCatalogFiles = async (
 				.map(([, key]) => key)
 		);
 		const levelZeroRowsRemainAfterClaim = hasUnclaimedLevelZeroRow(new Set([rowIndex]));
-		const releasableReservedReferenceKeys = new Set<string>();
-		for (const index of otherUnclaimedRowIndexes) {
-			const row = dtxFiles[index];
-			const label = row.label.toLowerCase();
-			const rowLevel = normalizeLevel(row.level);
-			for (const ref of filesByLabel.get(label) ?? []) {
-				const object = resolveSetDefObject(ref);
-				if (
-					!object ||
-					object.key === directKey ||
-					!usedDtxKeys.has(object.key) ||
-					keyIsAssignedToRow(object.key) ||
-					!isCatalogEligibleKey(object.key) ||
-					sameStemAlternativeKeys.has(object.key)
-				)
-					continue;
-				if (isSetDefRefUsableForRow(ref, index, label, rowLevel, undefined, rowIndex))
-					releasableReservedReferenceKeys.add(object.key);
-			}
-		}
+		const releasableReservedReferenceKeys = collectReleasableReservedReferenceKeys(
+			otherUnclaimedRowIndexes,
+			rowIndex,
+			directKey
+		);
 		const ordinaryCandidates = dtxObjectKeys.filter(
 			(key) =>
 				key !== directKey &&
@@ -1433,8 +1463,14 @@ export const discoverCatalogFiles = async (
 			let stemOwnerBlockedClaim = false;
 			let exactStemPreferenceBlockedClaim = false;
 			let sharedRefBlockedClaim = false;
+			let priorBlockedRefClaim = false;
 			for (const [candidateIndex, ref] of refs.entries()) {
-				if (!isRefUnassigned(ref)) continue;
+				if (!isRefUnassigned(ref)) {
+					if (blockedRefsByRowIndex.get(index)?.has(ref)) {
+						priorBlockedRefClaim = true;
+					}
+					continue;
+				}
 				const sharedObject = resolveSetDefObject(ref);
 				// A missing reference is stronger than no fallback, but it must not
 				// hide a resolved candidate the row can actually load — even when
@@ -1445,7 +1481,8 @@ export const discoverCatalogFiles = async (
 						hasAvailableExactStemMatch(index) ||
 						rowHasOwnStemFallback(index) ||
 						stemOwnerBlockedClaim ||
-						sharedRefBlockedClaim)
+						sharedRefBlockedClaim ||
+						priorBlockedRefClaim)
 				)
 					continue;
 				// A later stem pass can learn a definitive rating by object key
@@ -1572,6 +1609,7 @@ export const discoverCatalogFiles = async (
 					keyHasStemOwnerWithoutRatingConflict(sharedObject.key, probed, index)
 				) {
 					stemOwnerBlockedClaim = true;
+					recordBlockedRef(index, ref);
 					continue;
 				}
 				// A verified exact stem match is stronger than dependence on a
@@ -1668,6 +1706,7 @@ export const discoverCatalogFiles = async (
 							// row, so a later missing ref must not claim this row
 							// before its remaining resolved candidates are scanned.
 							sharedRefBlockedClaim = true;
+							recordBlockedRef(index, ref);
 							if (
 								!isCatalogEligibleKey(sharedObject.key) &&
 								!isDirectRawRef(ref, sharedObject.key) &&
@@ -1725,6 +1764,7 @@ export const discoverCatalogFiles = async (
 							// block, or a later missing reference claims it with no
 							// key before its usable fallback is considered.
 							stemOwnerBlockedClaim = true;
+							recordBlockedRef(index, ref);
 							continue;
 						}
 					}
@@ -1769,7 +1809,8 @@ export const discoverCatalogFiles = async (
 				(refIndex === -1 &&
 					(stemOwnerBlockedClaim ||
 						exactStemPreferenceBlockedClaim ||
-						sharedRefBlockedClaim))
+						sharedRefBlockedClaim ||
+						priorBlockedRefClaim))
 			) {
 				pendingSetDefClaims.add(index);
 				if (!deferClaim && !deferIneligibleAlias) pendingSetDefClaimDeferrals.delete(index);
@@ -2213,17 +2254,28 @@ export const discoverCatalogFiles = async (
 			const otherUnclaimedRowIndexes = dtxFiles.flatMap((_, index) =>
 				index !== rows[0] && !rowsClaimedBySetDef.has(index) ? [index] : []
 			);
-			const outsideOrdinaryDemand =
-				otherUnclaimedRowIndexes.length - maximumAliasCoverage(otherUnclaimedRowIndexes);
+			const aliasCoveredRows = new Set(
+				maximumKeyCoverage(otherUnclaimedRowIndexes, usableIneligibleAliasKeysFor).values()
+			);
+			const ordinaryDemandRowIndexes = otherUnclaimedRowIndexes.filter(
+				(index) => !aliasCoveredRows.has(index)
+			);
+			const outsideOrdinaryDemand = ordinaryDemandRowIndexes.length;
 			const rowHasUsableFallback = hasUsableSetDefFallback(rows[0], stemKey);
 			if (rowHasUsableFallback && outsideOrdinaryDemand > 0) {
 				await probePotentialOrdinaryFallbacks();
 			}
 			const levelZeroRowsRemainAfterClaim = hasUnclaimedLevelZeroRow(new Set([rows[0]]));
+			const releasableReservedReferenceKeys = collectReleasableReservedReferenceKeys(
+				ordinaryDemandRowIndexes,
+				rows[0],
+				stemKey
+			);
 			const ordinaryKeyCount = dtxObjectKeys.filter(
 				(key) =>
 					key !== stemKey &&
-					countsAsOrdinaryFallbackCapacity(key, levelZeroRowsRemainAfterClaim)
+					(countsAsOrdinaryFallbackCapacity(key, levelZeroRowsRemainAfterClaim) ||
+						releasableReservedReferenceKeys.has(key))
 			).length;
 			const equalLevelRowsWithoutAlias = otherUnclaimedRowIndexes.filter(
 				(index) =>
@@ -2232,9 +2284,10 @@ export const discoverCatalogFiles = async (
 			).length;
 			const exactOrdinaryKeyCount = dtxObjectKeys.filter(
 				(key) =>
-					!usedDtxKeys.has(key) &&
-					isCatalogEligibleKey(key) &&
-					!sameStemAlternativeKeys.has(key) &&
+					((!usedDtxKeys.has(key) &&
+						isCatalogEligibleKey(key) &&
+						!sameStemAlternativeKeys.has(key)) ||
+						releasableReservedReferenceKeys.has(key)) &&
 					probedLevelByKey.get(key) === rowLevel
 			).length;
 			const aliasRowMustYieldExactStem =

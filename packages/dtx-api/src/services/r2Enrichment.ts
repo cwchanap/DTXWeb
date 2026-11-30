@@ -723,9 +723,12 @@ export const discoverCatalogFiles = async (
 	// uploader now skips unrated charts. While such a row remains unclaimed an
 	// unrated object is a possible exact/positional match, not a placeholder to
 	// reserve; once no zero row remains, zero-probed objects are reserved again.
-	const hasUnclaimedLevelZeroRow = (): boolean =>
+	const hasUnclaimedLevelZeroRow = (excludedRowIndexes?: ReadonlySet<number>): boolean =>
 		dtxFiles.some(
-			(file, index) => !rowsClaimedBySetDef.has(index) && normalizeLevel(file.level) === 0
+			(file, index) =>
+				!rowsClaimedBySetDef.has(index) &&
+				!(excludedRowIndexes?.has(index) ?? false) &&
+				normalizeLevel(file.level) === 0
 		);
 	const usableIneligibleAliasRefsFor = (rowIndex: number): SetDefFileRef[] => {
 		const row = dtxFiles[rowIndex];
@@ -870,9 +873,7 @@ export const discoverCatalogFiles = async (
 				.filter(([index]) => rowHasPreservedStemAlternative(index))
 				.map(([, key]) => key)
 		);
-		const levelZeroRowsRemainAfterClaim = otherUnclaimedRowIndexes.some(
-			(index) => normalizeLevel(dtxFiles[index].level) === 0
-		);
+		const levelZeroRowsRemainAfterClaim = hasUnclaimedLevelZeroRow(new Set([rowIndex]));
 		const ordinaryCandidates = dtxObjectKeys.filter(
 			(key) =>
 				key !== directKey &&
@@ -2156,9 +2157,7 @@ export const discoverCatalogFiles = async (
 			if (rowHasUsableFallback && outsideOrdinaryDemand > 0) {
 				await probePotentialOrdinaryFallbacks();
 			}
-			const levelZeroRowsRemainAfterClaim = otherUnclaimedRowIndexes.some(
-				(index) => normalizeLevel(dtxFiles[index].level) === 0
-			);
+			const levelZeroRowsRemainAfterClaim = hasUnclaimedLevelZeroRow(new Set([rows[0]]));
 			const ordinaryKeyCount = dtxObjectKeys.filter(
 				(key) =>
 					key !== stemKey &&
@@ -2369,8 +2368,9 @@ export const discoverCatalogFiles = async (
 			const groupAliasKeys = new Set(
 				groupRows.flatMap((row) => usableAliasKeysFor(row.index))
 			);
+			const levelZeroRowsRemainAfterClaim = hasUnclaimedLevelZeroRow(groupRowIndexes);
 			const ordinaryKeyCount = dtxObjectKeys.filter((key) =>
-				countsAsOrdinaryFallbackCapacity(key)
+				countsAsOrdinaryFallbackCapacity(key, levelZeroRowsRemainAfterClaim)
 			).length;
 			const outsideOrdinaryDemand = ordinaryDemandCountExcluding(groupRowIndexes);
 			const exactOrdinaryKeyCount = dtxObjectKeys.filter(
@@ -2578,8 +2578,9 @@ export const discoverCatalogFiles = async (
 					const remainingEligibleKeys = dtxObjectKeys.filter(
 						(key) => !usedDtxKeys.has(key) && isCatalogEligibleKey(key)
 					);
+					const levelZeroRowsRemainAfterClaim = hasUnclaimedLevelZeroRow(groupRowIndexes);
 					const ordinaryKeyCount = remainingEligibleKeys.filter((key) =>
-						countsAsOrdinaryFallbackCapacity(key)
+						countsAsOrdinaryFallbackCapacity(key, levelZeroRowsRemainAfterClaim)
 					).length;
 					const outsideOrdinaryDemand = ordinaryDemandCountExcluding(groupRowIndexes);
 					const ordinaryConsumptionCap =

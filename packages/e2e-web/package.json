@@ -12,7 +12,8 @@
 		"playwright": "playwright"
 	},
 	"devDependencies": {
-		"@playwright/test": "^1.65.0",
+		"@dtx/common": "workspace:*",
+		"@playwright/test": "^1.65.1",
 		"dtx-api": "workspace:*",
 		"typescript": "^5.8.3"
 	}

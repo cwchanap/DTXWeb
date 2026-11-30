@@ -1,3 +1,4 @@
+import { LaneMeasureNote } from '../../../chart/note';
 import type { Editor } from '../Editor';
 import type { NoteMove } from './NoteMove';
 
@@ -19,12 +20,20 @@ export interface PasteUndoAction {
 	data: PastedNoteData[];
 }
 
+export interface AddUndoAction {
+	type: 'add';
+	// Undoing an add deletes the inserted chips, so it needs the same fields
+	// as undoing a paste.
+	data: PastedNoteData[];
+}
+
 export interface CutUndoAction {
 	type: 'cut';
 	data: CutNoteData[];
 }
 
-export type AnyUndoAction = UndoAction | MoveUndoAction | PasteUndoAction | CutUndoAction;
+export type AnyUndoAction =
+	UndoAction | MoveUndoAction | PasteUndoAction | AddUndoAction | CutUndoAction;
 
 /**
  * Interface for storing deleted note data for restoration
@@ -49,6 +58,7 @@ export interface MovedNoteData {
 	originalMeasure: number;
 	originalCellOffset: number;
 	originalLaneId: string;
+	originalMeasureLength?: number;
 	noteId: string;
 	// New position
 	newNoteKey: string;
@@ -118,9 +128,10 @@ export class NoteBuffer {
 	recordAction(type: 'delete', data: DeletedNoteData[]): void;
 	recordAction(type: 'move', data: MovedNoteData[]): void;
 	recordAction(type: 'paste', data: PastedNoteData[]): void;
+	recordAction(type: 'add', data: PastedNoteData[]): void;
 	recordAction(type: 'cut', data: CutNoteData[]): void;
 	recordAction(
-		type: 'delete' | 'move' | 'paste' | 'cut',
+		type: 'delete' | 'move' | 'paste' | 'add' | 'cut',
 		data: DeletedNoteData[] | MovedNoteData[] | PastedNoteData[] | CutNoteData[]
 	): void {
 		if (!data || data.length === 0) {
@@ -132,7 +143,7 @@ export class NoteBuffer {
 			this.undoHistory.push({ type, data: [...(data as DeletedNoteData[])] });
 		} else if (type === 'move') {
 			this.undoHistory.push({ type, data: [...(data as MovedNoteData[])] });
-		} else if (type === 'paste') {
+		} else if (type === 'paste' || type === 'add') {
 			this.undoHistory.push({ type, data: [...(data as PastedNoteData[])] });
 		} else if (type === 'cut') {
 			this.undoHistory.push({ type, data: [...(data as CutNoteData[])] });
@@ -170,6 +181,11 @@ export class NoteBuffer {
 				case 'paste':
 					this.undoPaste(lastAction.data, editor);
 					return true;
+				case 'add':
+					// Delete the specific chip the add inserted (by noteID) so a
+					// surviving duplicate-line chip at the same key is not removed.
+					this.undoAdd(lastAction.data, editor);
+					return true;
 				case 'cut':
 					this.undoCut(lastAction.data, editor);
 					return true;
@@ -205,7 +221,7 @@ export class NoteBuffer {
 
 			// Use the exact stored position without normalization to preserve high-resolution positioning
 			// The cellOffset was already properly positioned when the note was originally created
-			this.noteMove!.addNoteToEditor(
+			const restored = this.noteMove!.addNoteToEditor(
 				measure,
 				laneIndex,
 				cellOffset,
@@ -213,10 +229,44 @@ export class NoteBuffer {
 				noteId,
 				measureLength
 			);
+			if (!restored && editor.getByName(deletedNote.noteKey)) {
+				this.restoreChipData(editor, deletedNote);
+				editor.reconcileSharedNoteVisual(measure, laneIndex, cellOffset, laneId);
+			}
 		});
 
 		// Select all restored notes
 		this.selectRestoredNotes(deletedNotes, editor);
+	}
+
+	/**
+	 * Restore a chip to the data structure when another duplicate pattern
+	 * line still owns the shared graphic key. addNoteToEditor skips the
+	 * data write when drawNote fails, so the chip would otherwise be lost.
+	 */
+	private restoreChipData(
+		editor: Editor,
+		note: {
+			measure: number;
+			cellOffset: number;
+			laneId: string;
+			noteId: string;
+			measureLength?: number;
+		}
+	): void {
+		const groups = (editor.getNotes()[note.laneId] ??= []);
+		const target = groups.find(
+			(group) =>
+				group.measure === note.measure &&
+				!group.notes.some((chip) => chip.position === note.cellOffset)
+		);
+		if (target) {
+			target.addNote(note.noteId, note.cellOffset);
+			return;
+		}
+		const group = new LaneMeasureNote(note.measure, note.laneId, [], note.measureLength ?? 1);
+		group.addNote(note.noteId, note.cellOffset);
+		groups.push(group);
 	}
 
 	/**
@@ -263,19 +313,38 @@ export class NoteBuffer {
 				originalLaneIndex,
 				originalCellOffset,
 				originalLaneId,
+				originalMeasureLength,
 				noteId
 			} = movedNote;
+			const measureLength = originalMeasureLength ?? 1;
 
 			// Use the exact original position without normalization to preserve high-resolution positioning
 			// The originalCellOffset was already properly positioned when the note was originally created
-			this.noteMove!.addNoteToEditor(
+			const restored = this.noteMove!.addNoteToEditor(
 				originalMeasure,
 				originalLaneIndex,
 				originalCellOffset,
 				originalLaneId,
 				noteId,
-				1
+				measureLength
 			);
+			// A duplicate pattern line's chip may still own the source cell's
+			// graphic; write the chip back to the data alongside it.
+			if (!restored && editor.getByName(movedNote.originalNoteKey)) {
+				this.restoreChipData(editor, {
+					measure: originalMeasure,
+					cellOffset: originalCellOffset,
+					laneId: originalLaneId,
+					noteId,
+					measureLength
+				});
+				editor.reconcileSharedNoteVisual(
+					originalMeasure,
+					originalLaneIndex,
+					originalCellOffset,
+					originalLaneId
+				);
+			}
 		});
 
 		// Select all restored notes at their original positions
@@ -318,6 +387,21 @@ export class NoteBuffer {
 	}
 
 	/**
+	 * Undoes an add operation by deleting the specific chip that was inserted
+	 */
+	private undoAdd(addedNotes: PastedNoteData[], editor: Editor): void {
+		if (!addedNotes || addedNotes.length === 0) {
+			return;
+		}
+
+		addedNotes.forEach((addedNote) => {
+			editor.deleteNoteByKey(addedNote.noteKey, addedNote.noteId);
+		});
+
+		editor.clearSelection();
+	}
+
+	/**
 	 * Undoes a cut operation by restoring the cut notes to their original positions
 	 * @param cutNotes Array of cut note data to restore
 	 * @param editor The editor instance to restore notes to
@@ -339,7 +423,7 @@ export class NoteBuffer {
 
 			// Use the stored normalized position (no need to normalize again)
 			// since we already stored the actual position from the data structure
-			this.noteMove!.addNoteToEditor(
+			const restored = this.noteMove!.addNoteToEditor(
 				measure,
 				laneIndex,
 				cellOffset,
@@ -347,6 +431,10 @@ export class NoteBuffer {
 				noteId,
 				measureLength
 			);
+			if (!restored && editor.getByName(cutNote.noteKey)) {
+				this.restoreChipData(editor, cutNote);
+				editor.reconcileSharedNoteVisual(measure, laneIndex, cellOffset, laneId);
+			}
 		});
 
 		// Select all restored notes

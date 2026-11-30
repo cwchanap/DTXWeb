@@ -1,5 +1,11 @@
 import type { Editor } from '../Editor';
 import type { NoteMove } from './NoteMove';
+import {
+	canonicalizeCellOffset,
+	isSameCellOffset,
+	parseNoteKey,
+	snapCellOffsetToBarline
+} from '../../../utils/position';
 
 /**
  * Represents a copied note with its position and properties
@@ -73,32 +79,31 @@ export class NoteCopy {
 
 		// Second pass: collect note data with relative positions
 		selectedNotes.forEach((noteKey) => {
-			const parts = noteKey.split('-');
-			if (parts.length === 4) {
-				const laneIndex = parseInt(parts[1]);
-				const measure = parseInt(parts[2]);
-				const cellOffset = parseFloat(parts[3]); // This is already normalized from note key
+			const parsed = parseNoteKey(noteKey);
+			if (parsed) {
+				const { laneIndex, measure, cellOffset } = parsed; // Exact stored position from note key
 				const laneId = editor.getLaneConfigs()[laneIndex].id;
 
-				// Find the note data in the editor's data structure
+				// Find the note data in the editor's data structure. Match the
+				// exact stored position like deleteNoteByKey does: duplicate
+				// pattern lines can hold chips closer than any tolerance, and a
+				// fuzzy match can resolve a different line's chip.
 				if (laneId in notes) {
 					const existingNote = notes[laneId].find(
 						(note) =>
 							note.measure === measure &&
-							note.notes.some((n) => Math.abs(n.position - cellOffset) < 0.0001)
+							note.notes.some((n) => n.position === cellOffset)
 					);
 
 					if (existingNote) {
-						const noteChip = existingNote.notes.find(
-							(n) => Math.abs(n.position - cellOffset) < 0.0001
-						);
+						const noteChip = existingNote.notes.find((n) => n.position === cellOffset);
 
 						if (noteChip) {
 							notesToCopy.push({
 								noteKey,
 								laneIndex,
 								measure,
-								cellOffset, // Keep the normalized position from note key
+								cellOffset, // Keep the exact position from note key
 								laneId,
 								noteId: noteChip.noteID,
 								relativeLaneIndex: laneIndex - referenceLaneIndex,
@@ -159,24 +164,23 @@ export class NoteCopy {
 
 			// Gather note data before deletion
 			selectedNotes.forEach((noteKey) => {
-				const parts = noteKey.split('-');
-				if (parts.length === 4) {
-					const laneIndex = parseInt(parts[1]);
-					const measure = parseInt(parts[2]);
-					const cellOffset = parseFloat(parts[3]); // This is already normalized from note key
+				const parsed = parseNoteKey(noteKey);
+				if (parsed) {
+					const { laneIndex, measure, cellOffset } = parsed; // Exact stored position from note key
 					const laneId = editor.getLaneConfigs()[laneIndex].id;
 
-					// Find the note data in the editor's data structure
+					// Find the note data in the editor's data structure (exact
+					// match, same as copyNotes above)
 					if (laneId in notes) {
 						const existingNote = notes[laneId].find(
 							(note) =>
 								note.measure === measure &&
-								note.notes.some((n) => Math.abs(n.position - cellOffset) < 0.0001)
+								note.notes.some((n) => n.position === cellOffset)
 						);
 
 						if (existingNote) {
 							const noteChip = existingNote.notes.find(
-								(n) => Math.abs(n.position - cellOffset) < 0.0001
+								(n) => n.position === cellOffset
 							);
 
 							if (noteChip) {
@@ -184,7 +188,7 @@ export class NoteCopy {
 									noteKey,
 									laneIndex,
 									measure,
-									cellOffset, // Use the normalized position from note key (same as noteChip.position)
+									cellOffset, // Use the exact position from note key (same as noteChip.position)
 									laneId,
 									noteId: noteChip.noteID,
 									measureLength: existingNote.measureLength
@@ -245,20 +249,33 @@ export class NoteCopy {
 		this.copiedNotes.forEach((copiedNote) => {
 			const newLaneIndex = targetLaneIndex + copiedNote.relativeLaneIndex;
 			let newMeasure = targetMeasure + copiedNote.relativeMeasure;
-			let newCellOffset = targetCellOffset + copiedNote.relativeCellOffset;
+			// Canonicalize + snap float residue so the destination key matches
+			// the stored position of a note already there; a raw sum 1-ulp off
+			// evades the getByName check and pastes a duplicate hit.
+			let newCellOffset = snapCellOffsetToBarline(
+				canonicalizeCellOffset(targetCellOffset + copiedNote.relativeCellOffset)
+			);
 
-			// Handle measure boundary crossing for cellOffset
+			// Handle measure boundary crossing for cellOffset. Canonicalize
+			// after each subtraction: wrapping can leave float residue
+			// (1.333-1 → 0.33333333333333326) that no longer matches the
+			// stored key produced by addNoteToEditor.
 			while (newCellOffset >= 1.0) {
-				newCellOffset -= 1.0;
 				newMeasure += 1;
+				newCellOffset = canonicalizeCellOffset(newCellOffset - 1.0);
 			}
 			while (newCellOffset < 0.0) {
-				newCellOffset += 1.0;
 				newMeasure -= 1;
+				newCellOffset = canonicalizeCellOffset(newCellOffset + 1.0);
 			}
-
-			// Keep the exact calculated position to preserve high-resolution positioning
-			// No normalization needed as the relative offsets preserve the original precision
+			newCellOffset = snapCellOffsetToBarline(newCellOffset);
+			// The negative-wrap loop can exit at exactly 1, which is the next
+			// measure's zero cell. Carry it so occupancy validation scans the
+			// measure where the hit will actually land.
+			if (newCellOffset >= 1.0) {
+				newMeasure += 1;
+				newCellOffset = 0;
+			}
 
 			// Validate target position
 			if (
@@ -272,9 +289,20 @@ export class NoteCopy {
 				const newLaneId = editor.getLaneConfigs()[newLaneIndex].id;
 				const newKey = `note-${newLaneIndex}-${newMeasure}-${newCellOffset}`;
 
-				// Check if position is already occupied
+				// Check if position is already occupied (both by exact graphic key
+				// and by existing note data within accumulated canonicalization drift,
+				// e.g. repeating fractions like 4/7 - 3/7 vs 1/7 or 18/254 - 9/254 vs 9/254).
 				const existingNote = editor.getPanelContainer().getByName(newKey);
-				if (!existingNote) {
+				const existingDriftHit = (editor.getNotes?.()?.[newLaneId] ?? []).some(
+					(group) =>
+						group.measure === newMeasure &&
+						group.notes.some(
+							(chip) =>
+								chip.position !== newCellOffset &&
+								isSameCellOffset(chip.position, newCellOffset)
+						)
+				);
+				if (!existingNote && !existingDriftHit) {
 					notesToPaste.push({
 						laneIndex: newLaneIndex,
 						measure: newMeasure,

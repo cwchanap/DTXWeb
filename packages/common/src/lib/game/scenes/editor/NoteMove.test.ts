@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { NoteMove } from './NoteMove';
+import { NoteBuffer } from './NoteBuffer';
 import type { Editor } from '../Editor';
 import type { MovedNoteData } from './NoteBuffer';
 import { LaneMeasureNote } from '../../../chart/note';
+import { canonicalizeCellOffset, parseNoteKey } from '../../../utils/position';
 import Phaser from 'phaser'; // Import to ensure global mock is available
 
 const createMockGraphics = (): Phaser.GameObjects.Graphics =>
@@ -386,6 +388,35 @@ describe('NoteMove', () => {
 			expect(mockRecordMoveAction).toHaveBeenCalled();
 		});
 
+		it('should canonicalize the offset after wrapping across a barline', () => {
+			// Moving 7/12 from 0.75 wraps to 0.33333333333333326 unless the
+			// subtraction residue is canonicalized; the recorded new key
+			// must match the stored position so undoMove can delete it.
+			const notesToMove: Array<{ newKey: string }> = [];
+			const noteMoveInternals = noteMove as unknown as {
+				draggedNotes: Set<string>;
+				calculateNewPositions: (
+					laneOffsetDelta: number,
+					measureOffsetDelta: number,
+					cellOffsetDelta: number,
+					originalNoteIds: Map<string, string>,
+					notesToMove: Array<Record<string, unknown>>
+				) => void;
+			};
+			noteMoveInternals.draggedNotes = new Set(['note-1-1-0.75']);
+
+			noteMoveInternals.calculateNewPositions(
+				0,
+				0,
+				7 / 12,
+				new Map([['note-1-1-0.75', '12']]),
+				notesToMove as Array<Record<string, unknown>>
+			);
+
+			expect(notesToMove).toHaveLength(1);
+			expect(notesToMove[0].newKey).toBe('note-1-2-0.3333333333333333');
+		});
+
 		it('should allow move when existing note at target position is part of dragged set', () => {
 			// Origin at note-0-1-0, also dragging note-0-1-0.5
 			// Target: measure 1, cellOffset 0.5 → origin moves to where note-0-1-0.5 is
@@ -423,6 +454,686 @@ describe('NoteMove', () => {
 			expect(noteMove.isCurrentlyDragging).toBe(false);
 			expect(mockRecordMoveAction).toHaveBeenCalled();
 			expect(mockEditor.drawNote).toHaveBeenCalled();
+		});
+
+		it('should resolve the chip at the exact key position when another line sits within the old tolerance', () => {
+			// Duplicate pattern lines keep distinct positions closer than the
+			// old 0.001 fuzzy lookup: 145/576 and 97/384 are ~0.00087 apart.
+			// A tolerance find lands on whichever group sorts first, recording
+			// a noteID that deleteNoteByKey (exact match) never removes.
+			const posA = canonicalizeCellOffset(145 / 576);
+			const posB = canonicalizeCellOffset(97 / 384);
+			expect(Math.abs(posA - posB)).toBeLessThan(0.001);
+
+			const lineA = new LaneMeasureNote(1, 'lane1', [{ noteID: '01', position: posA }]);
+			const lineB = new LaneMeasureNote(1, 'lane1', [{ noteID: '02', position: posB }]);
+			mockEditor._setMockNotes({ lane1: [lineA, lineB] });
+
+			const internals = noteMove as unknown as {
+				draggedNotes: Set<string>;
+				collectOriginalNoteIds: () => Map<string, string>;
+			};
+			const key = `note-0-1-${posB}`;
+			internals.draggedNotes = new Set([key]);
+
+			expect(internals.collectOriginalNoteIds().get(key)).toBe('02');
+		});
+
+		it('should not place a dragged note when its source chip no longer exists', () => {
+			const selectedNotes = new Set(['note-0-1-0']);
+			mockEditor._setMockNotes({
+				lane1: [new LaneMeasureNote(1, 'lane1', [{ noteID: '11', position: 0 }])]
+			});
+			mockEditor.input.activePointer = { x: 150, y: 50 } as any;
+
+			noteMove.startDrag(createMockPointer(100, -400), 'note-0-1-0', selectedNotes);
+			// Undoing the add during the drag removes the source chip and live selection.
+			mockEditor._setMockNotes({});
+			selectedNotes.clear();
+			mockEditor.drawNote.mockClear();
+			const deleteNoteByKey = vi.fn();
+
+			noteMove.completeDrag(selectedNotes, vi.fn(), vi.fn(), deleteNoteByKey);
+
+			expect(deleteNoteByKey).not.toHaveBeenCalled();
+			expect(mockEditor.drawNote).not.toHaveBeenCalled();
+			expect(mockRecordMoveAction).not.toHaveBeenCalled();
+		});
+
+		it('should refuse a move dependent on a dragged destination whose source is missing', () => {
+			mockEditor._setMockNotes({
+				lane1: [new LaneMeasureNote(1, 'lane1', [{ noteID: '02', position: 0.25 }])]
+			});
+			mockEditor._addMockGameObject('note-0-1-0');
+
+			const internals = noteMove as unknown as {
+				draggedNotes: Set<string>;
+				calculateNewPositions: (
+					laneOffsetDelta: number,
+					measureOffsetDelta: number,
+					cellOffsetDelta: number,
+					originalNoteIds: Map<string, string>,
+					notesToMove: Array<{ oldKey: string; newKey: string }>
+				) => void;
+			};
+			internals.draggedNotes = new Set(['note-0-1-0', 'note-0-1-0.25']);
+
+			const notesToMove: Array<{ oldKey: string; newKey: string }> = [];
+			internals.calculateNewPositions(
+				0,
+				0,
+				-0.25,
+				new Map([['note-0-1-0.25', '02']]),
+				notesToMove
+			);
+
+			expect(notesToMove).toEqual([]);
+		});
+
+		it('should refuse a destination whose dragged graphic leaves a survivor chip', () => {
+			// Two pattern lines share cell 0.5: '02' is dragged away but '03'
+			// keeps the graphic alive, so '01'@0 moving there would be deleted
+			// at its source and then refused by drawNote.
+			const lineA = new LaneMeasureNote(1, 'lane1', [{ noteID: '01', position: 0 }]);
+			const lineB = new LaneMeasureNote(1, 'lane1', [{ noteID: '02', position: 0.5 }]);
+			const lineC = new LaneMeasureNote(1, 'lane1', [{ noteID: '03', position: 0.5 }]);
+			mockEditor._setMockNotes({ lane1: [lineA, lineB, lineC] });
+			mockEditor._addMockGameObject('note-0-1-0.5');
+
+			const internals = noteMove as unknown as {
+				draggedNotes: Set<string>;
+				calculateNewPositions: (
+					laneOffsetDelta: number,
+					measureOffsetDelta: number,
+					cellOffsetDelta: number,
+					originalNoteIds: Map<string, string>,
+					notesToMove: Array<{ oldKey: string; newKey: string }>
+				) => void;
+			};
+			internals.draggedNotes = new Set(['note-0-1-0', 'note-0-1-0.5']);
+
+			const notesToMove: Array<{ oldKey: string; newKey: string }> = [];
+			internals.calculateNewPositions(
+				0,
+				0,
+				0.5,
+				new Map([
+					['note-0-1-0', '01'],
+					['note-0-1-0.5', '02']
+				]),
+				notesToMove
+			);
+
+			expect(notesToMove.map((n) => n.oldKey)).toEqual(['note-0-1-0.5']);
+			expect(notesToMove[0].newKey).toBe('note-0-2-0');
+		});
+
+		it('should refuse a move chained behind a blocked dragged destination', () => {
+			// Chain 0→0.25→0.5 where a duplicate line keeps a chip at 0.5:
+			// the 0.25 move is refused by the survivor check, so 0→0.25 must
+			// be refused too — its destination stays occupied and the deleted
+			// source chip would be lost.
+			const lineA = new LaneMeasureNote(1, 'lane1', [
+				{ noteID: '01', position: 0 },
+				{ noteID: '02', position: 0.25 },
+				{ noteID: '03', position: 0.5 }
+			]);
+			const lineB = new LaneMeasureNote(1, 'lane1', [{ noteID: '04', position: 0.5 }]);
+			mockEditor._setMockNotes({ lane1: [lineA, lineB] });
+			mockEditor._addMockGameObject('note-0-1-0.25');
+			mockEditor._addMockGameObject('note-0-1-0.5');
+
+			const internals = noteMove as unknown as {
+				draggedNotes: Set<string>;
+				calculateNewPositions: (
+					laneOffsetDelta: number,
+					measureOffsetDelta: number,
+					cellOffsetDelta: number,
+					originalNoteIds: Map<string, string>,
+					notesToMove: Array<{ oldKey: string; newKey: string }>
+				) => void;
+			};
+			internals.draggedNotes = new Set(['note-0-1-0', 'note-0-1-0.25', 'note-0-1-0.5']);
+
+			const notesToMove: Array<{ oldKey: string; newKey: string }> = [];
+			internals.calculateNewPositions(
+				0,
+				0,
+				0.25,
+				new Map([
+					['note-0-1-0', '01'],
+					['note-0-1-0.25', '02'],
+					['note-0-1-0.5', '03']
+				]),
+				notesToMove
+			);
+
+			expect(notesToMove.map((n) => n.oldKey)).toEqual(['note-0-1-0.5']);
+			expect(notesToMove[0].newKey).toBe('note-0-1-0.75');
+		});
+
+		it('should cascade a refusal through a chain of dragged destinations', () => {
+			// 0→0.25→0.5→0.75 where an unselected chip keeps 0.75: the 0.5
+			// move is refused outright, and the refusal must propagate back
+			// through both dragged dependents — a single-hop check would
+			// still schedule 0→0.25 after 0.25→0.5 is refused.
+			const lineA = new LaneMeasureNote(1, 'lane1', [
+				{ noteID: '01', position: 0 },
+				{ noteID: '02', position: 0.25 },
+				{ noteID: '03', position: 0.5 },
+				{ noteID: '04', position: 0.75 }
+			]);
+			mockEditor._setMockNotes({ lane1: [lineA] });
+			mockEditor._addMockGameObject('note-0-1-0.25');
+			mockEditor._addMockGameObject('note-0-1-0.5');
+			mockEditor._addMockGameObject('note-0-1-0.75');
+
+			const internals = noteMove as unknown as {
+				draggedNotes: Set<string>;
+				calculateNewPositions: (
+					laneOffsetDelta: number,
+					measureOffsetDelta: number,
+					cellOffsetDelta: number,
+					originalNoteIds: Map<string, string>,
+					notesToMove: Array<{ oldKey: string; newKey: string }>
+				) => void;
+			};
+			internals.draggedNotes = new Set(['note-0-1-0', 'note-0-1-0.25', 'note-0-1-0.5']);
+
+			const notesToMove: Array<{ oldKey: string; newKey: string }> = [];
+			internals.calculateNewPositions(
+				0,
+				0,
+				0.25,
+				new Map([
+					['note-0-1-0', '01'],
+					['note-0-1-0.25', '02'],
+					['note-0-1-0.5', '03']
+				]),
+				notesToMove
+			);
+
+			expect(notesToMove).toEqual([]);
+		});
+
+		it('should refuse a destination held by a chip a few ulps off the computed key', () => {
+			// Reproduced from PR #365 review: a seven-cell pattern holds same-lane
+			// hits at 1/7, 3/7, 4/7. Dragging 3/7 to offset 0 moves 4/7 onto
+			// 0.14285714285714, but the stored 1/7 chip sits at
+			// 0.142857142857143 — the exact graphic-key lookup misses it and the
+			// moved hit duplicates the occupied cell.
+			const p17 = canonicalizeCellOffset(1 / 7); // 0.142857142857143
+			const p37 = canonicalizeCellOffset(3 / 7); // 0.42857142857143
+			const p47 = canonicalizeCellOffset(4 / 7); // 0.57142857142857
+			expect(canonicalizeCellOffset(p47 - p37)).not.toBe(p17);
+
+			const lineA = new LaneMeasureNote(1, 'lane1', [
+				{ noteID: '01', position: p17 },
+				{ noteID: '02', position: p37 },
+				{ noteID: '03', position: p47 }
+			]);
+			mockEditor._setMockNotes({ lane1: [lineA] });
+			mockEditor._addMockGameObject(`note-0-1-${p17}`);
+
+			const key37 = `note-0-1-${p37}`;
+			const key47 = `note-0-1-${p47}`;
+			const internals = noteMove as unknown as {
+				draggedNotes: Set<string>;
+				calculateNewPositions: (
+					laneOffsetDelta: number,
+					measureOffsetDelta: number,
+					cellOffsetDelta: number,
+					originalNoteIds: Map<string, string>,
+					notesToMove: Array<{ oldKey: string; newKey: string }>
+				) => void;
+			};
+			internals.draggedNotes = new Set([key37, key47]);
+
+			const notesToMove: Array<{ oldKey: string; newKey: string }> = [];
+			internals.calculateNewPositions(
+				0,
+				0,
+				-p37,
+				new Map([
+					[key37, '02'],
+					[key47, '03']
+				]),
+				notesToMove
+			);
+
+			// The 3/7 note lands on empty offset 0; the 4/7 note is refused
+			// instead of duplicating the drifted 1/7 cell.
+			expect(notesToMove.map((n) => n.oldKey)).toEqual([key37]);
+			expect(notesToMove[0].newKey).toBe('note-0-1-0');
+		});
+
+		it('refuses a 254-cell destination when accumulated canonicalization error exceeds 16 ULPs', () => {
+			const pos9 = canonicalizeCellOffset(9 / 254);
+			const pos18 = canonicalizeCellOffset(18 / 254);
+			expect(Math.abs(canonicalizeCellOffset(pos18 - pos9) - pos9)).toBeGreaterThan(
+				Number.EPSILON * 16
+			);
+
+			const lineA = new LaneMeasureNote(1, 'lane1', [
+				{ noteID: '01', position: pos9 },
+				{ noteID: '02', position: pos18 }
+			]);
+			mockEditor._setMockNotes({ lane1: [lineA] });
+			mockEditor._addMockGameObject(`note-0-1-${pos9}`);
+			mockEditor._addMockGameObject(`note-0-1-${pos18}`);
+
+			const key18 = `note-0-1-${pos18}`;
+			const internals = noteMove as unknown as {
+				draggedNotes: Set<string>;
+				calculateNewPositions: (
+					laneOffsetDelta: number,
+					measureOffsetDelta: number,
+					cellOffsetDelta: number,
+					originalNoteIds: Map<string, string>,
+					notesToMove: Array<{ oldKey: string; newKey: string }>
+				) => void;
+			};
+			internals.draggedNotes = new Set([key18]);
+
+			const notesToMove: Array<{ oldKey: string; newKey: string }> = [];
+			internals.calculateNewPositions(0, 0, -pos9, new Map([[key18, '02']]), notesToMove);
+
+			expect(notesToMove).toEqual([]);
+		});
+
+		it('moves a group note onto an off-grid cell vacated by another selected note', () => {
+			// 1/7, 3/7, and 4/7 are selected; dragging 3/7 to the measure
+			// start moves 1/7 into the previous measure. The 4/7 note's
+			// computed cell is a few ulps off the stored 1/7 position, but
+			// that occupant vacates in the same drag, so 4/7 must follow it
+			// instead of staying behind.
+			const p17 = canonicalizeCellOffset(1 / 7);
+			const p37 = canonicalizeCellOffset(3 / 7);
+			const p47 = canonicalizeCellOffset(4 / 7);
+			expect(canonicalizeCellOffset(p47 - p37)).not.toBe(p17);
+
+			const lineA = new LaneMeasureNote(2, 'lane1', [
+				{ noteID: '01', position: p17 },
+				{ noteID: '02', position: p37 },
+				{ noteID: '03', position: p47 }
+			]);
+			mockEditor._setMockNotes({ lane1: [lineA] });
+
+			const key17 = `note-0-2-${p17}`;
+			const key37 = `note-0-2-${p37}`;
+			const key47 = `note-0-2-${p47}`;
+			const internals = noteMove as unknown as {
+				draggedNotes: Set<string>;
+				calculateNewPositions: (
+					laneOffsetDelta: number,
+					measureOffsetDelta: number,
+					cellOffsetDelta: number,
+					originalNoteIds: Map<string, string>,
+					notesToMove: Array<{ oldKey: string; newKey: string }>
+				) => void;
+			};
+			internals.draggedNotes = new Set([key17, key37, key47]);
+
+			const notesToMove: Array<{ oldKey: string; newKey: string }> = [];
+			internals.calculateNewPositions(
+				0,
+				0,
+				-p37,
+				new Map([
+					[key17, '01'],
+					[key37, '02'],
+					[key47, '03']
+				]),
+				notesToMove
+			);
+
+			expect(notesToMove.map((n) => n.oldKey)).toEqual([key17, key37, key47]);
+			expect(notesToMove.map((n) => n.newKey)).toEqual([
+				`note-0-1-${canonicalizeCellOffset(p17 - p37 + 1)}`,
+				'note-0-2-0',
+				`note-0-2-${canonicalizeCellOffset(p47 - p37)}`
+			]);
+		});
+
+		it('refuses an off-grid destination whose selected occupant cannot vacate', () => {
+			// Same 1/7, 3/7, 4/7 group in measure 0. Dragging 3/7 to the
+			// measure start pushes 1/7 into measure -1, so its move is
+			// refused and the drifted cell stays occupied — 4/7 must stay
+			// behind rather than land on top of it.
+			const p17 = canonicalizeCellOffset(1 / 7);
+			const p37 = canonicalizeCellOffset(3 / 7);
+			const p47 = canonicalizeCellOffset(4 / 7);
+
+			const lineA = new LaneMeasureNote(0, 'lane1', [
+				{ noteID: '01', position: p17 },
+				{ noteID: '02', position: p37 },
+				{ noteID: '03', position: p47 }
+			]);
+			mockEditor._setMockNotes({ lane1: [lineA] });
+
+			const key17 = `note-0-0-${p17}`;
+			const key37 = `note-0-0-${p37}`;
+			const key47 = `note-0-0-${p47}`;
+			const internals = noteMove as unknown as {
+				draggedNotes: Set<string>;
+				calculateNewPositions: (
+					laneOffsetDelta: number,
+					measureOffsetDelta: number,
+					cellOffsetDelta: number,
+					originalNoteIds: Map<string, string>,
+					notesToMove: Array<{ oldKey: string; newKey: string }>
+				) => void;
+			};
+			internals.draggedNotes = new Set([key17, key37, key47]);
+
+			const notesToMove: Array<{ oldKey: string; newKey: string }> = [];
+			internals.calculateNewPositions(
+				0,
+				0,
+				-p37,
+				new Map([
+					[key17, '01'],
+					[key37, '02'],
+					[key47, '03']
+				]),
+				notesToMove
+			);
+
+			expect(notesToMove.map((n) => n.oldKey)).toEqual([key37]);
+			expect(notesToMove[0].newKey).toBe('note-0-0-0');
+		});
+
+		it('moves and restores every chip in an off-grid group drag', () => {
+			// End-to-end: performMove deletes all three sources before
+			// placing them, so the drift dependency must not lose a chip.
+			// Undo then restores the same IDs at their original positions.
+			const p17 = canonicalizeCellOffset(1 / 7);
+			const p37 = canonicalizeCellOffset(3 / 7);
+			const p47 = canonicalizeCellOffset(4 / 7);
+
+			const notes: Record<string, LaneMeasureNote[]> = {
+				lane1: [
+					new LaneMeasureNote(2, 'lane1', [
+						{ noteID: '01', position: p17 },
+						{ noteID: '02', position: p37 },
+						{ noteID: '03', position: p47 }
+					])
+				]
+			};
+			const graphics = new Map<string, { name: string; destroy: ReturnType<typeof vi.fn> }>();
+			const selectedNotes = new Set<string>();
+			const keyOf = (measure: number, offset: number) => `note-0-${measure}-${offset}`;
+
+			const editor = {
+				add: {
+					graphics: vi.fn().mockReturnValue({
+						setAlpha: vi.fn(),
+						clear: vi.fn(),
+						fillStyle: vi.fn(),
+						fillRect: vi.fn(),
+						strokeRect: vi.fn(),
+						destroy: vi.fn()
+					})
+				},
+				getPanelContainer: vi.fn().mockReturnValue({
+					getByName: (name: string) => graphics.get(name),
+					y: 0
+				}),
+				getByName: (name: string) => graphics.get(name),
+				getLaneConfigs: vi.fn().mockReturnValue([{ id: 'lane1', noteColor: 0xff0000 }]),
+				getNotes: vi.fn(() => notes),
+				getCellsPerMeasure: vi.fn().mockReturnValue(16),
+				getMeasureCount: vi.fn().mockReturnValue(100),
+				getMeasureHeight: vi.fn().mockReturnValue(400),
+				getOffsetX: vi.fn().mockReturnValue(100),
+				getOffsetY: vi.fn().mockReturnValue(200),
+				getCellWidth: vi.fn().mockReturnValue(50),
+				getCellHeightValue: vi.fn().mockReturnValue(25),
+				getCellMargin: vi.fn().mockReturnValue(2),
+				getTotalMesaureOffest: vi.fn().mockReturnValue(0),
+				getCellHeightAt: vi.fn().mockReturnValue(20),
+				getNoteSize: vi.fn().mockReturnValue(18),
+				drawNote: vi.fn((measure: number, _laneIndex: number, cellOffset: number) => {
+					const key = keyOf(measure, cellOffset);
+					if (graphics.has(key)) return false;
+					graphics.set(key, { name: key, destroy: vi.fn() });
+					return true;
+				}),
+				deleteNoteByKey: vi.fn((key: string) => {
+					const parsed = parseNoteKey(key);
+					if (!parsed) return;
+					const groups = notes.lane1 ?? [];
+					const group = groups.find(
+						(note) =>
+							note.measure === parsed.measure &&
+							note.notes.some((chip) => chip.position === parsed.cellOffset)
+					);
+					if (group) {
+						const chipIndex = group.notes.findIndex(
+							(chip) => chip.position === parsed.cellOffset
+						);
+						group.notes.splice(chipIndex, 1);
+						// NoteManager drops an emptied measure group (and lane
+						// entry), so placement must recreate it.
+						if (group.notes.length === 0) {
+							notes.lane1 = groups.filter((note) => note !== group);
+							if (notes.lane1.length === 0) delete notes.lane1;
+						}
+					}
+					const occupied = (notes.lane1 ?? []).some(
+						(note) =>
+							note.measure === parsed.measure &&
+							note.notes.some((chip) => chip.position === parsed.cellOffset)
+					);
+					if (!occupied) {
+						graphics.get(key)?.destroy();
+						graphics.delete(key);
+					}
+				}),
+				clearSelection: vi.fn(() => selectedNotes.clear()),
+				selectedNotes,
+				highlightSelectedNote: vi.fn(),
+				reconcileSharedNoteVisual: vi.fn(),
+				input: { activePointer: { x: 100, y: -600 } }
+			};
+
+			for (const position of [p17, p37, p47]) {
+				graphics.set(keyOf(2, position), { name: keyOf(2, position), destroy: vi.fn() });
+			}
+
+			const noteBuffer = new NoteBuffer();
+			const dragMove = new NoteMove(editor as unknown as Editor, (moved) =>
+				noteBuffer.recordAction('move', moved)
+			);
+			noteBuffer.setNoteMove(dragMove);
+
+			const selection = new Set([keyOf(2, p17), keyOf(2, p37), keyOf(2, p47)]);
+			dragMove.startDrag(
+				{ x: 100, y: -600 } as Phaser.Input.Pointer,
+				keyOf(2, p37),
+				selection
+			);
+			dragMove.completeDrag(
+				selection,
+				editor.clearSelection,
+				editor.highlightSelectedNote,
+				editor.deleteNoteByKey
+			);
+
+			const chipsByMeasure = (measure: number) =>
+				notes.lane1
+					.filter((note) => note.measure === measure)
+					.flatMap((note) => note.notes)
+					.sort((a, b) => a.position - b.position);
+
+			expect(chipsByMeasure(1)).toEqual([
+				{ noteID: '01', position: canonicalizeCellOffset(p17 - p37 + 1) }
+			]);
+			expect(chipsByMeasure(2)).toEqual([
+				{ noteID: '02', position: 0 },
+				{ noteID: '03', position: canonicalizeCellOffset(p47 - p37) }
+			]);
+
+			expect(noteBuffer.undoLastAction(editor as unknown as Editor)).toBe(true);
+			expect(chipsByMeasure(1)).toEqual([]);
+			expect(chipsByMeasure(2)).toEqual([
+				{ noteID: '01', position: p17 },
+				{ noteID: '02', position: p37 },
+				{ noteID: '03', position: p47 }
+			]);
+		});
+
+		it('preserves original measureLength on undo when another chip owns the source graphic', () => {
+			const notes: Record<string, LaneMeasureNote[]> = {
+				lane1: [
+					new LaneMeasureNote(0, 'lane1', [{ noteID: '01', position: 0.5 }], 2),
+					new LaneMeasureNote(0, 'lane1', [{ noteID: '02', position: 0.5 }], 2)
+				]
+			};
+			const graphics = new Map<string, { name: string; destroy: ReturnType<typeof vi.fn> }>([
+				['note-0-0-0.5', { name: 'note-0-0-0.5', destroy: vi.fn() }]
+			]);
+			const selectedNotes = new Set<string>();
+			const editor = {
+				add: {
+					graphics: vi.fn().mockReturnValue({
+						setAlpha: vi.fn(),
+						clear: vi.fn(),
+						fillStyle: vi.fn(),
+						fillRect: vi.fn(),
+						strokeRect: vi.fn(),
+						destroy: vi.fn()
+					})
+				},
+				getPanelContainer: vi.fn().mockReturnValue({
+					getByName: (name: string) => graphics.get(name),
+					y: 0
+				}),
+				getByName: (name: string) => graphics.get(name),
+				getLaneConfigs: vi.fn().mockReturnValue([{ id: 'lane1', noteColor: 0xff0000 }]),
+				getNotes: vi.fn(() => notes),
+				getCellsPerMeasure: vi.fn().mockReturnValue(16),
+				getMeasureCount: vi.fn().mockReturnValue(100),
+				getMeasureHeight: vi.fn().mockReturnValue(400),
+				getOffsetX: vi.fn().mockReturnValue(100),
+				getOffsetY: vi.fn().mockReturnValue(200),
+				getCellWidth: vi.fn().mockReturnValue(50),
+				getCellHeightValue: vi.fn().mockReturnValue(25),
+				getCellMargin: vi.fn().mockReturnValue(2),
+				getTotalMesaureOffest: vi.fn().mockReturnValue(0),
+				getCellHeightAt: vi.fn().mockReturnValue(20),
+				getNoteSize: vi.fn().mockReturnValue(18),
+				drawNote: vi.fn((measure: number, _laneIndex: number, cellOffset: number) => {
+					const key = `note-0-${measure}-${cellOffset}`;
+					if (graphics.has(key)) return false;
+					graphics.set(key, { name: key, destroy: vi.fn() });
+					return true;
+				}),
+				deleteNoteByKey: vi.fn((key: string) => {
+					const parsed = parseNoteKey(key);
+					if (!parsed) return;
+					const groups = notes.lane1 ?? [];
+					const group = groups.find(
+						(note) =>
+							note.measure === parsed.measure &&
+							note.notes.some((chip) => chip.position === parsed.cellOffset)
+					);
+					if (group) {
+						const chipIndex = group.notes.findIndex(
+							(chip) => chip.position === parsed.cellOffset
+						);
+						group.notes.splice(chipIndex, 1);
+						if (group.notes.length === 0) {
+							notes.lane1 = groups.filter((note) => note !== group);
+						}
+					}
+					const occupied = (notes.lane1 ?? []).some(
+						(note) =>
+							note.measure === parsed.measure &&
+							note.notes.some((chip) => chip.position === parsed.cellOffset)
+					);
+					if (!occupied) {
+						graphics.get(key)?.destroy();
+						graphics.delete(key);
+					}
+				}),
+				clearSelection: vi.fn(() => selectedNotes.clear()),
+				selectedNotes,
+				highlightSelectedNote: vi.fn(),
+				reconcileSharedNoteVisual: vi.fn(),
+				input: { activePointer: { x: 100, y: -150 } }
+			};
+
+			const noteBuffer = new NoteBuffer();
+			const dragMove = new NoteMove(editor as unknown as Editor, (moved) =>
+				noteBuffer.recordAction('move', moved)
+			);
+			noteBuffer.setNoteMove(dragMove);
+
+			const selection = new Set(['note-0-0-0.5']);
+			dragMove.startDrag(
+				{ x: 100, y: -100 } as Phaser.Input.Pointer,
+				'note-0-0-0.5',
+				selection
+			);
+			dragMove.completeDrag(
+				selection,
+				editor.clearSelection,
+				editor.highlightSelectedNote,
+				editor.deleteNoteByKey
+			);
+
+			expect(noteBuffer.undoLastAction(editor as unknown as Editor)).toBe(true);
+			const restoredGroup = notes.lane1.find((g) =>
+				g.notes.some((c) => c.noteID === '01' && c.position === 0.5)
+			);
+			expect(restoredGroup?.measureLength).toBe(2);
+			expect(restoredGroup?.toPattern()).toBe('00010000');
+		});
+
+		it('should restore the source note and not record a move when destination placement fails', () => {
+			const selectedNotes = new Set(['note-0-1-0']);
+			const lane1Notes = LaneMeasureNote.parseFromPattern('11000000000000000000000000000000');
+			mockEditor._setMockNotes({ lane1: [new LaneMeasureNote(1, 'lane1', lane1Notes)] });
+			mockEditor._addMockGameObject('note-0-1-0');
+			mockEditor.drawNote.mockReturnValueOnce(false).mockReturnValueOnce(true);
+
+			const deleteNoteByKey = vi.fn((key: string) => {
+				const parsed = parseNoteKey(key);
+				if (!parsed) return;
+				const notes = mockEditor._getMockNotes();
+				const laneId = mockEditor.getLaneConfigs()[parsed.laneIndex].id;
+				const groups = notes[laneId] ?? [];
+				const group = groups.find(
+					(g) =>
+						g.measure === parsed.measure &&
+						g.notes.some((chip) => chip.position === parsed.cellOffset)
+				);
+				if (group) {
+					const chipIndex = group.notes.findIndex(
+						(chip) => chip.position === parsed.cellOffset
+					);
+					group.notes.splice(chipIndex, 1);
+					if (group.notes.length === 0) {
+						notes[laneId] = groups.filter((g) => g !== group);
+					}
+				}
+				const objects = mockEditor._getMockGameObjects();
+				const objIndex = objects.findIndex((obj) => obj.name === key);
+				if (objIndex !== -1) objects.splice(objIndex, 1);
+			});
+
+			const pointer = createMockPointer(150, 50);
+			noteMove.startDrag(pointer, 'note-0-1-0', selectedNotes);
+			noteMove.completeDrag(selectedNotes, vi.fn(), vi.fn(), deleteNoteByKey);
+
+			expect(deleteNoteByKey).toHaveBeenCalledWith('note-0-1-0');
+			expect(mockEditor.drawNote).toHaveBeenLastCalledWith(1, 0, 0, '11');
+			expect(mockRecordMoveAction).not.toHaveBeenCalled();
+			expect(mockEditor.getNotes().lane1.flatMap((g) => g.notes)).toEqual([
+				{ noteID: '11', position: 0 }
+			]);
+			expect(selectedNotes).toEqual(new Set(['note-0-1-0']));
 		});
 	});
 
@@ -506,6 +1217,21 @@ describe('NoteMove', () => {
 			const addedChip = realNote.notes.find((n) => n.position === 0.5);
 			expect(addedChip).toBeDefined();
 		});
+
+		it('should keep a same-position chip in another pattern line instead of overwriting it', () => {
+			const lineA = new LaneMeasureNote(1, 'lane1', [{ noteID: '11', position: 0.5 }]);
+			const lineB = new LaneMeasureNote(1, 'lane1', [{ noteID: '12', position: 0.5 }]);
+			mockEditor._setMockNotes({ lane1: [lineA, lineB] });
+			mockEditor.drawNote.mockReturnValue(true);
+
+			noteMove.addNoteToEditor(1, 0, 0.5, 'lane1', '13');
+
+			const groups = mockEditor._getMockNotes().lane1;
+			expect(groups).toHaveLength(3);
+			expect(groups[0].notes).toContainEqual({ noteID: '11', position: 0.5 });
+			expect(groups[1].notes).toContainEqual({ noteID: '12', position: 0.5 });
+			expect(groups[2].notes).toContainEqual({ noteID: '13', position: 0.5 });
+		});
 	});
 
 	describe('updateSelectionAfterMove with Graphics instances', () => {
@@ -577,6 +1303,91 @@ describe('NoteMove', () => {
 
 			// highlightSelectedNote should have been called for both moved and unmovable notes
 			expect(highlightSelectedNote).toHaveBeenCalledWith(mockGraphics);
+		});
+	});
+
+	describe('duplicate destination claim before dependency propagation', () => {
+		it('refuses a dependent note when its dragged target loses a duplicate-destination claim', () => {
+			const deleteNoteByKey = vi.fn();
+			const offsetB = 0.700000000000003;
+			const offsetC = 0.200000000000003;
+			const noteData = new LaneMeasureNote(0, 'lane1', [
+				{ noteID: '14', position: offsetC },
+				{ noteID: '12', position: 0.7 },
+				{ noteID: '13', position: offsetB }
+			]);
+			mockEditor._setMockNotes({ lane1: [noteData] });
+
+			const keyA = 'note-0-0-0.7';
+			const keyB = `note-0-0-${offsetB}`;
+			const keyC = `note-0-0-${offsetC}`;
+			mockEditor._addMockGameObject(keyA);
+			mockEditor._addMockGameObject(keyB);
+			mockEditor._addMockGameObject(keyC);
+
+			const internals = noteMove as unknown as {
+				draggedNotes: Set<string>;
+				calculateNewPositions: (
+					laneOffsetDelta: number,
+					measureOffsetDelta: number,
+					cellOffsetDelta: number,
+					originalNoteIds: Map<string, string>,
+					notesToMove: Array<{
+						oldKey: string;
+						newKey: string;
+						laneIndex: number;
+						measure: number;
+						cellOffset: number;
+						laneId: string;
+						originalNoteId: string;
+					}>
+				) => void;
+				performMove: (
+					notesToMove: Array<{
+						oldKey: string;
+						newKey: string;
+						laneIndex: number;
+						measure: number;
+						cellOffset: number;
+						laneId: string;
+						originalNoteId: string;
+					}>,
+					deleteNoteByKey: (noteKey: string) => void
+				) => { movedNotes: string[]; unmovableNotes: string[] };
+			};
+
+			// Adding +0.5 crosses 1.0 for A (0.7) and B (0.700000000000003), where
+			// toPrecision(15) collapses both to 1.2 -> note-0-1-0.2. A claims
+			// note-0-1-0.2 so B stays at offsetB. C (0.200000000000003 + 0.5) stays
+			// under 1.0 and targets B's original cell (offsetB), so C must also be
+			// refused before performMove.
+			internals.draggedNotes = new Set([keyA, keyB, keyC]);
+			const notesToMove: Array<{
+				oldKey: string;
+				newKey: string;
+				laneIndex: number;
+				measure: number;
+				cellOffset: number;
+				laneId: string;
+				originalNoteId: string;
+			}> = [];
+			internals.calculateNewPositions(
+				0,
+				0,
+				0.5,
+				new Map([
+					[keyA, '12'],
+					[keyB, '13'],
+					[keyC, '14']
+				]),
+				notesToMove
+			);
+
+			expect(notesToMove.map((n) => n.oldKey)).toEqual([keyA]);
+			internals.performMove(notesToMove, deleteNoteByKey);
+			expect(deleteNoteByKey).toHaveBeenCalledTimes(1);
+			expect(deleteNoteByKey).toHaveBeenCalledWith(keyA);
+			expect(deleteNoteByKey).not.toHaveBeenCalledWith(keyC);
 		});
 	});
 });

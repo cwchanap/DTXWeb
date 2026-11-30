@@ -13,11 +13,16 @@ import {
 import { LaneMeasureNote } from '../../../chart/note';
 import { normalizePosition } from '../../../utils/position';
 import type { Editor } from '../Editor';
-import type { NoteMove } from './NoteMove';
+import { NoteMove } from './NoteMove';
 
 // Mock the normalizePosition utility
 vi.mock('../../../utils/position', () => ({
-	normalizePosition: vi.fn((cellOffset: number) => cellOffset)
+	normalizePosition: vi.fn((cellOffset: number) => cellOffset),
+	canonicalizeCellOffset: vi.fn((cellOffset: number) => Number(cellOffset.toPrecision(15))),
+	snapCellOffsetToBarline: vi.fn((cellOffset: number) => {
+		const rounded = Math.round(cellOffset);
+		return Math.abs(cellOffset - rounded) < 1e-9 ? rounded + 0 : cellOffset;
+	})
 }));
 
 // Mock note graphics interface
@@ -29,12 +34,19 @@ interface MockNoteGraphics {
 interface MockEditor {
 	notes: Record<string, LaneMeasureNote[]>;
 	selectedNotes: Set<string>;
+	getNotes: () => Record<string, LaneMeasureNote[]>;
 	getCellsPerMeasure: () => number;
 	drawNote: (measure: number, laneIndex: number, cellOffset: number, noteId: string) => boolean;
 	clearSelection: () => void;
 	getByName: (name: string) => MockNoteGraphics | null;
 	highlightSelectedNote: (noteGraphics: MockNoteGraphics) => void;
 	deleteNoteByKey: (noteKey: string) => void;
+	reconcileSharedNoteVisual: (
+		measure: number,
+		laneIndex: number,
+		cellOffset: number,
+		laneId: string
+	) => void;
 	getPanelContainer: () => {
 		getByName: (name: string) => { destroy: () => void } | null;
 	};
@@ -79,12 +91,14 @@ describe('NoteBuffer', () => {
 		mockEditor = {
 			notes: {},
 			selectedNotes: new Set<string>(),
+			getNotes: () => mockEditor.notes,
 			getCellsPerMeasure: vi.fn().mockReturnValue(16),
 			drawNote: vi.fn().mockReturnValue(true),
 			clearSelection: vi.fn(),
 			getByName: vi.fn().mockReturnValue({ name: 'mockNote' }),
 			highlightSelectedNote: vi.fn(),
 			deleteNoteByKey: vi.fn(),
+			reconcileSharedNoteVisual: vi.fn(),
 			getPanelContainer: vi.fn().mockReturnValue({
 				getByName: vi.fn().mockReturnValue({ destroy: vi.fn() })
 			})
@@ -256,14 +270,41 @@ describe('NoteBuffer', () => {
 			);
 		});
 
-		it('should handle add/move actions (not implemented)', () => {
-			// The 'add' action type is not implemented, so we skip this test
-			// noteBuffer.recordAction('add', [mockDeletedNoteData]);
+		it('should undo an add action by deleting the inserted chip by noteID', () => {
+			noteBuffer.recordAction('add', [mockDeletedNoteData]);
 
 			const result = noteBuffer.undoLastAction(mockEditor as unknown as Editor);
 
-			expect(result).toBe(false);
-			expect(noteBuffer.getHistoryLength()).toBe(0); // Action is still removed
+			expect(result).toBe(true);
+			expect(mockEditor.deleteNoteByKey).toHaveBeenCalledWith('test-note-1', '11');
+			expect(noteBuffer.getHistoryLength()).toBe(0);
+		});
+
+		it('should remove the added chip rather than a surviving duplicate-line chip when undoing add', () => {
+			const survivorGroup = new LaneMeasureNote(1, 'lane1', [
+				{ noteID: '99', position: 0.5 }
+			]);
+			const insertedGroup = new LaneMeasureNote(1, 'lane1', [
+				{ noteID: '11', position: 0.5 }
+			]);
+			mockEditor.notes = { lane1: [survivorGroup, insertedGroup] };
+			vi.mocked(mockEditor.deleteNoteByKey).mockImplementation(
+				(_noteKey: string, targetNoteId?: string) => {
+					const idx = mockEditor.notes.lane1.findIndex((g) =>
+						g.notes.some(
+							(n) =>
+								n.position === 0.5 &&
+								(targetNoteId === undefined || n.noteID === targetNoteId)
+						)
+					);
+					if (idx !== -1) mockEditor.notes.lane1.splice(idx, 1);
+				}
+			);
+
+			noteBuffer.recordAction('add', [mockDeletedNoteData]);
+			noteBuffer.undoLastAction(mockEditor as unknown as Editor);
+
+			expect(mockEditor.notes.lane1).toEqual([survivorGroup]);
 		});
 
 		it('should restore action to history if undo fails', () => {
@@ -333,6 +374,62 @@ describe('NoteBuffer', () => {
 			expect(mockEditor.selectedNotes.has('test-note-1')).toBe(true);
 			expect(mockEditor.selectedNotes.has('test-note-2')).toBe(true);
 			// Note: Highlighting is now handled internally by NoteManager, no explicit highlighting call needed
+		});
+
+		it('should restore a deleted chip when another pattern line owns the shared graphic key', () => {
+			// Duplicate pattern lines share one note-{lane}-{measure}-{offset}
+			// key: drawNote refuses the second chip, so addNoteToEditor must
+			// not be the only path that writes the restored chip.
+			mockEditor.notes['lane1'] = [
+				new LaneMeasureNote(1, 'lane1', [{ noteID: '12', position: 0.5 }])
+			];
+			vi.mocked(mockNoteMove.addNoteToEditor).mockReturnValue(false);
+
+			noteBuffer.recordAction('delete', [mockDeletedNoteData]);
+			const result = noteBuffer.undoLastAction(mockEditor as unknown as Editor);
+
+			expect(result).toBe(true);
+			const groups = mockEditor.notes['lane1'];
+			expect(groups.some((group) => group.notes.some((chip) => chip.noteID === '12'))).toBe(
+				true
+			);
+			expect(
+				groups.some((group) =>
+					group.notes.some((chip) => chip.noteID === '11' && chip.position === 0.5)
+				)
+			).toBe(true);
+		});
+
+		it('should restore a chip into its pattern line when that line still exists', () => {
+			mockEditor.notes['lane1'] = [
+				new LaneMeasureNote(1, 'lane1', [{ noteID: '12', position: 0.5 }]),
+				new LaneMeasureNote(1, 'lane1', [{ noteID: '13', position: 0.25 }])
+			];
+			vi.mocked(mockNoteMove.addNoteToEditor).mockReturnValue(false);
+
+			noteBuffer.recordAction('delete', [mockDeletedNoteData]);
+			noteBuffer.undoLastAction(mockEditor as unknown as Editor);
+
+			const groups = mockEditor.notes['lane1'];
+			expect(groups).toHaveLength(2);
+			expect(groups[1].notes).toContainEqual({ noteID: '11', position: 0.5 });
+		});
+
+		it('should restore a cut chip when another pattern line owns the shared graphic key', () => {
+			mockEditor.notes['lane1'] = [
+				new LaneMeasureNote(1, 'lane1', [{ noteID: '12', position: 0.5 }])
+			];
+			vi.mocked(mockNoteMove.addNoteToEditor).mockReturnValue(false);
+
+			noteBuffer.recordAction('cut', [mockDeletedNoteData]);
+			noteBuffer.undoLastAction(mockEditor as unknown as Editor);
+
+			expect(
+				mockEditor.notes['lane1'].some((group) =>
+					group.notes.some((chip) => chip.noteID === '11' && chip.position === 0.5)
+				)
+			).toBe(true);
+			expect(mockEditor.reconcileSharedNoteVisual).toHaveBeenCalledWith(1, 0, 0.5, 'lane1');
 		});
 	});
 
@@ -658,6 +755,59 @@ describe('NoteBuffer', () => {
 			expect(deleteNoteByKeySpy).not.toHaveBeenCalled();
 		});
 
+		it('should restore a moved chip when another pattern line owns the source graphic', () => {
+			// The survivor chip still owns the shared note-0-1-0.5 graphic, so
+			// drawNote refuses the restore; the chip must go back into the data
+			// directly, like undoDelete and undoCut already do.
+			mockEditor.notes['lane1'] = [
+				new LaneMeasureNote(1, 'lane1', [{ noteID: '12', position: 0.5 }])
+			];
+			vi.mocked(mockNoteMove.addNoteToEditor).mockReturnValue(false);
+
+			noteBuffer.recordAction('move', [mockMovedNoteData]);
+			const result = noteBuffer.undoLastAction(mockEditor as unknown as Editor);
+
+			expect(result).toBe(true);
+			const groups = mockEditor.notes['lane1'];
+			expect(
+				groups.some((group) =>
+					group.notes.some((chip) => chip.noteID === '11' && chip.position === 0.5)
+				)
+			).toBe(true);
+			expect(groups.some((group) => group.notes.some((chip) => chip.noteID === '12'))).toBe(
+				true
+			);
+			expect(mockEditor.reconcileSharedNoteVisual).toHaveBeenCalledWith(1, 0, 0.5, 'lane1');
+		});
+
+		it('preserves originalMeasureLength in both addNoteToEditor and restoreChipData paths', () => {
+			const moveWithLen2: MovedNoteData = {
+				...mockMovedNoteData,
+				originalMeasureLength: 2
+			};
+
+			noteBuffer.recordAction('move', [moveWithLen2]);
+			noteBuffer.undoLastAction(mockEditor as unknown as Editor);
+
+			expect(mockNoteMove.addNoteToEditor).toHaveBeenCalledWith(1, 0, 0.5, 'lane1', '11', 2);
+
+			// Fallback path when another pattern line owns the graphic
+			mockEditor.notes['lane1'] = [
+				new LaneMeasureNote(1, 'lane1', [{ noteID: '12', position: 0.5 }], 2)
+			];
+			vi.mocked(mockNoteMove.addNoteToEditor).mockReturnValue(false);
+
+			noteBuffer.recordAction('move', [moveWithLen2]);
+			noteBuffer.undoLastAction(mockEditor as unknown as Editor);
+
+			const restoredGroup = mockEditor.notes['lane1'].find((g) =>
+				g.notes.some((c) => c.noteID === '11' && c.position === 0.5)
+			);
+			expect(restoredGroup?.measureLength).toBe(2);
+			// Position 0.5 in a measureLength=2 group is 1/4 of the measure (noteID '11')
+			expect(restoredGroup?.toPattern()).toBe('00110000');
+		});
+
 		it('should throw when undoMove is called but noteMove is not set', () => {
 			const moveAction: MoveUndoAction = {
 				type: 'move',
@@ -948,6 +1098,23 @@ describe('NoteBuffer', () => {
 				'11',
 				1
 			);
+		});
+
+		it('should restore a cut chip without overwriting a same-position chip in another pattern line', () => {
+			// A real cut destroys the shared graphic, so drawNote succeeds and
+			// the data write must not replace the chip that survived the cut.
+			mockEditor.notes['lane1'] = [
+				new LaneMeasureNote(1, 'lane1', [{ noteID: '12', position: 0.5 }])
+			];
+			mockEditor.drawNote.mockReturnValue(true);
+			noteBuffer.setNoteMove(new NoteMove(mockEditor as unknown as Editor, vi.fn()));
+
+			noteBuffer.recordAction('cut', [mockDeletedNoteData]);
+			noteBuffer.undoLastAction(mockEditor as unknown as Editor);
+
+			const chips = mockEditor.notes['lane1'].flatMap((group) => group.notes);
+			expect(chips).toContainEqual({ noteID: '11', position: 0.5 });
+			expect(chips).toContainEqual({ noteID: '12', position: 0.5 });
 		});
 
 		it('should handle cut undo when NoteMove is not set', () => {

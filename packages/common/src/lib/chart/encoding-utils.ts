@@ -84,14 +84,17 @@ export async function decodeFileWithSpecificEncoding(
 }
 
 /**
- * Detects BOM (UTF-16LE or UTF-8) in an ArrayBuffer and decodes accordingly,
- * stripping the BOM character from the result.
+ * Detects BOM (UTF-16LE, UTF-16BE or UTF-8) in an ArrayBuffer and decodes
+ * accordingly, stripping the BOM character from the result. When no BOM is
+ * present, UTF-16 is still detected from the zero-byte parity of the first
+ * pairs — the desktop decoder tries UTF-16LE/BE without a BOM, so BOM-less
+ * UTF-16 charts reach R2 — and anything else falls back to UTF-8.
  *
  * Used for raw byte sources (e.g. `R2Object.arrayBuffer()`) where the default
  * `text()` path always decodes as UTF-8 and would either garble UTF-16LE
  * content or leave a BOM character on the first directive. set.def files in
  * this app are routinely written as UTF-16LE with BOM
- * (see `packages/dtx-desktop/src/main/index.ts`).
+ * (see `write_utf16le_with_bom` in `packages/dtx-desktop/src-tauri/src/songs.rs`).
  *
  * @param buffer - Raw bytes (typically from `R2Object.arrayBuffer()`)
  * @returns Decoded string with BOM character stripped if present
@@ -103,12 +106,85 @@ export function decodeArrayBufferWithBomDetection(buffer: ArrayBuffer): string {
 	if (uint8[0] === 0xff && uint8[1] === 0xfe) {
 		// UTF-16LE BOM
 		text = new TextDecoder('utf-16le').decode(buffer);
+	} else if (uint8[0] === 0xfe && uint8[1] === 0xff) {
+		// UTF-16BE BOM — the desktop uploader's decode_bom recognizes it
+		// too, so a BOM'd UTF-16BE chart can be a cataloged row's source.
+		text = new TextDecoder('utf-16be').decode(buffer);
 	} else if (uint8[0] === 0xef && uint8[1] === 0xbb && uint8[2] === 0xbf) {
 		// UTF-8 BOM
 		text = new TextDecoder('utf-8').decode(buffer);
 	} else {
-		// Default to UTF-8 (matches Workers' default text() behavior)
-		text = new TextDecoder('utf-8').decode(buffer);
+		// No BOM — but the desktop decoder also tries UTF-16LE/BE without
+		// a byte-order mark (DTX_DECODING_PRIORITY in
+		// packages/dtx-desktop/src-tauri/src/songs.rs), so a BOM-less
+		// UTF-16 chart can be a cataloged row's source. Such a file
+		// decodes as NUL-interleaved garbage under UTF-8: ASCII-heavy
+		// chart text is zero in every second byte (odd offsets for LE,
+		// even for BE). Detect that zero-byte parity over the first
+		// pairs; anything else defaults to UTF-8 (matching Workers'
+		// default text() behavior).
+		let evenZeros = 0;
+		let oddZeros = 0;
+		const pairs = Math.min(uint8.length >> 1, 512);
+		for (let i = 0; i < pairs; i++) {
+			if (uint8[i * 2] === 0) evenZeros++;
+			if (uint8[i * 2 + 1] === 0) oddZeros++;
+		}
+		let encoding: 'utf-8' | 'utf-16le' | 'utf-16be' = 'utf-8';
+		const directiveRegex =
+			/^\s*#(?:TITLE|ARTIST|BPM|DLEVEL|COMMENT|WAV|BMP|PREVIEW|L\d+(?:LABEL|FILE|FONT))/im;
+		const initialProbeEnd = Math.min(uint8.length & ~1, 2048);
+		const maxProbeEnd = Math.min(uint8.length & ~1, 16 * 1024);
+		const isValidUtf16Probe = (
+			candidate: 'utf-16le' | 'utf-16be',
+			probeEnd = initialProbeEnd
+		): boolean => {
+			if (probeEnd < 2) return false;
+			// The even-byte cut can still split a surrogate pair: a non-BMP
+			// char (emoji, CJK ext-B) straddling probeEnd leaves a lone
+			// high surrogate that fatal decoding rejects even when the probe
+			// holds a valid directive. Drop the half pair before sniffing.
+			let end = probeEnd;
+			const lastUnit =
+				candidate === 'utf-16le'
+					? uint8[end - 2] | (uint8[end - 1] << 8)
+					: (uint8[end - 2] << 8) | uint8[end - 1];
+			if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) end -= 2;
+			let decoded: string;
+			try {
+				// Fatal decoding rejects malformed bytes without confusing a real
+				// U+FFFD in the chart (a valid scalar value) for a decode failure.
+				decoded = new TextDecoder(candidate, { fatal: true }).decode(
+					uint8.subarray(0, end)
+				);
+			} catch {
+				return false;
+			}
+			return !decoded.includes('\u0000') && directiveRegex.test(decoded);
+		};
+		const chooseUtf16 = (
+			preferred: 'utf-16le' | 'utf-16be',
+			other: 'utf-16le' | 'utf-16be'
+		): 'utf-16le' | 'utf-16be' | undefined => {
+			if (isValidUtf16Probe(preferred)) return preferred;
+			if (isValidUtf16Probe(other)) return other;
+			if (maxProbeEnd > initialProbeEnd) {
+				if (isValidUtf16Probe(preferred, maxProbeEnd)) return preferred;
+				if (isValidUtf16Probe(other, maxProbeEnd)) return other;
+			}
+			return undefined;
+		};
+		if (oddZeros > evenZeros && oddZeros * 4 > pairs) {
+			encoding = chooseUtf16('utf-16le', 'utf-16be') ?? 'utf-16le';
+		} else if (evenZeros > oddZeros && evenZeros * 4 > pairs) {
+			encoding = chooseUtf16('utf-16be', 'utf-16le') ?? 'utf-16be';
+		} else if (uint8.length >= 2) {
+			// Sparse-zero UTF-16 (e.g. #TITLE: followed by hundreds of CJK chars)
+			// fails the zero-byte density test; sniff valid directives in both
+			// UTF-16 byte orders before falling back to UTF-8.
+			encoding = chooseUtf16('utf-16le', 'utf-16be') ?? 'utf-8';
+		}
+		text = new TextDecoder(encoding).decode(buffer);
 	}
 	// Strip BOM character if it survived decoding
 	if (text.charCodeAt(0) === 0xfeff) {

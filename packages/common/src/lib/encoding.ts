@@ -7,3 +7,11 @@ export {
 	decodeFileWithSpecificEncoding,
 	decodeArrayBufferWithBomDetection
 } from './chart/encoding-utils';
+export {
+	parseSetDef,
+	parseSetDefDocumentLevels,
+	normalizeSetDefFileName,
+	type ParsedSetDef,
+	type SetDefLevel
+} from './chart/setDef';
+export { normalizeLevel } from './utils/level';

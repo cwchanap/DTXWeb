@@ -1,12 +1,60 @@
 import JSZip from 'jszip';
 import { DTXFile } from './dtx';
 import { decodeFileWithEncodingDetection } from './encoding-utils';
+import { parseSetDef, normalizeSetDefFileName } from './setDef';
 import { dedupedFetch } from '../utils/dedupedFetch';
 
 interface DtxLevel {
 	label: string;
 	file: DTXFile;
+	/** Canonical #LxFILE reference when an explicit ./ prefix affects round-trip resolution. */
+	setDefFileName?: string;
 }
+
+const encodeR2Path = (path: string): string => path.split('/').map(encodeURIComponent).join('/');
+
+// Normalization strips the explicit-current-directory marker because R2 keys
+// cannot contain it. Keep a canonical copy for SET.def round-trips: without
+// it, `./42/lead.dtx` reloads as the bare ambiguous key `42/lead.dtx`.
+const explicitRelativeSetDefFileName = (fileName: string): string | undefined =>
+	/^\.[\\/]/.test(fileName.trim()) ? `./${normalizeSetDefFileName(fileName)}` : undefined;
+
+/**
+ * Resolve a SET.def chart reference against the remote simfile root. Bare
+ * id-prefixed references are ambiguous between an already-complete bucket key
+ * (`42/basic.dtx`) and a same-named subfolder (`42/42/basic.dtx`), so try the
+ * direct key first and the simfile-relative key on a missing response. An
+ * explicit `./`/`.\` reference is always relative, even when normalization
+ * makes it look id-prefixed. Both remote loading paths share this resolver so
+ * metadata-less and metadata-driven editor loads cannot disagree.
+ */
+const fetchRemoteChartFile = async (
+	simfileID: string,
+	bucketUrl: string,
+	fileName: string
+): Promise<File | null> => {
+	const trimmedFileName = fileName.trim();
+	const explicitlyRelative = /^\.[\\/]/.test(trimmedFileName);
+	const normalizedFileName = normalizeSetDefFileName(fileName);
+	const prefixedKey = `${simfileID}/${normalizedFileName}`;
+	const isAmbiguousPrefixed =
+		!explicitlyRelative && normalizedFileName.startsWith(`${simfileID}/`);
+	const candidates = explicitlyRelative
+		? [prefixedKey]
+		: isAmbiguousPrefixed
+			? [normalizedFileName, prefixedKey]
+			: [prefixedKey];
+
+	for (const [index, objectKey] of candidates.entries()) {
+		const response = await dedupedFetch(`${bucketUrl}/${encodeR2Path(objectKey)}`);
+		if (response.ok) return new File([await response.blob()], normalizedFileName);
+		const canTryNext =
+			index < candidates.length - 1 &&
+			(response.status === 404 || response.status === undefined);
+		if (!canTryNext) return null;
+	}
+	return null;
+};
 
 export class SimFile {
 	private isParseFromRemoteURL: boolean = false;
@@ -84,23 +132,29 @@ export class SimFile {
 		simFile.simFileID = simfileID;
 		simFile.title = metadata.title;
 
-		// Parse levels using provided metadata instead of fetching set.def
-		const promises = [1, 2, 3, 4, 5].map(async (level) => {
-			const levelData = metadata.levels[level];
-			if (levelData) {
-				const { label, fileName } = levelData;
-				try {
-					const response = await dedupedFetch(`${bucketUrl}/${simfileID}/${fileName}`);
-					if (!response.ok) {
-						return;
-					}
-					const file = new File([await response.blob()], fileName);
-					const dtx = new DTXFile(file, label);
-					await dtx.parse();
-					simFile.levels[level] = { label, file: dtx };
-				} catch (error) {
-					console.error(`Failed to load DTX file ${fileName}:`, error);
+		// Parse levels using provided metadata instead of fetching set.def.
+		// Iterate the actual metadata keys — server-side SET.def parsing can
+		// surface slots beyond the conventional L1–L5 range.
+		const promises = Object.entries(metadata.levels).map(async ([levelKey, levelData]) => {
+			if (!levelData) {
+				return;
+			}
+			const level = Number(levelKey);
+			const { label, fileName } = levelData;
+			try {
+				const file = await fetchRemoteChartFile(simfileID, bucketUrl, fileName);
+				if (!file) {
+					return;
 				}
+				const dtx = new DTXFile(file, label);
+				await dtx.parse();
+				simFile.levels[level] = {
+					label,
+					file: dtx,
+					setDefFileName: explicitRelativeSetDefFileName(fileName)
+				};
+			} catch (error) {
+				console.error(`Failed to load DTX file ${fileName}:`, error);
 			}
 		});
 
@@ -147,12 +201,14 @@ export class SimFile {
 	}
 
 	private async readFileWithEncoding(file: File): Promise<string> {
-		// SimFile (.def) validation callback
+		// SimFile (.def) validation callback. Mirrors parseSetDef's contract —
+		// case-insensitive directives on any positive level slot — so a file
+		// that decodes correctly only under a later encoding (e.g. UTF-16LE
+		// lowercase) still passes the heuristic instead of falling back to
+		// UTF-8 garbage.
 		const validateSimFileContent = (content: string): boolean => {
 			return (
-				content.includes('#TITLE') ||
-				content.includes('#L1LABEL') ||
-				content.includes('#L1FILE')
+				/#title/i.test(content) || /#l\d+label/i.test(content) || /#l\d+file/i.test(content)
 			);
 		};
 
@@ -167,36 +223,42 @@ export class SimFile {
 
 	public async parseHeader(file: File) {
 		const content = await this.readFileWithEncoding(file);
-		const lines = content.split(/\r?\n/);
+		const parsed = parseSetDef(content);
+		this.title = parsed.title;
 
-		const title_line = lines.find((line: string) => line.startsWith('#TITLE '));
-		this.title = title_line ? title_line.split('#TITLE ')[1] : '';
+		const setDefSlash = file.name.lastIndexOf('/');
+		const setDefDir = setDefSlash >= 0 ? file.name.slice(0, setDefSlash + 1) : '';
 
-		const promises = [1, 2, 3, 4, 5].map(async (level) => {
-			const level_line = lines.find((line: string) => line.startsWith(`#L${level}LABEL `));
-			const file_line = lines.find((line: string) => line.startsWith(`#L${level}FILE `));
-			if (level_line && file_line) {
-				const label = level_line.split(' ')[1];
-				const file_name = file_line.split(' ')[1];
-				let file;
-				if (!this.isParseFromRemoteURL) {
-					file = this.files.find((f) => f.name === file_name);
-				} else {
-					const response = await dedupedFetch(
-						`${this.bucketUrl}/${this.simFileID}/${file_name}`
-					);
-					if (!response.ok) {
-						return;
-					}
-					file = new File([await response.blob()], file_name);
-				}
-				if (!file) {
+		const promises = parsed.levels.map(async ({ level, label, fileName }) => {
+			// SET.def written on Windows uses `\` separators and `.\` / `./`
+			// prefixes; File names and R2 keys use `/` paths without them.
+			const normalizedFileName = normalizeSetDefFileName(fileName);
+			let dtxSourceFile;
+			if (!this.isParseFromRemoteURL) {
+				dtxSourceFile =
+					(setDefDir
+						? this.files.find((f) => f.name === `${setDefDir}${normalizedFileName}`)
+						: undefined) ?? this.files.find((f) => f.name === normalizedFileName);
+			} else {
+				dtxSourceFile = await fetchRemoteChartFile(
+					this.simFileID,
+					this.bucketUrl,
+					fileName
+				);
+				if (!dtxSourceFile) {
 					return;
 				}
-				const dtx = new DTXFile(file, label);
-				await dtx.parse();
-				this.levels[level] = { label, file: dtx };
 			}
+			if (!dtxSourceFile) {
+				return;
+			}
+			const dtx = new DTXFile(dtxSourceFile, label);
+			await dtx.parse();
+			this.levels[level] = {
+				label,
+				file: dtx,
+				setDefFileName: explicitRelativeSetDefFileName(fileName)
+			};
 		});
 
 		await Promise.all(promises);
@@ -207,8 +269,14 @@ export class SimFile {
 	}
 
 	public getHighestLevel() {
-		const highest =
-			this.levels[5] || this.levels[4] || this.levels[3] || this.levels[2] || this.levels[1];
+		// Highest populated numeric slot — not capped at L5, since remote
+		// metadata and local SET.def parsing can surface L6+ charts.
+		const highest = Object.keys(this.levels)
+			.map(Number)
+			.filter((level) => Number.isInteger(level))
+			.sort((a, b) => b - a)
+			.map((level) => this.levels[level])
+			.find((entry) => entry !== undefined);
 		if (!highest) {
 			throw new Error('No levels found');
 		}
@@ -269,7 +337,8 @@ export class SimFile {
 				// Use existing level data
 				lines.push(`#L${level}LABEL ${levelData.label}`);
 				// Try to get filename from the DTXFile using the safe getFileName method
-				const fileName = levelData.file.getFileName() || defaultFile;
+				const fileName =
+					levelData.setDefFileName || levelData.file.getFileName() || defaultFile;
 				lines.push(`#L${level}FILE ${fileName}`);
 			} else {
 				// Use default values
@@ -277,6 +346,22 @@ export class SimFile {
 				lines.push(`#L${level}LABEL ${defaultLabels[level - 1]}`);
 				lines.push(`#L${level}FILE ${defaultFile}`);
 			}
+		}
+
+		// Retain populated slots beyond the conventional L1–L5 range so L6+
+		// charts survive a def round-trip. Slots whose file has no resolvable
+		// name are skipped — an orphaned label would fail the complete-pair
+		// requirement on reparse anyway.
+		const extraLevels = Object.keys(this.levels)
+			.map(Number)
+			.filter((level) => Number.isInteger(level) && level > 5)
+			.sort((a, b) => a - b);
+		for (const level of extraLevels) {
+			const levelData = this.levels[level];
+			const fileName = levelData?.setDefFileName || levelData?.file.getFileName();
+			if (!levelData || !fileName) continue;
+			lines.push(`#L${level}LABEL ${levelData.label}`);
+			lines.push(`#L${level}FILE ${fileName}`);
 		}
 
 		return lines.join('\n');

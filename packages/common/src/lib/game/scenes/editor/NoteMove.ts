@@ -1,6 +1,12 @@
 import { LaneMeasureNote } from '../../../chart/note';
 import type { Editor } from '../Editor';
 import { type MovedNoteData } from './NoteBuffer';
+import {
+	canonicalizeCellOffset,
+	isSameCellOffset,
+	parseNoteKey,
+	snapCellOffsetToBarline
+} from '../../../utils/position';
 import Phaser from 'phaser';
 
 /**
@@ -154,12 +160,14 @@ export class NoteMove {
 		deleteNoteByKey: (noteKey: string) => void
 	): void {
 		// Parse the origin note (the one user clicked to drag)
-		const originParts = this.dragOriginNote.split('-');
-		if (originParts.length !== 4) return;
+		const originParsed = parseNoteKey(this.dragOriginNote);
+		if (!originParsed) return;
 
-		const originLaneIndex = parseInt(originParts[1]);
-		const originMeasure = parseInt(originParts[2]);
-		const originCellOffset = parseFloat(originParts[3]);
+		const {
+			laneIndex: originLaneIndex,
+			measure: originMeasure,
+			cellOffset: originCellOffset
+		} = originParsed;
 
 		// Calculate the movement delta from origin note to target position
 		const laneOffsetDelta = targetLaneIndex - originLaneIndex;
@@ -193,13 +201,16 @@ export class NoteMove {
 			// Prepare move data for undo functionality before making any changes
 			const moveData = this.prepareMoveData(notesToMove);
 
-			// Record the move action for undo functionality
-			if (moveData.length > 0) {
-				this.recordMoveAction(moveData);
-			}
-
 			// Execute the note moving operations
 			const { movedNotes, unmovableNotes } = this.performMove(notesToMove, deleteNoteByKey);
+
+			// Record only the moves that landed: an entry for a failed
+			// placement would make undo delete whatever graphic now owns the
+			// destination key.
+			if (movedNotes.length > 0) {
+				const landed = new Set(movedNotes);
+				this.recordMoveAction(moveData.filter((data) => landed.has(data.newNoteKey)));
+			}
 
 			// Update selection to include both moved and unmoved notes
 			this.updateSelectionAfterMove(
@@ -218,24 +229,30 @@ export class NoteMove {
 	private collectOriginalNoteIds(): Map<string, string> {
 		const originalNoteIds = new Map<string, string>();
 		this.draggedNotes.forEach((noteKey) => {
-			const parts = noteKey.split('-');
-			if (parts.length === 4) {
-				const oldLaneIndex = parseInt(parts[1]);
-				const oldMeasure = parseInt(parts[2]);
-				const oldCellOffset = parseFloat(parts[3]);
+			const parsed = parseNoteKey(noteKey);
+			if (parsed) {
+				const {
+					laneIndex: oldLaneIndex,
+					measure: oldMeasure,
+					cellOffset: oldCellOffset
+				} = parsed;
 				const oldLaneId = this.editor.getLaneConfigs()[oldLaneIndex].id;
 
-				// Find the original noteID from the data structure
+				// Find the original noteID from the data structure. Match the
+				// exact stored position like deleteNoteByKey does: duplicate
+				// pattern lines can hold chips closer than any tolerance, and a
+				// fuzzy match can resolve a different line's chip than the one
+				// the delete will remove.
 				const notes = this.editor.getNotes();
 				if (oldLaneId in notes) {
 					const existingNote = notes[oldLaneId].find(
 						(note) =>
 							note.measure === oldMeasure &&
-							note.notes.some((n) => Math.abs(n.position - oldCellOffset) < 0.001)
+							note.notes.some((n) => n.position === oldCellOffset)
 					);
 					if (existingNote) {
 						const noteChip = existingNote.notes.find(
-							(n) => Math.abs(n.position - oldCellOffset) < 0.001
+							(n) => n.position === oldCellOffset
 						);
 						if (noteChip) {
 							originalNoteIds.set(noteKey, noteChip.noteID);
@@ -265,29 +282,45 @@ export class NoteMove {
 			originalNoteId: string;
 		}>
 	): void {
+		const candidates: typeof notesToMove = [];
+		// Moves whose placement depends on dragged occupants vacating their
+		// cells, keyed by the moving note and the occupants it waits on.
+		const draggedDeps = new Map<string, Set<string>>();
+
 		this.draggedNotes.forEach((noteKey) => {
-			const parts = noteKey.split('-');
-			if (parts.length === 4) {
-				const currentLaneIndex = parseInt(parts[1]);
-				const currentMeasure = parseInt(parts[2]);
-				const currentCellOffset = parseFloat(parts[3]);
+			const parsed = parseNoteKey(noteKey);
+			if (parsed) {
+				const {
+					laneIndex: currentLaneIndex,
+					measure: currentMeasure,
+					cellOffset: currentCellOffset
+				} = parsed;
 
 				// Apply the same delta to each note to maintain relative positions
 				const newLaneIndex = currentLaneIndex + laneOffsetDelta;
 				let newMeasure = currentMeasure + measureOffsetDelta;
-				let newCellOffset = currentCellOffset + cellOffsetDelta;
+				// Canonicalize + snap float residue before it becomes a note
+				// key; raw sums can sit 1-ulp off the intended position (or
+				// land just off a barline in e-notation), evading the
+				// occupancy check below and breaking split('-') consumers.
+				let newCellOffset = snapCellOffsetToBarline(
+					canonicalizeCellOffset(currentCellOffset + cellOffsetDelta)
+				);
 
-				// Handle measure boundary crossing for cellOffset
+				// Handle measure boundary crossing for cellOffset.
 				// If cellOffset >= 1.0, move to next measure(s)
-				// If cellOffset < 0.0, move to previous measure(s)
+				// If cellOffset < 0.0, move to previous measure(s).
+				// Canonicalize after each subtraction: wrapping can leave
+				// float residue that no longer matches the stored key.
 				while (newCellOffset >= 1.0) {
-					newCellOffset -= 1.0;
 					newMeasure += 1;
+					newCellOffset = canonicalizeCellOffset(newCellOffset - 1.0);
 				}
 				while (newCellOffset < 0.0) {
-					newCellOffset += 1.0;
 					newMeasure -= 1;
+					newCellOffset = canonicalizeCellOffset(newCellOffset + 1.0);
 				}
+				newCellOffset = snapCellOffsetToBarline(newCellOffset);
 
 				// Validate new position
 				if (
@@ -298,29 +331,140 @@ export class NoteMove {
 					newCellOffset >= 0 &&
 					newCellOffset < 1
 				) {
+					const originalNoteId = originalNoteIds.get(noteKey);
+					if (!originalNoteId) return;
+
+					const newLaneId = this.editor.getLaneConfigs()[newLaneIndex].id;
 					const newKey = `note-${newLaneIndex}-${newMeasure}-${newCellOffset}`;
 					const existingNote = this.editor.getPanelContainer().getByName(newKey);
 
-					// Only move if target position is empty or we're moving to same position
-					// Also check if the existing note is one of the notes we're moving (to allow swapping within selection)
+					// Only move if target position is empty or its graphic belongs to
+					// a note we are moving (covers same-position drops and swaps
+					// within the selection). A dragged destination still blocks the
+					// move when another pattern line keeps a chip at the same cell:
+					// removing the dragged chip redraws the survivor's graphic under
+					// the same key, so the incoming chip is refused after its source
+					// was already deleted.
+					const destIsDragged =
+						!!existingNote && this.draggedNotes.has(existingNote.name);
+					// The exact-key lookup misses a destination stored within
+					// accumulated canonicalization drift of the computed offset
+					// (e.g. 4/7 - 3/7 vs 1/7, or 18/254 - 9/254 vs 9/254): the
+					// graphic exists under a different key, and the incoming chip
+					// would duplicate the hit instead of being refused — the same
+					// occupancy hole pasteNotes guards with its drift check.
+					// Nearby chips are occupancy too. A selected occupant vacates
+					// its cell in the same drag, so it becomes a dependency like
+					// an exact-key dragged destination; an unselected occupant or
+					// a duplicate line's surviving chip still blocks.
+					const driftOccupants = new Set<string>();
+					let driftBlocked = false;
+					for (const group of this.editor.getNotes()[newLaneId] ?? []) {
+						if (group.measure !== newMeasure) continue;
+						for (const chip of group.notes) {
+							if (chip.position === newCellOffset) continue;
+							if (!isSameCellOffset(chip.position, newCellOffset)) continue;
+							const occupantKey = `note-${newLaneIndex}-${newMeasure}-${chip.position}`;
+							if (
+								!this.draggedNotes.has(occupantKey) ||
+								this.hasSurvivingChip(newLaneIndex, newMeasure, chip.position)
+							) {
+								driftBlocked = true;
+								break;
+							}
+							driftOccupants.add(occupantKey);
+						}
+						if (driftBlocked) break;
+					}
 					if (
-						!existingNote ||
-						newKey === noteKey ||
-						this.draggedNotes.has(existingNote.name)
+						!driftBlocked &&
+						(!existingNote ||
+							(destIsDragged &&
+								!this.hasSurvivingChip(newLaneIndex, newMeasure, newCellOffset)))
 					) {
-						notesToMove.push({
+						candidates.push({
 							oldKey: noteKey,
 							newKey,
 							laneIndex: newLaneIndex,
 							measure: newMeasure,
 							cellOffset: newCellOffset,
-							laneId: this.editor.getLaneConfigs()[newLaneIndex].id,
-							originalNoteId: originalNoteIds.get(noteKey) || '01'
+							laneId: newLaneId,
+							originalNoteId
 						});
+						const addDraggedDep = (occupantKey: string) => {
+							const deps = draggedDeps.get(noteKey);
+							if (deps) deps.add(occupantKey);
+							else draggedDeps.set(noteKey, new Set([occupantKey]));
+						};
+						if (destIsDragged) addDraggedDep(existingNote.name);
+						driftOccupants.forEach(addDraggedDep);
 					}
 				}
 			}
 		});
+
+		// A move onto a dragged occupant only lands when that occupant
+		// actually vacates. If its own move was refused (survivor chip,
+		// bounds, occupied target), the incoming placement fails after the
+		// source was deleted and the chip is lost — so propagate the refusal.
+		// Follow each dependency edge once: dependents[occupantKey] holds the
+		// sources waiting on that dragged cell, and a refusal cascades down
+		// its chain.
+		const claimed = new Set<string>();
+		const movable = new Map<string, (typeof candidates)[number]>();
+		const dependents = new Map<string, string[]>();
+		const blocked: string[] = [];
+		// Two sources can canonicalize onto one destination key. Only the first
+		// can land, so refuse the others before propagating dependencies.
+		candidates.forEach((candidate) => {
+			if (claimed.has(candidate.newKey)) {
+				blocked.push(candidate.oldKey);
+				return;
+			}
+			claimed.add(candidate.newKey);
+			movable.set(candidate.oldKey, candidate);
+		});
+		draggedDeps.forEach((occupants, oldKey) => {
+			const candidate = movable.get(oldKey);
+			if (!candidate) return;
+			const occupantsVacate = [...occupants].every((occupantKey) => movable.has(occupantKey));
+			if (!occupantsVacate) {
+				blocked.push(oldKey);
+				return;
+			}
+			occupants.forEach((occupantKey) => {
+				const waiters = dependents.get(occupantKey);
+				if (waiters) {
+					waiters.push(oldKey);
+				} else {
+					dependents.set(occupantKey, [oldKey]);
+				}
+			});
+		});
+		while (blocked.length > 0) {
+			const oldKey = blocked.pop()!;
+			if (!movable.delete(oldKey)) continue;
+			dependents.get(oldKey)?.forEach((dep) => blocked.push(dep));
+		}
+
+		movable.forEach((candidate) => {
+			notesToMove.push(candidate);
+		});
+	}
+
+	/**
+	 * Whether more than one chip sits at a cell across duplicate pattern
+	 * lines. The dragged chip removes only one, so a survivor keeps the
+	 * cell's graphic alive under the same key.
+	 */
+	private hasSurvivingChip(laneIndex: number, measure: number, cellOffset: number): boolean {
+		const laneId = this.editor.getLaneConfigs()[laneIndex].id;
+		let chips = 0;
+		for (const group of this.editor.getNotes()[laneId] ?? []) {
+			if (group.measure !== measure) continue;
+			chips += group.notes.filter((chip) => chip.position === cellOffset).length;
+		}
+		return chips > 1;
 	}
 
 	/**
@@ -341,14 +485,21 @@ export class NoteMove {
 		notesToMove.forEach(
 			({ oldKey, newKey, laneIndex, measure, cellOffset, laneId, originalNoteId }) => {
 				// Parse original position from old key
-				const oldParts = oldKey.split('-');
-				if (oldParts.length === 4) {
-					const originalLaneIndex = parseInt(oldParts[1]);
-					const originalMeasure = parseInt(oldParts[2]);
-					const originalCellOffset = parseFloat(oldParts[3]);
+				const oldParsed = parseNoteKey(oldKey);
+				if (oldParsed) {
+					const {
+						laneIndex: originalLaneIndex,
+						measure: originalMeasure,
+						cellOffset: originalCellOffset
+					} = oldParsed;
 					const originalLaneId = this.editor.getLaneConfigs()[originalLaneIndex].id;
-
-					// No need to capture original pattern data since we work with notes arrays directly
+					const originalGroup = this.editor
+						.getNotes()
+						[originalLaneId]?.find(
+							(note) =>
+								note.measure === originalMeasure &&
+								note.notes.some((n) => n.position === originalCellOffset)
+						);
 
 					moveData.push({
 						originalNoteKey: oldKey,
@@ -356,6 +507,7 @@ export class NoteMove {
 						originalMeasure,
 						originalCellOffset,
 						originalLaneId,
+						originalMeasureLength: originalGroup?.measureLength ?? 1,
 						noteId: originalNoteId,
 						newNoteKey: newKey,
 						newLaneIndex: laneIndex,
@@ -367,6 +519,32 @@ export class NoteMove {
 			}
 		);
 		return moveData;
+	}
+
+	/**
+	 * Write a chip back beside any duplicate-line survivor when its shared
+	 * graphic already owns the source key.
+	 */
+	private restoreChipData(
+		measure: number,
+		cellOffset: number,
+		laneId: string,
+		noteId: string,
+		measureLength: number
+	): void {
+		const groups = (this.editor.getNotes()[laneId] ||= []);
+		const target = groups.find(
+			(group) =>
+				group.measure === measure &&
+				!group.notes.some((chip) => chip.position === cellOffset)
+		);
+		if (target) {
+			target.addNote(noteId, cellOffset);
+			return;
+		}
+		const group = new LaneMeasureNote(measure, laneId, [], measureLength);
+		group.addNote(noteId, cellOffset);
+		groups.push(group);
 	}
 
 	/**
@@ -396,14 +574,43 @@ export class NoteMove {
 			}
 		});
 
+		// Capture source placements before deleting them so a failed destination
+		// placement can restore its chip instead of losing it outside undo history.
+		const sources = new Map<
+			string,
+			{
+				laneIndex: number;
+				measure: number;
+				cellOffset: number;
+				laneId: string;
+				measureLength: number;
+			}
+		>();
+		notesToMove.forEach(({ oldKey }) => {
+			const parsed = parseNoteKey(oldKey);
+			if (!parsed) return;
+			const laneId = this.editor.getLaneConfigs()[parsed.laneIndex].id;
+			const group = this.editor
+				.getNotes()
+				[laneId]?.find(
+					(note) =>
+						note.measure === parsed.measure &&
+						note.notes.some((chip) => chip.position === parsed.cellOffset)
+				);
+			sources.set(oldKey, { ...parsed, laneId, measureLength: group?.measureLength ?? 1 });
+		});
+
 		// First, remove old notes that are moving
 		notesToMove.forEach(({ oldKey }) => {
 			deleteNoteByKey(oldKey);
 		});
 
-		// Then, add new notes
+		// Then, add new notes. A placement that still fails after the source was
+		// deleted is restored at its source once every destination has had a
+		// chance to vacate; undo entries only describe moves that truly landed.
+		const failedPlacements: (typeof notesToMove)[number][] = [];
 		notesToMove.forEach(
-			({ newKey, laneIndex, measure, cellOffset, laneId, originalNoteId }) => {
+			({ newKey, laneIndex, measure, cellOffset, laneId, originalNoteId, oldKey }) => {
 				const noteAdded = this.addNoteToEditor(
 					measure,
 					laneIndex,
@@ -414,9 +621,41 @@ export class NoteMove {
 
 				if (noteAdded) {
 					movedNotes.push(newKey);
+				} else {
+					failedPlacements.push({
+						oldKey,
+						newKey,
+						laneIndex,
+						measure,
+						cellOffset,
+						laneId,
+						originalNoteId
+					});
 				}
 			}
 		);
+		for (const failed of failedPlacements) {
+			const source = sources.get(failed.oldKey);
+			if (!source) continue;
+			const restored = this.addNoteToEditor(
+				source.measure,
+				source.laneIndex,
+				source.cellOffset,
+				source.laneId,
+				failed.originalNoteId,
+				source.measureLength
+			);
+			if (!restored && this.editor.getPanelContainer().getByName(failed.oldKey)) {
+				this.restoreChipData(
+					source.measure,
+					source.cellOffset,
+					source.laneId,
+					failed.originalNoteId,
+					source.measureLength
+				);
+			}
+			unmovableNotes.push(failed.oldKey);
+		}
 
 		return { movedNotes, unmovableNotes };
 	}
@@ -478,6 +717,9 @@ export class NoteMove {
 		noteId: string,
 		forceMeasureLength?: number
 	): boolean {
+		// One canonical stored form so the data position and the note key it
+		// produces always agree (drawNote embeds this value in the key).
+		cellOffset = canonicalizeCellOffset(cellOffset);
 		// Add to display
 		const noteAdded = this.editor.drawNote(measure, laneIndex, cellOffset, noteId);
 		if (noteAdded) {
@@ -488,7 +730,15 @@ export class NoteMove {
 			}
 
 			// Check if a LaneMeasureNote already exists for this measure/lane
-			const existingMeasureNote = notes[laneId].find((note) => note.measure === measure);
+			// that does not already hold a chip at this position. A duplicate
+			// pattern line may share the position, and overwriting it would
+			// silently drop that line's chip (e.g. undoing a cut/delete after
+			// another line survived).
+			const existingMeasureNote = notes[laneId].find(
+				(note) =>
+					note.measure === measure &&
+					!note.notes.some((chip) => chip.position === cellOffset)
+			);
 
 			if (existingMeasureNote) {
 				// Add note to existing measure using the notes array
@@ -550,11 +800,13 @@ export class NoteMove {
 				this.editor.getCellsPerMeasure();
 
 			// Calculate movement delta from origin note
-			const originParts = this.dragOriginNote.split('-');
-			if (originParts.length === 4) {
-				const originLaneIndex = parseInt(originParts[1]);
-				const originMeasure = parseInt(originParts[2]);
-				const originCellOffset = parseFloat(originParts[3]);
+			const originParsed = parseNoteKey(this.dragOriginNote);
+			if (originParsed) {
+				const {
+					laneIndex: originLaneIndex,
+					measure: originMeasure,
+					cellOffset: originCellOffset
+				} = originParsed;
 
 				const laneOffsetDelta = targetLaneIndex - originLaneIndex;
 				const measureOffsetDelta = targetMeasure - originMeasure;
@@ -562,11 +814,13 @@ export class NoteMove {
 
 				// Draw preview for each selected note at their new relative positions
 				this.draggedNotes.forEach((noteKey) => {
-					const parts = noteKey.split('-');
-					if (parts.length === 4) {
-						const currentLaneIndex = parseInt(parts[1]);
-						const currentMeasure = parseInt(parts[2]);
-						const currentCellOffset = parseFloat(parts[3]);
+					const parsed = parseNoteKey(noteKey);
+					if (parsed) {
+						const {
+							laneIndex: currentLaneIndex,
+							measure: currentMeasure,
+							cellOffset: currentCellOffset
+						} = parsed;
 
 						// Calculate new position for this note
 						const newLaneIndex = currentLaneIndex + laneOffsetDelta;

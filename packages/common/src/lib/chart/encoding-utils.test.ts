@@ -523,6 +523,158 @@ describe('encoding-utils', () => {
 			expect(decoded.charCodeAt(0)).not.toBe(0xfeff);
 		});
 
+		it('decodes UTF-16BE BOM and strips the BOM character', () => {
+			const text = '#TITLE UTF16BE BOM\n#L1LABEL BASIC\n#L1FILE bas.dtx\n';
+			const utf16Bytes = new Uint8Array(text.length * 2);
+			for (let i = 0; i < text.length; i++) {
+				const codeUnit = text.charCodeAt(i);
+				utf16Bytes[i * 2] = (codeUnit >> 8) & 0xff;
+				utf16Bytes[i * 2 + 1] = codeUnit & 0xff;
+			}
+			const buffer = new Uint8Array([0xfe, 0xff, ...utf16Bytes]).buffer;
+			const decoded = decodeArrayBufferWithBomDetection(buffer);
+			expect(decoded).toBe(text);
+			expect(decoded.charCodeAt(0)).not.toBe(0xfeff);
+		});
+
+		it.each([
+			[
+				'UTF-16LE',
+				(i: number, codeUnit: number, bytes: Uint8Array) => {
+					bytes[i * 2] = codeUnit & 0xff;
+					bytes[i * 2 + 1] = (codeUnit >> 8) & 0xff;
+				}
+			],
+			[
+				'UTF-16BE',
+				(i: number, codeUnit: number, bytes: Uint8Array) => {
+					bytes[i * 2] = (codeUnit >> 8) & 0xff;
+					bytes[i * 2 + 1] = codeUnit & 0xff;
+				}
+			]
+		])('decodes BOM-less %s from the zero-byte parity', (_name, writeUnit) => {
+			// The desktop decoder tries UTF-16 without a BOM, so such charts
+			// reach R2 — decoding them as UTF-8 interleaves NULs and hides
+			// every directive.
+			const text = '#TITLE: Song\n#DLEVEL: 60\n';
+			const utf16Bytes = new Uint8Array(text.length * 2);
+			for (let i = 0; i < text.length; i++) {
+				writeUnit(i, text.charCodeAt(i), utf16Bytes);
+			}
+			expect(decodeArrayBufferWithBomDetection(utf16Bytes.buffer)).toBe(text);
+		});
+
+		it.each([
+			[
+				'UTF-16LE',
+				(i: number, codeUnit: number, bytes: Uint8Array) => {
+					bytes[i * 2] = codeUnit & 0xff;
+					bytes[i * 2 + 1] = (codeUnit >> 8) & 0xff;
+				}
+			],
+			[
+				'UTF-16BE',
+				(i: number, codeUnit: number, bytes: Uint8Array) => {
+					bytes[i * 2] = (codeUnit >> 8) & 0xff;
+					bytes[i * 2 + 1] = codeUnit & 0xff;
+				}
+			]
+		])('decodes BOM-less %s with sparse zero bytes (long CJK title)', (_name, writeUnit) => {
+			const text = `#TITLE: ${'漢'.repeat(512)}\n#DLEVEL: 60\n`;
+			const utf16Bytes = new Uint8Array(text.length * 2);
+			for (let i = 0; i < text.length; i++) {
+				writeUnit(i, text.charCodeAt(i), utf16Bytes);
+			}
+			expect(decodeArrayBufferWithBomDetection(utf16Bytes.buffer)).toBe(text);
+		});
+
+		it.each([
+			[
+				'UTF-16LE',
+				(i: number, codeUnit: number, bytes: Uint8Array) => {
+					bytes[i * 2] = codeUnit & 0xff;
+					bytes[i * 2 + 1] = (codeUnit >> 8) & 0xff;
+				}
+			],
+			[
+				'UTF-16BE',
+				(i: number, codeUnit: number, bytes: Uint8Array) => {
+					bytes[i * 2] = (codeUnit >> 8) & 0xff;
+					bytes[i * 2 + 1] = codeUnit & 0xff;
+				}
+			]
+		])(
+			'validates byte order when non-ASCII chars skew zero-byte parity (%s)',
+			(_name, writeUnit) => {
+				// U+4E00 ('一') has a 0x00 high byte, inverting the parity heuristic
+				// over the first 512 pairs when repeated before #DLEVEL.
+				const text = `#TITLE: ${'一'.repeat(512)}\n#DLEVEL: 60\n`;
+				const utf16Bytes = new Uint8Array(text.length * 2);
+				for (let i = 0; i < text.length; i++) {
+					writeUnit(i, text.charCodeAt(i), utf16Bytes);
+				}
+				expect(decodeArrayBufferWithBomDetection(utf16Bytes.buffer)).toBe(text);
+			}
+		);
+
+		it.each([
+			[
+				'UTF-16LE',
+				(i: number, codeUnit: number, bytes: Uint8Array) => {
+					bytes[i * 2] = codeUnit & 0xff;
+					bytes[i * 2 + 1] = (codeUnit >> 8) & 0xff;
+				}
+			],
+			[
+				'UTF-16BE',
+				(i: number, codeUnit: number, bytes: Uint8Array) => {
+					bytes[i * 2] = (codeUnit >> 8) & 0xff;
+					bytes[i * 2 + 1] = codeUnit & 0xff;
+				}
+			]
+		])('decodes BOM-less %s when the probe cut splits a surrogate pair', (_name, writeUnit) => {
+			// Reproduced from PR #365 review: the 2048-byte probe ends inside
+			// the emoji at code-unit 1023, leaving a lone high surrogate that
+			// decodes as U+FFFD — rejecting UTF-16 even though #TITLE: is in
+			// the probe. CJK padding keeps the zero-byte density below the
+			// parity threshold so the sniffing path runs.
+			const text = `#TITLE: ${'漢'.repeat(1015)}🥁\n#DLEVEL: 60\n`;
+			// The emoji's high surrogate must be the last unit inside the probe.
+			expect(text.charCodeAt(1023)).toBe(0xd83e);
+			const utf16Bytes = new Uint8Array(text.length * 2);
+			for (let i = 0; i < text.length; i++) {
+				writeUnit(i, text.charCodeAt(i), utf16Bytes);
+			}
+			expect(decodeArrayBufferWithBomDetection(utf16Bytes.buffer)).toBe(text);
+		});
+
+		it('accepts a legitimate U+FFFD character in valid UTF-16 probe bytes', () => {
+			const text = `#TITLE: 漢\uFFFD\n#DLEVEL: 60\n`;
+			const utf16Bytes = new Uint8Array(text.length * 2);
+			for (let i = 0; i < text.length; i++) {
+				const codeUnit = text.charCodeAt(i);
+				utf16Bytes[i * 2] = codeUnit & 0xff;
+				utf16Bytes[i * 2 + 1] = (codeUnit >> 8) & 0xff;
+			}
+
+			expect(decodeArrayBufferWithBomDetection(utf16Bytes.buffer)).toBe(text);
+		});
+
+		it('searches past the first probe when a long UTF-16 comment delays every directive', () => {
+			// U+4E00 in LE bytes is 00 4E, so a long comment skews the zero-byte
+			// parity toward BE. The first 2048 bytes contain no directive at all;
+			// trusting parity there decodes the chart in the wrong byte order.
+			const text = `;${'一'.repeat(1100)}\n#DLEVEL: 60\n`;
+			const utf16Bytes = new Uint8Array(text.length * 2);
+			for (let i = 0; i < text.length; i++) {
+				const codeUnit = text.charCodeAt(i);
+				utf16Bytes[i * 2] = codeUnit & 0xff;
+				utf16Bytes[i * 2 + 1] = (codeUnit >> 8) & 0xff;
+			}
+
+			expect(decodeArrayBufferWithBomDetection(utf16Bytes.buffer)).toBe(text);
+		});
+
 		it('returns empty string for empty buffer', () => {
 			expect(decodeArrayBufferWithBomDetection(new ArrayBuffer(0))).toBe('');
 		});

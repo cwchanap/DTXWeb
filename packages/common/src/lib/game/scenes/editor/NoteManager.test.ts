@@ -102,9 +102,15 @@ const createMockEditor = () => {
 		getByName: vi.fn((name: string) => {
 			return mockGameObjects.find((obj) => obj.name === name) || null;
 		}),
+		deleteNoteByKey: vi.fn(),
+		clearSelection: vi.fn(),
+		selectedNotes: new Set<string>(),
 		highlightSelectedNote: vi.fn()
 	};
 };
+
+const allChips = (editor: ReturnType<typeof createMockEditor>) =>
+	Object.values(editor.getNotes()).flatMap((groups) => groups.flatMap((group) => group.notes));
 
 describe('NoteManager', () => {
 	let noteManager: NoteManager;
@@ -256,6 +262,33 @@ describe('NoteManager', () => {
 			expect(mockGameObject.destroy).toHaveBeenCalledTimes(1);
 		});
 
+		it('should redraw the shared graphic when another pattern line keeps the deleted cell', () => {
+			mockEditor._setMockNotes({
+				lane1: [
+					new LaneMeasureNote(0, 'lane1', [{ noteID: '01', position: 0.5 }]),
+					new LaneMeasureNote(0, 'lane1', [{ noteID: '02', position: 0.5 }])
+				]
+			});
+			noteManager.selectedNotes.add('note-0-0-0.5');
+
+			noteManager.deleteSelectedNotes();
+
+			expect(mockEditor.drawNote).toHaveBeenCalledWith(0, 0, 0.5, '02');
+		});
+
+		it('should redraw the shared graphic after deleteNoteByKey (cut/move paths)', () => {
+			mockEditor._setMockNotes({
+				lane1: [
+					new LaneMeasureNote(0, 'lane1', [{ noteID: '01', position: 0.5 }]),
+					new LaneMeasureNote(0, 'lane1', [{ noteID: '02', position: 0.5 }])
+				]
+			});
+
+			noteManager.deleteNoteByKey('note-0-0-0.5');
+
+			expect(mockEditor.drawNote).toHaveBeenCalledWith(0, 0, 0.5, '02');
+		});
+
 		it('should create note correctly for testing', () => {
 			const laneId = 'lane1';
 			const measure = 1;
@@ -392,6 +425,26 @@ describe('NoteManager', () => {
 			expect(noteManager.selectedNotes.size).toBe(0);
 		});
 
+		it('should delete the exact stored chip when the key carries an off-grid position', () => {
+			const laneId = 'lane1';
+			const measure = 1;
+			// 1/384 and 1/192 snap to the same 192-cell graphic slot; keys carry
+			// the exact stored position so deletion removes only the selected chip.
+			const laneMeasureNote = new LaneMeasureNote(measure, laneId, [
+				{ noteID: '01', position: 1 / 384 },
+				{ noteID: '02', position: 1 / 192 }
+			]);
+			mockEditor._getMockNotes()[laneId] = [laneMeasureNote];
+
+			const noteKey = `note-0-${measure}-${1 / 384}`;
+			mockEditor._addMockGameObject(noteKey);
+			noteManager.selectedNotes.add(noteKey);
+
+			noteManager.deleteSelectedNotes();
+
+			expect(laneMeasureNote.notes).toEqual([{ noteID: '02', position: 1 / 192 }]);
+		});
+
 		it('should record delete actions for undo functionality', () => {
 			const laneId = 'lane1';
 			const measure = 1;
@@ -438,7 +491,7 @@ describe('NoteManager', () => {
 	});
 
 	describe('pointer event handling', () => {
-		const createMockPointer = (x = 100, y = 200) =>
+		const createMockPointer = (x = 100, y = 190) =>
 			({
 				x,
 				y,
@@ -972,6 +1025,24 @@ describe('NoteManager', () => {
 
 			expect(undoSpy).toHaveBeenCalledWith(expect.anything());
 		});
+
+		it('should undo the click-add before restoring a delete at the same cell', () => {
+			mockEditor.deleteNoteByKey.mockImplementation((noteKey) =>
+				noteManager.deleteNoteByKey(noteKey)
+			);
+			mockEditor._addMockNote('lane1', 0, 0.5, '11');
+			noteManager.selectedNotes.add('note-0-0-0.5');
+			noteManager.deleteSelectedNotes();
+
+			noteManager.addNoteToEditor(0, 0, 0.5, 'lane1', '01');
+			noteManager.undoLastAction();
+
+			expect(allChips(mockEditor)).toHaveLength(0);
+
+			noteManager.undoLastAction();
+
+			expect(allChips(mockEditor)).toEqual([{ noteID: '11', position: 0.5 }]);
+		});
 	});
 
 	describe('addNoteToEditor', () => {
@@ -986,6 +1057,21 @@ describe('NoteManager', () => {
 			expect(result).toBe(true);
 			expect(addNoteToEditorSpy).toHaveBeenCalledWith(0, 1, 0.25, 'lane1', '01');
 			expect(notifyModifiedSpy).toHaveBeenCalled();
+			expect(noteManager['noteBuffer'].getHistory()).toEqual([
+				{
+					type: 'add',
+					data: [
+						{
+							noteKey: 'note-1-0-0.25',
+							laneIndex: 1,
+							measure: 0,
+							cellOffset: 0.25,
+							laneId: 'lane1',
+							noteId: '01'
+						}
+					]
+				}
+			]);
 
 			addNoteToEditorSpy.mockRestore();
 			notifyModifiedSpy.mockRestore();
@@ -1133,6 +1219,23 @@ describe('NoteManager', () => {
 			expect(noteManager.selectedNotes.has('note-0-0-0')).toBe(false);
 		});
 
+		it('should reject a clipped note hit below the chart viewport', () => {
+			const graphics = createMockGraphics();
+			graphics.name = 'note-0-0-0';
+			const panel = mockEditor.getPanelContainer();
+			panel.list.push(graphics);
+			panel.y = 10;
+
+			// Scrolling shifts the drawn bounds to y=194..208, but the chart
+			// viewport ends at getOffsetY()=200. The lower clipped slice must
+			// not select the chip or start a drag selection.
+			const result = noteManager.handlePointerDown(createMockPointer(110, 205));
+
+			expect(result).toBe(false);
+			expect(noteManager.selectedNotes.has('note-0-0-0')).toBe(false);
+			expect(noteManager.isSelecting).toBe(false);
+		});
+
 		it('should return topmost note when multiple notes overlap', () => {
 			// Two notes at the same position (will both pass bounds check)
 			const graphics1 = createMockGraphics();
@@ -1160,6 +1263,46 @@ describe('NoteManager', () => {
 			expect(noteManager.selectedNotes.size).toBe(1);
 			expect(noteManager.selectedNotes.has('note-0-0-0.005')).toBe(true);
 			findNearbyNotesSpy.mockRestore();
+		});
+
+		it('should select frontmost graphic by container order when stackIndex ties', () => {
+			// B was drawn after A, then A was deleted and re-added after B, so both
+			// carry stackIndex=1 while A sits later (frontmost) in containerList.
+			const graphicsB = createMockGraphics();
+			graphicsB.name = 'note-0-0-0.005';
+			const graphicsA = createMockGraphics();
+			graphicsA.name = 'note-0-0-0';
+			mockEditor.getPanelContainer().list.push(graphicsB);
+			mockEditor.getPanelContainer().list.push(graphicsA);
+
+			noteManager.setStackIndex('note-0-0-0.005', 1);
+			noteManager.setStackIndex('note-0-0-0', 1);
+
+			const mockOverlay = { lineStyle: vi.fn(), strokeRect: vi.fn(), setName: vi.fn() };
+			mockEditor.add.graphics.mockReturnValue(mockOverlay);
+
+			const pointer = createMockPointer(110, 190);
+			noteManager.handlePointerDown(pointer);
+
+			expect(noteManager.selectedNotes.size).toBe(1);
+			expect(noteManager.selectedNotes.has('note-0-0-0')).toBe(true);
+		});
+
+		it('selects a stacked note when clicking within its horizontal stack offset', () => {
+			const graphics = createMockGraphics();
+			graphics.name = 'note-0-0-0.005';
+			mockEditor.getPanelContainer().list.push(graphics);
+			noteManager.setStackIndex('note-0-0-0.005', 1);
+
+			const mockOverlay = { lineStyle: vi.fn(), strokeRect: vi.fn(), setName: vi.fn() };
+			mockEditor.add.graphics.mockReturnValue(mockOverlay);
+
+			// Base bounds span x=102..148; stackIndex=1 shifts to x=105..151.
+			const pointer = createMockPointer(150, 190);
+			const result = noteManager.handlePointerDown(pointer);
+
+			expect(result).toBe(true);
+			expect(noteManager.selectedNotes.has('note-0-0-0.005')).toBe(true);
 		});
 
 		it('should ignore non-Graphics objects in container list', () => {

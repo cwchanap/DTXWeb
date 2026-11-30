@@ -275,98 +275,141 @@ export class Editor extends BaseGame {
 
 					// Check if it's a right-click (pointer.rightButtonDown())
 					if (pointer.rightButtonDown()) {
-						// Check if there's a note at this position
-						const noteKey = `note-${laneIndex}-${measure}-${cellOffset}`;
-						const existingNote = this.panelContainer.getByName(noteKey);
-						if (existingNote) {
-							const laneId = this.laneConfigs[laneIndex].id;
-
-							// Find the note data before deleting it for undo functionality
-							let deletedNoteData: DeletedNoteData | null = null;
-							if (laneId in this.notes) {
-								const existingLaneMeasureNote = this.notes[laneId].find(
-									(note) =>
-										note.measure === measure &&
-										note.notes.some(
-											(n) => Math.abs(n.position - cellOffset) < 0.001
-										)
-								);
-
-								if (existingLaneMeasureNote) {
-									const noteChip = existingLaneMeasureNote.notes.find(
-										(n) => Math.abs(n.position - cellOffset) < 0.001
-									);
-
-									if (noteChip) {
-										deletedNoteData = {
-											noteKey,
-											laneIndex,
-											measure,
-											cellOffset,
-											laneId,
-											noteId: noteChip.noteID,
-											measureLength: existingLaneMeasureNote.measureLength
-										};
+						if (!this.noteManager.isInChartViewport(pointer)) return;
+						// Hit-test the drawn rectangles rather than distance to
+						// a timing anchor: the graphic sits above its anchor, so
+						// anchor distance can pick an adjacent chip or delete
+						// from empty space. Scanning every stored note — not
+						// just the clicked measure's first group — also reaches
+						// notes that share a lane/measure across duplicate
+						// pattern lines.
+						const drawn = new Set(
+							this.panelContainer.list
+								.filter((child) => child.name?.startsWith('note-'))
+								.map((child) => child.name)
+						);
+						const hits: {
+							group: LaneMeasureNote;
+							position: number;
+							noteID: string;
+							laneIndex: number;
+							laneId: string;
+							noteKey: string;
+						}[] = [];
+						this.laneConfigs.forEach((laneConfig, noteLaneIndex) => {
+							const groups = this.notes[laneConfig.id];
+							if (!groups) return;
+							groups.forEach((group) => {
+								group.notes.forEach((n) => {
+									const noteKey = `note-${noteLaneIndex}-${group.measure}-${n.position}`;
+									if (!drawn.has(noteKey)) return;
+									const bounds = this.noteManager.calculateNoteBounds(noteKey);
+									if (
+										bounds &&
+										pointer.x >= bounds.x &&
+										pointer.x <= bounds.x + bounds.width &&
+										pointer.y >= bounds.y &&
+										pointer.y <= bounds.y + bounds.height
+									) {
+										hits.push({
+											group,
+											position: n.position,
+											noteID: n.noteID,
+											laneIndex: noteLaneIndex,
+											laneId: laneConfig.id,
+											noteKey
+										});
 									}
-								}
-							}
+								});
+							});
+						});
+
+						// Overlapping hits resolve to the frontmost graphic (last
+						// drawn in the panel), not the highest stack index: a
+						// chip stacked sideways can overlap the lane beside it.
+						// Duplicate pattern lines share one key and one graphic;
+						// ties keep the first stored chip, the one drawn.
+						const drawIndex = new Map<string, number>();
+						this.panelContainer.list.forEach((child, index) => {
+							if (child.name?.startsWith('note-')) drawIndex.set(child.name, index);
+						});
+						const hit =
+							hits.length > 0
+								? hits.reduce((top, h) =>
+										(drawIndex.get(h.noteKey) ?? -1) >
+										(drawIndex.get(top.noteKey) ?? -1)
+											? h
+											: top
+									)
+								: null;
+
+						if (hit) {
+							const {
+								group: measureNote,
+								position: notePosition,
+								noteID,
+								laneIndex: hitLaneIndex,
+								laneId: hitLaneId,
+								noteKey
+							} = hit;
 
 							// Record undo action before deleting
-							if (deletedNoteData) {
-								this.noteManager.recordDeleteAction([deletedNoteData]);
-							}
+							const deletedNoteData: DeletedNoteData = {
+								noteKey,
+								laneIndex: hitLaneIndex,
+								measure: measureNote.measure,
+								cellOffset: notePosition,
+								laneId: hitLaneId,
+								noteId: noteID,
+								measureLength: measureNote.measureLength
+							};
+							this.noteManager.recordDeleteAction([deletedNoteData]);
 
-							// Remove the note graphics from the display
-							const noteGraphics = this.panelContainer.getByName(noteKey);
-							if (noteGraphics) {
-								noteGraphics.destroy();
-							}
+							// Remove the note graphics, text, and selection overlay
+							this.noteManager.cleanupNoteVisuals(noteKey);
+							this.noteManager.selectedNotes.delete(noteKey);
 
-							// Remove the note text from the display
-							const textKey = `text-${laneIndex}-${measure}-${cellOffset}`;
-							const noteText = this.panelContainer.getByName(textKey);
-							if (noteText) {
-								noteText.destroy();
-							}
-
-							// Remove the note from this.notes
-							if (laneId in this.notes) {
-								// Find the LaneMeasureNote that contains this note
-								const measureNote = this.notes[laneId].find(
-									(note) =>
-										note.measure === measure &&
-										note.notes.some(
-											(n) => Math.abs(n.position - cellOffset) < 0.001
-										)
+							// Remove the specific note from the notes array
+							// Check if the instance has the new method (backward compatibility)
+							if (typeof measureNote.removeNote === 'function') {
+								measureNote.removeNote(notePosition);
+							} else {
+								// Fallback: manually remove from notes array for old instances
+								measureNote.notes = measureNote.notes.filter(
+									(note) => note.position !== notePosition
 								);
-
-								if (measureNote) {
-									// Remove the specific note from the notes array
-									// Check if the instance has the new method (backward compatibility)
-									if (typeof measureNote.removeNote === 'function') {
-										measureNote.removeNote(cellOffset);
-									} else {
-										// Fallback: manually remove from notes array for old instances
-										measureNote.notes = measureNote.notes.filter(
-											(note) => note.position !== cellOffset
-										);
-									}
-
-									// If the measure is now empty, remove the entire LaneMeasureNote
-									if (measureNote.notes.length === 0) {
-										this.notes[laneId] = this.notes[laneId].filter(
-											(note) => note !== measureNote
-										);
-									}
-								}
-
-								// Clean up empty lane entries
-								if (this.notes[laneId].length === 0) {
-									delete this.notes[laneId];
-								}
-								this.syncNotesToStore();
-								// Note: dirty state and auto-save handled by NoteManager callback
 							}
+
+							// If the measure is now empty, remove the entire LaneMeasureNote
+							if (measureNote.notes.length === 0) {
+								this.notes[hitLaneId] = this.notes[hitLaneId].filter(
+									(note) => note !== measureNote
+								);
+							}
+
+							// Clean up empty lane entries
+							if (this.notes[hitLaneId].length === 0) {
+								delete this.notes[hitLaneId];
+							}
+							// A duplicate pattern line may still hold this key and
+							// its shared graphic was just destroyed — redraw it.
+							const survivor = this.notes[hitLaneId]
+								?.find(
+									(g) =>
+										g.measure === measureNote.measure &&
+										g.notes.some((n) => n.position === notePosition)
+								)
+								?.notes.find((n) => n.position === notePosition);
+							if (survivor) {
+								this.drawNote(
+									measureNote.measure,
+									hitLaneIndex,
+									notePosition,
+									survivor.noteID
+								);
+							}
+							this.syncNotesToStore();
+							// Note: dirty state and auto-save handled by NoteManager callback
 						}
 					} else {
 						// Left-click: Add a note using the shared addNoteToEditor method
@@ -737,18 +780,16 @@ export class Editor extends BaseGame {
 	 * This makes it obvious when multiple notes are positioned close together
 	 */
 	drawNote(measure: number, laneIndex: number, cellOffset: number, noteId: string): boolean {
-		// Normalize the position to prevent floating point precision issues
+		// Grid normalization is for placement only. Graphics keep the exact
+		// stored position in their key so off-grid notes that share a grid
+		// cell stay individually selectable/deletable.
 		const normalizedCellOffset = this.normalizePosition(cellOffset);
 
 		const laneConfig = this.laneConfigs[laneIndex];
 		if (!laneConfig) return false;
 
 		// Find nearby notes in the same lane and measure to determine stacking
-		const nearbyNotes = this.noteManager.findNearbyNotes(
-			measure,
-			laneIndex,
-			normalizedCellOffset
-		);
+		const nearbyNotes = this.noteManager.findNearbyNotes(measure, laneIndex, cellOffset);
 		const stackIndex = nearbyNotes.length; // Current note's position in the stack
 
 		// Calculate base position
@@ -782,7 +823,7 @@ export class Editor extends BaseGame {
 		const noteWidth = this.cellWidth - this.cellMargin * 2;
 		const noteHeight = this.noteSize - this.cellMargin * 2;
 
-		const noteKey = `note-${laneIndex}-${measure}-${normalizedCellOffset}`;
+		const noteKey = `note-${laneIndex}-${measure}-${cellOffset}`;
 		const existingNote = this.panelContainer.getByName(noteKey);
 
 		if (existingNote) {
@@ -808,6 +849,7 @@ export class Editor extends BaseGame {
 
 		graphics.setName(noteKey);
 		this.panelContainer.add(graphics);
+		this.noteManager.setStackIndex(noteKey, stackIndex);
 
 		// Add text label
 		const text = this.add
@@ -819,11 +861,36 @@ export class Editor extends BaseGame {
 			})
 			.setOrigin(0.5);
 
-		const textKey = `text-${laneIndex}-${measure}-${normalizedCellOffset}`;
+		const textKey = `text-${laneIndex}-${measure}-${cellOffset}`;
 		text.setName(textKey);
 		this.panelContainer.add(text);
 
 		return true;
+	}
+
+	/**
+	 * Reassign a shared position graphic to the first stored chip at that key.
+	 * Duplicate pattern lines share one graphic; undo can restore the chip that
+	 * originally owned it while the visible label still belongs to a survivor.
+	 */
+	reconcileSharedNoteVisual(
+		measure: number,
+		laneIndex: number,
+		cellOffset: number,
+		laneId: string
+	): void {
+		const owner = (this.notes[laneId] ?? [])
+			.filter((group) => group.measure === measure)
+			.flatMap((group) => group.notes)
+			.find((chip) => chip.position === cellOffset);
+		if (!owner) return;
+
+		const noteKey = `note-${laneIndex}-${measure}-${cellOffset}`;
+		const textKey = `text-${laneIndex}-${measure}-${cellOffset}`;
+		const label = this.panelContainer.getByName(textKey) as Phaser.GameObjects.Text | null;
+		if (label?.text === owner.noteID) return;
+		this.noteManager.cleanupNoteVisuals(noteKey);
+		this.drawNote(measure, laneIndex, cellOffset, owner.noteID);
 	}
 
 	/**
@@ -1175,8 +1242,12 @@ export class Editor extends BaseGame {
 	/**
 	 * Delete note by key - delegate to NoteManager
 	 */
-	deleteNoteByKey(noteKey: string): void {
-		this.noteManager.deleteNoteByKey(noteKey);
+	deleteNoteByKey(noteKey: string, targetNoteId?: string): void {
+		if (targetNoteId !== undefined) {
+			this.noteManager.deleteNoteByKey(noteKey, targetNoteId);
+		} else {
+			this.noteManager.deleteNoteByKey(noteKey);
+		}
 	}
 
 	/**

@@ -4,7 +4,15 @@
 	import { locale, locales } from 'svelte-i18n';
 	import { Popover } from '@skeletonlabs/skeleton-svelte';
 	import toastStore from '$lib/toaster';
-	import { DTXFile, LaneMeasureNote } from '@dtx/common';
+	import {
+		DTXFile,
+		parseMidi,
+		midiToDtx,
+		GM_IMPORT_LANE,
+		PLAYABLE_DRUM_LANES,
+		laneToStaff
+	} from '@dtx/common';
+	import type { ParsedMidi, MidiToDtxResult } from '@dtx/common';
 
 	const localeMap: Record<string, string> = {
 		en: 'English',
@@ -17,30 +25,47 @@
 	let isConverted = $state(false);
 	let convertedFileName = $state<string>('');
 	let dtxFile = $state<DTXFile | null>(null);
-	let convertedNotes = $state<Record<string, LaneMeasureNote[]> | null>(null);
+	let parsedMidi = $state<ParsedMidi | null>(null);
 
-	// MIDI note to DTX lane mapping (customizable)
-	let midiToDtxMap = $state<Record<number, string>>({
-		36: '01', // Bass Drum
-		38: '02', // Snare
-		42: '03', // Closed Hi-Hat
-		46: '04', // Open Hi-Hat
-		49: '05', // Crash Cymbal
-		51: '06', // Ride Cymbal
-		45: '07', // Low Tom
-		47: '08', // Mid Tom
-		50: '09', // High Tom
-		44: '0A', // Pedal Hi-Hat
-		57: '0B', // Crash 2
-		59: '0C' // Ride 2
-	});
+	// MIDI note -> DTX lane mapping (customizable), seeded from the shared
+	// GM import aliases so extra GM notes fold into the right lanes.
+	let midiToDtxMap = $state<Record<number, string>>({ ...GM_IMPORT_LANE });
+	let includeNonDrumChannels = $state(false);
+	let newMidiNote = $state<number | undefined>(undefined);
+	let newMidiLane = $state(PLAYABLE_DRUM_LANES[0]);
+	const canAddMidiNote = $derived(
+		typeof newMidiNote === 'number' &&
+			Number.isInteger(newMidiNote) &&
+			newMidiNote >= 0 &&
+			newMidiNote <= 127 &&
+			midiToDtxMap[newMidiNote] === undefined
+	);
+
+	const handleAddMidiNoteMapping = () => {
+		if (!canAddMidiNote || newMidiNote === undefined) return;
+		midiToDtxMap[newMidiNote] = newMidiLane;
+		newMidiNote = undefined;
+	};
+
+	const handleRemoveMidiNoteMapping = (noteNumber: number) => {
+		delete midiToDtxMap[noteNumber];
+	};
 
 	// DTX metadata settings
 	let title = $state('Converted from MIDI');
 	let artist = $state('Unknown');
 	let level = $state(5);
-	let bpm = $state(120);
+	let bpm = $state<number | undefined>(120);
+	// True once the user edits the BPM field — an explicit 120 still counts.
+	let bpmTouched = $state(false);
+	let bpmRawInvalid = $state(false);
 	let comment = $state('Converted from MIDI file');
+	let convertAttempt = 0;
+
+	const isValidPositiveBpm = (value: number | undefined | null): value is number =>
+		typeof value === 'number' && Number.isFinite(value) && value > 0;
+
+	const bpmInvalid = $derived(bpmRawInvalid || (bpmTouched && !isValidPositiveBpm(bpm)));
 
 	let fileInput: HTMLInputElement;
 
@@ -52,8 +77,16 @@
 			file &&
 			(file.name.toLowerCase().endsWith('.mid') || file.name.toLowerCase().endsWith('.midi'))
 		) {
+			convertAttempt += 1;
 			uploadedFile = file;
 			isConverted = false;
+			isConverting = false;
+			parsedMidi = null;
+			dtxFile = null;
+			// A new file gets a fresh detected BPM — the previous file's
+			// "user edited" flag must not carry over.
+			bpmTouched = false;
+			bpmRawInvalid = false;
 			// Set default title from filename
 			title = file.name.replace(/\.[^/.]+$/, '');
 		} else if (file) {
@@ -66,42 +99,102 @@
 		}
 	};
 
+	const handleBpmInput = (event: Event) => {
+		const input = event.currentTarget as HTMLInputElement;
+		const raw = input.value;
+		bpmRawInvalid = input.validity?.badInput ?? false;
+		bpmTouched = raw.trim() !== '' || bpmRawInvalid;
+	};
+
 	const handleUploadClick = () => {
 		fileInput?.click();
 	};
 
-	const handleConvert = async () => {
-		if (!uploadedFile) return;
+	// Recompute the conversion from the retained ParsedMidi and the current
+	// mapping/BPM — used by the summary (so it refreshes on edits) and by
+	// the download, so the exported file never serves a stale mapping.
+	const runConversion = (): MidiToDtxResult => {
+		if (!parsedMidi) throw new Error('No MIDI file parsed');
+		if (bpmInvalid) throw new Error('BPM must be a positive number');
+		const effectiveBpm = isValidPositiveBpm(bpm) ? bpm : undefined;
+		return midiToDtx(parsedMidi, {
+			noteToLane: midiToDtxMap,
+			bpm: effectiveBpm,
+			includeNonDrumChannels
+		});
+	};
 
+	const conversion = $derived.by<MidiToDtxResult | null>(() => {
+		if (!parsedMidi || !isConverted) return null;
+		try {
+			return runConversion();
+		} catch {
+			return null;
+		}
+	});
+
+	// Actual playable drum hits: sum each grouped LaneMeasureNote's notes —
+	// not the lane/measure groups, and not the channel-08 tempo refs.
+	const playableHitCount = $derived.by(() => {
+		if (!conversion) return 0;
+		let total = 0;
+		for (const [lane, groups] of Object.entries(conversion.notes)) {
+			if (!laneToStaff(lane)) continue;
+			for (const group of groups) total += group.notes.length;
+		}
+		return total;
+	});
+
+	const handleConvert = async () => {
+		const file = uploadedFile;
+		if (!file) return;
+		if (bpmInvalid) {
+			toastStore.error({
+				title: 'Invalid BPM',
+				description: 'BPM must be a positive number or left blank for automatic tempo.',
+				duration: 5000
+			});
+			return;
+		}
+
+		const attempt = ++convertAttempt;
 		isConverting = true;
 
 		try {
-			// Parse the MIDI file
-			dtxFile = new DTXFile();
-			const midiData = await dtxFile.parseFromMidi(uploadedFile);
+			// Parse once; the ParsedMidi is retained for download-time
+			// reconversion with whatever mapping the user ends on.
+			const bytes = new Uint8Array(await file.arrayBuffer());
+			if (attempt !== convertAttempt) return;
+			const nextParsedMidi = parseMidi(bytes);
 
-			const parsedDtxFile = dtxFile;
-			// Override metadata with user settings
-			parsedDtxFile.title = title;
-			parsedDtxFile.artist = artist;
-			parsedDtxFile.level = level;
-			parsedDtxFile.comment = comment;
+			const nextDtxFile = new DTXFile();
+			nextDtxFile.title = title;
+			nextDtxFile.artist = artist;
+			nextDtxFile.level = level;
+			nextDtxFile.comment = comment;
 
-			// Override BPM if detected from MIDI
-			if (parsedDtxFile.bpm && parsedDtxFile.bpm !== 120) {
-				bpm = parsedDtxFile.bpm;
-			} else {
-				parsedDtxFile.bpm = bpm;
-			}
+			// Run the conversion once here so unsupported input (e.g.
+			// mid-bar meter changes) fails at Convert rather than later at
+			// Download. A user-edited BPM overrides the detected tempo;
+			// otherwise the detected value seeds the field — 120 is a real
+			// value, not a missing one.
+			const overrideBpm = bpmTouched && isValidPositiveBpm(bpm) ? bpm : undefined;
+			const result = midiToDtx(nextParsedMidi, {
+				noteToLane: midiToDtxMap,
+				bpm: overrideBpm,
+				includeNonDrumChannels
+			});
+			parsedMidi = nextParsedMidi;
+			dtxFile = nextDtxFile;
+			if (!bpmTouched) bpm = result.bpm;
 
-			// Convert MIDI notes to DTX format
-			convertedNotes = parsedDtxFile.convertMidiNotesToDtx(midiData);
-
-			const baseName = uploadedFile.name.replace(/\.[^/.]+$/, '');
+			const baseName = file.name.replace(/\.[^/.]+$/, '');
 			convertedFileName = `${baseName}.dtx`;
 			isConverting = false;
 			isConverted = true;
 		} catch (error) {
+			if (attempt !== convertAttempt) return;
+			parsedMidi = null;
 			isConverting = false;
 			toastStore.error({
 				title: 'Conversion failed',
@@ -112,18 +205,35 @@
 	};
 
 	const handleDownload = async () => {
-		if (!dtxFile || !isConverted || !convertedNotes) return;
+		if (!dtxFile || !isConverted || !parsedMidi) return;
+		if (bpmInvalid) {
+			toastStore.error({
+				title: 'Invalid BPM',
+				description: 'BPM must be a positive number or left blank for automatic tempo.',
+				duration: 5000
+			});
+			return;
+		}
 
 		try {
+			// Recompute from the cached parse + latest mapping/BPM edit.
+			const result = runConversion();
+
 			// Update DTX file with current metadata
 			dtxFile.title = title;
 			dtxFile.artist = artist;
 			dtxFile.level = level;
-			dtxFile.bpm = bpm;
+			dtxFile.bpm = result.bpm;
 			dtxFile.comment = comment;
 
-			// Export DTX file with converted notes
-			await dtxFile.export(convertedNotes);
+			// Export DTX file with converted notes + tempo/meter controls.
+			// Surface pattern-cell collisions (merged notes) to the user rather
+			// than leaving them in console.warn.
+			await dtxFile.export(result.notes, {
+				...result.controls,
+				onWarning: (message) =>
+					toastStore.warning({ title: 'Export warning', description: message })
+			});
 
 			toastStore.success({
 				title: 'Success',
@@ -140,16 +250,19 @@
 	};
 
 	const handleReset = () => {
+		convertAttempt += 1;
 		uploadedFile = null;
 		isConverted = false;
 		isConverting = false;
 		convertedFileName = '';
 		dtxFile = null;
-		convertedNotes = null;
+		parsedMidi = null;
 		title = 'Converted from MIDI';
 		artist = 'Unknown';
 		level = 5;
 		bpm = 120;
+		bpmTouched = false;
+		bpmRawInvalid = false;
 		comment = 'Converted from MIDI file';
 		if (fileInput) {
 			fileInput.value = '';
@@ -160,46 +273,18 @@
 		goto(resolve('/tool'));
 	};
 
-	// Get drum name from MIDI note number
-	const getDrumName = (noteNumber: number): string => {
-		const drumNames: Record<number, string> = {
-			36: 'Bass Drum',
-			38: 'Snare',
-			42: 'Closed Hi-Hat',
-			46: 'Open Hi-Hat',
-			49: 'Crash Cymbal',
-			51: 'Ride Cymbal',
-			45: 'Low Tom',
-			47: 'Mid Tom',
-			50: 'High Tom',
-			44: 'Pedal Hi-Hat',
-			57: 'Crash 2',
-			59: 'Ride 2'
-		};
-		return drumNames[noteNumber] || `Note ${noteNumber}`;
+	// Row label: the default import lane's instrument name when one exists
+	// (e.g. 36 -> Bass), otherwise the note number for custom mappings.
+	const getNoteLabel = (noteNumber: number): string => {
+		const defaultLane = GM_IMPORT_LANE[noteNumber];
+		return (
+			(defaultLane ? laneToStaff(defaultLane)?.instrumentName : undefined) ??
+			`Note ${noteNumber}`
+		);
 	};
 
-	// Get DTX lane name
-	const getLaneName = (laneId: string): string => {
-		const laneNames: Record<string, string> = {
-			'01': 'Bass Drum',
-			'02': 'Snare',
-			'03': 'Closed Hi-Hat',
-			'04': 'Open Hi-Hat',
-			'05': 'Crash Cymbal',
-			'06': 'Ride Cymbal',
-			'07': 'Low Tom',
-			'08': 'Mid Tom',
-			'09': 'High Tom',
-			'0A': 'Pedal Hi-Hat',
-			'0B': 'Crash 2',
-			'0C': 'Ride 2'
-		};
-		return laneNames[laneId] || `Lane ${laneId}`;
-	};
-
-	// Available DTX lanes for mapping
-	const availableLanes = ['01', '02', '03', '04', '05', '06', '07', '08', '09', '0A', '0B', '0C'];
+	const getLaneName = (laneId: string): string =>
+		laneToStaff(laneId)?.instrumentName ?? `Lane ${laneId}`;
 </script>
 
 <div class="min-h-screen" style="background: var(--music-bg-primary);">
@@ -365,9 +450,9 @@
 
 						<div class="grid grid-cols-1 gap-4 md:grid-cols-2">
 							<div>
-								<label for="title" class="block text-sm font-medium text-slate-300"
-									>Title</label
-								>
+								<label for="title" class="block text-sm font-medium text-slate-300">
+									Title
+								</label>
 								<input
 									id="title"
 									type="text"
@@ -376,9 +461,12 @@
 								/>
 							</div>
 							<div>
-								<label for="artist" class="block text-sm font-medium text-slate-300"
-									>Artist</label
+								<label
+									for="artist"
+									class="block text-sm font-medium text-slate-300"
 								>
+									Artist
+								</label>
 								<input
 									id="artist"
 									type="text"
@@ -387,9 +475,9 @@
 								/>
 							</div>
 							<div>
-								<label for="level" class="block text-sm font-medium text-slate-300"
-									>Difficulty Level</label
-								>
+								<label for="level" class="block text-sm font-medium text-slate-300">
+									Difficulty Level
+								</label>
 								<input
 									id="level"
 									type="number"
@@ -400,24 +488,32 @@
 								/>
 							</div>
 							<div>
-								<label for="bpm" class="block text-sm font-medium text-slate-300"
-									>BPM</label
-								>
+								<label for="bpm" class="block text-sm font-medium text-slate-300">
+									BPM
+								</label>
 								<input
 									id="bpm"
 									type="number"
 									min="60"
 									max="300"
 									bind:value={bpm}
+									oninput={handleBpmInput}
+									aria-invalid={bpmInvalid}
 									class="mt-1 w-full rounded border border-purple-500/30 bg-slate-900/50 px-3 py-2 text-slate-200 transition-all duration-300 focus:border-purple-400 focus:ring-2 focus:ring-purple-500/20"
 								/>
+								{#if bpmInvalid}
+									<p role="alert" class="mt-1 text-xs text-red-400">
+										BPM must be greater than 0 (or leave blank for automatic
+										tempo).
+									</p>
+								{/if}
 							</div>
 						</div>
 
 						<div class="mt-4">
-							<label for="comment" class="block text-sm font-medium text-slate-300"
-								>Comment</label
-							>
+							<label for="comment" class="block text-sm font-medium text-slate-300">
+								Comment
+							</label>
 							<input
 								id="comment"
 								type="text"
@@ -437,12 +533,66 @@
 						<p class="mb-4 text-sm text-slate-400">
 							Configure which DTX lane each MIDI drum note should map to:
 						</p>
+						<label class="mb-4 flex items-center gap-2 text-sm text-slate-300">
+							<input
+								type="checkbox"
+								bind:checked={includeNonDrumChannels}
+								class="rounded border-purple-500/30 bg-slate-900/50"
+							/>
+							Import notes outside MIDI channel 10 (non-drum channels)
+						</label>
+
+						<div class="mb-4 flex flex-col gap-3 md:flex-row md:items-end">
+							<div>
+								<label
+									for="add-midi-note"
+									class="block text-sm font-medium text-slate-300"
+								>
+									Add MIDI note
+								</label>
+								<input
+									id="add-midi-note"
+									type="number"
+									min="0"
+									max="127"
+									bind:value={newMidiNote}
+									class="mt-1 w-full rounded border border-purple-500/30 bg-slate-900/50 px-2 py-1 text-sm text-slate-200 transition-all duration-300 focus:border-purple-400 focus:ring-2 focus:ring-purple-500/20"
+								/>
+							</div>
+							<div>
+								<label
+									for="add-midi-lane"
+									class="block text-sm font-medium text-slate-300"
+								>
+									Add target lane
+								</label>
+								<select
+									id="add-midi-lane"
+									bind:value={newMidiLane}
+									class="mt-1 w-full rounded border border-purple-500/30 bg-slate-900/50 px-2 py-1 text-sm text-slate-200 transition-all duration-300 focus:border-purple-400 focus:ring-2 focus:ring-purple-500/20 md:w-44"
+								>
+									{#each PLAYABLE_DRUM_LANES as lane (lane)}
+										<option value={lane} class="bg-slate-900 text-slate-200">
+											{lane} - {getLaneName(lane)}
+										</option>
+									{/each}
+								</select>
+							</div>
+							<button
+								type="button"
+								onclick={handleAddMidiNoteMapping}
+								disabled={!canAddMidiNote}
+								class="music-btn-secondary px-3 py-1 text-sm font-medium transition-all duration-300 disabled:cursor-not-allowed disabled:opacity-50"
+							>
+								Add mapping
+							</button>
+						</div>
 
 						<div class="grid grid-cols-1 gap-3 md:grid-cols-2">
 							{#each Object.entries(midiToDtxMap) as [midiNote] (midiNote)}
 								<div class="flex items-center space-x-3">
 									<span class="min-w-[120px] text-sm font-medium text-slate-300">
-										{getDrumName(Number(midiNote))} ({midiNote}):
+										{getNoteLabel(Number(midiNote))} ({midiNote}):
 									</span>
 									<select
 										value={midiToDtxMap[Number(midiNote)]}
@@ -453,12 +603,26 @@
 										}}
 										class="rounded border border-purple-500/30 bg-slate-900/50 px-2 py-1 text-sm text-slate-200 transition-all duration-300 focus:border-purple-400 focus:ring-2 focus:ring-purple-500/20"
 									>
-										{#each availableLanes as lane (lane)}
-											<option value={lane} class="bg-slate-900 text-slate-200"
-												>{lane} - {getLaneName(lane)}</option
+										{#each PLAYABLE_DRUM_LANES as lane (lane)}
+											<option
+												value={lane}
+												class="bg-slate-900 text-slate-200"
 											>
+												{lane} - {getLaneName(lane)}
+											</option>
 										{/each}
 									</select>
+									{#if GM_IMPORT_LANE[Number(midiNote)] === undefined}
+										<button
+											type="button"
+											aria-label={`Remove MIDI note ${midiNote} mapping`}
+											onclick={() =>
+												handleRemoveMidiNoteMapping(Number(midiNote))}
+											class="shrink-0 rounded px-2 py-1 text-sm text-slate-400 transition-colors hover:bg-red-500/20 hover:text-red-300"
+										>
+											×
+										</button>
+									{/if}
 								</div>
 							{/each}
 						</div>
@@ -517,20 +681,35 @@
 								</h3>
 								<p class="text-green-200">Your DTX file is ready for download</p>
 								<p class="text-sm text-green-300">{convertedFileName}</p>
-								{#if convertedNotes}
+								{#if conversion}
 									<p class="text-xs text-green-400">
-										Converted {Object.values(convertedNotes).reduce(
-											(total, measure) => total + measure.length,
-											0
-										)} note events
+										Converted {playableHitCount} note events
 									</p>
+									{#if conversion.collisions > 0}
+										<p class="text-xs text-amber-300">
+											{conversion.collisions} hit(s) dropped by 1/192-slot collisions
+										</p>
+									{/if}
+									{#if conversion.unmappedNotes > 0}
+										<p class="text-xs text-amber-300">
+											{conversion.unmappedNotes} note(s) had no lane mapping
+										</p>
+									{/if}
+									{#if conversion.warnings.length > 0}
+										<ul class="list-disc pl-5 text-left text-xs text-amber-200">
+											{#each conversion.warnings as warning (warning)}
+												<li>{warning}</li>
+											{/each}
+										</ul>
+									{/if}
 								{/if}
 							</div>
 							<div class="flex justify-center gap-3">
 								<button
 									type="button"
-									class="music-btn-primary border-green-500/50 bg-green-600 px-6 py-3 font-medium transition-all duration-300 hover:bg-green-500"
+									class="music-btn-primary border-green-500/50 bg-green-600 px-6 py-3 font-medium transition-all duration-300 hover:bg-green-500 disabled:cursor-not-allowed disabled:opacity-50"
 									onclick={handleDownload}
+									disabled={bpmInvalid}
 								>
 									Download DTX File
 								</button>

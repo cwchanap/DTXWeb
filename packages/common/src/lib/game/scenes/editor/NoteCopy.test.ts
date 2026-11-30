@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { NoteCopy } from './NoteCopy';
 import { LaneMeasureNote } from '../../../chart/note';
+import { canonicalizeCellOffset } from '../../../utils/position';
 import type { Editor } from '../Editor';
 import type { NoteMove } from './NoteMove';
 
@@ -212,6 +213,22 @@ describe('NoteCopy', () => {
 			// The important thing is the logic works - debug logs show correct selection
 			expect(result).toBeDefined();
 		});
+
+		it('should copy the chip at the exact key position when another line sits within tolerance', () => {
+			// Duplicate pattern lines can hold chips closer than the old 0.0001
+			// fuzzy lookup, which resolved whichever group sorted first.
+			const lineA = new LaneMeasureNote(1, 'lane1', [{ noteID: '01', position: 0.5 }]);
+			const lineB = new LaneMeasureNote(1, 'lane1', [{ noteID: '02', position: 0.50005 }]);
+			vi.mocked(mockEditor.getNotes).mockReturnValue({ lane1: [lineA, lineB] });
+
+			const result = noteCopy.copyNotes(new Set(['note-0-1-0.50005']), mockEditor);
+
+			expect(result).toBe(true);
+			const { copiedNotes } = noteCopy as unknown as {
+				copiedNotes: { noteId: string }[];
+			};
+			expect(copiedNotes[0].noteId).toBe('02');
+		});
 	});
 
 	describe('pasteNotes', () => {
@@ -362,6 +379,71 @@ describe('NoteCopy', () => {
 				0.9,
 				'lane1',
 				'11'
+			);
+		});
+
+		it('should canonicalize the offset after wrapping across a barline', () => {
+			// Reference (lane 1) at 0, other (lane 0) at 7/12. Pasting at 0.75
+			// sums the other note to 1.3333333333333335, which wraps to
+			// 0.33333333333333326 unless the residue is canonicalized again.
+			vi.mocked(mockEditor.getNotes).mockReturnValue({
+				lane1: [new LaneMeasureNote(1, 'lane1', [{ noteID: '11', position: 7 / 12 }])],
+				lane2: [new LaneMeasureNote(1, 'lane2', [{ noteID: '12', position: 0 }])]
+			});
+			noteCopy.copyNotes(new Set(['note-0-1-0.5833333333333334', 'note-1-1-0']), mockEditor);
+			const recordPasteAction = vi.fn();
+
+			noteCopy.pasteNotes(1, 4, 0.75, mockEditor, recordPasteAction);
+
+			// The stored key must match what addNoteToEditor records so undo
+			// can delete the pasted chip by the same key.
+			expect(vi.mocked(mockNoteMove.addNoteToEditor)).toHaveBeenCalledWith(
+				5,
+				0,
+				0.3333333333333333,
+				'lane1',
+				'11'
+			);
+			expect(recordPasteAction).toHaveBeenCalledWith(
+				expect.arrayContaining([
+					expect.objectContaining({
+						noteKey: 'note-0-5-0.3333333333333333',
+						cellOffset: 0.3333333333333333,
+						noteId: '11'
+					})
+				])
+			);
+		});
+
+		it('should not paste a duplicate when off-grid arithmetic leaves ulp residue', () => {
+			// A 40-cell pattern stores hits at cells 1, 22, 23 (offsets
+			// 0.025, 0.55, 0.575). Copying the latter two relative to 0.55
+			// leaves relativeCellOffset 0.02499999999999991; pasting at 0
+			// must reuse the stored 0.025 key — not land a second chip a
+			// few ulps beside it.
+			const pattern = '00' + '11' + '00'.repeat(20) + '12' + '13' + '00'.repeat(16);
+			const lane1Note = new LaneMeasureNote(
+				1,
+				'lane1',
+				LaneMeasureNote.parseFromPattern(pattern)
+			);
+			vi.mocked(mockEditor.getNotes).mockReturnValue({ lane1: [lane1Note] });
+			const getByName = vi.fn((name: string) =>
+				name === 'note-0-1-0.025' ? { name } : null
+			);
+			vi.mocked(mockEditor.getPanelContainer).mockReturnValue({ getByName } as never);
+
+			noteCopy.copyNotes(new Set(['note-0-1-0.55', 'note-0-1-0.575']), mockEditor);
+			const result = noteCopy.pasteNotes(0, 1, 0, mockEditor);
+
+			expect(result).toBe(true);
+			expect(vi.mocked(mockNoteMove.addNoteToEditor)).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(mockNoteMove.addNoteToEditor)).toHaveBeenCalledWith(
+				1,
+				0,
+				0,
+				'lane1',
+				'12'
 			);
 		});
 
@@ -570,6 +652,27 @@ describe('NoteCopy', () => {
 
 			expect(result).toBe(false);
 			expect(mockDeleteNoteByKey).not.toHaveBeenCalled();
+		});
+
+		it('should cut the chip at the exact key position when another line sits within tolerance', () => {
+			// Same near-position pair as the copyNotes case: the recorded undo
+			// data must name the chip deleteNoteByKey actually removes.
+			const lineA = new LaneMeasureNote(1, 'lane1', [{ noteID: '01', position: 0.5 }]);
+			const lineB = new LaneMeasureNote(1, 'lane1', [{ noteID: '02', position: 0.50005 }]);
+			vi.mocked(mockEditor.getNotes).mockReturnValue({ lane1: [lineA, lineB] });
+
+			const recordCutAction = vi.fn();
+			const result = noteCopy.cutNotes(
+				new Set(['note-0-1-0.50005']),
+				mockEditor,
+				vi.fn(),
+				recordCutAction
+			);
+
+			expect(result).toBe(true);
+			expect(recordCutAction).toHaveBeenCalledWith([
+				expect.objectContaining({ noteId: '02', cellOffset: 0.50005 })
+			]);
 		});
 	});
 
@@ -833,6 +936,104 @@ describe('NoteCopy', () => {
 			expect(result).toBe(false);
 			expect(mockRecordCutAction).not.toHaveBeenCalled();
 			expect(mockDeleteNoteByKey).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('repeating-fraction paste occupancy check', () => {
+		it('does not duplicate a stored 1/7 chip when pasting copied 3/7 and 4/7 notes at offset 0', () => {
+			const posOneSeventh = Number((1 / 7).toPrecision(15));
+			const posThreeSevenths = Number((3 / 7).toPrecision(15));
+			const posFourSevenths = Number((4 / 7).toPrecision(15));
+
+			const note = new LaneMeasureNote(0, 'lane1', [
+				{ noteID: '11', position: posOneSeventh },
+				{ noteID: '12', position: posThreeSevenths },
+				{ noteID: '13', position: posFourSevenths }
+			]);
+			vi.mocked(mockEditor.getNotes).mockReturnValue({ lane1: [note] });
+
+			const existingKey = `note-0-0-${posOneSeventh}`;
+			vi.mocked(mockEditor.getPanelContainer).mockReturnValue({
+				getByName: vi.fn((key: string) => (key === existingKey ? { name: key } : null))
+			} as never);
+
+			noteCopy.copyNotes(
+				new Set([`note-0-0-${posThreeSevenths}`, `note-0-0-${posFourSevenths}`]),
+				mockEditor
+			);
+
+			// Pasting at 0 places 3/7 at 0 (empty) and 4/7 - 3/7 at 1/7 (occupied by 1/7!).
+			// Arithmetic 4/7 - 3/7 yields 0.142857142857142 vs stored 0.142857142857143;
+			// only the 0-offset note should paste, never a duplicate at 1/7.
+			const added = noteCopy.pasteNotes(0, 0, 0, mockEditor);
+			expect(added).toBe(true);
+			expect(mockNoteMove.addNoteToEditor).toHaveBeenCalledTimes(1);
+			expect(mockNoteMove.addNoteToEditor).toHaveBeenCalledWith(0, 0, 0, 'lane1', '12');
+		});
+
+		it('does not duplicate a stored 9/254 chip when pasting copied 9/254 and 18/254 notes at offset 0', () => {
+			// Parsing a 254-cell pattern stores cells 9 and 18 at canonicalized
+			// values whose difference (18/254 - 9/254) drifts ~4e-15 from stored
+			// 9/254 (> 16 * EPSILON), so the occupancy check must account for
+			// accumulated canonicalization error.
+			const pos9 = canonicalizeCellOffset(9 / 254);
+			const pos18 = canonicalizeCellOffset(18 / 254);
+			expect(Math.abs(canonicalizeCellOffset(pos18 - pos9) - pos9)).toBeGreaterThan(
+				Number.EPSILON * 16
+			);
+
+			const note = new LaneMeasureNote(0, 'lane1', [
+				{ noteID: '11', position: pos9 },
+				{ noteID: '12', position: pos18 }
+			]);
+			vi.mocked(mockEditor.getNotes).mockReturnValue({ lane1: [note] });
+
+			const key9 = `note-0-0-${pos9}`;
+			const key18 = `note-0-0-${pos18}`;
+			vi.mocked(mockEditor.getPanelContainer).mockReturnValue({
+				getByName: vi.fn((key: string) =>
+					key === key9 || key === key18 ? { name: key } : null
+				)
+			} as never);
+
+			noteCopy.copyNotes(new Set([key9, key18]), mockEditor);
+
+			const added = noteCopy.pasteNotes(0, 0, 0, mockEditor);
+			expect(added).toBe(true);
+			expect(mockNoteMove.addNoteToEditor).toHaveBeenCalledTimes(1);
+			expect(mockNoteMove.addNoteToEditor).toHaveBeenCalledWith(0, 0, 0, 'lane1', '11');
+		});
+	});
+
+	describe('barline carry after negative wrap', () => {
+		it('does not paste a duplicate when a negative wrap lands exactly on the next barline', () => {
+			vi.mocked(mockEditor.getNotes).mockReturnValue({
+				lane1: [new LaneMeasureNote(5, 'lane1', [{ noteID: '01', position: 0 }])]
+			});
+			vi.mocked(mockEditor.getPanelContainer).mockReturnValue({
+				getByName: vi.fn((key: string) => (key === 'note-0-5-0' ? { name: key } : null))
+			} as never);
+			(
+				noteCopy as unknown as { copiedNotes: unknown[]; hasClipboardData: boolean }
+			).copiedNotes = [
+				{
+					noteKey: 'note-0-1-0',
+					laneIndex: 0,
+					measure: 1,
+					cellOffset: 0,
+					laneId: 'lane1',
+					noteId: '11',
+					relativeLaneIndex: 0,
+					relativeMeasure: 0,
+					relativeCellOffset: -1.0000000272e-9
+				}
+			];
+			(noteCopy as unknown as { hasClipboardData: boolean }).hasClipboardData = true;
+
+			const result = noteCopy.pasteNotes(0, 5, 0, mockEditor);
+
+			expect(result).toBe(false);
+			expect(mockNoteMove.addNoteToEditor).not.toHaveBeenCalled();
 		});
 	});
 });

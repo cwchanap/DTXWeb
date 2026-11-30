@@ -1,13 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { LaneMeasureNote } from './note';
 
-// Mock the position utility since it's an external dependency
-vi.mock('../utils/position', () => ({
-	normalizePosition: vi.fn(
-		(pos: number, subdivision: number = 192) => Math.round(pos * subdivision) / subdivision
-	)
-}));
-
 describe('LaneMeasureNote', () => {
 	describe('constructor', () => {
 		it('should create a LaneMeasureNote with provided values', () => {
@@ -202,6 +195,247 @@ describe('LaneMeasureNote', () => {
 			// Should only include the first note
 			expect(pattern).toBe('01000000');
 		});
+
+		it('should use 192 slots for off-grid positions instead of quarter-note fallback', () => {
+			// Three snare hits at MIDI ticks 3, 487, 500 of a 1920-tick bar:
+			// none lands on a coarser grid. A coarse fallback collapses them
+			// into shared slots and silently drops notes.
+			const notes = [3, 487, 500].map((tick, index) => ({
+				noteID: `0${index + 1}`,
+				position: tick / 1920
+			}));
+			const laneMeasureNote = new LaneMeasureNote(0, '12', notes, 1);
+			const pattern = laneMeasureNote.toPattern();
+
+			expect(pattern).toHaveLength(192 * 2);
+			const reparsed = LaneMeasureNote.parseFromPattern(pattern);
+			expect(reparsed).toHaveLength(3);
+			// Each hit keeps its own 1/192 slot (nearest-slot rounding).
+			expect(reparsed.map((note) => Math.round(note.position * 192))).toEqual([0, 49, 50]);
+		});
+
+		it('should widen past 192 rather than overwrite two hits sharing a cell', () => {
+			// Positions 1/384 and 1/192 fit no coarser standard grid. On the
+			// 192 fallback both round to cell 1 — the second would silently
+			// replace the first. The 384 grid keeps them on distinct cells.
+			const laneMeasureNote = new LaneMeasureNote(0, '12', [
+				{ noteID: '01', position: 1 / 384 },
+				{ noteID: '02', position: 1 / 192 }
+			]);
+			const pattern = laneMeasureNote.toPattern();
+
+			expect(pattern).toHaveLength(384 * 2);
+			expect(pattern.slice(2, 4)).toBe('01'); // cell 1
+			expect(pattern.slice(4, 6)).toBe('02'); // cell 2
+
+			// Reimport keeps the widened cells distinct instead of snapping
+			// back onto the 192 grid.
+			expect(LaneMeasureNote.parseFromPattern(pattern)).toEqual([
+				{ noteID: '01', position: 1 / 384 },
+				{ noteID: '02', position: 1 / 192 }
+			]);
+		});
+
+		it('should keep an untouched hit on its widened grid when another is removed', () => {
+			// Reproduced from PR #365 review: a 384-cell pattern round-trips,
+			// but deleting one hit re-serialized the survivor on the 192
+			// fallback because 384/768 were absent from commonResolutions —
+			// 1/384 silently moved to 1/192 on save.
+			const cells = new Array(384).fill('00');
+			cells[1] = '01';
+			cells[2] = '02';
+			const notes = LaneMeasureNote.parseFromPattern(cells.join('')).filter(
+				(note) => note.noteID !== '02'
+			);
+			const laneMeasureNote = new LaneMeasureNote(0, '12', notes);
+			const result = laneMeasureNote.toPattern();
+
+			expect(result).toHaveLength(384 * 2);
+			expect(result.slice(2, 4)).toBe('01');
+			expect(LaneMeasureNote.parseFromPattern(result)).toEqual([
+				{ noteID: '01', position: 1 / 384 }
+			]);
+		});
+
+		it('should export a lone hit at 1/768 on the 768-cell grid without a collision', () => {
+			// The grid-limit case: a single off-grid hit at the finest standard
+			// resolution must come from the exact-resolution search, not the
+			// widening fallback — and round-trips back to the same position.
+			const laneMeasureNote = new LaneMeasureNote(0, '12', [
+				{ noteID: '01', position: 1 / 768 }
+			]);
+			const pattern = laneMeasureNote.toPattern();
+
+			expect(pattern).toHaveLength(768 * 2);
+			expect(pattern.slice(2, 4)).toBe('01'); // cell 1
+			expect(LaneMeasureNote.parseFromPattern(pattern)).toEqual([
+				{ noteID: '01', position: 1 / 768 }
+			]);
+		});
+
+		it('should warn when hits still share a cell at the 768-cell cap', () => {
+			// 0.5 + 1/2048 sits off every standard grid (it lands 0.002 cells
+			// from a boundary even at 4), yet rounds onto the same cell as 0.5
+			// at all of 192/384/768 — no allowed grid can keep them apart.
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const laneMeasureNote = new LaneMeasureNote(0, '12', [
+				{ noteID: '01', position: 0.5 },
+				{ noteID: '02', position: 0.5 + 1 / 2048 }
+			]);
+			const pattern = laneMeasureNote.toPattern();
+
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining('share a cell'));
+			expect(pattern).toHaveLength(768 * 2);
+			expect(pattern.slice(768, 770)).toBe('02'); // last note wins cell 384
+			warn.mockRestore();
+		});
+
+		it('should warn when the per-note tolerance merges distinct positions on a standard grid', () => {
+			// 0.5 + 0.5001 both pass res-4 tolerance (2.0004 is within 0.001 of 2)
+			// yet share cell 2 — the tolerance check alone would overwrite '01'
+			// silently. The distinct-cell requirement forces widening to the cap.
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const laneMeasureNote = new LaneMeasureNote(0, '12', [
+				{ noteID: '01', position: 0.5 },
+				{ noteID: '02', position: 0.5001 }
+			]);
+			const pattern = laneMeasureNote.toPattern();
+
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining('share a cell'));
+			expect(pattern).toHaveLength(768 * 2);
+			warn.mockRestore();
+		});
+
+		it('should export on the grid that preserves the most hits when no grid fits all', () => {
+			// Reproduced from PR #365 review: hits at cells 5, 6 and 2047 of a
+			// 2048-cell pattern. The 2047 hit rounds out of range on every
+			// supported grid, so no grid preserves all three — but rounding is
+			// not monotonic in resolution: 768 merges 5 and 6 into cell 2 while
+			// 576 keeps them on cells 1 and 2. Defaulting to 768 loses a hit
+			// another supported grid keeps.
+			const warnings: string[] = [];
+			const laneMeasureNote = new LaneMeasureNote(0, '12', [
+				{ noteID: '01', position: 5 / 2048 },
+				{ noteID: '02', position: 6 / 2048 },
+				{ noteID: '03', position: 2047 / 2048 }
+			]);
+			const pattern = laneMeasureNote.toPattern((message) => warnings.push(message));
+
+			expect(pattern).toHaveLength(576 * 2);
+			expect(pattern.slice(2, 4)).toBe('01'); // cell 1
+			expect(pattern.slice(4, 6)).toBe('02'); // cell 2
+			expect(warnings).toHaveLength(1);
+			expect(warnings[0]).toContain('dropped');
+		});
+
+		it('should warn when a note rounds to a cell outside the pattern grid', () => {
+			// A position a hair under the bar end rounds to index `resolution`
+			// on every supported grid (even 768) and falls out of [0, resolution).
+			const warnings: string[] = [];
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const laneMeasureNote = new LaneMeasureNote(0, '12', [
+				{ noteID: '01', position: 0.9999 },
+				{ noteID: '02', position: 0 }
+			]);
+			const pattern = laneMeasureNote.toPattern((message) => warnings.push(message));
+
+			expect(warnings).toHaveLength(1);
+			expect(warnings[0]).toContain('dropped');
+			expect(warn).not.toHaveBeenCalled();
+			// The in-bounds note still lands on cell 0.
+			expect(pattern.slice(0, 2)).toBe('02');
+			warn.mockRestore();
+		});
+
+		it('should widen to 768 rather than dropping a near-barline hit at 1023/1024', () => {
+			// 1023/1024 rounds to out-of-range cell 192 on the 192-cell grid,
+			// but fits valid cell 767 on the 768-cell grid.
+			const warnings: string[] = [];
+			const laneMeasureNote = new LaneMeasureNote(0, '12', [
+				{ noteID: '01', position: 0 },
+				{ noteID: '02', position: 1023 / 1024 }
+			]);
+			const pattern = laneMeasureNote.toPattern((message) => warnings.push(message));
+
+			expect(warnings).toEqual([]);
+			expect(pattern).toHaveLength(768 * 2);
+			expect(pattern.slice(0, 2)).toBe('01');
+			expect(pattern.slice(767 * 2, 767 * 2 + 2)).toBe('02');
+		});
+
+		it('should try supported triplet grids (576) before overwriting closely spaced hits', () => {
+			// 3/4096 and 4/4096 collide on 192, 384, and 768, but land on
+			// distinct cells 0 and 1 on the supported 576-cell grid.
+			const warnings: string[] = [];
+			const laneMeasureNote = new LaneMeasureNote(0, '12', [
+				{ noteID: '01', position: 3 / 4096 },
+				{ noteID: '02', position: 4 / 4096 }
+			]);
+			const pattern = laneMeasureNote.toPattern((message) => warnings.push(message));
+
+			expect(warnings).toEqual([]);
+			expect(pattern).toHaveLength(576 * 2);
+			expect(pattern.slice(0, 4)).toBe('0102');
+		});
+
+		it('should report the merged-cell loss to an onWarning sink instead of console.warn', () => {
+			const warnings: string[] = [];
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const laneMeasureNote = new LaneMeasureNote(0, '12', [
+				{ noteID: '01', position: 0.5 },
+				{ noteID: '02', position: 0.5001 }
+			]);
+			laneMeasureNote.toPattern((message) => warnings.push(message));
+
+			expect(warnings).toHaveLength(1);
+			expect(warnings[0]).toContain('share a cell');
+			expect(warn).not.toHaveBeenCalled();
+			warn.mockRestore();
+		});
+
+		it('round-trips quintuplet and septuplet grids instead of moving untouched hits', () => {
+			for (const cells of [5, 7, 40, 80]) {
+				const patternCells = new Array(cells).fill('00');
+				patternCells[1] = '01';
+				const notes = LaneMeasureNote.parseFromPattern(patternCells.join(''));
+				const result = new LaneMeasureNote(0, '12', notes).toPattern();
+
+				expect(result).toHaveLength(cells * 2);
+				expect(LaneMeasureNote.parseFromPattern(result)).toEqual(notes);
+			}
+		});
+
+		it('uses the least common multiple grid for mixed nonstandard positions', () => {
+			const laneMeasureNote = new LaneMeasureNote(0, '12', [
+				{ noteID: '01', position: 1 / 5 },
+				{ noteID: '02', position: 1 / 7 }
+			]);
+			const result = laneMeasureNote.toPattern();
+
+			expect(result).toHaveLength(35 * 2);
+			expect(result.slice(7 * 2, 7 * 2 + 2)).toBe('01');
+			expect(result.slice(5 * 2, 5 * 2 + 2)).toBe('02');
+		});
+
+		it('should keep a note at fraction 0.875 in a 3/4 bar', () => {
+			// MIDI-import contract: positions are [0,1) bar fractions with
+			// measureLength = 1 even for 3/4; the meter lives only in the
+			// channel-02 decimal map. A quarter-note fallback would round the
+			// index out of bounds and drop the last-quarter hit.
+			const laneMeasureNote = new LaneMeasureNote(
+				0,
+				'12',
+				[{ noteID: '02', position: 0.875 }],
+				1
+			);
+			const pattern = laneMeasureNote.toPattern();
+
+			// 0.875 = 7/8 fits the 8-slot grid exactly — no 192 fallback needed.
+			expect(pattern).toHaveLength(8 * 2);
+			expect(LaneMeasureNote.parseFromPattern(pattern)).toEqual([
+				{ noteID: '02', position: 0.875 }
+			]);
+		});
 	});
 
 	describe('getSubdivisionLevel', () => {
@@ -260,8 +494,14 @@ describe('LaneMeasureNote', () => {
 
 			expect(result).toHaveLength(3);
 			expect(result[0]).toEqual({ noteID: '01', position: 0 });
-			expect(result[1]).toEqual({ noteID: '02', position: 1 / 24 });
-			expect(result[2]).toEqual({ noteID: '03', position: 8 / 24 });
+			expect(result[1]).toEqual({
+				noteID: '02',
+				position: 1 / 24
+			});
+			expect(result[2]).toEqual({
+				noteID: '03',
+				position: 1 / 3
+			});
 		});
 
 		it('should parse 32nd note patterns correctly', () => {
@@ -292,8 +532,14 @@ describe('LaneMeasureNote', () => {
 
 			expect(result).toHaveLength(3);
 			expect(result[0]).toEqual({ noteID: '01', position: 0 });
-			expect(result[1]).toEqual({ noteID: '02', position: 1 / 48 });
-			expect(result[2]).toEqual({ noteID: '03', position: 2 / 48 });
+			expect(result[1]).toEqual({
+				noteID: '02',
+				position: 1 / 48
+			});
+			expect(result[2]).toEqual({
+				noteID: '03',
+				position: 1 / 24
+			});
 		});
 
 		it('should parse 64th note patterns correctly', () => {
@@ -437,6 +683,23 @@ describe('LaneMeasureNote', () => {
 
 			expect(resultPattern).toBe(originalPattern);
 		});
+
+		it.each([288, 576])(
+			'should maintain %i-cell triplet pattern integrity in roundtrip',
+			(cells) => {
+				const patternParts = new Array(cells).fill('00');
+				patternParts[1] = '01';
+				patternParts[100] = '02';
+				patternParts[cells - 1] = '03';
+				const originalPattern = patternParts.join('');
+
+				const notes = LaneMeasureNote.parseFromPattern(originalPattern);
+				const laneMeasureNote = new LaneMeasureNote(0, 'LC', notes);
+				const resultPattern = laneMeasureNote.toPattern();
+
+				expect(resultPattern).toBe(originalPattern);
+			}
+		);
 	});
 
 	describe('parseFromPattern and toPattern roundtrip', () => {

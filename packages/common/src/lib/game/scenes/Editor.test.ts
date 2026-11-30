@@ -1149,6 +1149,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
+			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
 			editorScene['panelContainer'] = {
 				y: 0,
 				getByName: vi.fn().mockReturnValue(null)
@@ -1190,10 +1191,24 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
+			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
 
-			const mockNote = { destroy: vi.fn() };
+			// Right-click hit-tests the drawn rect: the note at lane 2/measure
+			// 0/offset 0.25 draws at x [102,148], y [477,498].
+			const laneId = '18';
+			const laneMeasureNote = new LaneMeasureNote(
+				0,
+				laneId,
+				[{ noteID: '01', position: 0.25 }],
+				1
+			);
+			editorScene['notes'] = { [laneId]: [laneMeasureNote] };
+
+			const mockNote = { destroy: vi.fn(), name: 'note-2-0-0.25' };
 			editorScene['panelContainer'] = {
 				y: 0,
+				list: [mockNote],
+				getAll: vi.fn().mockReturnValue([mockNote]),
 				getByName: vi.fn().mockReturnValue(mockNote)
 			} as any;
 
@@ -1209,10 +1224,63 @@ describe('Editor Scene', () => {
 				(call) => call[0] === 'pointerdown'
 			)?.[1];
 
-			const mockPointer = { x: 100, y: 500, rightButtonDown: vi.fn().mockReturnValue(true) };
+			// x=110/y=490 land inside the drawn rect; the anchor at y=500 is
+			// 2px below the chip's bottom edge.
+			const mockPointer = { x: 110, y: 490, rightButtonDown: vi.fn().mockReturnValue(true) };
 			pointerdownHandler?.(mockPointer);
 
 			expect(mockNote.destroy).toHaveBeenCalled();
+
+			handlePointerDownSpy.mockRestore();
+			syncNotesToStoreSpy.mockRestore();
+		});
+
+		it('should not delete a note by right-clicking its clipped area in the footer', () => {
+			editorScene.create();
+			editorScene['isEditing'] = true;
+
+			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
+			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
+			editorScene['cellWidth'] = 50;
+			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+
+			const laneId = '18';
+			const laneMeasureNote = new LaneMeasureNote(
+				0,
+				laneId,
+				[{ noteID: '01', position: 0.25 }],
+				1
+			);
+			editorScene['notes'] = { [laneId]: [laneMeasureNote] };
+
+			const mockNote = { destroy: vi.fn(), name: 'note-2-0-0.25' };
+			editorScene['panelContainer'] = {
+				y: 110,
+				list: [mockNote],
+				getAll: vi.fn().mockReturnValue([mockNote]),
+				getByName: vi.fn().mockReturnValue(mockNote)
+			} as any;
+
+			const handlePointerDownSpy = vi
+				.spyOn(editorScene['noteManager'], 'handlePointerDown')
+				.mockReturnValue(false);
+			const syncNotesToStoreSpy = vi
+				.spyOn(editorScene as any, 'syncNotesToStore')
+				.mockImplementation(() => {});
+
+			const inputOnMock = editorScene.input.on as MockedFn;
+			const pointerdownHandler = inputOnMock.mock.calls.find(
+				(call) => call[0] === 'pointerdown'
+			)?.[1];
+
+			// Scrolling shifts the chip bounds to y=587..608. y=605 is inside
+			// those unclipped bounds but below the chart viewport ending at 600.
+			const mockPointer = { x: 110, y: 605, rightButtonDown: vi.fn().mockReturnValue(true) };
+			pointerdownHandler?.(mockPointer);
+
+			expect(mockNote.destroy).not.toHaveBeenCalled();
+			expect(laneMeasureNote.notes).toEqual([{ noteID: '01', position: 0.25 }]);
+			expect(syncNotesToStoreSpy).not.toHaveBeenCalled();
 
 			handlePointerDownSpy.mockRestore();
 			syncNotesToStoreSpy.mockRestore();
@@ -1225,6 +1293,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
+			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
 
 			const handlePointerDownSpy = vi
 				.spyOn(editorScene['noteManager'], 'handlePointerDown')
@@ -1268,6 +1337,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
+			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
 
 			// Use a plain object without removeNote to cover the fallback path (lines 220-223)
 			const laneId = editorScene.getLaneConfigs()[2].id;
@@ -1283,6 +1353,8 @@ describe('Editor Scene', () => {
 			const mockNote = { destroy: vi.fn(), name: 'note-2-0-0.25' };
 			editorScene['panelContainer'] = {
 				y: 0,
+				list: [mockNote],
+				getAll: vi.fn().mockReturnValue([mockNote]),
 				getByName: vi.fn().mockReturnValue(mockNote)
 			} as any;
 
@@ -1301,7 +1373,8 @@ describe('Editor Scene', () => {
 				(call) => call[0] === 'pointerdown'
 			)?.[1];
 
-			const mockPointer = { x: 100, y: 500, rightButtonDown: vi.fn().mockReturnValue(true) };
+			// Inside the drawn rect x [102,148], y [477,498].
+			const mockPointer = { x: 110, y: 490, rightButtonDown: vi.fn().mockReturnValue(true) };
 			pointerdownHandler?.(mockPointer);
 
 			// Note should be removed via the fallback filter path
@@ -1319,6 +1392,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
+			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
 
 			// laneIndex=2 → laneId='18', measure=0, cellOffset=0.25
 			const laneId = '18';
@@ -1333,6 +1407,8 @@ describe('Editor Scene', () => {
 			const mockNote = { destroy: vi.fn(), name: 'note-2-0-0.25' };
 			editorScene['panelContainer'] = {
 				y: 0,
+				list: [mockNote],
+				getAll: vi.fn().mockReturnValue([mockNote]),
 				getByName: vi.fn().mockReturnValue(mockNote)
 			} as any;
 
@@ -1351,8 +1427,9 @@ describe('Editor Scene', () => {
 				(call) => call[0] === 'pointerdown'
 			)?.[1];
 
-			// x=100 → laneIndex=2, y=500 → clickY=100, measure=0, cellOffset=0.25
-			const mockPointer = { x: 100, y: 500, rightButtonDown: vi.fn().mockReturnValue(true) };
+			// x=110 → laneIndex=2 and inside the drawn rect x [102,148],
+			// y [477,498] for the offset-0.25 chip.
+			const mockPointer = { x: 110, y: 490, rightButtonDown: vi.fn().mockReturnValue(true) };
 			pointerdownHandler?.(mockPointer);
 
 			expect(recordDeleteActionSpy).toHaveBeenCalledWith(
@@ -1373,6 +1450,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
+			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
 
 			// laneIndex=2 → laneId='18', measure=0, cellOffset=0.25
 			const laneId = '18';
@@ -1387,6 +1465,8 @@ describe('Editor Scene', () => {
 			const mockNote = { destroy: vi.fn(), name: 'note-2-0-0.25' };
 			editorScene['panelContainer'] = {
 				y: 0,
+				list: [mockNote],
+				getAll: vi.fn().mockReturnValue([mockNote]),
 				getByName: vi.fn().mockReturnValue(mockNote)
 			} as any;
 
@@ -1405,12 +1485,397 @@ describe('Editor Scene', () => {
 				(call) => call[0] === 'pointerdown'
 			)?.[1];
 
-			const mockPointer = { x: 100, y: 500, rightButtonDown: vi.fn().mockReturnValue(true) };
+			const mockPointer = { x: 110, y: 490, rightButtonDown: vi.fn().mockReturnValue(true) };
 			pointerdownHandler?.(mockPointer);
 
 			// After deletion, the lane entry should be removed since it's the last note
 			expect(editorScene['notes'][laneId]).toBeUndefined();
 			expect(syncNotesToStoreSpy).toHaveBeenCalled();
+
+			handlePointerDownSpy.mockRestore();
+			recordDeleteActionSpy.mockRestore();
+			syncNotesToStoreSpy.mockRestore();
+		});
+
+		it('should delete the stored off-grid note when right-clicking its drawn position', () => {
+			editorScene.create();
+			editorScene['isEditing'] = true;
+
+			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
+			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
+			editorScene['cellWidth'] = 50;
+			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+
+			// A widened-pattern position (95/384) is stored exactly but drawn at
+			// the 192-grid snap 0.25 — the old 0.001-tolerance lookup missed it.
+			const offGrid = 95 / 384;
+			const laneId = '18';
+			const laneMeasureNote = new LaneMeasureNote(
+				0,
+				laneId,
+				[{ noteID: '01', position: offGrid }],
+				1
+			);
+			editorScene['notes'] = { [laneId]: [laneMeasureNote] };
+
+			const mockNote = { destroy: vi.fn(), name: `note-2-0-${offGrid}` };
+			editorScene['panelContainer'] = {
+				y: 0,
+				list: [mockNote],
+				getAll: vi.fn().mockReturnValue([mockNote]),
+				getByName: vi.fn().mockReturnValue(mockNote)
+			} as any;
+
+			const handlePointerDownSpy = vi
+				.spyOn(editorScene['noteManager'], 'handlePointerDown')
+				.mockReturnValue(false);
+			const recordDeleteActionSpy = vi
+				.spyOn(editorScene['noteManager'], 'recordDeleteAction')
+				.mockImplementation(() => {});
+			const syncNotesToStoreSpy = vi
+				.spyOn(editorScene as any, 'syncNotesToStore')
+				.mockImplementation(() => {});
+
+			const inputOnMock = editorScene.input.on as MockedFn;
+			const pointerdownHandler = inputOnMock.mock.calls.find(
+				(call) => call[0] === 'pointerdown'
+			)?.[1];
+
+			// x=110/y=490 hit the drawn rect (drawn offset 0.25 → x [102,148],
+			// y [477,498]); bounds resolve to the exact stored position.
+			const mockPointer = { x: 110, y: 490, rightButtonDown: vi.fn().mockReturnValue(true) };
+			pointerdownHandler?.(mockPointer);
+
+			expect(laneMeasureNote.notes).toHaveLength(0);
+			expect(recordDeleteActionSpy).toHaveBeenCalledWith([
+				expect.objectContaining({ cellOffset: offGrid, laneId, measure: 0 })
+			]);
+			expect(syncNotesToStoreSpy).toHaveBeenCalled();
+
+			handlePointerDownSpy.mockRestore();
+			recordDeleteActionSpy.mockRestore();
+			syncNotesToStoreSpy.mockRestore();
+		});
+
+		it('should delete the frontmost chip when same-lane notes share a grid cell', () => {
+			editorScene.create();
+			editorScene['isEditing'] = true;
+
+			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
+			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
+			editorScene['cellWidth'] = 50;
+			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+
+			// 1/384 and 1/192 snap to the same 192 cell and stack visually.
+			// Both drawn rects overlap, so the click resolves to the chip
+			// drawn on top (highest recorded stack index), not an arbitrary
+			// stored note near the anchor.
+			const laneId = '18';
+			const laneMeasureNote = new LaneMeasureNote(
+				0,
+				laneId,
+				[
+					{ noteID: '01', position: 1 / 384 },
+					{ noteID: '02', position: 1 / 192 }
+				],
+				1
+			);
+			editorScene['notes'] = { [laneId]: [laneMeasureNote] };
+
+			const backKey = `note-2-0-${1 / 384}`;
+			const frontKey = `note-2-0-${1 / 192}`;
+			const backNote = { destroy: vi.fn(), name: backKey };
+			const frontNote = { destroy: vi.fn(), name: frontKey };
+			const list = [backNote, frontNote];
+			editorScene['panelContainer'] = {
+				y: 0,
+				list,
+				getAll: vi.fn().mockReturnValue(list),
+				getByName: vi.fn((name: string) => list.find((n) => n.name === name) ?? null)
+			} as any;
+			editorScene['noteManager'].setStackIndex(backKey, 0);
+			editorScene['noteManager'].setStackIndex(frontKey, 1);
+
+			const handlePointerDownSpy = vi
+				.spyOn(editorScene['noteManager'], 'handlePointerDown')
+				.mockReturnValue(false);
+			const syncNotesToStoreSpy = vi
+				.spyOn(editorScene as any, 'syncNotesToStore')
+				.mockImplementation(() => {});
+
+			const inputOnMock = editorScene.input.on as MockedFn;
+			const pointerdownHandler = inputOnMock.mock.calls.find(
+				(call) => call[0] === 'pointerdown'
+			)?.[1];
+
+			// Both rects span y [574.9, 595.9]; x [102,148] / [105,151].
+			const mockPointer = { x: 110, y: 590, rightButtonDown: vi.fn().mockReturnValue(true) };
+			pointerdownHandler?.(mockPointer);
+
+			// The stacked (front) chip is removed; the hidden one survives.
+			expect(laneMeasureNote.notes).toEqual([{ noteID: '01', position: 1 / 384 }]);
+			expect(frontNote.destroy).toHaveBeenCalled();
+			expect(backNote.destroy).not.toHaveBeenCalled();
+			expect(syncNotesToStoreSpy).toHaveBeenCalled();
+
+			handlePointerDownSpy.mockRestore();
+			syncNotesToStoreSpy.mockRestore();
+		});
+
+		it('should delete the front-drawn chip when a stacked note overlaps the next lane', () => {
+			editorScene.create();
+			editorScene['isEditing'] = true;
+
+			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
+			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
+			editorScene['cellWidth'] = 50;
+			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+
+			// A stacked HH (lane 2, stack 2) is shifted into the next lane and
+			// overlaps a closed HH drawn later (stack 0). The click resolves to
+			// the later-drawn graphic, not the higher stack index.
+			const coveredLaneId = '18';
+			const coveredGroup = new LaneMeasureNote(
+				0,
+				coveredLaneId,
+				[{ noteID: '01', position: 0.25 }],
+				1
+			);
+			const frontLaneId = '11';
+			const frontGroup = new LaneMeasureNote(
+				0,
+				frontLaneId,
+				[{ noteID: '01', position: 0.25 }],
+				1
+			);
+			editorScene['notes'] = {
+				[coveredLaneId]: [coveredGroup],
+				[frontLaneId]: [frontGroup]
+			};
+
+			const coveredKey = 'note-2-0-0.25';
+			const frontKey = 'note-3-0-0.25';
+			const coveredNote = { destroy: vi.fn(), name: coveredKey };
+			const frontNote = { destroy: vi.fn(), name: frontKey };
+			const list = [coveredNote, frontNote];
+			editorScene['panelContainer'] = {
+				y: 0,
+				list,
+				getAll: vi.fn().mockReturnValue(list),
+				getByName: vi.fn((name: string) => list.find((n) => n.name === name) ?? null)
+			} as any;
+			editorScene['noteManager'].setStackIndex(coveredKey, 2);
+			editorScene['noteManager'].setStackIndex(frontKey, 0);
+			vi.spyOn(editorScene['noteManager'], 'calculateNoteBounds').mockImplementation(
+				(key) =>
+					({
+						x: key === frontKey ? 110 : 100,
+						y: 500,
+						width: 40,
+						height: 20
+					}) as any
+			);
+
+			const handlePointerDownSpy = vi
+				.spyOn(editorScene['noteManager'], 'handlePointerDown')
+				.mockReturnValue(false);
+			const syncNotesToStoreSpy = vi
+				.spyOn(editorScene as any, 'syncNotesToStore')
+				.mockImplementation(() => {});
+
+			const inputOnMock = editorScene.input.on as MockedFn;
+			const pointerdownHandler = inputOnMock.mock.calls.find(
+				(call) => call[0] === 'pointerdown'
+			)?.[1];
+
+			// Both mocked rects contain (120, 510).
+			const mockPointer = { x: 120, y: 510, rightButtonDown: vi.fn().mockReturnValue(true) };
+			pointerdownHandler?.(mockPointer);
+
+			expect(frontGroup.notes).toHaveLength(0);
+			expect(coveredGroup.notes).toEqual([{ noteID: '01', position: 0.25 }]);
+			expect(frontNote.destroy).toHaveBeenCalled();
+			expect(coveredNote.destroy).not.toHaveBeenCalled();
+			expect(syncNotesToStoreSpy).toHaveBeenCalled();
+
+			handlePointerDownSpy.mockRestore();
+			syncNotesToStoreSpy.mockRestore();
+		});
+
+		it('should delete from the owning group when duplicate pattern lines share a lane/measure', () => {
+			editorScene.create();
+			editorScene['isEditing'] = true;
+
+			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
+			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
+			editorScene['cellWidth'] = 50;
+			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+
+			// Duplicate #NNN18 lines produce one group per pattern line for the
+			// same lane/measure; deletion must remove the chip from the group
+			// that actually owns it, not just the first group found.
+			const laneId = '18';
+			const groupA = new LaneMeasureNote(0, laneId, [{ noteID: '01', position: 0.25 }], 1);
+			const groupB = new LaneMeasureNote(0, laneId, [{ noteID: '01', position: 0.5 }], 1);
+			editorScene['notes'] = { [laneId]: [groupA, groupB] };
+
+			const noteB = { destroy: vi.fn(), name: 'note-2-0-0.5' };
+			const list = [{ destroy: vi.fn(), name: 'note-2-0-0.25' }, noteB];
+			editorScene['panelContainer'] = {
+				y: 0,
+				list,
+				getAll: vi.fn().mockReturnValue(list),
+				getByName: vi.fn((name: string) => list.find((n) => n.name === name) ?? null)
+			} as any;
+
+			const handlePointerDownSpy = vi
+				.spyOn(editorScene['noteManager'], 'handlePointerDown')
+				.mockReturnValue(false);
+			const syncNotesToStoreSpy = vi
+				.spyOn(editorScene as any, 'syncNotesToStore')
+				.mockImplementation(() => {});
+
+			const inputOnMock = editorScene.input.on as MockedFn;
+			const pointerdownHandler = inputOnMock.mock.calls.find(
+				(call) => call[0] === 'pointerdown'
+			)?.[1];
+
+			// Offset 0.5 draws at y [377,398]; x [102,148].
+			const mockPointer = { x: 110, y: 390, rightButtonDown: vi.fn().mockReturnValue(true) };
+			pointerdownHandler?.(mockPointer);
+
+			expect(groupB.notes).toHaveLength(0);
+			expect(groupA.notes).toEqual([{ noteID: '01', position: 0.25 }]);
+			// The emptied group is pruned; the surviving one remains.
+			expect(editorScene['notes'][laneId]).toEqual([groupA]);
+			expect(syncNotesToStoreSpy).toHaveBeenCalled();
+
+			handlePointerDownSpy.mockRestore();
+			syncNotesToStoreSpy.mockRestore();
+		});
+
+		it('should delete the drawn chip when duplicate pattern lines share one position', () => {
+			editorScene.create();
+			editorScene['isEditing'] = true;
+
+			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
+			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
+			editorScene['cellWidth'] = 50;
+			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+
+			// Two pattern lines put a chip at the same lane/measure/offset.
+			// Only one graphic exists (keyed by that offset) and drawNote
+			// drew the first group's chip, so deletion must remove that chip,
+			// not the hidden second one.
+			const laneId = '18';
+			const drawnGroup = new LaneMeasureNote(
+				0,
+				laneId,
+				[{ noteID: '01', position: 0.25 }],
+				1
+			);
+			const hiddenGroup = new LaneMeasureNote(
+				0,
+				laneId,
+				[{ noteID: '02', position: 0.25 }],
+				1
+			);
+			editorScene['notes'] = { [laneId]: [drawnGroup, hiddenGroup] };
+
+			const noteKey = 'note-2-0-0.25';
+			const mockNote = { destroy: vi.fn(), name: noteKey };
+			const list = [mockNote];
+			editorScene['panelContainer'] = {
+				y: 0,
+				list,
+				getAll: vi.fn().mockReturnValue(list),
+				getByName: vi.fn((name: string) => list.find((n) => n.name === name) ?? null)
+			} as any;
+
+			const handlePointerDownSpy = vi
+				.spyOn(editorScene['noteManager'], 'handlePointerDown')
+				.mockReturnValue(false);
+			const recordDeleteActionSpy = vi
+				.spyOn(editorScene['noteManager'], 'recordDeleteAction')
+				.mockImplementation(() => {});
+			const syncNotesToStoreSpy = vi
+				.spyOn(editorScene as any, 'syncNotesToStore')
+				.mockImplementation(() => {});
+			// The surviving hidden chip must get its own graphic redrawn.
+			const drawNoteSpy = vi.spyOn(editorScene, 'drawNote').mockReturnValue(true);
+
+			const inputOnMock = editorScene.input.on as MockedFn;
+			const pointerdownHandler = inputOnMock.mock.calls.find(
+				(call) => call[0] === 'pointerdown'
+			)?.[1];
+
+			const mockPointer = { x: 110, y: 490, rightButtonDown: vi.fn().mockReturnValue(true) };
+			pointerdownHandler?.(mockPointer);
+
+			expect(recordDeleteActionSpy).toHaveBeenCalledWith([
+				expect.objectContaining({ noteId: '01', laneId, measure: 0, cellOffset: 0.25 })
+			]);
+			expect(drawnGroup.notes).toHaveLength(0);
+			expect(hiddenGroup.notes).toEqual([{ noteID: '02', position: 0.25 }]);
+			expect(editorScene['notes'][laneId]).toEqual([hiddenGroup]);
+			expect(drawNoteSpy).toHaveBeenCalledWith(0, 2, 0.25, '02');
+			expect(syncNotesToStoreSpy).toHaveBeenCalled();
+
+			handlePointerDownSpy.mockRestore();
+			recordDeleteActionSpy.mockRestore();
+			syncNotesToStoreSpy.mockRestore();
+			drawNoteSpy.mockRestore();
+		});
+
+		it('should not delete or record undo on right-click of empty space near a chip', () => {
+			editorScene.create();
+			editorScene['isEditing'] = true;
+
+			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
+			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
+			editorScene['cellWidth'] = 50;
+			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+
+			const laneId = '18';
+			const laneMeasureNote = new LaneMeasureNote(
+				0,
+				laneId,
+				[{ noteID: '01', position: 0.25 }],
+				1
+			);
+			editorScene['notes'] = { [laneId]: [laneMeasureNote] };
+
+			const mockNote = { destroy: vi.fn(), name: 'note-2-0-0.25' };
+			editorScene['panelContainer'] = {
+				y: 0,
+				list: [mockNote],
+				getAll: vi.fn().mockReturnValue([mockNote]),
+				getByName: vi.fn().mockReturnValue(mockNote)
+			} as any;
+
+			const handlePointerDownSpy = vi
+				.spyOn(editorScene['noteManager'], 'handlePointerDown')
+				.mockReturnValue(false);
+			const recordDeleteActionSpy = vi
+				.spyOn(editorScene['noteManager'], 'recordDeleteAction')
+				.mockImplementation(() => {});
+			const syncNotesToStoreSpy = vi
+				.spyOn(editorScene as any, 'syncNotesToStore')
+				.mockImplementation(() => {});
+
+			const inputOnMock = editorScene.input.on as MockedFn;
+			const pointerdownHandler = inputOnMock.mock.calls.find(
+				(call) => call[0] === 'pointerdown'
+			)?.[1];
+
+			// The chip spans y [477,498]; y=550 is empty grid space below it.
+			const mockPointer = { x: 110, y: 550, rightButtonDown: vi.fn().mockReturnValue(true) };
+			pointerdownHandler?.(mockPointer);
+
+			expect(laneMeasureNote.notes).toEqual([{ noteID: '01', position: 0.25 }]);
+			expect(mockNote.destroy).not.toHaveBeenCalled();
+			expect(recordDeleteActionSpy).not.toHaveBeenCalled();
+			expect(syncNotesToStoreSpy).not.toHaveBeenCalled();
 
 			handlePointerDownSpy.mockRestore();
 			recordDeleteActionSpy.mockRestore();
@@ -2056,6 +2521,15 @@ describe('Editor Scene', () => {
 			const result = editorScene.drawNote(0, 0, 1 / 12, '01');
 			expect(result).toBe(true);
 		});
+
+		it('should draw same-cell off-grid notes as distinct graphics', () => {
+			// 1/384 and 1/192 snap to the same 192-cell slot for placement, but
+			// graphics are keyed by exact position so both notes stay
+			// individually selectable instead of collapsing into one key.
+			expect(editorScene.drawNote(0, 0, 1 / 384, '01')).toBe(true);
+			expect(editorScene.drawNote(0, 0, 1 / 192, '02')).toBe(true);
+			expect(mockPanelContainer.add).toHaveBeenCalledTimes(4);
+		});
 	});
 
 	describe('redrawGridLines', () => {
@@ -2571,5 +3045,72 @@ describe('Editor Scene', () => {
 			expect(updateCellHeightSpy).toHaveBeenCalledWith(30);
 			updateCellHeightSpy.mockRestore();
 		});
+	});
+
+	it('redraws a shared-position visual with the restored owner chip', () => {
+		const laneId = '18';
+		const laneIndex = 2;
+		const measure = 0;
+		const cellOffset = 0.25;
+		const noteKey = `note-${laneIndex}-${measure}-${cellOffset}`;
+		const textKey = `text-${laneIndex}-${measure}-${cellOffset}`;
+		editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+		editorScene['notes'] = {
+			[laneId]: [
+				new LaneMeasureNote(measure, laneId, [{ noteID: '01', position: cellOffset }], 1),
+				new LaneMeasureNote(measure, laneId, [{ noteID: '02', position: cellOffset }], 1)
+			]
+		};
+
+		const objects: any[] = [];
+		const makeVisual = (text?: string) => {
+			const visual: any = { name: '', text };
+			const chain = () => visual;
+			visual.lineStyle = vi.fn(chain);
+			visual.fillStyle = vi.fn(chain);
+			visual.fillRect = vi.fn(chain);
+			visual.strokeRect = vi.fn(chain);
+			visual.setOrigin = vi.fn(chain);
+			visual.setName = vi.fn((name: string) => {
+				visual.name = name;
+				return visual;
+			});
+			visual.destroy = vi.fn(() => {
+				const index = objects.indexOf(visual);
+				if (index >= 0) objects.splice(index, 1);
+			});
+			return visual;
+		};
+		const panelContainer: any = {
+			y: 0,
+			list: objects,
+			add: vi.fn((object: any) => {
+				objects.push(object);
+				return panelContainer;
+			}),
+			getAll: vi.fn(() => objects),
+			getByName: vi.fn(
+				(name: string) => objects.find((object) => object.name === name) ?? null
+			)
+		};
+		editorScene['panelContainer'] = panelContainer;
+		(editorScene.add.graphics as ReturnType<typeof vi.fn>).mockImplementation(() =>
+			makeVisual()
+		);
+		(editorScene.add.text as ReturnType<typeof vi.fn>).mockImplementation(
+			(_x: number, _y: number, value: string) => makeVisual(value)
+		);
+
+		const staleNote = makeVisual();
+		staleNote.setName(noteKey);
+		objects.push(staleNote);
+		const staleText = makeVisual('02');
+		staleText.setName(textKey);
+		objects.push(staleText);
+
+		editorScene.reconcileSharedNoteVisual(measure, laneIndex, cellOffset, laneId);
+
+		expect(panelContainer.getByName(textKey)?.text).toBe('01');
+		expect(objects.filter((object) => object.name === noteKey)).toHaveLength(1);
 	});
 });

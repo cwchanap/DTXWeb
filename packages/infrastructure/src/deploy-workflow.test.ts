@@ -9,7 +9,7 @@ const workflowPath = new URL(
 const countOccurrences = (text: string, value: string): number => text.split(value).length - 1;
 const checkoutAction = 'uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0';
 const setupBunAction = 'uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2';
-const pulumiAction = 'uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7';
+const pulumiAction = 'uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551';
 const mainRefGuard = "if: github.ref == 'refs/heads/main'";
 const reconcileGuard =
 	"if: ${{ github.event_name == 'workflow_dispatch' && inputs.reconcile_state }}";

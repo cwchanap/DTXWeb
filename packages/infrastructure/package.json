@@ -15,9 +15,9 @@
 		"@pulumi/pulumi": "^3.278.0"
 	},
 	"devDependencies": {
-		"@types/node": "^25.9.9",
-		"@vitest/coverage-v8": "^5.1.1",
+		"@types/node": "^25.9.12",
+		"@vitest/coverage-v8": "^5.1.2",
 		"typescript": "^5.8.3",
-		"vitest": "^5.1.1"
+		"vitest": "^5.1.2"
 	}
 }

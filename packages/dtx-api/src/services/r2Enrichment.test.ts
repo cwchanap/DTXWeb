@@ -9811,4 +9811,57 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/01.dtx'
 		]);
 	});
+
+	it('preserves a stem fallback when alias coverage suppresses exact demand', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL ADV\n#L1FILE nested/a.dtx\n#L2LABEL EXTRA\n#L2FILE ./basic.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 50\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 70 },
+					{ label: 'ADV', level: 40 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/nested/a.dtx'
+		]);
+	});
+
+	it('counts a reserved reference released by the proposed claim', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE 01.dtx\n#L2LABEL HARD\n#L2FILE ./04.dtx\n#L3LABEL ADV\n#L3FILE ./adv.dtx\n#L4LABEL ADV\n#L4FILE 04.dtx\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/04.dtx': '#TITLE: Song\n#DLEVEL: 50\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 40 },
+					{ label: 'ADV', level: 60 },
+					{ label: 'HARD', level: 70 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/adv.dtx',
+			'https://cdn.example.test/42/04.dtx'
+		]);
+	});
 });

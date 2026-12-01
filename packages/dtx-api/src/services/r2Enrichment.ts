@@ -1054,8 +1054,14 @@ export const discoverCatalogFiles = async (
 			// not for the row whose exact-rated chart this direct claim is
 			// consuming; otherwise the estimate trades exact evidence for a
 			// positional guess even when the claimant can use the released ref.
+			const releasedKeyLevel = knownLevelForCheck(key);
+			const releasedKeyHasExactEvidence =
+				typeof releasedKeyLevel === 'number' &&
+				releasedKeyLevel !== 0 &&
+				dtxFiles.some((file) => normalizeLevel(file.level) === releasedKeyLevel);
 			if (
 				keyIsReleasedByDirectClaim(key) &&
+				releasedKeyHasExactEvidence &&
 				normalizeLevel(dtxFiles[demandRowIndex].level) !== knownLevelForCheck(directKey)
 			)
 				return true;

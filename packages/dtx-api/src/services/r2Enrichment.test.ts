@@ -10207,4 +10207,33 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/hard.dtx'
 		]);
 	});
+
+	it('does not count non-exact surplus references as released positional capacity', async () => {
+		// hard.dtx does not match any catalog row's rating, so the final surplus
+		// release keeps it reserved. BASIC must not treat it as usable capacity
+		// when deciding whether to consume ADV's only reference.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL ADV\n#L1FILE ./basic.dtx\n#L2LABEL BASIC\n#L2FILE ./nested/a.dtx\n#L3LABEL BASIC\n#L3FILE basic.dtx\n#L4LABEL BASIC\n#L4FILE ./hard.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 50\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 70 },
+					{ label: 'ADV', level: 70 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/a.dtx',
+			'https://cdn.example.test/42/basic.dtx'
+		]);
+	});
 });

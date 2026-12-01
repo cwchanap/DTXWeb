@@ -9914,4 +9914,56 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/04.dtx'
 		]);
 	});
+
+	it('skips downloading unlisted top-level charts when known SET.def levels settle strand checks', async () => {
+		const chartBodies: Record<string, string> = {
+			'42/set.def': [
+				'#L1LABEL BASIC',
+				'#L1FILE basic.dtx',
+				'#L2LABEL BASIC',
+				'#L2FILE nested/basic_alt.dtx',
+				'#L3LABEL ADV',
+				'#L3FILE ./adv.dtx',
+				'#L4LABEL EXTREME',
+				'#L4FILE ext.dtx',
+				'#L5LABEL MASTER',
+				'#L5FILE master.dtx'
+			].join('\n'),
+			'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 30\n',
+			'42/nested/basic_alt.dtx': '#TITLE: Song\n#DLEVEL: 30\n',
+			'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+			'42/ext.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+			'42/master.dtx': '#TITLE: Song\n#DLEVEL: 90\n'
+		};
+		for (let i = 1; i <= 20; i++) {
+			chartBodies[`42/unlisted-${String(i).padStart(2, '0')}.dtx`] =
+				`#TITLE: Unlisted ${i}\n#DLEVEL: 40\n`;
+		}
+		const bucket = makeChartBucket(chartBodies);
+		const getSpy = vi.spyOn(bucket, 'get');
+
+		const discovery = await discoverCatalogFiles(
+			bucket,
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 20 },
+					{ label: 'ADV', level: 40 },
+					{ label: 'EXTREME', level: 60 },
+					{ label: 'MASTER', level: 80 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/adv.dtx',
+			'https://cdn.example.test/42/ext.dtx',
+			'https://cdn.example.test/42/master.dtx'
+		]);
+		const downloadedKeys = getSpy.mock.calls.map(([key]) => key);
+		expect(downloadedKeys.some((key) => key.includes('unlisted-'))).toBe(false);
+	});
 });

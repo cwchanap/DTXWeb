@@ -1890,7 +1890,16 @@ export const discoverCatalogFiles = async (
 						if (
 							sharedKeyClaimable &&
 							otherUsableKeys.size === 1 &&
-							otherUsableKeys.has(sharedObject.key)
+							otherUsableKeys.has(sharedObject.key) &&
+							// Reciprocal yielding is only safe when the other
+							// claimant has nowhere else to go; otherwise both
+							// rows can defer until the leftover pass reserves
+							// a chart neither of them took.
+							!(await hasAvailableExactRatedFallback(
+								otherIndex,
+								sharedObject.key,
+								exactStemKeyByRowIndex.get(otherIndex)
+							))
 						) {
 							soleRefNeededElsewhere = true;
 							break;

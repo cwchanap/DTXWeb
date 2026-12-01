@@ -10236,4 +10236,34 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/basic.dtx'
 		]);
 	});
+
+	it('keeps a claimant when both shared-reference rows have exact fallbacks', async () => {
+		// BASIC and ADV both reference 01.dtx, but each has an exact-rated
+		// fallback (04.dtx/40 and 02.dtx/60). Reciprocal yielding must not leave
+		// 01.dtx reserved: HARD needs it to stay linked.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def': '#L1LABEL BASIC\n#L1FILE 01.dtx\n#L2LABEL ADV\n#L2FILE 01.dtx\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 80\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/04.dtx': '#TITLE: Song\n#DLEVEL: 40\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 40 },
+					{ label: 'ADV', level: 60 },
+					{ label: 'HARD', level: 70 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/02.dtx',
+			'https://cdn.example.test/42/04.dtx'
+		]);
+	});
 });

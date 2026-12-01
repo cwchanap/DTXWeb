@@ -1089,6 +1089,8 @@ describe('NoteMove', () => {
 			);
 			expect(restoredGroup?.measureLength).toBe(2);
 			expect(restoredGroup?.toPattern()).toBe('00010000');
+			expect(notes.lane1[0].notes).toEqual([{ noteID: '01', position: 0.5 }]);
+			expect(notes.lane1[1].notes).toEqual([{ noteID: '02', position: 0.5 }]);
 		});
 
 		it('should restore the source note and not record a move when destination placement fails', () => {

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { parseMidi } from './parser';
-import { dtxToMidi, midiToDtx } from './convert';
+import { dtxToMidi, findNextOnsetTick, midiToDtx } from './convert';
 import { DTXFile } from '../chart/dtx';
 import { buildChartTiming } from '../notation/timing';
 import { buildTimingInput } from '../notation/quantize';
@@ -591,13 +591,28 @@ describe('dtxToMidi', () => {
 		]);
 	});
 
-	it('exports dense same-pitch charts without rescanning every onset', { timeout: 10000 }, () => {
-		// Dense charts are a supported input from the browser converter. Spread
-		// the hits across measures so distinct onsets exercise lookup growth. The
-		// timeout is the regression assertion: per-hit linear onset lookups
-		// take many seconds here, while indexed lookups stay linearithmic.
-		const measureCount = 64;
-		const hitsPerMeasure = 1_000;
+	it('finds the next onset tick in logarithmic reads via binary search', () => {
+		expect(findNextOnsetTick([], 0)).toBeUndefined();
+		expect(findNextOnsetTick([10, 20, 30], 5)).toBe(10);
+		expect(findNextOnsetTick([10, 20, 30], 10)).toBe(20);
+		expect(findNextOnsetTick([10, 20, 30], 30)).toBeUndefined();
+
+		const sorted = Array.from({ length: 4096 }, (_, index) => index * 10);
+		let reads = 0;
+		const tracked = new Proxy(sorted, {
+			get(target, prop) {
+				if (typeof prop === 'string' && /^\d+$/.test(prop)) reads++;
+				return Reflect.get(target, prop);
+			}
+		});
+		expect(findNextOnsetTick(tracked, 30000)).toBe(30010);
+		// Binary search over 4096 entries needs at most log2(4096) + 1 = 13 indexed reads.
+		expect(reads).toBeLessThanOrEqual(13);
+	});
+
+	it('exports dense same-pitch charts with distinct note-ons and truncated note-offs', () => {
+		const measureCount = 8;
+		const hitsPerMeasure = 128;
 		const count = measureCount * hitsPerMeasure;
 		const lines = ['#BPM: 120'];
 		for (let measure = 0; measure < measureCount; measure++) {
@@ -608,13 +623,18 @@ describe('dtxToMidi', () => {
 		const { data, warnings } = dtxToMidi(dtx);
 
 		expect(warnings).toEqual([]);
-		// Count serialized note-ons directly; parsing every event here would
-		// measure the reader rather than the exporter under parallel test load.
-		let noteOns = 0;
-		for (let i = 0; i < data.length - 2; i++) {
-			if (data[i] === 0x99 && data[i + 1] === 36 && data[i + 2] === 100) noteOns++;
+		const pitchEvents = parseMidi(data).tracks[0].events.filter(
+			(e) =>
+				e.type === 'channel' && e.note === 36 && (e.command === 0x90 || e.command === 0x80)
+		);
+		const ons = pitchEvents.filter((e) => e.command === 0x90);
+		const offs = pitchEvents.filter((e) => e.command === 0x80);
+		expect(ons).toHaveLength(count);
+		expect(offs).toHaveLength(count);
+		// Every hit's note-off must land at or before the next hit's note-on.
+		for (let i = 0; i < count - 1; i++) {
+			expect(offs[i].absoluteTime).toBeLessThanOrEqual(ons[i + 1].absoluteTime);
 		}
-		expect(noteOns).toBe(count);
 	});
 
 	it('maps every playable lane 11-1C to its own GM note', () => {

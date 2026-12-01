@@ -61,6 +61,8 @@ export interface MovedNoteData {
 	originalCellOffset: number;
 	originalLaneId: string;
 	originalMeasureLength?: number;
+	groupIndex?: number;
+	groupNoteId?: number;
 	noteId: string;
 	// New position
 	newNoteKey: string;
@@ -68,6 +70,18 @@ export interface MovedNoteData {
 	newMeasure: number;
 	newCellOffset: number;
 	newLaneId: string;
+}
+
+interface RestorableNoteData {
+	noteKey: string;
+	laneIndex: number;
+	measure: number;
+	cellOffset: number;
+	laneId: string;
+	noteId: string;
+	measureLength?: number;
+	groupIndex?: number;
+	groupNoteId?: number;
 }
 
 /**
@@ -204,7 +218,7 @@ export class NoteBuffer {
 	}
 
 	/**
-	 * Finds the surviving group captured with a deleted or cut note.
+	 * Finds the surviving or newly recreated group captured with a restored note.
 	 */
 	private preferredGroupFor(
 		editor: Editor,
@@ -213,15 +227,78 @@ export class NoteBuffer {
 			measure: number;
 			cellOffset: number;
 			groupNoteId?: number;
-		}
+		},
+		restoredGroupsByOriginalId?: ReadonlyMap<number, LaneMeasureNote>
 	): LaneMeasureNote | undefined {
 		if (note.groupNoteId === undefined) return undefined;
-		return (editor.getNotes()[note.laneId] ?? []).find(
-			(group) =>
-				getGroupNoteId(group) === note.groupNoteId &&
-				group.measure === note.measure &&
-				!group.notes.some((chip) => chip.position === note.cellOffset)
+		const groups = editor.getNotes()[note.laneId] ?? [];
+		const canAccept = (group: LaneMeasureNote): boolean =>
+			group.measure === note.measure &&
+			!group.notes.some((chip) => chip.position === note.cellOffset);
+		const restoredGroup = restoredGroupsByOriginalId?.get(note.groupNoteId);
+		if (restoredGroup && groups.includes(restoredGroup) && canAccept(restoredGroup)) {
+			return restoredGroup;
+		}
+		return groups.find(
+			(group) => getGroupNoteId(group) === note.groupNoteId && canAccept(group)
 		);
+	}
+
+	/**
+	 * Restores notes in ascending group slot order, keeping emptied groups in
+	 * their original slots so shared-position visuals reconcile to the original owner.
+	 */
+	private restoreNotes(notesToRestore: RestorableNoteData[], editor: Editor): void {
+		const restorationOrder = [...notesToRestore].sort(
+			(a, b) => (a.groupIndex ?? Infinity) - (b.groupIndex ?? Infinity)
+		);
+		const restoredGroupsByOriginalId = new Map<number, LaneMeasureNote>();
+		restorationOrder.forEach((note) => {
+			const {
+				measure,
+				laneIndex,
+				cellOffset,
+				laneId,
+				noteId,
+				measureLength,
+				groupIndex,
+				groupNoteId
+			} = note;
+
+			// Use the exact stored position without normalization to preserve high-resolution positioning
+			const preferredGroup = this.preferredGroupFor(editor, note, restoredGroupsByOriginalId);
+			const groupsBefore =
+				groupNoteId !== undefined && !preferredGroup
+					? new Set(editor.getNotes()[laneId] ?? [])
+					: undefined;
+			const args: [
+				number,
+				number,
+				number,
+				string,
+				string,
+				number?,
+				LaneMeasureNote?,
+				number?
+			] = [measure, laneIndex, cellOffset, laneId, noteId, measureLength];
+			if (preferredGroup) {
+				args.push(preferredGroup);
+			} else if (groupIndex !== undefined) {
+				args.push(undefined, groupIndex);
+			}
+			const restored = this.noteMove!.addNoteToEditor(...args);
+			if (restored && groupsBefore && groupNoteId !== undefined) {
+				const createdGroup = (editor.getNotes()[laneId] ?? []).find(
+					(group) => !groupsBefore.has(group)
+				);
+				if (createdGroup) {
+					restoredGroupsByOriginalId.set(groupNoteId, createdGroup);
+				}
+			} else if (!restored && editor.getByName(note.noteKey)) {
+				this.restoreChipData(editor, note, restoredGroupsByOriginalId);
+				editor.reconcileSharedNoteVisual(measure, laneIndex, cellOffset, laneId);
+			}
+		});
 	}
 
 	/**
@@ -240,31 +317,7 @@ export class NoteBuffer {
 			);
 		}
 
-		// Use the shared note placement logic to restore each note
-		const restorationOrder = [...deletedNotes].sort(
-			(a, b) => (a.groupIndex ?? Infinity) - (b.groupIndex ?? Infinity)
-		);
-		restorationOrder.forEach((deletedNote) => {
-			const { measure, laneIndex, cellOffset, laneId, noteId, measureLength } = deletedNote;
-
-			// Use the exact stored position without normalization to preserve high-resolution positioning
-			// The cellOffset was already properly positioned when the note was originally created
-			const args: [number, number, number, string, string, number?, LaneMeasureNote?] = [
-				measure,
-				laneIndex,
-				cellOffset,
-				laneId,
-				noteId,
-				measureLength
-			];
-			const preferredGroup = this.preferredGroupFor(editor, deletedNote);
-			if (preferredGroup) args.push(preferredGroup);
-			const restored = this.noteMove!.addNoteToEditor(...args);
-			if (!restored && editor.getByName(deletedNote.noteKey)) {
-				this.restoreChipData(editor, deletedNote);
-				editor.reconcileSharedNoteVisual(measure, laneIndex, cellOffset, laneId);
-			}
-		});
+		this.restoreNotes(deletedNotes, editor);
 
 		// Select all restored notes
 		this.selectRestoredNotes(deletedNotes, editor);
@@ -285,15 +338,25 @@ export class NoteBuffer {
 			measureLength?: number;
 			groupIndex?: number;
 			groupNoteId?: number;
-		}
+		},
+		restoredGroupsByOriginalId?: Map<number, LaneMeasureNote>
 	): void {
 		const groups = (editor.getNotes()[note.laneId] ??= []);
 		const hasFreePosition = (group: LaneMeasureNote): boolean =>
 			group.measure === note.measure &&
 			!group.notes.some((chip) => chip.position === note.cellOffset);
 		// Earlier restored groups can be appended, shifting indexes; prefer
-		// the surviving group's identity before falling back to the slot.
+		// the surviving or recreated group's identity before falling back to the slot.
 		if (note.groupNoteId !== undefined) {
+			const restoredTarget = restoredGroupsByOriginalId?.get(note.groupNoteId);
+			if (
+				restoredTarget &&
+				groups.includes(restoredTarget) &&
+				hasFreePosition(restoredTarget)
+			) {
+				restoredTarget.addNote(note.noteId, note.cellOffset);
+				return;
+			}
 			const identityTarget = groups.find(
 				(group) => getGroupNoteId(group) === note.groupNoteId && hasFreePosition(group)
 			);
@@ -304,7 +367,12 @@ export class NoteBuffer {
 		}
 		if (note.groupIndex !== undefined) {
 			const indexedTarget = groups[note.groupIndex];
-			if (indexedTarget && hasFreePosition(indexedTarget)) {
+			if (
+				indexedTarget &&
+				hasFreePosition(indexedTarget) &&
+				(note.groupNoteId === undefined ||
+					getGroupNoteId(indexedTarget) === note.groupNoteId)
+			) {
 				indexedTarget.addNote(note.noteId, note.cellOffset);
 				return;
 			}
@@ -318,6 +386,9 @@ export class NoteBuffer {
 		const group = new LaneMeasureNote(note.measure, note.laneId, [], note.measureLength ?? 1);
 		group.addNote(note.noteId, note.cellOffset);
 		groups.splice(Math.min(note.groupIndex ?? groups.length, groups.length), 0, group);
+		if (note.groupNoteId !== undefined) {
+			restoredGroupsByOriginalId?.set(note.groupNoteId, group);
+		}
 	}
 
 	/**
@@ -358,45 +429,20 @@ export class NoteBuffer {
 		});
 
 		// Then, restore notes to their original positions using shared logic
-		movedNotes.forEach((movedNote) => {
-			const {
-				originalMeasure,
-				originalLaneIndex,
-				originalCellOffset,
-				originalLaneId,
-				originalMeasureLength,
-				noteId
-			} = movedNote;
-			const measureLength = originalMeasureLength ?? 1;
-
-			// Use the exact original position without normalization to preserve high-resolution positioning
-			// The originalCellOffset was already properly positioned when the note was originally created
-			const restored = this.noteMove!.addNoteToEditor(
-				originalMeasure,
-				originalLaneIndex,
-				originalCellOffset,
-				originalLaneId,
-				noteId,
-				measureLength
-			);
-			// A duplicate pattern line's chip may still own the source cell's
-			// graphic; write the chip back to the data alongside it.
-			if (!restored && editor.getByName(movedNote.originalNoteKey)) {
-				this.restoreChipData(editor, {
-					measure: originalMeasure,
-					cellOffset: originalCellOffset,
-					laneId: originalLaneId,
-					noteId,
-					measureLength
-				});
-				editor.reconcileSharedNoteVisual(
-					originalMeasure,
-					originalLaneIndex,
-					originalCellOffset,
-					originalLaneId
-				);
-			}
-		});
+		this.restoreNotes(
+			movedNotes.map((movedNote) => ({
+				noteKey: movedNote.originalNoteKey,
+				laneIndex: movedNote.originalLaneIndex,
+				measure: movedNote.originalMeasure,
+				cellOffset: movedNote.originalCellOffset,
+				laneId: movedNote.originalLaneId,
+				noteId: movedNote.noteId,
+				measureLength: movedNote.originalMeasureLength ?? 1,
+				groupIndex: movedNote.groupIndex,
+				groupNoteId: movedNote.groupNoteId
+			})),
+			editor
+		);
 
 		// Select all restored notes at their original positions
 		this.selectRestoredMovedNotes(movedNotes, editor);
@@ -469,30 +515,7 @@ export class NoteBuffer {
 		}
 
 		// Restore each cut note using the shared note addition logic
-		const restorationOrder = [...cutNotes].sort(
-			(a, b) => (a.groupIndex ?? Infinity) - (b.groupIndex ?? Infinity)
-		);
-		restorationOrder.forEach((cutNote) => {
-			const { measure, laneIndex, cellOffset, laneId, noteId, measureLength } = cutNote;
-
-			// Use the stored normalized position (no need to normalize again)
-			// since we already stored the actual position from the data structure
-			const args: [number, number, number, string, string, number?, LaneMeasureNote?] = [
-				measure,
-				laneIndex,
-				cellOffset,
-				laneId,
-				noteId,
-				measureLength
-			];
-			const preferredGroup = this.preferredGroupFor(editor, cutNote);
-			if (preferredGroup) args.push(preferredGroup);
-			const restored = this.noteMove!.addNoteToEditor(...args);
-			if (!restored && editor.getByName(cutNote.noteKey)) {
-				this.restoreChipData(editor, cutNote);
-				editor.reconcileSharedNoteVisual(measure, laneIndex, cellOffset, laneId);
-			}
-		});
+		this.restoreNotes(cutNotes, editor);
 
 		// Select all restored notes
 		this.selectRestoredCutNotes(cutNotes, editor);

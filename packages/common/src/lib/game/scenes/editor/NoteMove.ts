@@ -1,4 +1,4 @@
-import { LaneMeasureNote } from '../../../chart/note';
+import { LaneMeasureNote, getGroupNoteId } from '$lib/chart/note';
 import type { Editor } from '../Editor';
 import { type MovedNoteData } from './NoteBuffer';
 import {
@@ -493,13 +493,12 @@ export class NoteMove {
 						cellOffset: originalCellOffset
 					} = oldParsed;
 					const originalLaneId = this.editor.getLaneConfigs()[originalLaneIndex].id;
-					const originalGroup = this.editor
-						.getNotes()
-						[originalLaneId]?.find(
-							(note) =>
-								note.measure === originalMeasure &&
-								note.notes.some((n) => n.position === originalCellOffset)
-						);
+					const originalGroups = this.editor.getNotes()[originalLaneId];
+					const originalGroup = originalGroups?.find(
+						(note) =>
+							note.measure === originalMeasure &&
+							note.notes.some((n) => n.position === originalCellOffset)
+					);
 
 					moveData.push({
 						originalNoteKey: oldKey,
@@ -508,6 +507,11 @@ export class NoteMove {
 						originalCellOffset,
 						originalLaneId,
 						originalMeasureLength: originalGroup?.measureLength ?? 1,
+						groupIndex:
+							originalGroups && originalGroup
+								? originalGroups.indexOf(originalGroup)
+								: undefined,
+						groupNoteId: originalGroup ? getGroupNoteId(originalGroup) : undefined,
 						noteId: originalNoteId,
 						newNoteKey: newKey,
 						newLaneIndex: laneIndex,
@@ -716,7 +720,8 @@ export class NoteMove {
 		laneId: string,
 		noteId: string,
 		forceMeasureLength?: number,
-		preferredGroup?: LaneMeasureNote
+		preferredGroup?: LaneMeasureNote,
+		targetGroupIndex?: number
 	): boolean {
 		// One canonical stored form so the data position and the note key it
 		// produces always agree (drawNote embeds this value in the key).
@@ -742,13 +747,18 @@ export class NoteMove {
 				!preferredGroup.notes.some((chip) => chip.position === cellOffset)
 					? preferredGroup
 					: undefined;
+			// When restoring a deleted group to its original slot, don't merge into
+			// another surviving group in the same measure — that would leave the
+			// survivor at the earlier index and shift later restored groups off.
 			const existingMeasureNote =
 				preferredTarget ??
-				notes[laneId].find(
-					(note) =>
-						note.measure === measure &&
-						!note.notes.some((chip) => chip.position === cellOffset)
-				);
+				(targetGroupIndex === undefined
+					? notes[laneId].find(
+							(note) =>
+								note.measure === measure &&
+								!note.notes.some((chip) => chip.position === cellOffset)
+						)
+					: undefined);
 
 			if (existingMeasureNote) {
 				// Add note to existing measure using the notes array
@@ -772,7 +782,15 @@ export class NoteMove {
 				// Create with empty notes array and add the note
 				const newMeasureNote = new LaneMeasureNote(measure, laneId, [], measureLength);
 				newMeasureNote.addNote(noteId, cellOffset);
-				notes[laneId].push(newMeasureNote);
+				if (targetGroupIndex !== undefined) {
+					notes[laneId].splice(
+						Math.min(targetGroupIndex, notes[laneId].length),
+						0,
+						newMeasureNote
+					);
+				} else {
+					notes[laneId].push(newMeasureNote);
+				}
 			}
 		}
 

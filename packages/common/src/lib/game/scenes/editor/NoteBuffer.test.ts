@@ -652,6 +652,51 @@ describe('NoteBuffer', () => {
 			).toBe(true);
 			expect(mockEditor.reconcileSharedNoteVisual).toHaveBeenCalledWith(1, 0, 0.5, 'lane1');
 		});
+
+		it('restores emptied groups at their original slots when addNoteToEditor precedes a shared-position survivor', () => {
+			const groupP = new LaneMeasureNote(1, 'lane1', [{ noteID: '21', position: 0.75 }]);
+			const groupA = new LaneMeasureNote(1, 'lane1', [{ noteID: '11', position: 0.5 }]);
+			const groupB = new LaneMeasureNote(1, 'lane1', [{ noteID: '12', position: 0.5 }]);
+			// P and A were deleted, leaving only B owning the shared 0.5 graphic.
+			mockEditor.notes['lane1'] = [groupB];
+			mockEditor.drawNote = vi.fn(
+				(_measure: number, _laneIndex: number, cellOffset: number) => cellOffset !== 0.5
+			);
+			noteBuffer.setNoteMove(new NoteMove(mockEditor as unknown as Editor, vi.fn()));
+
+			noteBuffer.recordAction('delete', [
+				{
+					noteKey: 'note-0-1-0.75',
+					laneIndex: 0,
+					measure: 1,
+					cellOffset: 0.75,
+					laneId: 'lane1',
+					noteId: '21',
+					measureLength: 1,
+					groupIndex: 0,
+					groupNoteId: getGroupNoteId(groupP)
+				},
+				{
+					noteKey: 'note-0-1-0.5',
+					laneIndex: 0,
+					measure: 1,
+					cellOffset: 0.5,
+					laneId: 'lane1',
+					noteId: '11',
+					measureLength: 1,
+					groupIndex: 1,
+					groupNoteId: getGroupNoteId(groupA)
+				}
+			]);
+			noteBuffer.undoLastAction(mockEditor as unknown as Editor);
+
+			const groups = mockEditor.notes['lane1'];
+			expect(groups).toHaveLength(3);
+			expect(groups[0].notes).toEqual([{ noteID: '21', position: 0.75 }]);
+			expect(groups[1].notes).toEqual([{ noteID: '11', position: 0.5 }]);
+			expect(groups[2]).toBe(groupB);
+			expect(mockEditor.reconcileSharedNoteVisual).toHaveBeenCalledWith(1, 0, 0.5, 'lane1');
+		});
 	});
 
 	describe('utility methods', () => {
@@ -1057,6 +1102,60 @@ describe('NoteBuffer', () => {
 				'NoteMove instance not set. Call setNoteMove() before using undo functionality.'
 			);
 		});
+
+		it('restores moved groups at their original slots ahead of a shared-position survivor', () => {
+			const groupP = new LaneMeasureNote(1, 'lane1', [{ noteID: '21', position: 0.75 }]);
+			const groupA = new LaneMeasureNote(1, 'lane1', [{ noteID: '11', position: 0.5 }]);
+			const groupB = new LaneMeasureNote(1, 'lane1', [{ noteID: '12', position: 0.5 }]);
+			mockEditor.notes['lane1'] = [groupB];
+			mockEditor.drawNote = vi.fn(
+				(_measure: number, _laneIndex: number, cellOffset: number) => cellOffset !== 0.5
+			);
+			noteBuffer.setNoteMove(new NoteMove(mockEditor as unknown as Editor, vi.fn()));
+
+			noteBuffer.recordAction('move', [
+				{
+					originalNoteKey: 'note-0-1-0.75',
+					originalLaneIndex: 0,
+					originalMeasure: 1,
+					originalCellOffset: 0.75,
+					originalLaneId: 'lane1',
+					originalMeasureLength: 1,
+					groupIndex: 0,
+					groupNoteId: getGroupNoteId(groupP),
+					noteId: '21',
+					newNoteKey: 'note-1-2-0.25',
+					newLaneIndex: 1,
+					newMeasure: 2,
+					newCellOffset: 0.25,
+					newLaneId: 'lane2'
+				},
+				{
+					originalNoteKey: 'note-0-1-0.5',
+					originalLaneIndex: 0,
+					originalMeasure: 1,
+					originalCellOffset: 0.5,
+					originalLaneId: 'lane1',
+					originalMeasureLength: 1,
+					groupIndex: 1,
+					groupNoteId: getGroupNoteId(groupA),
+					noteId: '11',
+					newNoteKey: 'note-1-2-0',
+					newLaneIndex: 1,
+					newMeasure: 2,
+					newCellOffset: 0,
+					newLaneId: 'lane2'
+				}
+			]);
+			noteBuffer.undoLastAction(mockEditor as unknown as Editor);
+
+			const groups = mockEditor.notes['lane1'];
+			expect(groups).toHaveLength(3);
+			expect(groups[0].notes).toEqual([{ noteID: '21', position: 0.75 }]);
+			expect(groups[1].notes).toEqual([{ noteID: '11', position: 0.5 }]);
+			expect(groups[2]).toBe(groupB);
+			expect(mockEditor.reconcileSharedNoteVisual).toHaveBeenCalledWith(1, 0, 0.5, 'lane1');
+		});
 	});
 
 	describe('undoDelete', () => {
@@ -1358,6 +1457,50 @@ describe('NoteBuffer', () => {
 
 			expect(result).toBe(true);
 			expect(vi.mocked(mockNoteMove.addNoteToEditor)).not.toHaveBeenCalled();
+		});
+
+		it('restores emptied cut groups at their original slots ahead of a shared-position survivor', () => {
+			const groupP = new LaneMeasureNote(1, 'lane1', [{ noteID: '21', position: 0.75 }]);
+			const groupA = new LaneMeasureNote(1, 'lane1', [{ noteID: '11', position: 0.5 }]);
+			const groupB = new LaneMeasureNote(1, 'lane1', [{ noteID: '12', position: 0.5 }]);
+			mockEditor.notes['lane1'] = [groupB];
+			mockEditor.drawNote = vi.fn(
+				(_measure: number, _laneIndex: number, cellOffset: number) => cellOffset !== 0.5
+			);
+			noteBuffer.setNoteMove(new NoteMove(mockEditor as unknown as Editor, vi.fn()));
+
+			noteBuffer.recordAction('cut', [
+				{
+					noteKey: 'note-0-1-0.75',
+					laneIndex: 0,
+					measure: 1,
+					cellOffset: 0.75,
+					laneId: 'lane1',
+					noteId: '21',
+					measureLength: 1,
+					groupIndex: 0,
+					groupNoteId: getGroupNoteId(groupP)
+				},
+				{
+					noteKey: 'note-0-1-0.5',
+					laneIndex: 0,
+					measure: 1,
+					cellOffset: 0.5,
+					laneId: 'lane1',
+					noteId: '11',
+					measureLength: 1,
+					groupIndex: 1,
+					groupNoteId: getGroupNoteId(groupA)
+				}
+			]);
+			noteBuffer.undoLastAction(mockEditor as unknown as Editor);
+
+			const groups = mockEditor.notes['lane1'];
+			expect(groups).toHaveLength(3);
+			expect(groups[0].notes).toEqual([{ noteID: '21', position: 0.75 }]);
+			expect(groups[1].notes).toEqual([{ noteID: '11', position: 0.5 }]);
+			expect(groups[2]).toBe(groupB);
+			expect(mockEditor.reconcileSharedNoteVisual).toHaveBeenCalledWith(1, 0, 0.5, 'lane1');
 		});
 	});
 });

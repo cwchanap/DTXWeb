@@ -10266,4 +10266,37 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/04.dtx'
 		]);
 	});
+
+	it('tries a later usable reference after a capacity-consuming claim is rejected', async () => {
+		// BASIC's ./basic.dtx is rating-deferred while ADV settles on adv.dtx.
+		// The capacity guard then rejects basic.dtx because taking it leaves
+		// HARD without a usable ordinary chart. Breaking there would retry the
+		// same rejected reference forever and reserve 01.dtx, stranding HARD;
+		// the scan must keep going and let BASIC settle on its later reference.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE ./basic.dtx\n#L2LABEL BASIC\n#L2FILE ./01.dtx\n#L3LABEL ADV\n#L3FILE ./adv.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 50 },
+					{ label: 'ADV', level: 40 },
+					{ label: 'HARD', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/adv.dtx',
+			'https://cdn.example.test/42/basic.dtx'
+		]);
+	});
 });

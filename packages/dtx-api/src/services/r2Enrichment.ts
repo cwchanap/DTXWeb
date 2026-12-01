@@ -1943,7 +1943,9 @@ export const discoverCatalogFiles = async (
 					if (deferBlockedClaims) {
 						pendingSetDefClaimDeferrals.set(index, { ref, reason: 'rating' });
 						deferClaim = true;
-						break;
+						// A deferred nested alias is this row's last resort; later
+						// ordinary refs would pre-empt it before the stem pass.
+						if (firstIneligibleAliasIndex !== -1) break;
 					}
 					continue;
 				}
@@ -1993,6 +1995,7 @@ export const discoverCatalogFiles = async (
 						firstIneligibleAliasIndex = candidateIndex;
 					continue;
 				}
+				deferClaim = false;
 				refIndex = candidateIndex;
 				break;
 			}

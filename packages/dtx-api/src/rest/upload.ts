@@ -1,5 +1,4 @@
 import { workerLogger } from '../lib/workerLogger';
-import type { ExecutionContext } from '@cloudflare/workers-types';
 import { resolveAuthSession } from '../auth/session';
 import { uploadSimfileFile, purgeCacheForFile } from '../services/uploads';
 import type { Env } from '../env';

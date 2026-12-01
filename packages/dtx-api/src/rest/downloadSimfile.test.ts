@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { routeDownloadSimfile } from './downloadSimfile';
 import type { Env } from '../env';
-import type { ExecutionContext, R2Bucket, KVNamespace } from '@cloudflare/workers-types';
+import type { R2Bucket, KVNamespace } from '@cloudflare/workers-types';
 
 vi.mock('../lib/zipBuilder', async () => {
 	const actual = await vi.importActual<typeof import('../lib/zipBuilder')>('../lib/zipBuilder');

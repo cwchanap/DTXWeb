@@ -9966,4 +9966,64 @@ describe('PR365 review assignment regressions', () => {
 		const downloadedKeys = getSpy.mock.calls.map(([key]) => key);
 		expect(downloadedKeys.some((key) => key.includes('unlisted-'))).toBe(false);
 	});
+
+	it('accounts for leftover reservations before preferring an exact stem', async () => {
+		// HARD's exact stem claim is only safe when the rows it displaces still
+		// have capacity after ADV takes the shared reference and EXTRA's surplus
+		// reference is reserved. Here that chain strands BASIC, so HARD must use
+		// its direct 02.dtx reference and leave hard.dtx positional.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL ADV\n#L1FILE 02.dtx\n#L2LABEL EXTRA\n#L2FILE adv.dtx\n#L3LABEL HARD\n#L3FILE 02.dtx\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 40\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 50 },
+					{ label: 'ADV', level: 60 },
+					{ label: 'HARD', level: 40 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/hard.dtx',
+			'https://cdn.example.test/42/adv.dtx',
+			'https://cdn.example.test/42/02.dtx'
+		]);
+	});
+
+	it('keeps a missing reference pending when a later stem-owned alias can be released', async () => {
+		// BASIC's ./adv.dtx alias is initially blocked by ADV's stem ownership.
+		// Once ADV takes its direct 01.dtx reference, that alias becomes BASIC's
+		// only viable chart, so the earlier missing reference must leave BASIC pending.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE missing.dtx\n#L2LABEL BASIC\n#L2FILE ./adv.dtx\n#L3LABEL ADV\n#L3FILE 01.dtx\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 40 },
+					{ label: 'ADV', level: 40 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/adv.dtx',
+			'https://cdn.example.test/42/01.dtx'
+		]);
+	});
 });

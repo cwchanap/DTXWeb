@@ -930,28 +930,32 @@ export const discoverCatalogFiles = async (
 	// row while leaving another row without capacity.
 	const fallbackBackedDirectClaimWouldStrandRow = async (
 		rowIndex: number,
-		directKey: string
+		directKey: string,
+		protectedFallbackKey?: string
 	): Promise<boolean> => {
 		if (!hasUsableSetDefFallback(rowIndex, directKey)) return false;
 		const otherUnclaimedRowIndexes = dtxFiles.flatMap((_, index) =>
 			index !== rowIndex && !rowsClaimedBySetDef.has(index) ? [index] : []
 		);
-		// Bare single-row references are committed by later SET.def passes even
-		// when their rating is stale. They are fixed assignments, not ordinary
-		// capacity another row can borrow in this matching estimate.
+		// One usable bare reference in a single-row label is committed by later
+		// SET.def passes even when its rating is stale. It is a fixed assignment,
+		// not ordinary capacity another row can borrow in this matching estimate.
 		const directClaimKeyByRowIndex = new Map<number, string>();
 		for (const index of otherUnclaimedRowIndexes) {
 			const row = dtxFiles[index];
 			const label = row.label.toLowerCase();
 			if ((rowCountByLabel.get(label) ?? 0) !== 1) continue;
 			const rowLevel = normalizeLevel(row.level);
+			const usableDirectKeys = new Set<string>();
 			for (const ref of filesByLabel.get(label) ?? []) {
 				const object = resolveSetDefObject(ref);
 				if (!object || object.key === directKey || !isDirectRawRef(ref, object.key))
 					continue;
 				if (!isSetDefRefUsableForRow(ref, index, label, rowLevel)) continue;
-				directClaimKeyByRowIndex.set(index, object.key);
-				break;
+				usableDirectKeys.add(object.key);
+			}
+			if (usableDirectKeys.size === 1) {
+				directClaimKeyByRowIndex.set(index, [...usableDirectKeys][0]);
 			}
 		}
 		const directClaimedKeys = new Set(directClaimKeyByRowIndex.values());
@@ -1020,6 +1024,13 @@ export const discoverCatalogFiles = async (
 			if (refLabels.has(rowLabel)) return true;
 			const stem = stemByKey.get(key) ?? '';
 			if (rowLabel === stem && (otherUnclaimedRowCountByLabel.get(stem) ?? 0) === 1)
+				return true;
+			if (
+				key === protectedFallbackKey &&
+				!otherUnclaimedRowIndexes.some(
+					(index) => normalizeLevel(dtxFiles[index].level) === level
+				)
+			)
 				return true;
 			// A leftover reference stays available when its rating names the row.
 			return normalizeLevel(row.level) === level;
@@ -1302,6 +1313,21 @@ export const discoverCatalogFiles = async (
 				: undefined;
 		return isSetDefRefUsableForRow(ref, rowIndex, rowLabel, rowLevel, releasableStemOwnerIndex);
 	};
+	const hasReleasableStemOwnedRef = (rowIndex: number): boolean => {
+		const row = dtxFiles[rowIndex];
+		const label = row.label.toLowerCase();
+		const rowLevel = normalizeLevel(row.level);
+		return (filesByLabel.get(label) ?? []).some((ref) => {
+			const object = resolveSetDefObject(ref);
+			if (!object || keyIsAssignedToRow(object.key) || isDirectRawRef(ref, object.key)) {
+				return false;
+			}
+			const stemOwnerIndex = uniqueUnclaimedStemOwnerIndex(object.key);
+			if (stemOwnerIndex === -1 || stemOwnerIndex === rowIndex) return false;
+			if (!stemOwnerHasUsableSetDefFallback(stemOwnerIndex, object.key)) return false;
+			return Boolean(isSetDefRefUsableForRow(ref, rowIndex, label, rowLevel, stemOwnerIndex));
+		});
+	};
 	const hasUsableSetDefFallback = (rowIndex: number, excludedKey: string): boolean => {
 		if (hasUsableIneligibleAlias(rowIndex)) return true;
 		const row = dtxFiles[rowIndex];
@@ -1341,6 +1367,12 @@ export const discoverCatalogFiles = async (
 		const isRefUnassigned = (ref: SetDefFileRef): boolean => {
 			const object = resolveSetDefObject(ref);
 			return !object || !keyIsAssignedToRow(object.key);
+		};
+		const hasUnassignedBlockedRef = (rowIndex: number): boolean => {
+			for (const blockedRef of blockedRefsByRowIndex.get(rowIndex) ?? []) {
+				if (isRefUnassigned(blockedRef) && resolveSetDefObject(blockedRef)) return true;
+			}
+			return false;
 		};
 		const commitClaim = (rowIndex: number, refs: SetDefFileRef[], refIndex: number): void => {
 			rowsClaimedBySetDef.add(rowIndex);
@@ -1543,10 +1575,12 @@ export const discoverCatalogFiles = async (
 				const sharedObject = resolveSetDefObject(ref);
 				// A missing reference is stronger than no fallback, but it must not
 				// hide a resolved candidate the row can actually load — even when
-				// that nested alias comes later in slot order.
+				// that usable alias comes later in slot order.
 				if (
 					!sharedObject &&
 					(hasUsableIneligibleAlias(index) ||
+						hasReleasableStemOwnedRef(index) ||
+						hasUnassignedBlockedRef(index) ||
 						hasAvailableExactStemMatch(index) ||
 						rowHasOwnStemFallback(index) ||
 						stemOwnerBlockedClaim ||
@@ -1685,13 +1719,20 @@ export const discoverCatalogFiles = async (
 				// shared non-exact reference. Leave the shared object available
 				// so the stem pass can settle the row's own chart first. Keep the
 				// row pending in case capacity protection makes that stem claim yield.
+				const exactStemKey = exactStemKeyByRowIndex.get(index);
 				if (
 					sharedObject &&
 					sharedLabels &&
 					sharedLabels.size > 1 &&
-					exactStemKeyByRowIndex.get(index) !== sharedObject.key &&
+					exactStemKey &&
+					exactStemKey !== sharedObject.key &&
 					hasAvailableExactStemMatch(index) &&
-					probed !== rowLevel
+					probed !== rowLevel &&
+					!(await fallbackBackedDirectClaimWouldStrandRow(
+						index,
+						exactStemKey,
+						sharedObject.key
+					))
 				) {
 					// Keep the shared object out of the leftover reservations so
 					// the row can retry it when capacity protection makes the

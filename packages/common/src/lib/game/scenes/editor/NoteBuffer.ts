@@ -221,6 +221,20 @@ export class NoteBuffer {
 	}
 
 	/**
+	 * Records which group now represents an undo identity. A group recreated
+	 * from an earlier recreation inherits its ancestors, so older undo actions
+	 * still find the newest group instead of creating stale duplicates.
+	 */
+	private rememberRestoredGroup(originalId: number, restoredId: number): void {
+		this.restoredGroupIdsByOriginalId.forEach((currentId, knownOriginalId) => {
+			if (currentId === originalId) {
+				this.restoredGroupIdsByOriginalId.set(knownOriginalId, restoredId);
+			}
+		});
+		this.restoredGroupIdsByOriginalId.set(originalId, restoredId);
+	}
+
+	/**
 	 * Finds the surviving or newly recreated group captured with a restored note.
 	 */
 	private preferredGroupFor(
@@ -297,10 +311,7 @@ export class NoteBuffer {
 					(group) => !groupsBefore.has(group)
 				);
 				if (createdGroup) {
-					this.restoredGroupIdsByOriginalId.set(
-						groupNoteId,
-						getGroupNoteId(createdGroup)
-					);
+					this.rememberRestoredGroup(groupNoteId, getGroupNoteId(createdGroup));
 				}
 			} else if (!restored && editor.getByName(note.noteKey)) {
 				this.restoreChipData(editor, note);
@@ -394,7 +405,7 @@ export class NoteBuffer {
 		group.addNote(note.noteId, note.cellOffset);
 		groups.splice(Math.min(note.groupIndex ?? groups.length, groups.length), 0, group);
 		if (note.groupNoteId !== undefined) {
-			this.restoredGroupIdsByOriginalId.set(note.groupNoteId, getGroupNoteId(group));
+			this.rememberRestoredGroup(note.groupNoteId, getGroupNoteId(group));
 		}
 	}
 

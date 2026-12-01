@@ -1339,6 +1339,16 @@ export const discoverCatalogFiles = async (
 			return Boolean(isSetDefRefUsableForRow(ref, rowIndex, label, rowLevel, stemOwnerIndex));
 		});
 	};
+	const hasUsableResolvedRefAfter = (rowIndex: number, refIndex: number): boolean => {
+		const row = dtxFiles[rowIndex];
+		const label = row.label.toLowerCase();
+		const rowLevel = normalizeLevel(row.level);
+		const refs = filesByLabel.get(label) ?? [];
+		for (let index = refIndex + 1; index < refs.length; index++) {
+			if (isSetDefRefUsableForRow(refs[index], rowIndex, label, rowLevel)) return true;
+		}
+		return false;
+	};
 	const hasUsableSetDefFallback = (rowIndex: number, excludedKey: string): boolean => {
 		if (hasUsableIneligibleAlias(rowIndex)) return true;
 		const row = dtxFiles[rowIndex];
@@ -1591,6 +1601,7 @@ export const discoverCatalogFiles = async (
 					!sharedObject &&
 					(hasUsableIneligibleAlias(index) ||
 						hasReleasableStemOwnedRef(index) ||
+						hasUsableResolvedRefAfter(index, candidateIndex) ||
 						hasUnassignedBlockedRef(index) ||
 						hasAvailableExactStemMatch(index) ||
 						rowHasOwnStemFallback(index) ||

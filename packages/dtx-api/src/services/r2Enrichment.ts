@@ -887,11 +887,11 @@ export const discoverCatalogFiles = async (
 		isCatalogEligibleKey(key) &&
 		!sameStemAlternativeKeys.has(key) &&
 		(levelZeroRowsRemain || probedLevelByKey.get(key) !== 0);
-	const collectReleasableReservedReferenceKeys = (
+	const collectReleasableReservedReferenceKeys = async (
 		targetRowIndexes: readonly number[],
 		claimingRowIndex: number,
 		claimedKey: string
-	): Set<string> => {
+	): Promise<Set<string>> => {
 		const releasableKeys = new Set<string>();
 		for (const index of targetRowIndexes) {
 			const row = dtxFiles[index];
@@ -909,6 +909,7 @@ export const discoverCatalogFiles = async (
 				)
 					continue;
 				if (
+					!(await hasAvailableExactRatedFallback(index, object.key, claimedKey)) &&
 					isSetDefRefUsableForRow(
 						ref,
 						index,
@@ -989,7 +990,7 @@ export const discoverCatalogFiles = async (
 				.map(([, key]) => key)
 		);
 		const levelZeroRowsRemainAfterClaim = hasUnclaimedLevelZeroRow(new Set([rowIndex]));
-		const releasableReservedReferenceKeys = collectReleasableReservedReferenceKeys(
+		const releasableReservedReferenceKeys = await collectReleasableReservedReferenceKeys(
 			otherUnclaimedRowIndexes,
 			rowIndex,
 			directKey
@@ -2533,7 +2534,7 @@ export const discoverCatalogFiles = async (
 			const outsideOrdinaryDemand = ordinaryDemandRowIndexes.length;
 			const rowHasUsableFallback = hasUsableSetDefFallback(rows[0], stemKey);
 			const levelZeroRowsRemainAfterClaim = hasUnclaimedLevelZeroRow(new Set([rows[0]]));
-			const releasableReservedReferenceKeys = collectReleasableReservedReferenceKeys(
+			const releasableReservedReferenceKeys = await collectReleasableReservedReferenceKeys(
 				ordinaryDemandRowIndexes,
 				rows[0],
 				stemKey
@@ -3743,12 +3744,7 @@ export const discoverCatalogFiles = async (
 			if (availablePositionalKeyCount >= positionalShortageRows) break;
 			if (!usedDtxKeys.has(key) || keyIsAssignedToRow(key)) continue;
 			if (!referencedKeys.has(key) || !isCatalogEligibleKey(key)) continue;
-			if (
-				sameStemAlternativeKeys.has(key) ||
-				keysLeftForExactMatch.has(key) ||
-				keysDeferredForExactMatch.has(key)
-			)
-				continue;
+			if (sameStemAlternativeKeys.has(key) || keysLeftForExactMatch.has(key)) continue;
 			const probedLevel = probedLevelByKey.get(key) ?? fileLevelByKey.get(key);
 			if (probedLevel === 0) continue;
 			// Exact-rated evidence makes the surplus reference a real chart in

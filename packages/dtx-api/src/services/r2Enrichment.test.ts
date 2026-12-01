@@ -10330,4 +10330,66 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/hard.dtx'
 		]);
 	});
+
+	it('accounts for downstream exact assignment before counting reserved-reference capacity', async () => {
+		// ADV's stem claim is only safe if HARD can consume 02.dtx, but HARD
+		// exact-claims 01.dtx instead. ADV must use its later 02.dtx reference
+		// and leave adv.dtx for BASIC rather than consume BASIC's only reference.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL ADV\n#L1FILE ./01.dtx\n#L2LABEL ADV\n#L2FILE 02.dtx\n#L3LABEL HARD\n#L3FILE ./02.dtx\n#L4LABEL BASIC\n#L4FILE ./adv.dtx\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 50 },
+					{ label: 'ADV', level: 50 },
+					{ label: 'HARD', level: 70 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/adv.dtx',
+			'https://cdn.example.test/42/02.dtx',
+			'https://cdn.example.test/42/01.dtx'
+		]);
+	});
+
+	it('releases a deferred surplus reference after its referencing rows settle', async () => {
+		// BASIC settles on 01.dtx after ADV takes the adv.dtx stem. BASIC's
+		// remaining exact-rated 02.dtx reference is then surplus and must not
+		// stay reserved merely because it was rating-deferred earlier.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE ./adv.dtx\n#L2LABEL BASIC\n#L2FILE ./02.dtx\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 70\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 50 },
+					{ label: 'ADV', level: 70 },
+					{ label: 'HARD', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/adv.dtx',
+			'https://cdn.example.test/42/02.dtx'
+		]);
+	});
 });

@@ -940,7 +940,7 @@ export const discoverCatalogFiles = async (
 		// One usable bare reference in a single-row label is committed by later
 		// SET.def passes even when its rating is stale. It is a fixed assignment,
 		// not ordinary capacity another row can borrow in this matching estimate.
-		const directClaimKeyByRowIndex = new Map<number, string>();
+		const fixedDirectCandidateKeyByRowIndex = new Map<number, string>();
 		for (const index of otherUnclaimedRowIndexes) {
 			const row = dtxFiles[index];
 			const label = row.label.toLowerCase();
@@ -955,8 +955,19 @@ export const discoverCatalogFiles = async (
 				usableDirectKeys.add(object.key);
 			}
 			if (usableDirectKeys.size === 1) {
-				directClaimKeyByRowIndex.set(index, [...usableDirectKeys][0]);
+				fixedDirectCandidateKeyByRowIndex.set(index, [...usableDirectKeys][0]);
 			}
+		}
+		// Two rows can name the same sole bare reference, but only one can own
+		// that object. Keep unmatched rows in demand instead of treating both as
+		// fixed consumers of one chart.
+		const fixedDirectClaimAssignment = maximumKeyCoverage(otherUnclaimedRowIndexes, (index) => {
+			const key = fixedDirectCandidateKeyByRowIndex.get(index);
+			return key ? [key] : [];
+		});
+		const directClaimKeyByRowIndex = new Map<number, string>();
+		for (const [key, index] of fixedDirectClaimAssignment) {
+			directClaimKeyByRowIndex.set(index, key);
 		}
 		const directClaimedKeys = new Set(directClaimKeyByRowIndex.values());
 		const rowsWithoutDirectClaims = otherUnclaimedRowIndexes.filter(
@@ -1676,6 +1687,7 @@ export const discoverCatalogFiles = async (
 							!settledRatingConflicts?.has(index)))
 				) {
 					keysDeferredForExactMatch.add(sharedObject.key);
+					recordBlockedRef(index, ref);
 					if (deferBlockedClaims) {
 						pendingSetDefClaimDeferrals.set(index, { ref, reason: 'rating' });
 						deferClaim = true;
@@ -1989,8 +2001,16 @@ export const discoverCatalogFiles = async (
 		const unclaimedRowIndexes = dtxFiles.flatMap((_, index) =>
 			rowsClaimedBySetDef.has(index) ? [] : [index]
 		);
+		// Exact-level rows are matched last so shared-alias contention strands
+		// them, not other rows: an exact row that still finds an alias after all
+		// other demand is covered does not need its exact chart preserved.
+		const exactRowIndexSet = new Set(rowIndexes);
+		const prioritizedRowIndexes = [
+			...unclaimedRowIndexes.filter((index) => !exactRowIndexSet.has(index)),
+			...unclaimedRowIndexes.filter((index) => exactRowIndexSet.has(index))
+		];
 		const aliasCoveredRows = new Set(
-			maximumKeyCoverage(unclaimedRowIndexes, usableIneligibleAliasKeysFor).values()
+			maximumKeyCoverage(prioritizedRowIndexes, usableIneligibleAliasKeysFor).values()
 		);
 		return rowIndexes.some((index) => !aliasCoveredRows.has(index));
 	};

@@ -10026,4 +10026,97 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/01.dtx'
 		]);
 	});
+
+	it('preserves an exact chart when shared alias coverage strands another row', async () => {
+		// nested/b.dtx can cover only one of BASIC and ADV. Treating BASIC as
+		// alias-covered without accounting for that shared demand reserves
+		// hard.dtx through EXTRA's leftover reference, after which ADV takes
+		// the alias and BASIC has no chart left.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL ADV\n#L1FILE nested/b.dtx\n#L2LABEL BASIC\n#L2FILE nested/b.dtx\n#L3LABEL EXTRA\n#L3FILE ./hard.dtx\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 50\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 70 },
+					{ label: 'ADV', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/hard.dtx',
+			'https://cdn.example.test/42/nested/b.dtx'
+		]);
+	});
+
+	it('deduplicates fixed direct claims when estimating remaining row demand', async () => {
+		// BASIC and HARD cannot both be fixed consumers of the same basic.dtx
+		// object. Counting both as fixed removes all remaining demand while ADV
+		// evaluates adv.dtx, so ADV consumes the chart HARD needs for a complete
+		// one-to-one assignment.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL HARD\n#L1FILE basic.dtx\n#L2LABEL ADV\n#L2FILE nested/b.dtx\n#L3LABEL ADV\n#L3FILE adv.dtx\n#L4LABEL BASIC\n#L4FILE basic.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 50 },
+					{ label: 'HARD', level: 70 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/nested/b.dtx',
+			'https://cdn.example.test/42/adv.dtx'
+		]);
+	});
+
+	it('preserves missing-reference protection after a rating deferral', async () => {
+		// BASIC's ./hard.dtx reference is initially deferred because its rating
+		// names ADV. Once HARD consumes hard.dtx through stem recovery, the
+		// deferred reference is still evidence that the following missing ref
+		// must not permanently claim BASIC before positional recovery.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL ADV\n#L1FILE 02.dtx\n#L2LABEL BASIC\n#L2FILE ./hard.dtx\n#L3LABEL BASIC\n#L3FILE missing.dtx\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 50\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 70 },
+					{ label: 'ADV', level: 60 },
+					{ label: 'HARD', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/a.dtx',
+			'https://cdn.example.test/42/02.dtx',
+			'https://cdn.example.test/42/hard.dtx'
+		]);
+	});
 });

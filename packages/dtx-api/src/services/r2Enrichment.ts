@@ -473,11 +473,61 @@ export const discoverCatalogFiles = async (
 		isTopLevelR2Key(key, prefix) || isTopLevelR2Key(key, setDefBaseDir);
 
 	const matchedKeysByRowIndex = new Map<number, string>();
+	const assignedMatchedKeys = new Set<string>();
+	const setMatchedKey = (rowIndex: number, key: string): void => {
+		const previous = matchedKeysByRowIndex.get(rowIndex);
+		if (previous !== undefined) assignedMatchedKeys.delete(previous);
+		matchedKeysByRowIndex.set(rowIndex, key);
+		assignedMatchedKeys.add(key);
+	};
+	const deleteMatchedKey = (rowIndex: number): void => {
+		const previous = matchedKeysByRowIndex.get(rowIndex);
+		if (previous !== undefined) assignedMatchedKeys.delete(previous);
+		matchedKeysByRowIndex.delete(rowIndex);
+	};
+	const catalogEligibleKeySet = new Set(dtxObjectKeys.filter(isCatalogEligibleKey));
+	const stemByKey = new Map<string, string>();
+	const eligibleKeysByStem = new Map<string, string[]>();
+	for (const key of dtxObjectKeys) {
+		const stem = r2FileName(key)
+			.replace(/\.dtx$/i, '')
+			.toLowerCase();
+		stemByKey.set(key, stem);
+		if (catalogEligibleKeySet.has(key)) {
+			const list = eligibleKeysByStem.get(stem);
+			if (list) list.push(key);
+			else eligibleKeysByStem.set(stem, [key]);
+		}
+	}
+	const selectUniqueStemKey = (keys: string[]): string | undefined => {
+		const rootKeys =
+			keys.length > 1 ? keys.filter((candidate) => isTopLevelR2Key(candidate, prefix)) : keys;
+		const stemKeys = rootKeys.length === 1 ? rootKeys : keys;
+		return stemKeys.length === 1 ? stemKeys[0] : undefined;
+	};
+	const uniqueEligibleStemKeyByStem = new Map<string, string>();
+	for (const [stem, keys] of eligibleKeysByStem) {
+		const uniqueKey = selectUniqueStemKey(keys);
+		if (uniqueKey) uniqueEligibleStemKeyByStem.set(stem, uniqueKey);
+	}
+	const rowIndexesByLabel = new Map<string, number[]>();
+	const rowIndexesByNormalizedLevel = new Map<number, number[]>();
+	for (const [index, file] of dtxFiles.entries()) {
+		const label = file.label.toLowerCase();
+		const labelRows = rowIndexesByLabel.get(label);
+		if (labelRows) labelRows.push(index);
+		else rowIndexesByLabel.set(label, [index]);
+		const level = normalizeLevel(file.level);
+		const levelRows = rowIndexesByNormalizedLevel.get(level);
+		if (levelRows) levelRows.push(index);
+		else rowIndexesByNormalizedLevel.set(level, [index]);
+	}
 	// Rows with an explicit set.def label→file mapping are "claimed" by
-	// set.def regardless of whether the referenced R2 object exists. This
-	// prevents the sorted-key fallback from assigning an unrelated .dtx
-	// key to a chart whose intended file is missing — which would silently
-	// serve the wrong chart instead of the correct missing-chart null.
+	// set.def even when the referenced R2 object is missing, unless the
+	// row has another usable set.def candidate or a viable catalog-eligible
+	// chart matching its label stem. Otherwise the missing ref claims the
+	// row and suppresses the sorted-key fallback, returning a null chart
+	// instead of silently assigning an unrelated .dtx key.
 	const rowsClaimedBySetDef = new Set<number>();
 	// Resolve a SET.def file reference to an R2 object. Absolute paths
 	// (already include the simfile id) are tried as-is first; relative
@@ -662,6 +712,18 @@ export const discoverCatalogFiles = async (
 		!ref.explicitlyRelative &&
 		Boolean(key) &&
 		ref.file.toLowerCase() === r2FileName(key).toLowerCase();
+	const directRawOwnerRowIndexesByKey = new Map<string, number[]>();
+	for (const [ownerIndex, owner] of dtxFiles.entries()) {
+		const ownerRefs = filesByLabel.get(owner.label.toLowerCase());
+		if (!ownerRefs) continue;
+		for (const ownerRef of ownerRefs) {
+			const obj = resolveSetDefObject(ownerRef);
+			if (!obj || !isDirectRawRef(ownerRef, obj.key)) continue;
+			const owners = directRawOwnerRowIndexesByKey.get(obj.key);
+			if (!owners) directRawOwnerRowIndexesByKey.set(obj.key, [ownerIndex]);
+			else if (owners[owners.length - 1] !== ownerIndex) owners.push(ownerIndex);
+		}
+	}
 	const keysDeferredForExactMatch = new Set<string>();
 	const pendingSetDefClaims = new Set<number>();
 	// A missing reference that trails a stem-owner or shared-reference block
@@ -693,22 +755,12 @@ export const discoverCatalogFiles = async (
 	// `usedDtxKeys` also carries leftover reservations. SET.def retries must
 	// exclude only keys actually bound to a row, or a deferred row's own later
 	// reference becomes unavailable before its retry.
-	const keyIsAssignedToRow = (key: string): boolean => {
-		for (const assignedKey of matchedKeysByRowIndex.values()) {
-			if (assignedKey === key) return true;
-		}
-		return false;
-	};
+	const keyIsAssignedToRow = (key: string): boolean => assignedMatchedKeys.has(key);
 	const keyHasUnclaimedRawOwner = (key: string, excludedRowIndex?: number): boolean => {
-		for (const [ownerIndex, owner] of dtxFiles.entries()) {
-			if (ownerIndex === excludedRowIndex || rowsClaimedBySetDef.has(ownerIndex)) continue;
-			const ownerRefs = filesByLabel.get(owner.label.toLowerCase());
-			if (
-				ownerRefs?.some(
-					(ownerRef) =>
-						resolveSetDefObject(ownerRef)?.key === key && isDirectRawRef(ownerRef, key)
-				)
-			) {
+		const owners = directRawOwnerRowIndexesByKey.get(key);
+		if (!owners) return false;
+		for (const ownerIndex of owners) {
+			if (ownerIndex !== excludedRowIndex && !rowsClaimedBySetDef.has(ownerIndex)) {
 				return true;
 			}
 		}
@@ -835,24 +887,6 @@ export const discoverCatalogFiles = async (
 		isCatalogEligibleKey(key) &&
 		!sameStemAlternativeKeys.has(key) &&
 		(levelZeroRowsRemain || probedLevelByKey.get(key) !== 0);
-	const probePotentialOrdinaryFallbacks = async (): Promise<void> => {
-		await Promise.all(
-			dtxObjectKeys.map(async (key) => {
-				if (
-					usedDtxKeys.has(key) ||
-					!isCatalogEligibleKey(key) ||
-					sameStemAlternativeKeys.has(key) ||
-					probedLevelByKey.has(key)
-				)
-					return;
-				const level = await probeChartLevel(key);
-				if (level === 0 || level === null) {
-					probedLevelByKey.set(key, 0);
-					if (!hasUnclaimedLevelZeroRow()) usedDtxKeys.add(key);
-				}
-			})
-		);
-	};
 	const collectReleasableReservedReferenceKeys = (
 		targetRowIndexes: readonly number[],
 		claimingRowIndex: number,
@@ -934,7 +968,6 @@ export const discoverCatalogFiles = async (
 		);
 		const outsideOrdinaryDemand = ordinaryDemandRowIndexes.length;
 		if (outsideOrdinaryDemand <= 0) return false;
-		await probePotentialOrdinaryFallbacks();
 		const preservedStemKeys = new Set(
 			[...preservedStemKeyByRowIndex]
 				.filter(([index]) => rowHasPreservedStemAlternative(index))
@@ -946,7 +979,7 @@ export const discoverCatalogFiles = async (
 			rowIndex,
 			directKey
 		);
-		const ordinaryCandidates = dtxObjectKeys.filter(
+		const ordinaryCandidatePool = dtxObjectKeys.filter(
 			(key) =>
 				key !== directKey &&
 				!directClaimedKeys.has(key) &&
@@ -954,49 +987,105 @@ export const discoverCatalogFiles = async (
 				(countsAsOrdinaryFallbackCapacity(key, levelZeroRowsRemainAfterClaim) ||
 					releasableReservedReferenceKeys.has(key))
 		);
-		const compatibleKeysByRow = new Map<number, string[]>();
-		const ordinaryLevelByKey = new Map<string, number | null | undefined>();
-		for (const demandRowIndex of ordinaryDemandRowIndexes) {
+		// Keep probes inside this read-only check local so we never mutate
+		// probedLevelByKey or usedDtxKeys while evaluating a hypothetical claim.
+		const localProbedLevelByKey = new Map<string, number | null | undefined>();
+		const knownLevelForCheck = (key: string): number | null | undefined =>
+			localProbedLevelByKey.has(key)
+				? localProbedLevelByKey.get(key)
+				: (fileLevelByKey.get(key) ?? probedLevelByKey.get(key));
+		const otherUnclaimedRowCountByLabel = new Map<string, number>();
+		for (const index of otherUnclaimedRowIndexes) {
+			const label = dtxFiles[index].label.toLowerCase();
+			otherUnclaimedRowCountByLabel.set(
+				label,
+				(otherUnclaimedRowCountByLabel.get(label) ?? 0) + 1
+			);
+		}
+		const isKeyCompatibleWithDemandRow = (
+			demandRowIndex: number,
+			key: string,
+			level: number | null | undefined
+		): boolean => {
+			if (
+				!levelZeroRowsRemainAfterClaim &&
+				!releasableReservedReferenceKeys.has(key) &&
+				(level === 0 || level === null)
+			)
+				return false;
 			const row = dtxFiles[demandRowIndex];
 			const rowLabel = row.label.toLowerCase();
-			const compatibleKeys: string[] = [];
-			for (const key of ordinaryCandidates) {
-				const level =
-					fileLevelByKey.get(key) ??
-					probedLevelByKey.get(key) ??
-					(await probeChartLevel(key));
-				ordinaryLevelByKey.set(key, level);
-				const refLabels = labelsByResolvedKey.get(key);
-				if (!refLabels) {
-					compatibleKeys.push(key);
-					continue;
+			const refLabels = labelsByResolvedKey.get(key);
+			if (!refLabels) return true;
+			if (refLabels.has(rowLabel)) return true;
+			const stem = stemByKey.get(key) ?? '';
+			if (rowLabel === stem && (otherUnclaimedRowCountByLabel.get(stem) ?? 0) === 1)
+				return true;
+			// A leftover reference stays available when its rating names the row.
+			return normalizeLevel(row.level) === level;
+		};
+		const compatibleKeysByRow = new Map<number, string[]>(
+			ordinaryDemandRowIndexes.map((index) => [index, []])
+		);
+		const ordinaryLevelByKey = new Map<string, number | null | undefined>();
+		const unprobedCandidateKeys: string[] = [];
+		const addCandidateIfCompatible = (key: string, level: number | null | undefined): void => {
+			if (
+				!levelZeroRowsRemainAfterClaim &&
+				!releasableReservedReferenceKeys.has(key) &&
+				(level === 0 || level === null)
+			)
+				return;
+			ordinaryLevelByKey.set(key, level);
+			for (const demandRowIndex of ordinaryDemandRowIndexes) {
+				if (isKeyCompatibleWithDemandRow(demandRowIndex, key, level)) {
+					compatibleKeysByRow.get(demandRowIndex)!.push(key);
 				}
-				const stem = r2FileName(key)
-					.replace(/\.dtx$/i, '')
-					.toLowerCase();
-				if (refLabels.has(rowLabel)) {
-					compatibleKeys.push(key);
-					continue;
-				}
-				if (
-					rowLabel === stem &&
-					otherUnclaimedRowIndexes.filter(
-						(index) => dtxFiles[index].label.toLowerCase() === stem
-					).length === 1
-				) {
-					compatibleKeys.push(key);
-					continue;
-				}
-				// A leftover reference stays available when its rating names the row.
-				if (normalizeLevel(row.level) === level) compatibleKeys.push(key);
 			}
-			compatibleKeysByRow.set(demandRowIndex, compatibleKeys);
+		};
+		for (const key of ordinaryCandidatePool) {
+			const knownLevel = knownLevelForCheck(key);
+			if (knownLevel === undefined) {
+				unprobedCandidateKeys.push(key);
+			} else {
+				addCandidateIfCompatible(key, knownLevel);
+			}
 		}
-		const ordinaryCoverage = maximumKeyCoverage(
+		let ordinaryCoverage = maximumKeyCoverage(
 			ordinaryDemandRowIndexes,
 			(index) => compatibleKeysByRow.get(index) ?? []
 		).size;
 		if (ordinaryCoverage >= outsideOrdinaryDemand) return false;
+		// Only download unprobed charts when already-known levels cannot cover
+		// outsideOrdinaryDemand, and stop as soon as coverage settles.
+		let probeCursor = 0;
+		while (
+			ordinaryCoverage < outsideOrdinaryDemand &&
+			probeCursor < unprobedCandidateKeys.length
+		) {
+			const needed = Math.max(1, outsideOrdinaryDemand - ordinaryCoverage);
+			const batch = unprobedCandidateKeys.slice(probeCursor, probeCursor + needed);
+			probeCursor += batch.length;
+			const probedLevels = await Promise.all(batch.map((key) => probeChartLevel(key)));
+			for (let i = 0; i < batch.length; i++) {
+				const key = batch[i];
+				const rawLevel = probedLevels[i];
+				const normalized = rawLevel === 0 || rawLevel === null ? 0 : rawLevel;
+				localProbedLevelByKey.set(key, normalized);
+				addCandidateIfCompatible(key, normalized);
+			}
+			ordinaryCoverage = maximumKeyCoverage(
+				ordinaryDemandRowIndexes,
+				(index) => compatibleKeysByRow.get(index) ?? []
+			).size;
+		}
+		if (ordinaryCoverage >= outsideOrdinaryDemand) return false;
+		const ordinaryCandidates = ordinaryCandidatePool.filter((key) => {
+			if (releasableReservedReferenceKeys.has(key) || levelZeroRowsRemainAfterClaim)
+				return true;
+			const level = knownLevelForCheck(key);
+			return level !== 0 && level !== null;
+		});
 		// Referenced keys are reserved unless exact-rating or filename-stem
 		// evidence keeps them available for another row. Those keys — and every
 		// unreferenced key — must be consumed before positional pairing; any
@@ -1068,34 +1157,19 @@ export const discoverCatalogFiles = async (
 		return deepFallbackKeyCount !== outsideOrdinaryDemand - ordinaryCoverage;
 	};
 
-	const selectUniqueStemKey = (keys: string[]): string | undefined => {
-		const rootKeys =
-			keys.length > 1 ? keys.filter((candidate) => isTopLevelR2Key(candidate, prefix)) : keys;
-		const stemKeys = rootKeys.length === 1 ? rootKeys : keys;
-		return stemKeys.length === 1 ? stemKeys[0] : undefined;
-	};
-
 	const uniqueUnclaimedStemOwnerIndex = (key: string, claimedRowIndex = -1): number => {
-		if (!isCatalogEligibleKey(key)) return -1;
-		const stem = r2FileName(key)
-			.replace(/\.dtx$/i, '')
-			.toLowerCase();
-		const keys = dtxObjectKeys.filter(
-			(candidate) =>
-				isCatalogEligibleKey(candidate) &&
-				r2FileName(candidate)
-					.replace(/\.dtx$/i, '')
-					.toLowerCase() === stem
-		);
-		if (selectUniqueStemKey(keys) !== key) return -1;
-		const ownerRowIndexes = dtxFiles.flatMap((owner, ownerIndex) =>
-			owner.label.toLowerCase() === stem &&
-			!rowsClaimedBySetDef.has(ownerIndex) &&
-			ownerIndex !== claimedRowIndex
-				? [ownerIndex]
-				: []
-		);
-		return ownerRowIndexes.length === 1 ? ownerRowIndexes[0] : -1;
+		if (!catalogEligibleKeySet.has(key)) return -1;
+		const stem = stemByKey.get(key);
+		if (!stem || uniqueEligibleStemKeyByStem.get(stem) !== key) return -1;
+		const ownerRows = rowIndexesByLabel.get(stem);
+		if (!ownerRows) return -1;
+		let found = -1;
+		for (const ownerIndex of ownerRows) {
+			if (rowsClaimedBySetDef.has(ownerIndex) || ownerIndex === claimedRowIndex) continue;
+			if (found !== -1) return -1;
+			found = ownerIndex;
+		}
+		return found;
 	};
 
 	const rowHasPreservedStemAlternative = (rowIndex: number): boolean => {
@@ -1238,29 +1312,24 @@ export const discoverCatalogFiles = async (
 			return Boolean(object && object.key !== excludedKey);
 		});
 	};
-	const rowHasOwnStemFallback = (rowIndex: number): boolean =>
-		dtxObjectKeys.some((key) => {
-			if (
-				usedDtxKeys.has(key) ||
-				keyIsAssignedToRow(key) ||
-				!isCatalogEligibleKey(key) ||
-				uniqueUnclaimedStemOwnerIndex(key) !== rowIndex
-			)
-				return false;
-			const level = probedLevelByKey.get(key) ?? fileLevelByKey.get(key);
-			const rowLevel = normalizeLevel(dtxFiles[rowIndex].level);
-			if (level === 0 && rowLevel !== 0) return false;
-			return (
-				level === undefined ||
-				level === rowLevel ||
-				!dtxFiles.some(
-					(other, index) =>
-						index !== rowIndex &&
-						!rowsClaimedBySetDef.has(index) &&
-						normalizeLevel(other.level) === level
-				)
-			);
-		});
+	const rowHasOwnStemFallback = (rowIndex: number): boolean => {
+		const key = uniqueEligibleStemKeyByStem.get(dtxFiles[rowIndex].label.toLowerCase());
+		if (
+			!key ||
+			usedDtxKeys.has(key) ||
+			keyIsAssignedToRow(key) ||
+			!catalogEligibleKeySet.has(key) ||
+			uniqueUnclaimedStemOwnerIndex(key) !== rowIndex
+		)
+			return false;
+		const level = probedLevelByKey.get(key) ?? fileLevelByKey.get(key);
+		const rowLevel = normalizeLevel(dtxFiles[rowIndex].level);
+		if (level === 0 && rowLevel !== 0) return false;
+		if (level === undefined || level === rowLevel) return true;
+		return !(rowIndexesByNormalizedLevel.get(level) ?? []).some(
+			(index) => index !== rowIndex && !rowsClaimedBySetDef.has(index)
+		);
+	};
 
 	const claimSetDefRows = async (
 		exactOnly: boolean,
@@ -1278,7 +1347,7 @@ export const discoverCatalogFiles = async (
 			const [setDefRef] = refs.splice(refIndex, 1);
 			const matchedObject = resolveSetDefObject(setDefRef);
 			if (matchedObject && !keyIsAssignedToRow(matchedObject.key)) {
-				matchedKeysByRowIndex.set(rowIndex, matchedObject.key);
+				setMatchedKey(rowIndex, matchedObject.key);
 				usedDtxKeys.add(matchedObject.key);
 			}
 		};
@@ -1850,14 +1919,8 @@ export const discoverCatalogFiles = async (
 			// exact stem match to keep the row pending past its missing file.
 			const hasUnresolvedRef = refs?.some((ref) => !resolveSetDefObject(ref));
 			if (!hasSharedRef && !hasUnresolvedRef) return;
-			const stemKeys = dtxObjectKeys.filter(
-				(key) =>
-					!usedDtxKeys.has(key) &&
-					!keyIsAssignedToRow(key) &&
-					isCatalogEligibleKey(key) &&
-					r2FileName(key)
-						.replace(/\.dtx$/i, '')
-						.toLowerCase() === label
+			const stemKeys = (eligibleKeysByStem.get(label) ?? []).filter(
+				(key) => !usedDtxKeys.has(key) && !keyIsAssignedToRow(key)
 			);
 			const stemKey = selectUniqueStemKey(stemKeys);
 			if (!stemKey) return;
@@ -2085,7 +2148,7 @@ export const discoverCatalogFiles = async (
 						}
 					}
 					rowsClaimedBySetDef.add(stemRowIndexes[0]);
-					matchedKeysByRowIndex.set(stemRowIndexes[0], claimObject.key);
+					setMatchedKey(stemRowIndexes[0], claimObject.key);
 					usedDtxKeys.add(claimObject.key);
 				}
 			}
@@ -2187,9 +2250,7 @@ export const discoverCatalogFiles = async (
 		for (const key of dtxObjectKeys) {
 			if (usedDtxKeys.has(key)) continue;
 			if (!isCatalogEligibleKey(key)) continue;
-			const stem = r2FileName(key)
-				.replace(/\.dtx$/i, '')
-				.toLowerCase();
+			const stem = stemByKey.get(key) ?? '';
 			const keys = unusedKeysByStem.get(stem);
 			if (keys) keys.push(key);
 			else unusedKeysByStem.set(stem, [key]);
@@ -2262,21 +2323,56 @@ export const discoverCatalogFiles = async (
 			);
 			const outsideOrdinaryDemand = ordinaryDemandRowIndexes.length;
 			const rowHasUsableFallback = hasUsableSetDefFallback(rows[0], stemKey);
-			if (rowHasUsableFallback && outsideOrdinaryDemand > 0) {
-				await probePotentialOrdinaryFallbacks();
-			}
 			const levelZeroRowsRemainAfterClaim = hasUnclaimedLevelZeroRow(new Set([rows[0]]));
 			const releasableReservedReferenceKeys = collectReleasableReservedReferenceKeys(
 				ordinaryDemandRowIndexes,
 				rows[0],
 				stemKey
 			);
-			const ordinaryKeyCount = dtxObjectKeys.filter(
-				(key) =>
-					key !== stemKey &&
-					(countsAsOrdinaryFallbackCapacity(key, levelZeroRowsRemainAfterClaim) ||
-						releasableReservedReferenceKeys.has(key))
-			).length;
+			let ordinaryKeyCount = 0;
+			if (rowHasUsableFallback && outsideOrdinaryDemand > 0) {
+				const uncertainOrdinaryKeys: string[] = [];
+				for (const key of dtxObjectKeys) {
+					if (key === stemKey) continue;
+					if (releasableReservedReferenceKeys.has(key)) {
+						ordinaryKeyCount += 1;
+						continue;
+					}
+					if (!countsAsOrdinaryFallbackCapacity(key, levelZeroRowsRemainAfterClaim)) {
+						continue;
+					}
+					if (levelZeroRowsRemainAfterClaim) {
+						ordinaryKeyCount += 1;
+						continue;
+					}
+					const knownLevel = fileLevelByKey.get(key) ?? probedLevelByKey.get(key);
+					if (knownLevel === 0) continue;
+					if (typeof knownLevel === 'number') {
+						ordinaryKeyCount += 1;
+					} else {
+						uncertainOrdinaryKeys.push(key);
+					}
+				}
+				let probeCursor = 0;
+				while (
+					ordinaryKeyCount < outsideOrdinaryDemand &&
+					ordinaryKeyCount + (uncertainOrdinaryKeys.length - probeCursor) >=
+						outsideOrdinaryDemand &&
+					probeCursor < uncertainOrdinaryKeys.length
+				) {
+					const needed = outsideOrdinaryDemand - ordinaryKeyCount;
+					const batch = uncertainOrdinaryKeys.slice(probeCursor, probeCursor + needed);
+					probeCursor += batch.length;
+					const probedLevels = await Promise.all(
+						batch.map((key) => probeChartLevel(key))
+					);
+					for (const level of probedLevels) {
+						if (level !== 0 && level !== null) {
+							ordinaryKeyCount += 1;
+						}
+					}
+				}
+			}
 			const equalLevelRowsWithoutAlias = otherUnclaimedRowIndexes.filter(
 				(index) =>
 					normalizeLevel(dtxFiles[index].level) === rowLevel &&
@@ -2311,7 +2407,7 @@ export const discoverCatalogFiles = async (
 				(exactOnly ? effectiveProbed === rowLevel : effectiveProbed !== 0 || rowLevel === 0)
 			) {
 				rowsClaimedBySetDef.add(rows[0]);
-				matchedKeysByRowIndex.set(rows[0], stemKey);
+				setMatchedKey(rows[0], stemKey);
 				usedDtxKeys.add(stemKey);
 				// When a root chart wins a stem shared with a set.def-sibling copy,
 				// the copy is the same filename in another directory — a duplicate,
@@ -2583,7 +2679,7 @@ export const discoverCatalogFiles = async (
 				if (pendingDirectRefRows.has(row.index) && isRetainedCopyKey(key, groupLevel))
 					continue;
 				rowsClaimedBySetDef.add(row.index);
-				matchedKeysByRowIndex.set(row.index, key);
+				setMatchedKey(row.index, key);
 				usedDtxKeys.add(key);
 			}
 		}
@@ -2677,11 +2773,14 @@ export const discoverCatalogFiles = async (
 						)
 							return true;
 					}
-					return dtxObjectKeys.some(
-						(key) =>
-							!usedDtxKeys.has(key) &&
-							isCatalogEligibleKey(key) &&
-							uniqueUnclaimedStemOwnerIndex(key) === row.index
+					const stemKeyForRow = uniqueEligibleStemKeyByStem.get(
+						row.file.label.toLowerCase()
+					);
+					return Boolean(
+						stemKeyForRow &&
+						!usedDtxKeys.has(stemKeyForRow) &&
+						catalogEligibleKeySet.has(stemKeyForRow) &&
+						uniqueUnclaimedStemOwnerIndex(stemKeyForRow) === row.index
 					);
 				});
 				if (hasAnyFallback) {
@@ -2784,27 +2883,42 @@ export const discoverCatalogFiles = async (
 						const key = sharedAliasKeyFor(rowIndex);
 						return key !== undefined && sharedAliasOwners.get(key) === rowIndex;
 					};
+					const stemFallbackCache = new Map<number, boolean>();
 					const hasStemFallback = (rowIndex: number): boolean => {
-						if (hasViableDeferredDirectRef(rowIndex)) return true;
-						const rowLevel = normalizeLevel(dtxFiles[rowIndex].level);
-						return dtxObjectKeys.some((key) => {
-							if (
-								usedDtxKeys.has(key) ||
-								keyIsAssignedToRow(key) ||
-								!isCatalogEligibleKey(key)
-							)
-								return false;
-							if (uniqueUnclaimedStemOwnerIndex(key) !== rowIndex) return false;
-							const probed = probedLevelByKey.get(key);
-							if (typeof probed !== 'number' || probed === 0) return true;
-							if (probed === rowLevel) return true;
-							return !dtxFiles.some(
-								(file, index) =>
-									index !== rowIndex &&
-									!rowsClaimedBySetDef.has(index) &&
-									normalizeLevel(file.level) === probed
+						const cached = stemFallbackCache.get(rowIndex);
+						if (cached !== undefined) return cached;
+						let result = false;
+						if (hasViableDeferredDirectRef(rowIndex)) {
+							result = true;
+						} else {
+							const key = uniqueEligibleStemKeyByStem.get(
+								dtxFiles[rowIndex].label.toLowerCase()
 							);
-						});
+							if (
+								key &&
+								!usedDtxKeys.has(key) &&
+								!keyIsAssignedToRow(key) &&
+								catalogEligibleKeySet.has(key) &&
+								uniqueUnclaimedStemOwnerIndex(key) === rowIndex
+							) {
+								const probed = probedLevelByKey.get(key);
+								const rowLevel = normalizeLevel(dtxFiles[rowIndex].level);
+								if (
+									typeof probed !== 'number' ||
+									probed === 0 ||
+									probed === rowLevel
+								) {
+									result = true;
+								} else {
+									result = !(rowIndexesByNormalizedLevel.get(probed) ?? []).some(
+										(index) =>
+											index !== rowIndex && !rowsClaimedBySetDef.has(index)
+									);
+								}
+							}
+						}
+						stemFallbackCache.set(rowIndex, result);
+						return result;
 					};
 					const needScore = (rowIndex: number): number => {
 						const unique = hasUniqueAlias(rowIndex);
@@ -2824,36 +2938,42 @@ export const discoverCatalogFiles = async (
 						if (ownerIndex === -1 || groupRowIndexes.has(ownerIndex)) return false;
 						return !hasStemFallback(ownerIndex);
 					};
-					const isDeferredDirectRefOfOtherRow = (key: string): boolean => {
-						for (const [rowIndex, deferral] of pendingSetDefClaimDeferrals) {
-							if (groupRowIndexes.has(rowIndex) || rowsClaimedBySetDef.has(rowIndex))
-								continue;
-							if (deferral.reason !== 'rating') continue;
-							const object = resolveSetDefObject(deferral.ref);
-							if (!object || object.key !== key) continue;
-							if (!isDirectRawRef(deferral.ref, object.key)) continue;
-							if (keyIsAssignedToRow(object.key) || !isCatalogEligibleKey(object.key))
-								continue;
-							return true;
-						}
-						return false;
-					};
+					const deferredDirectRefKeysOfOtherRows = new Set<string>();
+					for (const [rowIndex, deferral] of pendingSetDefClaimDeferrals) {
+						if (groupRowIndexes.has(rowIndex) || rowsClaimedBySetDef.has(rowIndex))
+							continue;
+						if (deferral.reason !== 'rating') continue;
+						const object = resolveSetDefObject(deferral.ref);
+						if (!object || !isDirectRawRef(deferral.ref, object.key)) continue;
+						if (
+							keyIsAssignedToRow(object.key) ||
+							!catalogEligibleKeySet.has(object.key)
+						)
+							continue;
+						deferredDirectRefKeysOfOtherRows.add(object.key);
+					}
 					const candidateRank = (key: string): number => {
-						if (isDeferredDirectRefOfOtherRow(key)) return 2;
+						if (deferredDirectRefKeysOfOtherRows.has(key)) return 2;
 						if (consumesOtherRowsFilename(key)) return 1;
 						return 0;
 					};
-					const exactCandidates = positionalKeys
-						.filter((key) => probedLevelByKey.get(key) === groupLevel)
-						.sort(
-							(a, b) =>
-								candidateRank(a) - candidateRank(b) ||
-								Number(isRetainedCopyKey(a, groupLevel)) -
-									Number(isRetainedCopyKey(b, groupLevel)) ||
-								Number(!isOnSlot(a)) - Number(!isOnSlot(b)) ||
-								(dtxKeyOrder.get(a) ?? Number.MAX_SAFE_INTEGER) -
-									(dtxKeyOrder.get(b) ?? Number.MAX_SAFE_INTEGER)
-						);
+					const exactCandidateList = positionalKeys.filter(
+						(key) => probedLevelByKey.get(key) === groupLevel
+					);
+					const rankByExactCandidate = new Map<string, number>();
+					for (const key of exactCandidateList) {
+						rankByExactCandidate.set(key, candidateRank(key));
+					}
+					const exactCandidates = exactCandidateList.sort(
+						(a, b) =>
+							(rankByExactCandidate.get(a) ?? 0) -
+								(rankByExactCandidate.get(b) ?? 0) ||
+							Number(isRetainedCopyKey(a, groupLevel)) -
+								Number(isRetainedCopyKey(b, groupLevel)) ||
+							Number(!isOnSlot(a)) - Number(!isOnSlot(b)) ||
+							(dtxKeyOrder.get(a) ?? Number.MAX_SAFE_INTEGER) -
+								(dtxKeyOrder.get(b) ?? Number.MAX_SAFE_INTEGER)
+					);
 					const assignedKeys = new Set<string>();
 					const rowsByIndex = [...unclaimedGroupRows].sort((a, b) => a.index - b.index);
 					const ordinaryOnlyRowCount = unclaimedGroupRows.filter(
@@ -2895,7 +3015,7 @@ export const discoverCatalogFiles = async (
 							continue;
 						assignedKeys.add(slotKey);
 						rowsClaimedBySetDef.add(row.index);
-						matchedKeysByRowIndex.set(row.index, slotKey);
+						setMatchedKey(row.index, slotKey);
 						usedDtxKeys.add(slotKey);
 						if (
 							!isRetainedCopyKey(slotKey, groupLevel) &&
@@ -2904,17 +3024,21 @@ export const discoverCatalogFiles = async (
 							fallbackSlotClaims += 1;
 						}
 					}
+					const allocationScoreByRow = new Map<number, number>();
+					for (const row of unclaimedGroupRows) {
+						allocationScoreByRow.set(row.index, exactAllocationScore(row.index));
+					}
 					const rowsByNeed = [...unclaimedGroupRows].sort(
 						(a, b) =>
-							exactAllocationScore(a.index) - exactAllocationScore(b.index) ||
-							a.index - b.index
+							(allocationScoreByRow.get(a.index) ?? 0) -
+								(allocationScoreByRow.get(b.index) ?? 0) || a.index - b.index
 					);
 					for (const row of rowsByNeed) {
 						if (rowsClaimedBySetDef.has(row.index)) continue;
 						const key = exactCandidates.find(
 							(candidate) =>
 								!assignedKeys.has(candidate) &&
-								candidateRank(candidate) === 0 &&
+								(rankByExactCandidate.get(candidate) ?? 0) === 0 &&
 								(!hasCapacityFreeFallback(row.index) ||
 									isRetainedCopyKey(candidate, groupLevel) ||
 									fallbackSlotClaims < fallbackSlotAllowance)
@@ -2922,7 +3046,7 @@ export const discoverCatalogFiles = async (
 						if (!key) break;
 						assignedKeys.add(key);
 						rowsClaimedBySetDef.add(row.index);
-						matchedKeysByRowIndex.set(row.index, key);
+						setMatchedKey(row.index, key);
 						usedDtxKeys.add(key);
 						if (
 							!isRetainedCopyKey(key, groupLevel) &&
@@ -2941,9 +3065,9 @@ export const discoverCatalogFiles = async (
 							if (ownerIndex === row.index) continue;
 							if (needScore(ownerIndex) === 0) continue;
 							if (!exactCandidates.includes(key)) continue;
-							matchedKeysByRowIndex.delete(ownerIndex);
+							deleteMatchedKey(ownerIndex);
 							rowsClaimedBySetDef.delete(ownerIndex);
-							matchedKeysByRowIndex.set(row.index, key);
+							setMatchedKey(row.index, key);
 							rowsClaimedBySetDef.add(row.index);
 							break;
 						}
@@ -2963,7 +3087,7 @@ export const discoverCatalogFiles = async (
 						if (!key) continue;
 						unprobedKeys.splice(unprobedKeys.indexOf(key), 1);
 						rowsClaimedBySetDef.add(row.index);
-						matchedKeysByRowIndex.set(row.index, key);
+						setMatchedKey(row.index, key);
 						usedDtxKeys.add(key);
 					}
 					continue;
@@ -2980,25 +3104,22 @@ export const discoverCatalogFiles = async (
 				aliasCountForRow(rowIndex) === 1;
 			const hasSharedAlias = (rowIndex: number): boolean => aliasCountForRow(rowIndex) > 1;
 			const hasStemFallback = (rowIndex: number): boolean => {
+				const key = uniqueEligibleStemKeyByStem.get(dtxFiles[rowIndex].label.toLowerCase());
+				if (
+					!key ||
+					usedDtxKeys.has(key) ||
+					keyIsAssignedToRow(key) ||
+					!catalogEligibleKeySet.has(key) ||
+					uniqueUnclaimedStemOwnerIndex(key) !== rowIndex
+				)
+					return false;
+				const probed = probedLevelByKey.get(key);
+				if (typeof probed !== 'number' || probed === 0) return true;
 				const rowLevel = normalizeLevel(dtxFiles[rowIndex].level);
-				return dtxObjectKeys.some((key) => {
-					if (
-						usedDtxKeys.has(key) ||
-						keyIsAssignedToRow(key) ||
-						!isCatalogEligibleKey(key)
-					)
-						return false;
-					if (uniqueUnclaimedStemOwnerIndex(key) !== rowIndex) return false;
-					const probed = probedLevelByKey.get(key);
-					if (typeof probed !== 'number' || probed === 0) return true;
-					if (probed === rowLevel) return true;
-					return !dtxFiles.some(
-						(file, index) =>
-							index !== rowIndex &&
-							!rowsClaimedBySetDef.has(index) &&
-							normalizeLevel(file.level) === probed
-					);
-				});
+				if (probed === rowLevel) return true;
+				return !(rowIndexesByNormalizedLevel.get(probed) ?? []).some(
+					(index) => index !== rowIndex && !rowsClaimedBySetDef.has(index)
+				);
 			};
 			// A row with a uniquely usable alias yields a scarce exact file to
 			// a row with no alternative; the alias row retries at the end.
@@ -3088,30 +3209,32 @@ export const discoverCatalogFiles = async (
 				// reference, this stem match is not its only claim.
 				return !hasViableDeferredDirectRef(ownerIndex, key);
 			};
-			const isDeferredDirectRefOfOtherRow = (key: string): boolean => {
-				for (const [rowIndex, deferral] of pendingSetDefClaimDeferrals) {
-					if (groupRowIndexes.has(rowIndex) || rowsClaimedBySetDef.has(rowIndex))
-						continue;
-					if (deferral.reason !== 'rating') continue;
-					const object = resolveSetDefObject(deferral.ref);
-					if (!object || object.key !== key) continue;
-					if (!isDirectRawRef(deferral.ref, object.key)) continue;
-					if (keyIsAssignedToRow(object.key) || !isCatalogEligibleKey(object.key))
-						continue;
-					return true;
-				}
-				return false;
-			};
+			const deferredDirectRefKeysOfOtherRows = new Set<string>();
+			for (const [rowIndex, deferral] of pendingSetDefClaimDeferrals) {
+				if (groupRowIndexes.has(rowIndex) || rowsClaimedBySetDef.has(rowIndex)) continue;
+				if (deferral.reason !== 'rating') continue;
+				const object = resolveSetDefObject(deferral.ref);
+				if (!object || !isDirectRawRef(deferral.ref, object.key)) continue;
+				if (keyIsAssignedToRow(object.key) || !catalogEligibleKeySet.has(object.key))
+					continue;
+				deferredDirectRefKeysOfOtherRows.add(object.key);
+			}
 			const candidateRank = (key: string): number => {
-				if (isDeferredDirectRefOfOtherRow(key)) return 2;
+				if (deferredDirectRefKeysOfOtherRows.has(key)) return 2;
 				if (consumesOtherRowsFilename(key)) return 1;
 				return 0;
 			};
+			const rankByDeferredCandidate = new Map<string, number>();
+			for (const key of remainingEligibleKeys) {
+				rankByDeferredCandidate.set(key, candidateRank(key));
+			}
 			const orderDeferredCandidates = (keys: string[]): string[] => {
 				const ordered = orderExactCandidates(groupLevel, keys);
 				const bySlot = (tier: string[]): string[] =>
 					[0, 1, 2].flatMap((rank) => {
-						const ranked = tier.filter((key) => candidateRank(key) === rank);
+						const ranked = tier.filter(
+							(key) => (rankByDeferredCandidate.get(key) ?? 0) === rank
+						);
 						return [
 							...ranked.filter(isOnSlot),
 							...ranked.filter((key) => !isOnSlot(key))
@@ -3156,7 +3279,7 @@ export const discoverCatalogFiles = async (
 						unassignedCandidates.push(key);
 					} else {
 						rowsClaimedBySetDef.add(positionalRow.index);
-						matchedKeysByRowIndex.set(positionalRow.index, key);
+						setMatchedKey(positionalRow.index, key);
 						usedDtxKeys.add(key);
 					}
 				} else {
@@ -3169,7 +3292,7 @@ export const discoverCatalogFiles = async (
 				const key = unassignedCandidates[unassignedIndex++];
 				if (!key) break;
 				rowsClaimedBySetDef.add(row.index);
-				matchedKeysByRowIndex.set(row.index, key);
+				setMatchedKey(row.index, key);
 				usedDtxKeys.add(key);
 			}
 		}
@@ -3230,7 +3353,7 @@ export const discoverCatalogFiles = async (
 			const mayIgnoreStemOwner = ignoreStemOwner && !hasUsableIneligibleAlias(row.index);
 			if (!canUseLateExactKeyForRow(key, row.index, mayIgnoreStemOwner)) continue;
 			rowsClaimedBySetDef.add(row.index);
-			matchedKeysByRowIndex.set(row.index, key);
+			setMatchedKey(row.index, key);
 			usedDtxKeys.add(key);
 		}
 	};
@@ -3305,7 +3428,7 @@ export const discoverCatalogFiles = async (
 			const [setDefRef] = claim.refs.splice(refIndex, 1);
 			const matchedObject = resolveSetDefObject(setDefRef);
 			if (matchedObject && !keyIsAssignedToRow(matchedObject.key)) {
-				matchedKeysByRowIndex.set(rowIndex, matchedObject.key);
+				setMatchedKey(rowIndex, matchedObject.key);
 				usedDtxKeys.add(matchedObject.key);
 			}
 		}
@@ -3346,7 +3469,7 @@ export const discoverCatalogFiles = async (
 				.find((candidate) => canUseLateExactKeyForRow(candidate, row.index));
 			if (key) {
 				rowsClaimedBySetDef.add(row.index);
-				matchedKeysByRowIndex.set(row.index, key);
+				setMatchedKey(row.index, key);
 				usedDtxKeys.add(key);
 			}
 		}
@@ -3419,7 +3542,7 @@ export const discoverCatalogFiles = async (
 	for (const [fallbackIndex, row] of positionalRows.entries()) {
 		const key = fallbackKeys[fallbackIndex];
 		if (key) {
-			matchedKeysByRowIndex.set(row.index, key);
+			setMatchedKey(row.index, key);
 		}
 	}
 

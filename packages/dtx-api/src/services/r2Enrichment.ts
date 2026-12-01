@@ -1017,6 +1017,23 @@ export const discoverCatalogFiles = async (
 				(otherUnclaimedRowCountByLabel.get(label) ?? 0) + 1
 			);
 		}
+		const claimingLabel = dtxFiles[rowIndex].label.toLowerCase();
+		// Once this row commits to directKey, its other references become
+		// surplus rather than remaining reserved for that row. They can then
+		// complete the same positional assignment the capacity check is
+		// estimating. Duplicate unclaimed rows in the label still share the
+		// refs, so only a settled last row releases them.
+		const keyIsReleasedByDirectClaim = (key: string): boolean => {
+			if (key === directKey || !labelsByResolvedKey.get(key)?.has(claimingLabel)) {
+				return false;
+			}
+			return dtxFiles.every(
+				(file, index) =>
+					file.label.toLowerCase() !== claimingLabel ||
+					index === rowIndex ||
+					rowsClaimedBySetDef.has(index)
+			);
+		};
 		const isKeyCompatibleWithDemandRow = (
 			demandRowIndex: number,
 			key: string,
@@ -1033,6 +1050,15 @@ export const discoverCatalogFiles = async (
 			const refLabels = labelsByResolvedKey.get(key);
 			if (!refLabels) return true;
 			if (refLabels.has(rowLabel)) return true;
+			// A released reference is positional capacity for other rows, but
+			// not for the row whose exact-rated chart this direct claim is
+			// consuming; otherwise the estimate trades exact evidence for a
+			// positional guess even when the claimant can use the released ref.
+			if (
+				keyIsReleasedByDirectClaim(key) &&
+				normalizeLevel(dtxFiles[demandRowIndex].level) !== knownLevelForCheck(directKey)
+			)
+				return true;
 			const stem = stemByKey.get(key) ?? '';
 			if (rowLabel === stem && (otherUnclaimedRowCountByLabel.get(stem) ?? 0) === 1)
 				return true;
@@ -1359,6 +1385,39 @@ export const discoverCatalogFiles = async (
 			return Boolean(object && object.key !== excludedKey);
 		});
 	};
+	const exactFallbackProbeLevelByKey = new Map<string, number | null | undefined>();
+	const hasAvailableExactRatedFallback = async (
+		rowIndex: number,
+		excludedKey: string,
+		rejectedExactStemKey?: string
+	): Promise<boolean> => {
+		const rowLevel = normalizeLevel(dtxFiles[rowIndex].level);
+		for (const key of dtxObjectKeys) {
+			if (
+				key === excludedKey ||
+				key === rejectedExactStemKey ||
+				usedDtxKeys.has(key) ||
+				keyIsAssignedToRow(key) ||
+				!isCatalogEligibleKey(key) ||
+				sameStemAlternativeKeys.has(key) ||
+				keyHasUnclaimedRawOwner(key, rowIndex)
+			)
+				continue;
+			const stemOwnerIndex = uniqueUnclaimedStemOwnerIndex(key);
+			if (stemOwnerIndex !== -1 && stemOwnerIndex !== rowIndex) continue;
+			let level = fileLevelByKey.get(key) ?? probedLevelByKey.get(key);
+			if (level === undefined) {
+				if (!exactFallbackProbeLevelByKey.has(key)) {
+					exactFallbackProbeLevelByKey.set(key, await probeChartLevel(key));
+				}
+				const probed = exactFallbackProbeLevelByKey.get(key);
+				level = probed === null ? 0 : probed;
+			}
+			if (level === rowLevel) return true;
+		}
+		return false;
+	};
+
 	const rowHasOwnStemFallback = (rowIndex: number): boolean => {
 		const key = uniqueEligibleStemKeyByStem.get(dtxFiles[rowIndex].label.toLowerCase());
 		if (
@@ -1768,7 +1827,7 @@ export const discoverCatalogFiles = async (
 				// usable candidate (including a deferred nested alias) and
 				// another unclaimed row has only this reference left.
 				if (sharedObject && sharedLabels && sharedLabels.size > 1) {
-					const rowHasOtherUsableCandidate =
+					const rowHasOtherReferenceCandidate =
 						firstIneligibleAliasIndex !== -1 ||
 						refs.some((otherRef, otherRefIndex) => {
 							if (otherRefIndex === candidateIndex) return false;
@@ -1787,68 +1846,72 @@ export const discoverCatalogFiles = async (
 								-1
 							);
 						});
-					if (rowHasOtherUsableCandidate) {
-						let soleRefNeededElsewhere = false;
-						for (const [otherIndex, otherFile] of dtxFiles.entries()) {
-							if (otherIndex === index || rowsClaimedBySetDef.has(otherIndex))
-								continue;
-							const otherLabel = otherFile.label.toLowerCase();
-							if (otherLabel === label || !sharedLabels.has(otherLabel)) continue;
-							const otherRefs = filesByLabel.get(otherLabel);
-							if (!otherRefs?.length) continue;
-							const otherLevel = normalizeLevel(otherFile.level);
-							const otherUsableKeys = new Set<string>();
-							let sharedKeyClaimable = false;
-							for (const otherRef of otherRefs) {
-								// This row has another usable candidate, so its stem
-								// reservation is releasable while measuring the other
-								// row's demand for the shared reference.
-								const otherObject = isSetDefRefUsableForRow(
-									otherRef,
-									otherIndex,
-									otherLabel,
-									otherLevel,
-									index
-								);
-								if (!otherObject) continue;
-								otherUsableKeys.add(otherObject.key);
-								if (otherObject.key === sharedObject.key) {
-									const blockedByRawOwner =
-										!isDirectRawRef(otherRef, otherObject.key) &&
-										keyHasUnclaimedRawOwner(otherObject.key) &&
-										!otherRefs.some(
-											(candidateRef) =>
-												resolveSetDefObject(candidateRef)?.key ===
-													otherObject.key &&
-												isDirectRawRef(candidateRef, otherObject.key)
-										);
-									if (!blockedByRawOwner) sharedKeyClaimable = true;
-								}
-							}
-							if (
-								sharedKeyClaimable &&
-								otherUsableKeys.size === 1 &&
-								otherUsableKeys.has(sharedObject.key)
-							) {
-								soleRefNeededElsewhere = true;
-								break;
+					let soleRefNeededElsewhere = false;
+					for (const [otherIndex, otherFile] of dtxFiles.entries()) {
+						if (otherIndex === index || rowsClaimedBySetDef.has(otherIndex)) continue;
+						const otherLabel = otherFile.label.toLowerCase();
+						if (otherLabel === label || !sharedLabels.has(otherLabel)) continue;
+						const otherRefs = filesByLabel.get(otherLabel);
+						if (!otherRefs?.length) continue;
+						const otherLevel = normalizeLevel(otherFile.level);
+						const otherUsableKeys = new Set<string>();
+						let sharedKeyClaimable = false;
+						for (const otherRef of otherRefs) {
+							// This row's stem reservation is releasable while measuring
+							// the other row's demand for the shared reference.
+							const otherObject = isSetDefRefUsableForRow(
+								otherRef,
+								otherIndex,
+								otherLabel,
+								otherLevel,
+								index
+							);
+							if (!otherObject) continue;
+							otherUsableKeys.add(otherObject.key);
+							if (otherObject.key === sharedObject.key) {
+								const blockedByRawOwner =
+									!isDirectRawRef(otherRef, otherObject.key) &&
+									keyHasUnclaimedRawOwner(otherObject.key) &&
+									!otherRefs.some(
+										(candidateRef) =>
+											resolveSetDefObject(candidateRef)?.key ===
+												otherObject.key &&
+											isDirectRawRef(candidateRef, otherObject.key)
+									);
+								if (!blockedByRawOwner) sharedKeyClaimable = true;
 							}
 						}
-						if (soleRefNeededElsewhere) {
-							// The skipped ref is usable and reserved for another
-							// row, so a later missing ref must not claim this row
-							// before its remaining resolved candidates are scanned.
-							sharedRefBlockedClaim = true;
-							recordBlockedRef(index, ref);
-							if (
-								!isCatalogEligibleKey(sharedObject.key) &&
-								!isDirectRawRef(ref, sharedObject.key) &&
-								firstIneligibleAliasIndex === -1
-							) {
-								firstIneligibleAliasIndex = candidateIndex;
-							}
-							continue;
+						if (
+							sharedKeyClaimable &&
+							otherUsableKeys.size === 1 &&
+							otherUsableKeys.has(sharedObject.key)
+						) {
+							soleRefNeededElsewhere = true;
+							break;
 						}
+					}
+					const rowHasOtherUsableCandidate =
+						rowHasOtherReferenceCandidate ||
+						(soleRefNeededElsewhere &&
+							(await hasAvailableExactRatedFallback(
+								index,
+								sharedObject.key,
+								exactStemKey
+							)));
+					if (rowHasOtherUsableCandidate && soleRefNeededElsewhere) {
+						// The skipped ref is usable and reserved for another
+						// row, so a later missing ref must not claim this row
+						// before its remaining resolved candidates are scanned.
+						sharedRefBlockedClaim = true;
+						recordBlockedRef(index, ref);
+						if (
+							!isCatalogEligibleKey(sharedObject.key) &&
+							!isDirectRawRef(ref, sharedObject.key) &&
+							firstIneligibleAliasIndex === -1
+						) {
+							firstIneligibleAliasIndex = candidateIndex;
+						}
+						continue;
 					}
 				}
 				// Shared-reference demand settles first; after that, direct ownership
@@ -3586,6 +3649,55 @@ export const discoverCatalogFiles = async (
 			ordinaryUnusedKeysAfterReservation.length === positionalRowCount
 		) {
 			for (const key of stemClaimedExactKeys) usedDtxKeys.add(key);
+		}
+	}
+
+	// Once every row in a referencing label has settled, that label's unused
+	// alternatives are surplus evidence rather than claims. Keep them reserved
+	// while positional rows already have enough ordinary charts, but release
+	// them one-to-one when they are the only way to complete the remaining
+	// row/file pairing.
+	const positionalShortageRows = fallbackRows.filter(
+		({ index }) => !rowsClaimedBySetDef.has(index)
+	).length;
+	let availablePositionalKeyCount = dtxObjectKeys.filter(
+		(key) =>
+			!usedDtxKeys.has(key) && isCatalogEligibleKey(key) && !sameStemAlternativeKeys.has(key)
+	).length;
+	if (availablePositionalKeyCount < positionalShortageRows) {
+		for (const key of dtxObjectKeys) {
+			if (availablePositionalKeyCount >= positionalShortageRows) break;
+			if (!usedDtxKeys.has(key) || keyIsAssignedToRow(key)) continue;
+			if (!referencedKeys.has(key) || !isCatalogEligibleKey(key)) continue;
+			if (
+				sameStemAlternativeKeys.has(key) ||
+				keysLeftForExactMatch.has(key) ||
+				keysDeferredForExactMatch.has(key)
+			)
+				continue;
+			const probedLevel = probedLevelByKey.get(key) ?? fileLevelByKey.get(key);
+			if (probedLevel === 0) continue;
+			// Exact-rated evidence makes the surplus reference a real chart in
+			// the catalog assignment. Ordinary surplus refs stay reserved; they
+			// otherwise displace deeper unreferenced positional files.
+			if (
+				typeof probedLevel !== 'number' ||
+				!dtxFiles.some((file) => normalizeLevel(file.level) === probedLevel)
+			)
+				continue;
+			if (uniqueUnclaimedStemOwnerIndex(key) !== -1) continue;
+			const labels = labelsByResolvedKey.get(key);
+			if (!labels?.size) continue;
+			const allReferencingRowsSettled = [...labels].every((label) => {
+				const rowIndexes = rowIndexesByLabel.get(label) ?? [];
+				return (
+					rowIndexes.length > 0 &&
+					rowIndexes.every((index) => rowsClaimedBySetDef.has(index))
+				);
+			});
+			if (!allReferencingRowsSettled) continue;
+			usedDtxKeys.delete(key);
+			availablePositionalKeyCount += 1;
 		}
 	}
 

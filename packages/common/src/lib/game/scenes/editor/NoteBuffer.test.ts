@@ -697,6 +697,67 @@ describe('NoteBuffer', () => {
 			expect(groups[2]).toBe(groupB);
 			expect(mockEditor.reconcileSharedNoteVisual).toHaveBeenCalledWith(1, 0, 0.5, 'lane1');
 		});
+
+		it('preserves recreated group identities across separate undo actions', () => {
+			const groupA = new LaneMeasureNote(1, 'lane1', [
+				{ noteID: '01', position: 0 },
+				{ noteID: '02', position: 0.5 }
+			]);
+			const groupB = new LaneMeasureNote(1, 'lane1', [
+				{ noteID: '03', position: 0.5 },
+				{ noteID: '04', position: 0.75 }
+			]);
+			const groupAId = getGroupNoteId(groupA);
+			const groupBId = getGroupNoteId(groupB);
+			// The separate deletions emptied both groups. Capture the undo metadata
+			// each delete would have recorded at that moment; by the time 04 was
+			// deleted, group A had already been removed and B occupied slot 0.
+			mockEditor.notes['lane1'] = [];
+			mockEditor.drawNote = vi.fn(
+				(_measure: number, _laneIndex: number, cellOffset: number) =>
+					!(mockEditor.notes['lane1'] ?? []).some(
+						(group) =>
+							group.measure === 1 &&
+							group.notes.some((chip) => chip.position === cellOffset)
+					)
+			);
+			noteBuffer.setNoteMove(new NoteMove(mockEditor as unknown as Editor, vi.fn()));
+			const deletedChip = (
+				noteId: string,
+				cellOffset: number,
+				groupIndex: number,
+				groupNoteId: number
+			): DeletedNoteData => ({
+				noteKey: `note-0-1-${cellOffset}`,
+				laneIndex: 0,
+				measure: 1,
+				cellOffset,
+				laneId: 'lane1',
+				noteId,
+				measureLength: 1,
+				groupIndex,
+				groupNoteId
+			});
+
+			noteBuffer.recordAction('delete', [deletedChip('03', 0.5, 1, groupBId)]);
+			noteBuffer.recordAction('delete', [deletedChip('01', 0, 0, groupAId)]);
+			noteBuffer.recordAction('delete', [deletedChip('02', 0.5, 0, groupAId)]);
+			noteBuffer.recordAction('delete', [deletedChip('04', 0.75, 0, groupBId)]);
+			for (let undoCount = 0; undoCount < 4; undoCount++) {
+				expect(noteBuffer.undoLastAction(mockEditor as unknown as Editor)).toBe(true);
+			}
+
+			const groups = mockEditor.notes['lane1'];
+			expect(groups).toHaveLength(2);
+			expect(groups[0].notes).toEqual([
+				{ noteID: '01', position: 0 },
+				{ noteID: '02', position: 0.5 }
+			]);
+			expect(groups[1].notes).toEqual([
+				{ noteID: '03', position: 0.5 },
+				{ noteID: '04', position: 0.75 }
+			]);
+		});
 	});
 
 	describe('utility methods', () => {

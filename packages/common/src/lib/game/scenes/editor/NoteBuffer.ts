@@ -119,6 +119,9 @@ export class NoteBuffer {
 	private undoHistory: AnyUndoAction[] = [];
 	private readonly maxUndoSteps: number;
 	private noteMove: NoteMove | null = null;
+	// A recreated group receives a fresh session identity; remember which
+	// original undo identity it represents across independent undo actions.
+	private restoredGroupIdsByOriginalId = new Map<number, number>();
 
 	/**
 	 * Creates a new NoteBuffer instance
@@ -227,16 +230,19 @@ export class NoteBuffer {
 			measure: number;
 			cellOffset: number;
 			groupNoteId?: number;
-		},
-		restoredGroupsByOriginalId?: ReadonlyMap<number, LaneMeasureNote>
+		}
 	): LaneMeasureNote | undefined {
 		if (note.groupNoteId === undefined) return undefined;
 		const groups = editor.getNotes()[note.laneId] ?? [];
 		const canAccept = (group: LaneMeasureNote): boolean =>
 			group.measure === note.measure &&
 			!group.notes.some((chip) => chip.position === note.cellOffset);
-		const restoredGroup = restoredGroupsByOriginalId?.get(note.groupNoteId);
-		if (restoredGroup && groups.includes(restoredGroup) && canAccept(restoredGroup)) {
+		const restoredGroupId = this.restoredGroupIdsByOriginalId.get(note.groupNoteId);
+		const restoredGroup =
+			restoredGroupId === undefined
+				? undefined
+				: groups.find((group) => getGroupNoteId(group) === restoredGroupId);
+		if (restoredGroup && canAccept(restoredGroup)) {
 			return restoredGroup;
 		}
 		return groups.find(
@@ -252,7 +258,6 @@ export class NoteBuffer {
 		const restorationOrder = [...notesToRestore].sort(
 			(a, b) => (a.groupIndex ?? Infinity) - (b.groupIndex ?? Infinity)
 		);
-		const restoredGroupsByOriginalId = new Map<number, LaneMeasureNote>();
 		restorationOrder.forEach((note) => {
 			const {
 				measure,
@@ -266,7 +271,7 @@ export class NoteBuffer {
 			} = note;
 
 			// Use the exact stored position without normalization to preserve high-resolution positioning
-			const preferredGroup = this.preferredGroupFor(editor, note, restoredGroupsByOriginalId);
+			const preferredGroup = this.preferredGroupFor(editor, note);
 			const groupsBefore =
 				groupNoteId !== undefined && !preferredGroup
 					? new Set(editor.getNotes()[laneId] ?? [])
@@ -292,10 +297,13 @@ export class NoteBuffer {
 					(group) => !groupsBefore.has(group)
 				);
 				if (createdGroup) {
-					restoredGroupsByOriginalId.set(groupNoteId, createdGroup);
+					this.restoredGroupIdsByOriginalId.set(
+						groupNoteId,
+						getGroupNoteId(createdGroup)
+					);
 				}
 			} else if (!restored && editor.getByName(note.noteKey)) {
-				this.restoreChipData(editor, note, restoredGroupsByOriginalId);
+				this.restoreChipData(editor, note);
 				editor.reconcileSharedNoteVisual(measure, laneIndex, cellOffset, laneId);
 			}
 		});
@@ -338,8 +346,7 @@ export class NoteBuffer {
 			measureLength?: number;
 			groupIndex?: number;
 			groupNoteId?: number;
-		},
-		restoredGroupsByOriginalId?: Map<number, LaneMeasureNote>
+		}
 	): void {
 		const groups = (editor.getNotes()[note.laneId] ??= []);
 		const hasFreePosition = (group: LaneMeasureNote): boolean =>
@@ -348,12 +355,12 @@ export class NoteBuffer {
 		// Earlier restored groups can be appended, shifting indexes; prefer
 		// the surviving or recreated group's identity before falling back to the slot.
 		if (note.groupNoteId !== undefined) {
-			const restoredTarget = restoredGroupsByOriginalId?.get(note.groupNoteId);
-			if (
-				restoredTarget &&
-				groups.includes(restoredTarget) &&
-				hasFreePosition(restoredTarget)
-			) {
+			const restoredGroupId = this.restoredGroupIdsByOriginalId.get(note.groupNoteId);
+			const restoredTarget =
+				restoredGroupId === undefined
+					? undefined
+					: groups.find((group) => getGroupNoteId(group) === restoredGroupId);
+			if (restoredTarget && hasFreePosition(restoredTarget)) {
 				restoredTarget.addNote(note.noteId, note.cellOffset);
 				return;
 			}
@@ -387,7 +394,7 @@ export class NoteBuffer {
 		group.addNote(note.noteId, note.cellOffset);
 		groups.splice(Math.min(note.groupIndex ?? groups.length, groups.length), 0, group);
 		if (note.groupNoteId !== undefined) {
-			restoredGroupsByOriginalId?.set(note.groupNoteId, group);
+			this.restoredGroupIdsByOriginalId.set(note.groupNoteId, getGroupNoteId(group));
 		}
 	}
 
@@ -542,6 +549,7 @@ export class NoteBuffer {
 	 */
 	clearHistory(): void {
 		this.undoHistory = [];
+		this.restoredGroupIdsByOriginalId.clear();
 	}
 
 	/**

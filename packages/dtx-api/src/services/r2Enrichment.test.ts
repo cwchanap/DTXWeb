@@ -10299,4 +10299,35 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/basic.dtx'
 		]);
 	});
+
+	it('checks alternative capacity before yielding a shared reference', async () => {
+		// BASIC can yield 01.dtx to HARD because it also references 02.dtx, but
+		// 02.dtx is ADV's only reference. Taking it strands ADV, and EXTRA's
+		// leftover reservation then removes HARD's hard.dtx fallback.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL HARD\n#L1FILE 01.dtx\n#L2LABEL EXTRA\n#L2FILE ./hard.dtx\n#L3LABEL ADV\n#L3FILE ./02.dtx\n#L4LABEL BASIC\n#L4FILE 01.dtx\n#L5LABEL BASIC\n#L5FILE 02.dtx\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 70\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 50 },
+					{ label: 'ADV', level: 60 },
+					{ label: 'HARD', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/02.dtx',
+			'https://cdn.example.test/42/hard.dtx'
+		]);
+	});
 });

@@ -1443,6 +1443,50 @@ export const discoverCatalogFiles = async (
 		);
 	};
 
+	// Yielding a shared reference is only safe when this row's alternative
+	// stays available. If another unclaimed row's sole usable reference is
+	// that alternative, taking it strands the other row instead.
+	const keyIsSoleReferenceForAnotherRow = async (
+		key: string,
+		claimingRowIndex: number
+	): Promise<boolean> => {
+		const keyLabels = labelsByResolvedKey.get(key);
+		if (!keyLabels || keyLabels.size < 2) return false;
+		const claimingLabel = dtxFiles[claimingRowIndex].label.toLowerCase();
+		for (const [otherIndex, otherFile] of dtxFiles.entries()) {
+			if (otherIndex === claimingRowIndex || rowsClaimedBySetDef.has(otherIndex)) continue;
+			const otherLabel = otherFile.label.toLowerCase();
+			if (otherLabel === claimingLabel || !keyLabels.has(otherLabel)) continue;
+			const otherRefs = filesByLabel.get(otherLabel);
+			if (!otherRefs?.length) continue;
+			const otherLevel = normalizeLevel(otherFile.level);
+			const otherUsableKeys = new Set<string>();
+			for (const otherRef of otherRefs) {
+				const otherObject = isSetDefRefUsableForRow(
+					otherRef,
+					otherIndex,
+					otherLabel,
+					otherLevel,
+					claimingRowIndex,
+					claimingRowIndex
+				);
+				if (!otherObject) continue;
+				otherUsableKeys.add(otherObject.key);
+			}
+			if (
+				otherUsableKeys.size === 1 &&
+				otherUsableKeys.has(key) &&
+				!(await hasAvailableExactRatedFallback(
+					otherIndex,
+					key,
+					exactStemKeyByRowIndex.get(otherIndex)
+				))
+			)
+				return true;
+		}
+		return false;
+	};
+
 	const claimSetDefRows = async (
 		exactOnly: boolean,
 		deferBlockedClaims = false,
@@ -1833,25 +1877,37 @@ export const discoverCatalogFiles = async (
 				// usable candidate (including a deferred nested alias) and
 				// another unclaimed row has only this reference left.
 				if (sharedObject && sharedLabels && sharedLabels.size > 1) {
-					const rowHasOtherReferenceCandidate =
-						firstIneligibleAliasIndex !== -1 ||
-						refs.some((otherRef, otherRefIndex) => {
-							if (otherRefIndex === candidateIndex) return false;
+					let rowHasOtherReferenceCandidate = false;
+					if (firstIneligibleAliasIndex !== -1) {
+						const aliasObject = resolveSetDefObject(refs[firstIneligibleAliasIndex]);
+						rowHasOtherReferenceCandidate =
+							!aliasObject ||
+							!(await keyIsSoleReferenceForAnotherRow(aliasObject.key, index));
+					}
+					if (!rowHasOtherReferenceCandidate) {
+						for (const [otherRefIndex, otherRef] of refs.entries()) {
+							if (otherRefIndex === candidateIndex) continue;
 							const otherObject = isSetDefRefUsableForRow(
 								otherRef,
 								index,
 								label,
 								rowLevel
 							);
-							if (!otherObject || otherObject.key === sharedObject.key) return false;
+							if (!otherObject || otherObject.key === sharedObject.key) continue;
 							const otherProbed =
 								fileLevelByRef.get(otherRef) ??
 								probedLevelByKey.get(otherObject.key);
-							return (
-								stemOnlyFallbackOwnerIndex(otherObject.key, otherProbed, index) ===
+							if (
+								stemOnlyFallbackOwnerIndex(otherObject.key, otherProbed, index) !==
 								-1
-							);
-						});
+							)
+								continue;
+							if (await keyIsSoleReferenceForAnotherRow(otherObject.key, index))
+								continue;
+							rowHasOtherReferenceCandidate = true;
+							break;
+						}
+					}
 					let soleRefNeededElsewhere = false;
 					for (const [otherIndex, otherFile] of dtxFiles.entries()) {
 						if (otherIndex === index || rowsClaimedBySetDef.has(otherIndex)) continue;

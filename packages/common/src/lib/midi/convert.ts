@@ -61,6 +61,23 @@ interface PendingEvent {
 }
 
 /**
+ * Binary-search the first sorted onset tick strictly after `target`.
+ */
+export const findNextOnsetTick = (
+	values: ArrayLike<number>,
+	target: number
+): number | undefined => {
+	let low = 0;
+	let high = values.length;
+	while (low < high) {
+		const mid = (low + high) >>> 1;
+		if (values[mid] <= target) low = mid + 1;
+		else high = mid;
+	}
+	return values[low];
+};
+
+/**
  * Convert a parsed DTX chart to a format-0 SMF.
  * Note ticks come from cumulative `4 * PPQ * measureLength` bar starts plus
  * each note's bar fraction; tempo/meter come from `buildTimingInput`, so the
@@ -304,18 +321,8 @@ export const dtxToMidi = (
 			[...ticks].sort((a, b) => a - b)
 		);
 	}
-	const firstGreaterThan = (values: number[], target: number): number | undefined => {
-		let low = 0;
-		let high = values.length;
-		while (low < high) {
-			const mid = (low + high) >>> 1;
-			if (values[mid] <= target) low = mid + 1;
-			else high = mid;
-		}
-		return values[low];
-	};
 	for (const { tick, noteNumber } of noteAttacks) {
-		const nextOnset = firstGreaterThan(sortedOnsetTicksByNote.get(noteNumber) ?? [], tick);
+		const nextOnset = findNextOnsetTick(sortedOnsetTicksByNote.get(noteNumber) ?? [], tick);
 		events.push(
 			{
 				tick,

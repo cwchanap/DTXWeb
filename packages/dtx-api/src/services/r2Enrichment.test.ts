@@ -10119,4 +10119,32 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/hard.dtx'
 		]);
 	});
+
+	it('keeps a missing reference pending after the stem owner settles elsewhere', async () => {
+		// ADV exact-claims nested/a.dtx before BASIC's non-exact scan. Once ADV
+		// has settled there, its adv.dtx filenamesake is no longer owned by an
+		// unclaimed stem row and remains BASIC's usable later reference.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE missing.dtx\n#L2LABEL BASIC\n#L2FILE ./adv.dtx\n#L3LABEL ADV\n#L3FILE nested/a.dtx\n#L4LABEL ADV\n#L4FILE missing.dtx\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/adv.dtx',
+			'https://cdn.example.test/42/nested/a.dtx'
+		]);
+	});
 });

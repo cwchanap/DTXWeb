@@ -1936,11 +1936,21 @@ export const discoverCatalogFiles = async (
 				// pending on shared objects too: they belong to the other
 				// label's exact/raw claims and leftover reservations would
 				// consume them before a retry — only an unshared chart can
-				// still settle this row.
+				// still settle this row. A row without any stem settlement is
+				// the exception: its own raw-owned reference is the only claim
+				// that can settle it, so it still undergoes the normal checks —
+				// unless another row stem-owns that object, where taking it
+				// would just move the stranding onto the stem owner.
 				if (
 					sharedObject &&
 					rawOwnerBlockedClaim &&
-					(labelsByResolvedKey.get(sharedObject.key)?.size ?? 0) > 1
+					(labelsByResolvedKey.get(sharedObject.key)?.size ?? 0) > 1 &&
+					!(
+						isDirectRawRef(ref, sharedObject.key) &&
+						!hasAvailableExactStemMatch(index) &&
+						!rowHasOwnStemFallback(index) &&
+						uniqueUnclaimedStemOwnerIndex(sharedObject.key, index) === -1
+					)
 				) {
 					recordBlockedRef(index, ref);
 					continue;

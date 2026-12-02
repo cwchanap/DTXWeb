@@ -1677,6 +1677,14 @@ export const discoverCatalogFiles = async (
 				reorderAssignedRows(rows);
 			}
 			for (const [rowIndex, claim] of assignment) {
+				const object = resolveSetDefObject(claim.ref);
+				if (
+					object &&
+					(await fallbackBackedDirectClaimWouldStrandRow(rowIndex, object.key))
+				) {
+					keysDeferredForExactMatch.add(object.key);
+					continue;
+				}
 				const refIndex = claim.refs.indexOf(claim.ref);
 				if (refIndex >= 0) commitClaim(rowIndex, claim.refs, refIndex);
 			}

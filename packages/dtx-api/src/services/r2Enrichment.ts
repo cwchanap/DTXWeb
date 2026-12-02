@@ -929,7 +929,7 @@ export const discoverCatalogFiles = async (
 	// ordinary charts for the other unclaimed rows. Count feasible row-to-chart
 	// assignments rather than files: two remaining files can both fit the same
 	// row while leaving another row without capacity.
-	const fallbackBackedDirectClaimWouldStrandRow = async (
+	const fallbackBackedDirectClaimWouldStrandRowAfterClaim = async (
 		rowIndex: number,
 		directKey: string,
 		protectedFallbackKey?: string
@@ -1210,6 +1210,30 @@ export const discoverCatalogFiles = async (
 				(!referencedKeys.has(key) || keysDeferredForExactMatch.has(key))
 		).length;
 		return deepFallbackKeyCount !== outsideOrdinaryDemand - ordinaryCoverage;
+	};
+	const fallbackBackedDirectClaimWouldStrandRow = async (
+		rowIndex: number,
+		directKey: string,
+		protectedFallbackKey?: string
+	): Promise<boolean> => {
+		const alreadyClaimed = rowsClaimedBySetDef.has(rowIndex);
+		const alreadyUsed = usedDtxKeys.has(directKey);
+		const previousMatchedKey = matchedKeysByRowIndex.get(rowIndex);
+		rowsClaimedBySetDef.add(rowIndex);
+		usedDtxKeys.add(directKey);
+		setMatchedKey(rowIndex, directKey);
+		try {
+			return await fallbackBackedDirectClaimWouldStrandRowAfterClaim(
+				rowIndex,
+				directKey,
+				protectedFallbackKey
+			);
+		} finally {
+			if (!alreadyUsed) usedDtxKeys.delete(directKey);
+			if (previousMatchedKey === undefined) deleteMatchedKey(rowIndex);
+			else setMatchedKey(rowIndex, previousMatchedKey);
+			if (!alreadyClaimed) rowsClaimedBySetDef.delete(rowIndex);
+		}
 	};
 
 	const uniqueUnclaimedStemOwnerIndex = (key: string, claimedRowIndex = -1): number => {

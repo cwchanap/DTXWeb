@@ -1412,7 +1412,7 @@ export const discoverCatalogFiles = async (
 		const label = row.label.toLowerCase();
 		const rowLevel = normalizeLevel(row.level);
 		return (filesByLabel.get(label) ?? []).some((ref) => {
-			const object = isSetDefRefUsableForRow(ref, rowIndex, label, rowLevel);
+			const object = isSetDefRefUsableWithReleasableStemOwner(ref, rowIndex, label, rowLevel);
 			return Boolean(object && object.key !== excludedKey);
 		});
 	};

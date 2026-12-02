@@ -10417,4 +10417,57 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/nested/b.dtx'
 		]);
 	});
+
+	it('evaluates alias coverage after releasing the proposed claimant', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL ADV\n#L1FILE nested/b.dtx\n#L2LABEL HARD\n#L2FILE nested/b.dtx\n#L3LABEL ADV\n#L3FILE 02.dtx\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 70\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 40 },
+					{ label: 'ADV', level: 70 },
+					{ label: 'HARD', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/a.dtx',
+			'https://cdn.example.test/42/02.dtx',
+			'https://cdn.example.test/42/nested/b.dtx'
+		]);
+	});
+
+	it('does not count the proposed ineligible alias as capacity for other rows', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL HARD\n#L1FILE ./nested/x.dtx\n#L2LABEL HARD\n#L2FILE ./nested/y.dtx\n#L3LABEL BASIC\n#L3FILE ./nested/x.dtx\n',
+				'42/nested/x.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/nested/y.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'HARD', level: 70 },
+					{ label: 'BASIC', level: 70 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/y.dtx',
+			'https://cdn.example.test/42/nested/x.dtx'
+		]);
+	});
 });

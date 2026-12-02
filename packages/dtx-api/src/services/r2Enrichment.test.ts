@@ -10633,4 +10633,54 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/adv.dtx'
 		]);
 	});
+	it('includes an exact stem fallback before bypassing capacity checks', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL HARD\n#L1FILE ./adv.dtx\n#L2LABEL EXTRA\n#L2FILE ./hard.dtx\n#L3LABEL HARD\n#L3FILE basic.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 70\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 40 },
+					{ label: 'ADV', level: 70 },
+					{ label: 'HARD', level: 70 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/adv.dtx',
+			'https://cdn.example.test/42/hard.dtx'
+		]);
+	});
+	it('retains a definitive zero probe result for the stem fallback', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def': '#L1LABEL ADV\n#L1FILE missing.dtx\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 0\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 10\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'ADV', level: 40 },
+					{ label: 'HARD', level: 40 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			null,
+			'https://cdn.example.test/42/nested/a.dtx'
+		]);
+	});
 });

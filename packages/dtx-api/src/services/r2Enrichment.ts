@@ -3038,7 +3038,23 @@ export const discoverCatalogFiles = async (
 					const ordinaryKeyCount = remainingEligibleKeys.filter((key) =>
 						countsAsOrdinaryFallbackCapacity(key, levelZeroRowsRemainAfterClaim)
 					).length;
-					const outsideOrdinaryDemand = ordinaryDemandCountExcluding(groupRowIndexes);
+					// Alias capacity is global, not per rating group. Give earlier
+					// fallback rows priority in the same maximum assignment used for
+					// ordinary demand so a shared alias cannot justify exact slots in
+					// two groups at once.
+					const crossGroupAliasAssignment = maximumKeyCoverage(
+						fallbackRows.flatMap((row) =>
+							rowsClaimedBySetDef.has(row.index) ? [] : [row.index]
+						),
+						usableIneligibleAliasKeysFor
+					);
+					const crossGroupAliasCoveredRows = new Set(crossGroupAliasAssignment.values());
+					const outsideOrdinaryDemand = fallbackRows.filter(
+						(row) =>
+							!rowsClaimedBySetDef.has(row.index) &&
+							!groupRowIndexes.has(row.index) &&
+							!crossGroupAliasCoveredRows.has(row.index)
+					).length;
 					const ordinaryConsumptionCap =
 						outsideOrdinaryDemand > 0
 							? Math.max(0, ordinaryKeyCount - outsideOrdinaryDemand)
@@ -3090,17 +3106,6 @@ export const discoverCatalogFiles = async (
 						rowsWithAliasCount > 0 &&
 						maximumAliasCoverage(unclaimedGroupRows.map((row) => row.index)) >=
 							rowsWithAliasCount;
-					// Alias capacity is global, not per rating group. Give earlier
-					// fallback rows priority in the same maximum assignment used for
-					// ordinary demand so a shared alias cannot justify exact slots in
-					// two groups at once.
-					const crossGroupAliasAssignment = maximumKeyCoverage(
-						fallbackRows.flatMap((row) =>
-							rowsClaimedBySetDef.has(row.index) ? [] : [row.index]
-						),
-						usableIneligibleAliasKeysFor
-					);
-					const crossGroupAliasCoveredRows = new Set(crossGroupAliasAssignment.values());
 					const hasUniqueAlias = (rowIndex: number): boolean => {
 						if (!crossGroupAliasCoveredRows.has(rowIndex)) return false;
 						return aliasesCanCoverEveryAliasedRow

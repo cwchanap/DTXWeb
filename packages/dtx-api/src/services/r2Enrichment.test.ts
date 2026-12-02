@@ -6134,6 +6134,45 @@ describe('PR365 review assignment regressions', () => {
 		]);
 	});
 
+	it('lets a raw-owned reference break a reciprocal alias deferral', async () => {
+		// BASIC aliases HARD's bare-owned 02.dtx while HARD aliases BASIC's
+		// bare-owned 01.dtx. Both alias claims defer on raw ownership; each
+		// label's later bare reference is its own raw claim and must still be
+		// evaluated instead of skipped as just another shared object.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def': [
+					'#L1LABEL BASIC',
+					'#L1FILE ./02.dtx',
+					'#L2LABEL HARD',
+					'#L2FILE ./01.dtx',
+					'#L3LABEL HARD',
+					'#L3FILE 02.dtx',
+					'#L4LABEL BASIC',
+					'#L4FILE 01.dtx'
+				].join('\n'),
+				'42/basic.dtx': '#TITLE: Basic\n#DLEVEL: 40\n',
+				'42/01.dtx': '#TITLE: One\n#DLEVEL: 80\n',
+				'42/02.dtx': '#TITLE: Two\n#DLEVEL: 40\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 60 },
+					{ label: 'HARD', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/02.dtx'
+		]);
+	});
+
 	it('retries a blocked alias after its raw owner settles on another file', async () => {
 		const discovery = await discoverCatalogFiles(
 			makeChartBucket({

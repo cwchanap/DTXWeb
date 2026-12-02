@@ -1777,6 +1777,7 @@ export const discoverCatalogFiles = async (
 			let exactStemPreferenceBlockedClaim = false;
 			let sharedRefBlockedClaim = false;
 			let priorBlockedRefClaim = false;
+			let firstCapacityRejectedRef: { candidateIndex: number; key: string } | undefined;
 			for (const [candidateIndex, ref] of refs.entries()) {
 				if (!isRefUnassigned(ref)) {
 					if (blockedRefsByRowIndex.get(index)?.has(ref)) {
@@ -2077,6 +2078,8 @@ export const discoverCatalogFiles = async (
 					isCatalogEligibleKey(sharedObject.key) &&
 					(await fallbackBackedDirectClaimWouldStrandRow(index, sharedObject.key))
 				) {
+					if (!firstCapacityRejectedRef)
+						firstCapacityRejectedRef = { candidateIndex, key: sharedObject.key };
 					keysDeferredForExactMatch.add(sharedObject.key);
 					if (deferBlockedClaims) {
 						pendingSetDefClaimDeferrals.set(index, { ref, reason: 'rating' });
@@ -2136,6 +2139,12 @@ export const discoverCatalogFiles = async (
 				deferClaim = false;
 				refIndex = candidateIndex;
 				break;
+			}
+			if (refIndex === -1 && allowIneligibleAliasFallback && firstCapacityRejectedRef) {
+				refIndex = firstCapacityRejectedRef.candidateIndex;
+				deferClaim = false;
+				keysDeferredForExactMatch.delete(firstCapacityRejectedRef.key);
+				pendingSetDefClaimDeferrals.delete(index);
 			}
 			let deferIneligibleAlias = false;
 			if (refIndex === -1 && firstIneligibleAliasIndex !== -1) {

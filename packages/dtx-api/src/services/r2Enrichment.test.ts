@@ -10552,4 +10552,31 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/hard.dtx'
 		]);
 	});
+	it('preserves a playable claim when all alternatives fail capacity', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL ADV\n#L1FILE ./hard.dtx\n#L2LABEL ADV\n#L2FILE ./01.dtx\n#L3LABEL ADV\n#L3FILE 02.dtx\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 70\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 40 },
+					{ label: 'ADV', level: 40 },
+					{ label: 'HARD', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			null,
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/hard.dtx'
+		]);
+	});
 });

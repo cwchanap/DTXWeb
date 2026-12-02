@@ -791,7 +791,14 @@ export const discoverCatalogFiles = async (
 				!(excludedRowIndexes?.has(index) ?? false) &&
 				normalizeLevel(file.level) === 0
 		);
-	const usableIneligibleAliasRefsFor = (rowIndex: number): SetDefFileRef[] => {
+	// freedKey/freedKeyClaimantIndex model the skip-claim baseline: a shared
+	// key the claimant's level still names stays contested for every other
+	// claim, except the key that claimant is being asked to give up.
+	const usableIneligibleAliasRefsFor = (
+		rowIndex: number,
+		freedKey?: string,
+		freedKeyClaimantIndex?: number
+	): SetDefFileRef[] => {
 		const row = dtxFiles[rowIndex];
 		const label = row.label.toLowerCase();
 		const rowLevel = normalizeLevel(row.level);
@@ -815,6 +822,7 @@ export const discoverCatalogFiles = async (
 					otherIndex !== rowIndex &&
 					other.label.toLowerCase() === label &&
 					!rowsClaimedBySetDef.has(otherIndex) &&
+					!(otherIndex === freedKeyClaimantIndex && object.key === freedKey) &&
 					normalizeLevel(other.level) === probed &&
 					probed !== rowLevel
 			);
@@ -827,6 +835,7 @@ export const discoverCatalogFiles = async (
 					const stillNeedsKey = dtxFiles.some(
 						(other, otherIndex) =>
 							!rowsClaimedBySetDef.has(otherIndex) &&
+							!(otherIndex === freedKeyClaimantIndex && object.key === freedKey) &&
 							other.label.toLowerCase() === otherLabel &&
 							normalizeLevel(other.level) === probed
 					);
@@ -842,7 +851,13 @@ export const discoverCatalogFiles = async (
 					resolveSetDefObject(candidateRef)?.key === object.key &&
 					isDirectRawRef(candidateRef, object.key)
 			);
-			if (!labelHasDirectRawRef && keyHasUnclaimedRawOwner(object.key)) {
+			if (
+				!labelHasDirectRawRef &&
+				keyHasUnclaimedRawOwner(
+					object.key,
+					object.key === freedKey ? freedKeyClaimantIndex : undefined
+				)
+			) {
 				continue;
 			}
 			if (seenKeys.has(object.key)) continue;
@@ -851,8 +866,12 @@ export const discoverCatalogFiles = async (
 		}
 		return usable;
 	};
-	const usableIneligibleAliasKeysFor = (rowIndex: number): string[] =>
-		usableIneligibleAliasRefsFor(rowIndex)
+	const usableIneligibleAliasKeysFor = (
+		rowIndex: number,
+		freedKey?: string,
+		freedKeyClaimantIndex?: number
+	): string[] =>
+		usableIneligibleAliasRefsFor(rowIndex, freedKey, freedKeyClaimantIndex)
 			.map((ref) => resolveSetDefObject(ref)?.key)
 			.filter((key): key is string => Boolean(key));
 	const hasUsableIneligibleAlias = (rowIndex: number): boolean =>
@@ -894,6 +913,7 @@ export const discoverCatalogFiles = async (
 	): Promise<Set<string>> => {
 		const releasableKeys = new Set<string>();
 		for (const index of targetRowIndexes) {
+			if (index === claimingRowIndex) continue;
 			const row = dtxFiles[index];
 			const label = row.label.toLowerCase();
 			const rowLevel = normalizeLevel(row.level);
@@ -956,7 +976,12 @@ export const discoverCatalogFiles = async (
 			const usableDirectKeys = new Set<string>();
 			for (const ref of filesByLabel.get(label) ?? []) {
 				const object = resolveSetDefObject(ref);
-				if (!object || object.key === directKey || !isDirectRawRef(ref, object.key))
+				if (
+					!object ||
+					(object.key === directKey &&
+						(index === rowIndex || !includeClaimantInDemand)) ||
+					!isDirectRawRef(ref, object.key)
+				)
 					continue;
 				if (!isSetDefRefUsableForRow(ref, index, label, rowLevel)) continue;
 				usableDirectKeys.add(object.key);
@@ -980,22 +1005,50 @@ export const discoverCatalogFiles = async (
 		const rowsWithoutDirectClaims = otherUnclaimedRowIndexes.filter(
 			(index) => !directClaimKeyByRowIndex.has(index)
 		);
-		const aliasAssignment = maximumKeyCoverage(
-			rowsWithoutDirectClaims,
-			usableIneligibleAliasKeysFor
+		// The claimant cannot settle on the key this claim is evaluating: in
+		// the skip-claim baseline directKey stays free for other rows, and in
+		// the after-claim world the claimant already owns it.
+		const aliasAssignment = maximumKeyCoverage(rowsWithoutDirectClaims, (index) =>
+			usableIneligibleAliasKeysFor(
+				index,
+				includeClaimantInDemand ? directKey : undefined,
+				includeClaimantInDemand ? rowIndex : undefined
+			).filter((key) => index !== rowIndex || key !== directKey)
 		);
 		const aliasCoveredRows = new Set(aliasAssignment.values());
 		const ordinaryDemandRowIndexes = rowsWithoutDirectClaims.filter(
 			(index) => !aliasCoveredRows.has(index) && !rowHasPreservedStemAlternative(index)
 		);
 		const outsideOrdinaryDemand = ordinaryDemandRowIndexes.length;
-		if (outsideOrdinaryDemand <= 0) return { coveredRowCount: 0, positionalRisk: false };
+		// The before/after comparison measures what the claim costs OTHER
+		// rows: both estimates count only rows besides the claimant, so a
+		// claimant that can cover itself elsewhere does not inflate either
+		// side.
+		const coveredRowsExcludingClaimant = (keyOwner: Map<string, number>): number => {
+			const rows = new Set<number>([
+				...directClaimKeyByRowIndex.keys(),
+				...aliasCoveredRows,
+				...keyOwner.values()
+			]);
+			rows.delete(rowIndex);
+			return rows.size;
+		};
+		if (outsideOrdinaryDemand <= 0)
+			return {
+				coveredRowCount: coveredRowsExcludingClaimant(new Map()),
+				positionalRisk: false
+			};
 		const preservedStemKeys = new Set(
 			[...preservedStemKeyByRowIndex]
 				.filter(([index]) => rowHasPreservedStemAlternative(index))
 				.map(([, key]) => key)
 		);
-		const levelZeroRowsRemainAfterClaim = hasUnclaimedLevelZeroRow(new Set([rowIndex]));
+		// The skip-claim baseline keeps the claimant unclaimed (level-zero
+		// demand and stem ownership still apply) and leaves directKey free so
+		// other rows can be covered by the capacity this claim would consume.
+		const levelZeroRowsRemain = hasUnclaimedLevelZeroRow(
+			includeClaimantInDemand ? undefined : new Set([rowIndex])
+		);
 		const releasableReservedReferenceKeys = await collectReleasableReservedReferenceKeys(
 			otherUnclaimedRowIndexes,
 			rowIndex,
@@ -1003,10 +1056,10 @@ export const discoverCatalogFiles = async (
 		);
 		const ordinaryCandidatePool = dtxObjectKeys.filter(
 			(key) =>
-				key !== directKey &&
+				(key !== directKey || includeClaimantInDemand) &&
 				!directClaimedKeys.has(key) &&
 				!preservedStemKeys.has(key) &&
-				(countsAsOrdinaryFallbackCapacity(key, levelZeroRowsRemainAfterClaim) ||
+				(countsAsOrdinaryFallbackCapacity(key, levelZeroRowsRemain) ||
 					releasableReservedReferenceKeys.has(key))
 		);
 		// Keep probes inside this read-only check local so we never mutate
@@ -1047,7 +1100,7 @@ export const discoverCatalogFiles = async (
 			level: number | null | undefined
 		): boolean => {
 			if (
-				!levelZeroRowsRemainAfterClaim &&
+				!levelZeroRowsRemain &&
 				!releasableReservedReferenceKeys.has(key) &&
 				(level === 0 || level === null)
 			)
@@ -1092,13 +1145,14 @@ export const discoverCatalogFiles = async (
 		const unprobedCandidateKeys: string[] = [];
 		const addCandidateIfCompatible = (key: string, level: number | null | undefined): void => {
 			if (
-				!levelZeroRowsRemainAfterClaim &&
+				!levelZeroRowsRemain &&
 				!releasableReservedReferenceKeys.has(key) &&
 				(level === 0 || level === null)
 			)
 				return;
 			ordinaryLevelByKey.set(key, level);
 			for (const demandRowIndex of ordinaryDemandRowIndexes) {
+				if (demandRowIndex === rowIndex && key === directKey) continue;
 				if (isKeyCompatibleWithDemandRow(demandRowIndex, key, level)) {
 					compatibleKeysByRow.get(demandRowIndex)!.push(key);
 				}
@@ -1112,14 +1166,14 @@ export const discoverCatalogFiles = async (
 				addCandidateIfCompatible(key, knownLevel);
 			}
 		}
-		let ordinaryCoverage = maximumKeyCoverage(
+		let ordinaryKeyOwner = maximumKeyCoverage(
 			ordinaryDemandRowIndexes,
 			(index) => compatibleKeysByRow.get(index) ?? []
-		).size;
+		);
+		let ordinaryCoverage = ordinaryKeyOwner.size;
 		if (ordinaryCoverage >= outsideOrdinaryDemand)
 			return {
-				coveredRowCount:
-					directClaimKeyByRowIndex.size + aliasCoveredRows.size + ordinaryCoverage,
+				coveredRowCount: coveredRowsExcludingClaimant(ordinaryKeyOwner),
 				positionalRisk: false
 			};
 		// Only download unprobed charts when already-known levels cannot cover
@@ -1140,20 +1194,19 @@ export const discoverCatalogFiles = async (
 				localProbedLevelByKey.set(key, normalized);
 				addCandidateIfCompatible(key, normalized);
 			}
-			ordinaryCoverage = maximumKeyCoverage(
+			ordinaryKeyOwner = maximumKeyCoverage(
 				ordinaryDemandRowIndexes,
 				(index) => compatibleKeysByRow.get(index) ?? []
-			).size;
+			);
+			ordinaryCoverage = ordinaryKeyOwner.size;
 		}
 		if (ordinaryCoverage >= outsideOrdinaryDemand)
 			return {
-				coveredRowCount:
-					directClaimKeyByRowIndex.size + aliasCoveredRows.size + ordinaryCoverage,
+				coveredRowCount: coveredRowsExcludingClaimant(ordinaryKeyOwner),
 				positionalRisk: false
 			};
 		const ordinaryCandidates = ordinaryCandidatePool.filter((key) => {
-			if (releasableReservedReferenceKeys.has(key) || levelZeroRowsRemainAfterClaim)
-				return true;
+			if (releasableReservedReferenceKeys.has(key) || levelZeroRowsRemain) return true;
 			const level = knownLevelForCheck(key);
 			return level !== 0 && level !== null;
 		});
@@ -1166,7 +1219,10 @@ export const discoverCatalogFiles = async (
 		const stemOwnerAfterDirectClaim = (key: string): number => {
 			const cached = stemOwnerAfterDirectClaimByKey.get(key);
 			if (cached !== undefined) return cached;
-			const ownerIndex = uniqueUnclaimedStemOwnerIndex(key, rowIndex);
+			const ownerIndex = uniqueUnclaimedStemOwnerIndex(
+				key,
+				includeClaimantInDemand ? -1 : rowIndex
+			);
 			stemOwnerAfterDirectClaimByKey.set(key, ownerIndex);
 			return ownerIndex;
 		};
@@ -1213,8 +1269,7 @@ export const discoverCatalogFiles = async (
 			).size;
 			if (prePositionalConsumption < positionalRiskKeys.length)
 				return {
-					coveredRowCount:
-						directClaimKeyByRowIndex.size + aliasCoveredRows.size + ordinaryCoverage,
+					coveredRowCount: coveredRowsExcludingClaimant(ordinaryKeyOwner),
 					positionalRisk: true
 				};
 		}
@@ -1231,8 +1286,7 @@ export const discoverCatalogFiles = async (
 				(!referencedKeys.has(key) || keysDeferredForExactMatch.has(key))
 		).length;
 		return {
-			coveredRowCount:
-				directClaimKeyByRowIndex.size + aliasCoveredRows.size + ordinaryCoverage,
+			coveredRowCount: coveredRowsExcludingClaimant(ordinaryKeyOwner),
 			positionalRisk: deepFallbackKeyCount !== outsideOrdinaryDemand - ordinaryCoverage
 		};
 	};
@@ -1242,9 +1296,10 @@ export const discoverCatalogFiles = async (
 		protectedFallbackKey?: string,
 		compareAchievableCoverage = false
 	): Promise<boolean> => {
-		const shouldCompareCoverage =
-			compareAchievableCoverage && dtxFiles.length > dtxObjectKeys.length;
-		const beforeClaim = shouldCompareCoverage
+		// Compare achievable coverage instead of gating on the raw object
+		// count: an unreferenced unrated chart can make the count look
+		// complete while usable capacity still falls short of the rows.
+		const beforeClaim = compareAchievableCoverage
 			? await fallbackBackedDirectClaimCoverageAfterClaim(
 					rowIndex,
 					directKey,
@@ -1777,6 +1832,7 @@ export const discoverCatalogFiles = async (
 			let exactStemPreferenceBlockedClaim = false;
 			let sharedRefBlockedClaim = false;
 			let priorBlockedRefClaim = false;
+			let rawOwnerBlockedClaim = false;
 			let firstCapacityRejectedRef: { candidateIndex: number; key: string } | undefined;
 			for (const [candidateIndex, ref] of refs.entries()) {
 				if (!isRefUnassigned(ref)) {
@@ -1839,6 +1895,19 @@ export const discoverCatalogFiles = async (
 							!rowsClaimedBySetDef.has(otherIndex) &&
 							normalizeLevel(other.level) === probed
 					);
+				// A row already yielding to another label's raw owner stays
+				// pending on shared objects too: they belong to the other
+				// label's exact/raw claims and leftover reservations would
+				// consume them before a retry — only an unshared chart can
+				// still settle this row.
+				if (
+					sharedObject &&
+					rawOwnerBlockedClaim &&
+					(labelsByResolvedKey.get(sharedObject.key)?.size ?? 0) > 1
+				) {
+					recordBlockedRef(index, ref);
+					continue;
+				}
 				// The resolved object can be shared with another label's
 				// ref: its probed rating may name a row in THAT label,
 				// whose own ref will exact-claim the shared key. A
@@ -1862,10 +1931,11 @@ export const discoverCatalogFiles = async (
 							isDirectRawRef(candidateRef, sharedObject.key)
 					);
 					if (labelHasDirectRawRef) continue;
+					recordBlockedRef(index, ref);
 					if (deferBlockedClaims) {
 						pendingSetDefClaimDeferrals.set(index, { ref, reason: 'rawOwner' });
 						deferClaim = true;
-						break;
+						rawOwnerBlockedClaim = true;
 					}
 					continue;
 				}

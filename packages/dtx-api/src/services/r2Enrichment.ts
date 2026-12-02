@@ -929,14 +929,20 @@ export const discoverCatalogFiles = async (
 	// ordinary charts for the other unclaimed rows. Count feasible row-to-chart
 	// assignments rather than files: two remaining files can both fit the same
 	// row while leaving another row without capacity.
-	const fallbackBackedDirectClaimWouldStrandRowAfterClaim = async (
+	const fallbackBackedDirectClaimCoverageAfterClaim = async (
 		rowIndex: number,
 		directKey: string,
-		protectedFallbackKey?: string
-	): Promise<boolean> => {
-		if (!hasUsableSetDefFallback(rowIndex, directKey)) return false;
+		protectedFallbackKey?: string,
+		includeClaimantInDemand = false
+	): Promise<{ coveredRowCount: number; positionalRisk: boolean }> => {
 		const otherUnclaimedRowIndexes = dtxFiles.flatMap((_, index) =>
-			index !== rowIndex && !rowsClaimedBySetDef.has(index) ? [index] : []
+			index === rowIndex
+				? includeClaimantInDemand && !rowsClaimedBySetDef.has(index)
+					? [index]
+					: []
+				: !rowsClaimedBySetDef.has(index)
+					? [index]
+					: []
 		);
 		// One usable bare reference in a single-row label is committed by later
 		// SET.def passes even when its rating is stale. It is a fixed assignment,
@@ -983,7 +989,7 @@ export const discoverCatalogFiles = async (
 			(index) => !aliasCoveredRows.has(index) && !rowHasPreservedStemAlternative(index)
 		);
 		const outsideOrdinaryDemand = ordinaryDemandRowIndexes.length;
-		if (outsideOrdinaryDemand <= 0) return false;
+		if (outsideOrdinaryDemand <= 0) return { coveredRowCount: 0, positionalRisk: false };
 		const preservedStemKeys = new Set(
 			[...preservedStemKeyByRowIndex]
 				.filter(([index]) => rowHasPreservedStemAlternative(index))
@@ -1110,7 +1116,12 @@ export const discoverCatalogFiles = async (
 			ordinaryDemandRowIndexes,
 			(index) => compatibleKeysByRow.get(index) ?? []
 		).size;
-		if (ordinaryCoverage >= outsideOrdinaryDemand) return false;
+		if (ordinaryCoverage >= outsideOrdinaryDemand)
+			return {
+				coveredRowCount:
+					directClaimKeyByRowIndex.size + aliasCoveredRows.size + ordinaryCoverage,
+				positionalRisk: false
+			};
 		// Only download unprobed charts when already-known levels cannot cover
 		// outsideOrdinaryDemand, and stop as soon as coverage settles.
 		let probeCursor = 0;
@@ -1134,7 +1145,12 @@ export const discoverCatalogFiles = async (
 				(index) => compatibleKeysByRow.get(index) ?? []
 			).size;
 		}
-		if (ordinaryCoverage >= outsideOrdinaryDemand) return false;
+		if (ordinaryCoverage >= outsideOrdinaryDemand)
+			return {
+				coveredRowCount:
+					directClaimKeyByRowIndex.size + aliasCoveredRows.size + ordinaryCoverage,
+				positionalRisk: false
+			};
 		const ordinaryCandidates = ordinaryCandidatePool.filter((key) => {
 			if (releasableReservedReferenceKeys.has(key) || levelZeroRowsRemainAfterClaim)
 				return true;
@@ -1195,7 +1211,12 @@ export const discoverCatalogFiles = async (
 				evidenceRowIndexes,
 				(index) => evidenceKeysByRow.get(index) ?? []
 			).size;
-			if (prePositionalConsumption < positionalRiskKeys.length) return true;
+			if (prePositionalConsumption < positionalRiskKeys.length)
+				return {
+					coveredRowCount:
+						directClaimKeyByRowIndex.size + aliasCoveredRows.size + ordinaryCoverage,
+					positionalRisk: true
+				};
 		}
 		// Deep positional capacity can cover rows ordinary matching leaves
 		// behind, but only when the residual rows and deep files pair one-to-one.
@@ -1209,13 +1230,28 @@ export const discoverCatalogFiles = async (
 				!sameStemAlternativeKeys.has(key) &&
 				(!referencedKeys.has(key) || keysDeferredForExactMatch.has(key))
 		).length;
-		return deepFallbackKeyCount !== outsideOrdinaryDemand - ordinaryCoverage;
+		return {
+			coveredRowCount:
+				directClaimKeyByRowIndex.size + aliasCoveredRows.size + ordinaryCoverage,
+			positionalRisk: deepFallbackKeyCount !== outsideOrdinaryDemand - ordinaryCoverage
+		};
 	};
 	const fallbackBackedDirectClaimWouldStrandRow = async (
 		rowIndex: number,
 		directKey: string,
-		protectedFallbackKey?: string
+		protectedFallbackKey?: string,
+		compareAchievableCoverage = false
 	): Promise<boolean> => {
+		const shouldCompareCoverage =
+			compareAchievableCoverage && dtxFiles.length > dtxObjectKeys.length;
+		const beforeClaim = shouldCompareCoverage
+			? await fallbackBackedDirectClaimCoverageAfterClaim(
+					rowIndex,
+					directKey,
+					protectedFallbackKey,
+					true
+				)
+			: undefined;
 		const alreadyClaimed = rowsClaimedBySetDef.has(rowIndex);
 		const alreadyUsed = usedDtxKeys.has(directKey);
 		const previousMatchedKey = matchedKeysByRowIndex.get(rowIndex);
@@ -1223,10 +1259,18 @@ export const discoverCatalogFiles = async (
 		usedDtxKeys.add(directKey);
 		setMatchedKey(rowIndex, directKey);
 		try {
-			return await fallbackBackedDirectClaimWouldStrandRowAfterClaim(
+			if (!hasUsableSetDefFallback(rowIndex, directKey)) return false;
+			const afterClaim = await fallbackBackedDirectClaimCoverageAfterClaim(
 				rowIndex,
 				directKey,
 				protectedFallbackKey
+			);
+			if (!beforeClaim) return afterClaim.positionalRisk;
+			return (
+				afterClaim.coveredRowCount < beforeClaim.coveredRowCount ||
+				(afterClaim.coveredRowCount === beforeClaim.coveredRowCount &&
+					afterClaim.positionalRisk &&
+					!beforeClaim.positionalRisk)
 			);
 		} finally {
 			if (!alreadyUsed) usedDtxKeys.delete(directKey);
@@ -1704,7 +1748,12 @@ export const discoverCatalogFiles = async (
 				const object = resolveSetDefObject(claim.ref);
 				if (
 					object &&
-					(await fallbackBackedDirectClaimWouldStrandRow(rowIndex, object.key))
+					(await fallbackBackedDirectClaimWouldStrandRow(
+						rowIndex,
+						object.key,
+						undefined,
+						true
+					))
 				) {
 					keysDeferredForExactMatch.add(object.key);
 					continue;

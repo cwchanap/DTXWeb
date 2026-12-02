@@ -10470,4 +10470,32 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/nested/x.dtx'
 		]);
 	});
+
+	it('includes group alias consumption in outside capacity demand', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE nested/a.dtx\n#L2LABEL ADV\n#L2FILE ./nested/b.dtx\n#L3LABEL HARD\n#L3FILE nested/b.dtx\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 50\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 70 },
+					{ label: 'HARD', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/a.dtx',
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/nested/b.dtx'
+		]);
+	});
 });

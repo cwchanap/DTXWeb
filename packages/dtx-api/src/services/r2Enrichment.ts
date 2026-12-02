@@ -1310,11 +1310,19 @@ export const discoverCatalogFiles = async (
 		const alreadyClaimed = rowsClaimedBySetDef.has(rowIndex);
 		const alreadyUsed = usedDtxKeys.has(directKey);
 		const previousMatchedKey = matchedKeysByRowIndex.get(rowIndex);
+		// Judge the row's stem alternative in the pre-claim world: the claim
+		// marks the row, which hides its own stem ownership from the check.
+		const hadExactRatedStemFallback = await rowHasExactRatedStemFallback(rowIndex, directKey);
 		rowsClaimedBySetDef.add(rowIndex);
 		usedDtxKeys.add(directKey);
 		setMatchedKey(rowIndex, directKey);
 		try {
-			if (!hasUsableSetDefFallback(rowIndex, directKey)) return false;
+			// The claim is only optional when the row has another path to its
+			// chart — a usable SET.def reference, or its own exact-rated stem
+			// chart outside those references. Without either, rejecting the
+			// claim would just move the stranding onto this row.
+			if (!hasUsableSetDefFallback(rowIndex, directKey) && !hadExactRatedStemFallback)
+				return false;
 			const afterClaim = await fallbackBackedDirectClaimCoverageAfterClaim(
 				rowIndex,
 				directKey,
@@ -1565,6 +1573,35 @@ export const discoverCatalogFiles = async (
 		return !(rowIndexesByNormalizedLevel.get(level) ?? []).some(
 			(index) => index !== rowIndex && !rowsClaimedBySetDef.has(index)
 		);
+	};
+
+	// A row's own stem chart with a confirmed matching rating is a real
+	// alternative outside its SET.def references — capacity protection can
+	// still trade this claim against it. Mismatched or unprobed stem charts
+	// are too weak: the explicit reference is the stronger evidence.
+	const rowHasExactRatedStemFallback = async (
+		rowIndex: number,
+		excludedKey?: string
+	): Promise<boolean> => {
+		const key = uniqueEligibleStemKeyByStem.get(dtxFiles[rowIndex].label.toLowerCase());
+		if (
+			!key ||
+			key === excludedKey ||
+			usedDtxKeys.has(key) ||
+			keyIsAssignedToRow(key) ||
+			keyHasUnclaimedRawOwner(key, rowIndex) ||
+			uniqueUnclaimedStemOwnerIndex(key) !== rowIndex
+		)
+			return false;
+		let level = probedLevelByKey.get(key) ?? fileLevelByKey.get(key);
+		if (level === undefined) {
+			const probed = await probeChartLevel(key);
+			level = probed === null ? 0 : probed;
+			// Only a definitive read counts — an inconclusive probe proves
+			// nothing about the chart's rating.
+			if (level !== undefined) probedLevelByKey.set(key, level);
+		}
+		return level === normalizeLevel(dtxFiles[rowIndex].level);
 	};
 
 	// Yielding a shared reference is only safe when this row's alternative
@@ -2287,14 +2324,16 @@ export const discoverCatalogFiles = async (
 			const stemKey = selectUniqueStemKey(stemKeys);
 			if (!stemKey) return;
 			const cachedProbed = probedLevelByKey.get(stemKey) ?? fileLevelByKey.get(stemKey);
-			if (cachedProbed !== undefined) probedLevelByKey.set(stemKey, cachedProbed);
 			const probed =
 				cachedProbed !== undefined
 					? cachedProbed
 					: await probeChartLevel(stemKey, CHART_LEVEL_DEEP_PROBE_BYTES);
 			const effectiveProbed = probed === null ? 0 : probed;
+			// A definitive probe result is evidence by object key even when it
+			// does not match this row — a confirmed zero must stop later guards
+			// treating the stem as an unprobed, still-viable fallback.
+			if (effectiveProbed !== undefined) probedLevelByKey.set(stemKey, effectiveProbed);
 			if (effectiveProbed === normalizeLevel(file.level)) {
-				probedLevelByKey.set(stemKey, effectiveProbed);
 				exactStemKeyByRowIndex.set(rowIndex, stemKey);
 			}
 		})

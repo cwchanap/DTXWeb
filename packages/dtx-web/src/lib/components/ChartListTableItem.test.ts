@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/svelte';
-import ModalStub from '../../tests/stubs/ModalStub.svelte';
 
 vi.mock('svelte-i18n');
 
@@ -12,13 +11,10 @@ vi.mock('@skeletonlabs/skeleton-svelte', async () => {
 	return { Popover: PopoverStub, Tooltip: TooltipStub };
 });
 
-vi.mock('@dtx/ui-components/components', () => ({
-	Modal: ModalStub
-}));
-
-vi.mock('@dtx/ui-components', async () => {
+vi.mock('@dtx/common/components', async () => {
+	const { default: ModalStub } = await import('../../tests/stubs/ModalStub.svelte');
 	const { default: ButtonStub } = await import('../../tests/stubs/ButtonStub.svelte');
-	return { Button: ButtonStub };
+	return { Modal: ModalStub, Button: ButtonStub };
 });
 
 vi.mock('$lib/toaster', () => ({ default: toastMock }));

@@ -6,7 +6,7 @@
 @import '@skeletonlabs/skeleton/themes/cerberus';
 
 @source '../../../../../../node_modules/@skeletonlabs/skeleton-svelte/dist';
-@source '../../../../../../node_modules/@dtx/common/dist';
+@source '../../../../../common/src/lib';
 
 @theme {
 	--color-base: #0a0a12;

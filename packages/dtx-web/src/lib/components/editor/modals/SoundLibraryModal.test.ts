@@ -31,7 +31,7 @@ vi.mock('$lib/services/soundLibrary', () => ({
 	SoundLibrary: soundLibMock
 }));
 
-vi.mock('@dtx/ui-components/components', () => ({
+vi.mock('@dtx/common/components', () => ({
 	Modal: ModalStub
 }));
 

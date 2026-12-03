@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/svelte';
 import ModalStub from '../../../../tests/stubs/ModalStub.svelte';
 
-vi.mock('@dtx/ui-components/components', () => ({
+vi.mock('@dtx/common/components', () => ({
 	Modal: ModalStub
 }));
 

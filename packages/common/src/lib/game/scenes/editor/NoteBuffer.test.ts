@@ -1570,7 +1570,7 @@ describe('NoteBuffer', () => {
 			mockEditor.notes['lane1'] = [
 				new LaneMeasureNote(1, 'lane1', [{ noteID: '12', position: 0.5 }])
 			];
-			mockEditor.drawNote.mockReturnValue(true);
+			vi.mocked(mockEditor.drawNote).mockReturnValue(true);
 			noteBuffer.setNoteMove(new NoteMove(mockEditor as unknown as Editor, vi.fn()));
 
 			noteBuffer.recordAction('cut', [mockDeletedNoteData]);

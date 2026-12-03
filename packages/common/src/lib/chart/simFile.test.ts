@@ -181,8 +181,12 @@ describe('SimFile', () => {
 			vi.stubGlobal('fetch', fetchSpy);
 			const defFile = new File(['#L6LABEL LEAD\n#L6FILE sub/lead#take2.dtx\n'], 'set.def');
 			const simFile = new SimFile([defFile], 'https://cdn.example');
-			simFile.isParseFromRemoteURL = true;
-			simFile.simFileID = '42';
+			const remoteSimFile = simFile as unknown as {
+				isParseFromRemoteURL: boolean;
+				simFileID: string;
+			};
+			remoteSimFile.isParseFromRemoteURL = true;
+			remoteSimFile.simFileID = '42';
 
 			await simFile.parseHeader(defFile);
 

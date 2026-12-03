@@ -27,6 +27,8 @@ export default [
 			'**/out',
 			'**/dist-server',
 			'**/coverage',
+			'**/test-results',
+			'**/playwright-report',
 			'**/*.svelte.d.ts',
 			'**/*.sh',
 			'**/worker-configuration.d.ts',

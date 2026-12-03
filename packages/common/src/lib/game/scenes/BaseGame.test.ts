@@ -158,16 +158,16 @@ describe('BaseGame', () => {
 		});
 
 		it('should calculate total measure length correctly', () => {
-			expect(baseGame.getTotalMesaureLength(0)).toBe(0);
-			expect(baseGame.getTotalMesaureLength(1)).toBe(1);
-			expect(baseGame.getTotalMesaureLength(2)).toBe(3); // 1 + 2
-			expect(baseGame.getTotalMesaureLength(3)).toBe(4.5); // 1 + 2 + 1.5
-			expect(baseGame.getTotalMesaureLength(4)).toBe(5.5); // 1 + 2 + 1.5 + 1
+			expect(baseGame.getTotalMeasureLength(0)).toBe(0);
+			expect(baseGame.getTotalMeasureLength(1)).toBe(1);
+			expect(baseGame.getTotalMeasureLength(2)).toBe(3); // 1 + 2
+			expect(baseGame.getTotalMeasureLength(3)).toBe(4.5); // 1 + 2 + 1.5
+			expect(baseGame.getTotalMeasureLength(4)).toBe(5.5); // 1 + 2 + 1.5 + 1
 		});
 
 		it('should handle empty measureLength array', () => {
 			baseGame.measureLength = [];
-			expect(baseGame.getTotalMesaureLength(5)).toBe(5);
+			expect(baseGame.getTotalMeasureLength(5)).toBe(5);
 		});
 
 		it('should calculate measure height correctly', () => {
@@ -190,9 +190,9 @@ describe('BaseGame', () => {
 		it('should calculate total measure offset correctly', () => {
 			vi.spyOn(baseGame, 'getCellHeight').mockReturnValue(25);
 
-			expect(baseGame.getTotalMesaureOffest(0)).toBe(0);
-			expect(baseGame.getTotalMesaureOffest(1)).toBe(400); // measure 0 height
-			expect(baseGame.getTotalMesaureOffest(2)).toBe(1200); // measure 0 + measure 1 heights
+			expect(baseGame.getTotalMeasureOffset(0)).toBe(0);
+			expect(baseGame.getTotalMeasureOffset(1)).toBe(400); // measure 0 height
+			expect(baseGame.getTotalMeasureOffset(2)).toBe(1200); // measure 0 + measure 1 heights
 		});
 	});
 
@@ -221,7 +221,7 @@ describe('BaseGame', () => {
 			};
 			baseGame.measureCount = 5;
 
-			baseGame.parseMesaureLength();
+			baseGame.parseMeasureLength();
 
 			expect(baseGame.measureLength[0]).toBe(2);
 			expect(baseGame.measureLength[1]).toBe(2); // Inherited from previous
@@ -235,14 +235,14 @@ describe('BaseGame', () => {
 			baseGame.measureCount = 3;
 
 			// Should not throw
-			expect(() => baseGame.parseMesaureLength()).not.toThrow();
+			expect(() => baseGame.parseMeasureLength()).not.toThrow();
 		});
 
 		it('should use default measure length when no notes exist', () => {
 			baseGame.notes = { '02': [] };
 			baseGame.measureCount = 3;
 
-			baseGame.parseMesaureLength();
+			baseGame.parseMeasureLength();
 
 			// Should all be 1 (default)
 			expect(baseGame.measureLength[0]).toBe(1);
@@ -291,7 +291,7 @@ describe('BaseGame', () => {
 
 		it('should draw measure line correctly', () => {
 			const yStart = 500;
-			baseGame.drawMesaureLine(mockGraphics, yStart);
+			baseGame.drawMeasureLine(mockGraphics, yStart);
 
 			expect(mockGraphics.lineStyle).toHaveBeenCalledWith(6, 0xffffff, 0.5);
 			expect(mockGraphics.moveTo).toHaveBeenCalledWith(baseGame.offsetX, yStart);
@@ -453,7 +453,7 @@ describe('BaseGame', () => {
 			baseGame.measureCount = 0;
 
 			expect(baseGame.laneHeight).toBe(0);
-			expect(baseGame.getTotalMesaureOffest(0)).toBe(0);
+			expect(baseGame.getTotalMeasureOffset(0)).toBe(0);
 		});
 
 		it('should handle empty notes object', () => {

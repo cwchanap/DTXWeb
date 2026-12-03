@@ -254,7 +254,7 @@ export class Preview extends BaseGame {
 		});
 
 		// Parse measure lengths with new data
-		this.parseMesaureLength();
+		this.parseMeasureLength();
 
 		// Clear existing visual elements without destroying containers
 		this.gridContainer.removeAll(true);
@@ -632,7 +632,7 @@ export class Preview extends BaseGame {
 		this.panelContainer.add(this.notesContainer);
 
 		// Parse measure lengths
-		this.parseMesaureLength();
+		this.parseMeasureLength();
 
 		// Draw grid lines into the gridContainer
 		this.drawGridLines();
@@ -790,10 +790,10 @@ export class Preview extends BaseGame {
 		return this.calculations.getTimeElapsed(measure, noteChipPosition);
 	}
 
-	// Override getTotalMesaureOffest with caching for performance
-	override getTotalMesaureOffest(measure: number): number {
+	// Override getTotalMeasureOffset with caching for performance
+	override getTotalMeasureOffset(measure: number): number {
 		return this.calculations.getCachedMeasureOffset(measure, () =>
-			super.getTotalMesaureOffest(measure)
+			super.getTotalMeasureOffset(measure)
 		);
 	}
 
@@ -861,9 +861,9 @@ export class Preview extends BaseGame {
 	createPreviewTween(startY: number | undefined = undefined) {
 		// Calculate target distances
 		const zoomOffset = this.getZoomOffset(this.playSpeed);
-		const targetY = this.getTotalMesaureOffest(this.startMeasure) * this.playSpeed;
+		const targetY = this.getTotalMeasureOffset(this.startMeasure) * this.playSpeed;
 		const totalDistance =
-			this.getTotalMesaureOffest(this.measureCount) * this.playSpeed - zoomOffset;
+			this.getTotalMeasureOffset(this.measureCount) * this.playSpeed - zoomOffset;
 		const startPosition = startY ?? targetY - zoomOffset;
 
 		// Calculate total duration based on BPM
@@ -1103,7 +1103,7 @@ export class Preview extends BaseGame {
 		const x = this.offsetX + this.cellWidth * laneIndex + this.cellWidth / 2;
 
 		// Calculate Y position based on measure offset and cell position
-		const yOffset = this.getTotalMesaureOffest(measure);
+		const yOffset = this.getTotalMeasureOffset(measure);
 
 		// Calculate the position within the measure using high-resolution grid
 		// This allows for proper positioning of 24th, 32nd, 48th, and 64th notes

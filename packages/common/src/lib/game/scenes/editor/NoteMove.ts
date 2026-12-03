@@ -869,7 +869,7 @@ export class NoteMove {
 								this.editor.getOffsetX() +
 								this.editor.getCellWidth() * newLaneIndex +
 								this.editor.getCellMargin();
-							const yOffset = this.editor.getTotalMesaureOffest(newMeasure);
+							const yOffset = this.editor.getTotalMeasureOffset(newMeasure);
 							const cellPosition = Math.floor(
 								newCellOffset * this.editor.getCellsPerMeasure()
 							);

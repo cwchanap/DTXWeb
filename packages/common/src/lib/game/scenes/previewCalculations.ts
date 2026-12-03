@@ -254,7 +254,7 @@ export class PreviewCalculations {
 
 	/**
 	 * Wraps a Phaser-dependent measure-offset computation with caching.
-	 * `compute` is expected to be `super.getTotalMesaureOffest(measure)`.
+	 * `compute` is expected to be `super.getTotalMeasureOffset(measure)`.
 	 */
 	getCachedMeasureOffset(measure: number, compute: () => number): number {
 		this.validateCache();

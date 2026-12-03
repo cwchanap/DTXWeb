@@ -35,8 +35,7 @@ vi.mock('@dtx/common/game', () => ({
 		CELL_HEIGHT_UPDATE: 'cell-height-update'
 	},
 	Editor: { key: 'Editor' },
-	Preloader: { key: 'Preloader' },
-	MainMenu: { key: 'MainMenu' }
+	Preloader: { key: 'Preloader' }
 }));
 
 vi.mock('@dtx/common/components', () => ({
@@ -128,7 +127,6 @@ const mockStore = vi.hoisted(() => ({
 		})
 	},
 	currentSimfile: { set: vi.fn() },
-	activeScene: { set: vi.fn() },
 	isPreviewing: {
 		set: vi.fn(),
 		subscribe: vi.fn((cb: (v: unknown) => void) => {
@@ -267,11 +265,16 @@ describe('DesktopEditor', () => {
 		expect(mockEventBus.off).toHaveBeenCalledWith('validation-error', expect.any(Function));
 	});
 
-	it('initializes the Phaser game on mount', async () => {
+	it('starts the Editor scene directly without a menu selector', async () => {
 		render(DesktopEditor);
 		await waitFor(() => {
-			expect(mockStore.activeScene.set).toHaveBeenCalledWith('Editor');
+			expect(Phaser.Game).toHaveBeenCalled();
 		});
+
+		const config = (Phaser.Game as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0] as {
+			scene: { key: string }[];
+		};
+		expect(config.scene.map((scene) => scene.key)).toEqual(['Preloader', 'Editor', 'Preview']);
 	});
 
 	it('destroys the Phaser game on unmount', async () => {

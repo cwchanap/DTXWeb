@@ -48,11 +48,22 @@ describe('(app)/+layout.svelte', () => {
 		expect(screen.getByText('Drumery')).toBeInTheDocument();
 	});
 
-	it('renders navigation links', () => {
+	it('renders navigation links without a Play Game route', () => {
 		render(AppLayout, { props: { children: noopChildren } });
 		expect(screen.getByText('My Charts')).toBeInTheDocument();
 		expect(screen.getByText('Editor')).toBeInTheDocument();
-		expect(screen.getByText('Play Game')).toBeInTheDocument();
+		expect(screen.queryByText('Play Game')).not.toBeInTheDocument();
+		expect(screen.queryByLabelText('Play Game')).not.toBeInTheDocument();
+	});
+
+	it('omits Play Game in the collapsed sidebar', async () => {
+		render(AppLayout, { props: { children: noopChildren } });
+
+		await fireEvent.click(screen.getAllByRole('button')[0]);
+
+		expect(screen.queryByText('Play Game')).not.toBeInTheDocument();
+		expect(screen.queryByLabelText('Play Game')).not.toBeInTheDocument();
+		expect(screen.getByLabelText('Editor')).toBeInTheDocument();
 	});
 
 	it('toggles sidebar collapse on button click', async () => {

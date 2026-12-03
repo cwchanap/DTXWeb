@@ -48,7 +48,8 @@ The preview page builds `fileUrl` from the API's `PUBLIC_SIMFILE_BUCKET_URL`
   the collapsed state asserted by `auth-lifecycle.spec.ts`.
 - Chart list: `User`, `Music` and `Image` fallback icons align with artist/BPM/preview text;
   cards are not clipped at 1440 px.
-- Delete modal: `TriangleAlert` sits inside the red badge; title, copy and buttons are legible.
+- Delete modal: `TriangleAlert` sits inside the red badge; title, copy and buttons render (body
+  copy contrast is low in this capture).
 - Editor: chart 1004 is loaded (title "Test Sample Song", Artist "Test Artist", BPM 120,
   Level 85). Tabs, grid-spacing buttons and the Phaser grid render with Tailwind styling intact.
 - Preview: seeded chart 1002 renders real VexFlow notation, transport and Export MusicXML with

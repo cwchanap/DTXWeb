@@ -1585,7 +1585,7 @@ export const discoverCatalogFiles = async (
 	const exactFallbackProbeLevelByKey = new Map<string, number | null | undefined>();
 	const hasAvailableExactRatedFallback = async (
 		rowIndex: number,
-		excludedKey: string,
+		excludedKey?: string,
 		rejectedExactStemKey?: string,
 		{
 			excludeRowStem = false,
@@ -1950,7 +1950,8 @@ export const discoverCatalogFiles = async (
 				const sharedObject = resolveSetDefObject(ref);
 				// A missing reference is stronger than no fallback, but it must not
 				// hide a resolved candidate the row can actually load — even when
-				// that usable alias comes later in slot order.
+				// that usable alias comes later in slot order — or exact-rated
+				// catalog evidence that can still recover the row.
 				if (
 					!sharedObject &&
 					(hasUsableIneligibleAlias(index) ||
@@ -1961,7 +1962,8 @@ export const discoverCatalogFiles = async (
 						rowHasOwnStemFallback(index) ||
 						stemOwnerBlockedClaim ||
 						sharedRefBlockedClaim ||
-						priorBlockedRefClaim)
+						priorBlockedRefClaim ||
+						(await hasAvailableExactRatedFallback(index)))
 				)
 					continue;
 				// A later stem pass can learn a definitive rating by object key

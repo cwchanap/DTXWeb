@@ -567,7 +567,6 @@
 	};
 
 	onMount(async () => {
-		store.activeScene.set(Editor.key);
 		store.isPreviewing.subscribe((value) => {
 			isPreviewing = value;
 		});
@@ -779,22 +778,6 @@
 			}
 			refreshResultMessage = message;
 			showRefreshResultModal = true;
-
-			// Trigger auto-save to persist the links
-			if (matched > 0) {
-				// Get the editor scene and trigger auto-save
-				if (phaserRef.scene && phaserRef.scene.scene.key === Editor.key) {
-					const editorScene = phaserRef.scene as Editor;
-					if (
-						typeof (editorScene as unknown as { autoSaveChart?: () => Promise<void> })
-							.autoSaveChart === 'function'
-					) {
-						await (
-							editorScene as unknown as { autoSaveChart: () => Promise<void> }
-						).autoSaveChart();
-					}
-				}
-			}
 		} catch (error) {
 			console.error('Error refreshing sound library links:', error);
 			refreshResultMessage = 'Failed to refresh sound library links';

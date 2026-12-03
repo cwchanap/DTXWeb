@@ -9,7 +9,7 @@ import { SoundLibrary } from './soundLibrary';
 
 // Mock dependencies
 vi.mock('@dtx/common', async () => ({
-	...(await vi.importActual<object>('@dtx/common/audio/reference')),
+	...(await vi.importActual<object>('@dtx/common')),
 	DTXFile: vi.fn().mockImplementation(function (this: any) {
 		// ponytail: vitest 4+ constructable-mock rule â `new DTXFile()`
 		Object.assign(this, {

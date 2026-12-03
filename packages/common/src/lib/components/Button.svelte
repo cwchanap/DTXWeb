@@ -1,6 +1,4 @@
 <script lang="ts">
-	import { clsx } from 'clsx';
-
 	type Variant =
 		| 'default'
 		| 'primary'
@@ -141,7 +139,7 @@
 
 <button
 	{type}
-	class={clsx(
+	class={[
 		base,
 		variantClasses(variant),
 		sizeClasses(size),
@@ -150,7 +148,7 @@
 		getPaddingClasses(),
 		getPositionClasses(),
 		className
-	)}
+	]}
 	{disabled}
 	{role}
 	{onclick}

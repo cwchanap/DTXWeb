@@ -6,33 +6,22 @@
 			"dependsOn": ["^build"],
 			"outputs": ["dist/**", ".svelte-kit/**", "build/**", "out/**", "src-tauri/target/**"]
 		},
+		"transit": {
+			"dependsOn": ["^transit"]
+		},
 		"test": {
-			"dependsOn": ["^build"],
+			"dependsOn": ["transit"],
 			"outputs": ["coverage/**"]
 		},
 		"test:coverage": {
-			"dependsOn": ["^build"],
-			"outputs": ["coverage/**"]
-		},
-		"@dtx/common#test": {
-			"dependsOn": ["^build", "build"],
-			"outputs": ["coverage/**"]
-		},
-		"@dtx/common#test:coverage": {
-			"dependsOn": ["^build", "build"],
-			"outputs": ["coverage/**"]
-		},
-		"@dtx/ui-components#test": {
-			"dependsOn": ["^build", "build"],
-			"outputs": ["coverage/**"]
-		},
-		"@dtx/ui-components#test:coverage": {
-			"dependsOn": ["^build", "build"],
+			"dependsOn": ["transit"],
 			"outputs": ["coverage/**"]
 		},
 		"lint": {},
 		"//#format:root": {},
-		"check": {},
+		"check": {
+			"dependsOn": ["transit"]
+		},
 		"dev": {
 			"cache": false,
 			"persistent": true

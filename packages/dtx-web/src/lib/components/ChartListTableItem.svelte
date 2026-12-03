@@ -3,8 +3,7 @@
 	import { Popover } from '@skeletonlabs/skeleton-svelte';
 	import { EllipsisVertical, ExternalLink, Eye, Music } from '@lucide/svelte/icons';
 	import DownloadDropdown from '$lib/components/DownloadDropdown.svelte';
-	import { Modal } from '@dtx/ui-components/components';
-	import { Button } from '@dtx/ui-components';
+	import { Button, Modal } from '@dtx/common/components';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import toastStore from '$lib/toaster';

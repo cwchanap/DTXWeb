@@ -5,7 +5,7 @@
 	import { Popover } from '@skeletonlabs/skeleton-svelte';
 	import { formatLevelDisplay, buildPreviewUrl } from '$lib/utils';
 	import { EllipsisVertical } from '@lucide/svelte/icons';
-	import { Modal, Button } from '@dtx/ui-components/components';
+	import { Modal, Button } from '@dtx/common/components';
 	import DownloadDropdown from '$lib/components/DownloadDropdown.svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';

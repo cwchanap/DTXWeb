@@ -96,8 +96,8 @@ export default [
 		// component libs) where $app/paths resolve() doesn't exist; dtx-web
 		// keeps the rule active.
 		files: [
-			'packages/{common,dtx-desktop,ui-components}/**/*.svelte',
-			'packages/{common,dtx-desktop,ui-components}/**/*.svelte.{ts,js}'
+			'packages/{common,dtx-desktop}/**/*.svelte',
+			'packages/{common,dtx-desktop}/**/*.svelte.{ts,js}'
 		],
 		rules: {
 			'svelte/no-navigation-without-resolve': 'off'

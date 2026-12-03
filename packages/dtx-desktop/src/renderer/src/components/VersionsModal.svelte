@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { Zap, Server, Info } from '@lucide/svelte';
-	import Modal from '@dtx/ui-components/components/Modal.svelte';
+	import { Modal } from '@dtx/common/components';
 	import { onMount } from 'svelte';
 	import { desktopHost, type DesktopHostVersions } from '../services/desktopHost';
 

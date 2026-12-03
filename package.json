@@ -73,7 +73,6 @@
 		"packages/dtx-web",
 		"packages/dtx-desktop",
 		"packages/common",
-		"packages/ui-components",
 		"packages/dtx-api",
 		"packages/e2e-web",
 		"packages/e2e-desktop",

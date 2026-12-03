@@ -5,7 +5,7 @@
  * This implementation stores files in browser memory
  */
 
-import type { IFileProvider } from '@dtx/common/services/fileProvider';
+import type { IFileProvider } from '@dtx/common';
 import * as FileManager from '@dtx/common/services/fileManager';
 
 export class WebFileProvider implements IFileProvider {

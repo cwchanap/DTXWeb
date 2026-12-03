@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { X, Music, Trash2 } from '@lucide/svelte/icons';
 	import { SoundLibrary } from '$lib/services/soundLibrary';
-	import { Modal } from '@dtx/ui-components/components';
+	import { Modal } from '@dtx/common/components';
 
 	interface LibraryFile {
 		hash: string;

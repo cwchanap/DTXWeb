@@ -17,7 +17,7 @@ vi.mock('$lib/services/workspaceService', () => ({
 	workspaceService: mockService
 }));
 
-vi.mock('@dtx/ui-components/components', () => ({
+vi.mock('@dtx/common/components', () => ({
 	Modal: ModalStub
 }));
 

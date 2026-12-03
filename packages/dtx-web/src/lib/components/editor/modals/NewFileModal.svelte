@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Modal } from '@dtx/ui-components/components';
+	import { Modal } from '@dtx/common/components';
 
 	interface Props {
 		show: boolean;

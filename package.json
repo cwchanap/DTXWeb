@@ -83,6 +83,6 @@
 		"@wdio/native-utils": "^2.8.1"
 	},
 	"overrides": {
-		"@wdio/native-utils": "^2.8.0"
+		"@wdio/native-utils": "^2.8.1"
 	}
 }

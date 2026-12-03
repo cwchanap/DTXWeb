@@ -2033,7 +2033,14 @@ export const discoverCatalogFiles = async (
 							break;
 						}
 					}
-					if (stillNeededElsewhere) continue;
+					if (stillNeededElsewhere) {
+						// The other row can still settle elsewhere after its exact
+						// claim yields; keep this alias retryable instead of
+						// dropping the row out of every later pending pass.
+						sharedRefBlockedClaim = true;
+						recordBlockedRef(index, ref);
+						continue;
+					}
 				}
 				// A ./ alias does not transfer the uploader's filename-stem
 				// ownership to this label. Leave a unique stem owner's chart

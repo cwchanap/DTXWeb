@@ -968,6 +968,7 @@ export const discoverCatalogFiles = async (
 		// SET.def passes even when its rating is stale. It is a fixed assignment,
 		// not ordinary capacity another row can borrow in this matching estimate.
 		const fixedDirectCandidateKeyByRowIndex = new Map<number, string>();
+		const blockedDirectReferenceKeysByRowIndex = new Map<number, Set<string>>();
 		for (const index of otherUnclaimedRowIndexes) {
 			const row = dtxFiles[index];
 			const label = row.label.toLowerCase();
@@ -983,6 +984,29 @@ export const discoverCatalogFiles = async (
 					!isDirectRawRef(ref, object.key)
 				)
 					continue;
+				const probed = fileLevelByRef.get(ref) ?? probedLevelByKey.get(object.key);
+				const sharedLabels = labelsByResolvedKey.get(object.key);
+				let blockedBySharedExactClaim = false;
+				if (sharedLabels && sharedLabels.size > 1) {
+					for (const otherLabel of sharedLabels) {
+						if (otherLabel === label) continue;
+						blockedBySharedExactClaim = dtxFiles.some(
+							(other, otherIndex) =>
+								!rowsClaimedBySetDef.has(otherIndex) &&
+								other.label.toLowerCase() === otherLabel &&
+								normalizeLevel(other.level) === probed
+						);
+						if (blockedBySharedExactClaim) break;
+					}
+				}
+				// A bare reference that the claim loop will yield to another
+				// label's exact-rated shared alias is not a fixed assignment.
+				if (blockedBySharedExactClaim) {
+					const blockedKeys = blockedDirectReferenceKeysByRowIndex.get(index);
+					if (blockedKeys) blockedKeys.add(object.key);
+					else blockedDirectReferenceKeysByRowIndex.set(index, new Set([object.key]));
+					continue;
+				}
 				if (!isSetDefRefUsableForRow(ref, index, label, rowLevel)) continue;
 				usableDirectKeys.add(object.key);
 			}
@@ -1109,6 +1133,7 @@ export const discoverCatalogFiles = async (
 			const rowLabel = row.label.toLowerCase();
 			const refLabels = labelsByResolvedKey.get(key);
 			if (!refLabels) return true;
+			if (blockedDirectReferenceKeysByRowIndex.get(demandRowIndex)?.has(key)) return false;
 			if (refLabels.has(rowLabel)) return true;
 			// A released reference is positional capacity for other rows, but
 			// not for the row whose exact-rated chart this direct claim is
@@ -1285,9 +1310,27 @@ export const discoverCatalogFiles = async (
 				!sameStemAlternativeKeys.has(key) &&
 				(!referencedKeys.has(key) || keysDeferredForExactMatch.has(key))
 		).length;
+		const ordinaryCoveredRowIndexes = new Set(ordinaryKeyOwner.values());
+		const deepResidualRows = ordinaryDemandRowIndexes.filter(
+			(index) => !ordinaryCoveredRowIndexes.has(index)
+		);
+		const deepPositionalCoverage =
+			deepFallbackKeyCount === deepResidualRows.length
+				? deepResidualRows.filter((index) => index !== rowIndex).length
+				: 0;
+		// Deep positional pairing is weaker than an explicit reference to the
+		// claimed key; treating that substitution as risk-free can displace
+		// direct evidence with a positional guess.
+		const directKeyLabels = labelsByResolvedKey.get(directKey);
+		const substitutesDirectReference = deepResidualRows.some(
+			(index) =>
+				index !== rowIndex && directKeyLabels?.has(dtxFiles[index].label.toLowerCase())
+		);
 		return {
-			coveredRowCount: coveredRowsExcludingClaimant(ordinaryKeyOwner),
-			positionalRisk: deepFallbackKeyCount !== outsideOrdinaryDemand - ordinaryCoverage
+			coveredRowCount:
+				coveredRowsExcludingClaimant(ordinaryKeyOwner) + deepPositionalCoverage,
+			positionalRisk:
+				deepFallbackKeyCount !== deepResidualRows.length || substitutesDirectReference
 		};
 	};
 	const fallbackBackedDirectClaimWouldStrandRow = async (

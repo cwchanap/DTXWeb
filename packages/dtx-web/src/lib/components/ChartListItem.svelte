@@ -4,7 +4,17 @@
 	import type { SimfileModel } from '@dtx/common';
 	import { Popover } from '@skeletonlabs/skeleton-svelte';
 	import { formatLevelDisplay, buildPreviewUrl } from '$lib/utils';
-	import { EllipsisVertical } from '@lucide/svelte/icons';
+	import {
+		EllipsisVertical,
+		Eye,
+		EyeOff,
+		FileDown,
+		Music,
+		SquarePen,
+		Trash2,
+		TriangleAlert,
+		User
+	} from '@lucide/svelte/icons';
 	import { Modal, Button } from '@dtx/common/components';
 	import DownloadDropdown from '$lib/components/DownloadDropdown.svelte';
 	import { goto } from '$app/navigation';
@@ -111,19 +121,7 @@
 									justify="start"
 									class="text-slate-300 hover:bg-purple-600/20 hover:text-purple-200"
 								>
-									<svg
-										class="mr-3 h-4 w-4"
-										fill="none"
-										stroke="currentColor"
-										viewBox="0 0 24 24"
-									>
-										<path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											stroke-width="2"
-											d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3"
-										></path>
-									</svg>
+									<Music class="mr-3 h-4 w-4" />
 									{$_('chart_list.open_in_editor')}
 								</Button>
 							{/if}
@@ -133,19 +131,7 @@
 									class="flex items-center gap-3 px-4 py-2 text-sm text-slate-300 transition-colors hover:bg-purple-600/20 hover:text-purple-200"
 									role="menuitem"
 								>
-									<svg
-										class="h-4 w-4"
-										fill="none"
-										stroke="currentColor"
-										viewBox="0 0 24 24"
-									>
-										<path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											stroke-width="2"
-											d="M15 12a3 3 0 11-6 0 3 3 0 016 0z M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"
-										></path>
-									</svg>
+									<Eye class="h-4 w-4" />
 									{$_('preview.open')}
 								</a>
 							{/if}
@@ -155,19 +141,7 @@
 									class="flex items-center gap-3 px-4 py-2 text-sm text-slate-300 transition-colors hover:bg-purple-600/20 hover:text-purple-200"
 									role="menuitem"
 								>
-									<svg
-										class="h-4 w-4"
-										fill="none"
-										stroke="currentColor"
-										viewBox="0 0 24 24"
-									>
-										<path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											stroke-width="2"
-											d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-										></path>
-									</svg>
+									<SquarePen class="h-4 w-4" />
 									Edit details
 								</a>
 							{/if}
@@ -182,21 +156,11 @@
 									justify="start"
 									class="text-slate-300 hover:bg-cyan-600/20 hover:text-cyan-200"
 								>
-									<svg
-										class="mr-3 h-4 w-4"
-										fill="none"
-										stroke="currentColor"
-										viewBox="0 0 24 24"
-									>
-										<path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											stroke-width="2"
-											d={item.isPublished
-												? 'M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.878 9.878L3 3m6.878 6.878L12 12m-3-3l6-6'
-												: 'M15 12a3 3 0 11-6 0 3 3 0 016 0z M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z'}
-										></path>
-									</svg>
+									{#if item.isPublished}
+										<EyeOff class="mr-3 h-4 w-4" />
+									{:else}
+										<Eye class="mr-3 h-4 w-4" />
+									{/if}
 									{item.isPublished ? 'Unpublish' : 'Publish'}
 								</Button>
 							{/if}
@@ -209,19 +173,7 @@
 									justify="start"
 									class="text-slate-300 hover:bg-red-600/20 hover:text-red-200"
 								>
-									<svg
-										class="mr-3 h-4 w-4"
-										fill="none"
-										stroke="currentColor"
-										viewBox="0 0 24 24"
-									>
-										<path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											stroke-width="2"
-											d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-										></path>
-									</svg>
+									<Trash2 class="mr-3 h-4 w-4" />
 									Delete
 								</Button>
 							{/if}
@@ -234,35 +186,11 @@
 		<!-- Artist and BPM info -->
 		<div class="mb-4 space-y-2">
 			<div class="flex items-center gap-2">
-				<svg
-					class="h-4 w-4 text-purple-400"
-					fill="none"
-					stroke="currentColor"
-					viewBox="0 0 24 24"
-				>
-					<path
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						stroke-width="2"
-						d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"
-					></path>
-				</svg>
+				<User class="h-4 w-4 text-purple-400" />
 				<span class="font-medium text-slate-300">{item.artist}</span>
 			</div>
 			<div class="flex items-center gap-2">
-				<svg
-					class="h-4 w-4 text-cyan-400"
-					fill="none"
-					stroke="currentColor"
-					viewBox="0 0 24 24"
-				>
-					<path
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						stroke-width="2"
-						d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3"
-					></path>
-				</svg>
+				<Music class="h-4 w-4 text-cyan-400" />
 				<span class="font-medium text-slate-300">{item.bpm} BPM</span>
 			</div>
 		</div>
@@ -321,14 +249,7 @@
 						rel="noopener noreferrer"
 						class="music-btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm"
 					>
-						<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								stroke-width="2"
-								d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-							></path>
-						</svg>
+						<FileDown class="h-4 w-4" />
 						{$_('blog.download')}
 					</a>
 					<!-- eslint-enable svelte/no-navigation-without-resolve -->
@@ -355,19 +276,7 @@
 			<div
 				class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full bg-red-600/20"
 			>
-				<svg
-					class="h-5 w-5 text-red-400"
-					fill="none"
-					stroke="currentColor"
-					viewBox="0 0 24 24"
-				>
-					<path
-						stroke-linecap="round"
-						stroke-linejoin="round"
-						stroke-width="2"
-						d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z"
-					></path>
-				</svg>
+				<TriangleAlert class="h-5 w-5 text-red-400" />
 			</div>
 			<div>
 				<h3 class="text-lg font-semibold text-slate-100">Confirm Deletion</h3>

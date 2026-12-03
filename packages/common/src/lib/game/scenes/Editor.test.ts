@@ -94,8 +94,8 @@ describe('Editor Scene', () => {
 		// Mock the methods that would be called during create()
 		editorScene.drawPanel = vi.fn();
 		editorScene.drawNotes = vi.fn();
-		editorScene.parseMesaureLength = vi.fn();
-		editorScene.getTotalMesaureOffest = vi.fn();
+		editorScene.parseMeasureLength = vi.fn();
+		editorScene.getTotalMeasureOffset = vi.fn();
 	});
 
 	afterEach(() => {
@@ -1097,7 +1097,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
-			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+			editorScene.getTotalMeasureOffset = vi.fn().mockReturnValue(0);
 			editorScene['panelContainer'] = {
 				y: 0,
 				getByName: vi.fn().mockReturnValue(null)
@@ -1139,7 +1139,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
-			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+			editorScene.getTotalMeasureOffset = vi.fn().mockReturnValue(0);
 
 			// Right-click hit-tests the drawn rect: the note at lane 2/measure
 			// 0/offset 0.25 draws at x [102,148], y [477,498].
@@ -1190,7 +1190,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
-			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+			editorScene.getTotalMeasureOffset = vi.fn().mockReturnValue(0);
 
 			const laneId = '18';
 			const laneMeasureNote = new LaneMeasureNote(
@@ -1241,7 +1241,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
-			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+			editorScene.getTotalMeasureOffset = vi.fn().mockReturnValue(0);
 
 			const handlePointerDownSpy = vi
 				.spyOn(editorScene['noteManager'], 'handlePointerDown')
@@ -1285,7 +1285,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
-			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+			editorScene.getTotalMeasureOffset = vi.fn().mockReturnValue(0);
 
 			// Use a plain object without removeNote to cover the fallback path (lines 220-223)
 			const laneId = editorScene.getLaneConfigs()[2].id;
@@ -1340,7 +1340,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
-			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+			editorScene.getTotalMeasureOffset = vi.fn().mockReturnValue(0);
 
 			// laneIndex=2 → laneId='18', measure=0, cellOffset=0.25
 			const laneId = '18';
@@ -1398,7 +1398,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
-			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+			editorScene.getTotalMeasureOffset = vi.fn().mockReturnValue(0);
 
 			// laneIndex=2 → laneId='18', measure=0, cellOffset=0.25
 			const laneId = '18';
@@ -1455,7 +1455,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
-			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+			editorScene.getTotalMeasureOffset = vi.fn().mockReturnValue(0);
 
 			// A widened-pattern position (95/384) is stored exactly but drawn at
 			// the 192-grid snap 0.25 — the old 0.001-tolerance lookup missed it.
@@ -1515,7 +1515,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
-			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+			editorScene.getTotalMeasureOffset = vi.fn().mockReturnValue(0);
 
 			// 1/384 and 1/192 snap to the same 192 cell and stack visually.
 			// Both drawn rects overlap, so the click resolves to the chip
@@ -1580,7 +1580,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
-			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+			editorScene.getTotalMeasureOffset = vi.fn().mockReturnValue(0);
 
 			// A stacked HH (lane 2, stack 2) is shifted into the next lane and
 			// overlaps a closed HH drawn later (stack 0). The click resolves to
@@ -1660,7 +1660,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
-			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+			editorScene.getTotalMeasureOffset = vi.fn().mockReturnValue(0);
 
 			// Duplicate #NNN18 lines produce one group per pattern line for the
 			// same lane/measure; deletion must remove the chip from the group
@@ -1712,7 +1712,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
-			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+			editorScene.getTotalMeasureOffset = vi.fn().mockReturnValue(0);
 
 			// Two pattern lines put a chip at the same lane/measure/offset.
 			// Only one graphic exists (keyed by that offset) and drawNote
@@ -1791,7 +1791,7 @@ describe('Editor Scene', () => {
 			Object.defineProperty(editorScene, 'offsetX', { get: () => 0, configurable: true });
 			Object.defineProperty(editorScene, 'offsetY', { get: () => 600, configurable: true });
 			editorScene['cellWidth'] = 50;
-			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+			editorScene.getTotalMeasureOffset = vi.fn().mockReturnValue(0);
 
 			const laneId = '18';
 			const laneMeasureNote = new LaneMeasureNote(
@@ -1890,7 +1890,7 @@ describe('Editor Scene', () => {
 		it('should update panelContainer.y on MEASURE_GOTO event', () => {
 			editorScene.create();
 			editorScene['panelContainer'] = { y: 0, getByName: vi.fn() } as any;
-			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(200);
+			editorScene.getTotalMeasureOffset = vi.fn().mockReturnValue(200);
 
 			const eventBusOnMock = EventBus.on as MockedFn;
 			const measureGotoCallback = eventBusOnMock.mock.calls.find(
@@ -2348,7 +2348,7 @@ describe('Editor Scene', () => {
 				add: vi.fn()
 			};
 			editorScene['panelContainer'] = mockPanelContainer as any;
-			editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+			editorScene.getTotalMeasureOffset = vi.fn().mockReturnValue(0);
 			vi.spyOn(editorScene['noteManager'], 'findNearbyNotes').mockReturnValue([]);
 		});
 
@@ -2907,7 +2907,7 @@ describe('Editor Scene', () => {
 		const cellOffset = 0.25;
 		const noteKey = `note-${laneIndex}-${measure}-${cellOffset}`;
 		const textKey = `text-${laneIndex}-${measure}-${cellOffset}`;
-		editorScene.getTotalMesaureOffest = vi.fn().mockReturnValue(0);
+		editorScene.getTotalMeasureOffset = vi.fn().mockReturnValue(0);
 		editorScene['notes'] = {
 			[laneId]: [
 				new LaneMeasureNote(measure, laneId, [{ noteID: '01', position: cellOffset }], 1),

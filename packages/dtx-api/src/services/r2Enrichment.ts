@@ -1353,18 +1353,34 @@ export const discoverCatalogFiles = async (
 		const alreadyClaimed = rowsClaimedBySetDef.has(rowIndex);
 		const alreadyUsed = usedDtxKeys.has(directKey);
 		const previousMatchedKey = matchedKeysByRowIndex.get(rowIndex);
-		// Judge the row's stem alternative in the pre-claim world: the claim
-		// marks the row, which hides its own stem ownership from the check.
+		// Judge the row's exact-rated alternatives in the pre-claim world: the
+		// claim marks the row, which hides its ownership evidence from the check.
 		const hadExactRatedStemFallback = await rowHasExactRatedStemFallback(rowIndex, directKey);
+		const claimIsDirectRawOwned =
+			directRawOwnerRowIndexesByKey.get(directKey)?.includes(rowIndex) ?? false;
+		// Non-stem exact evidence is weaker than direct raw ownership. When it is
+		// not already known, only referenced surplus charts are worth probing: an
+		// unreferenced chart may be positional evidence another row still needs.
+		const hadNonStemExactRatedFallback =
+			!hadExactRatedStemFallback &&
+			!claimIsDirectRawOwned &&
+			(await hasAvailableExactRatedFallback(rowIndex, directKey, undefined, {
+				excludeRowStem: true,
+				probeUnreferencedKeys: false
+			}));
 		rowsClaimedBySetDef.add(rowIndex);
 		usedDtxKeys.add(directKey);
 		setMatchedKey(rowIndex, directKey);
 		try {
 			// The claim is only optional when the row has another path to its
-			// chart — a usable SET.def reference, or its own exact-rated stem
-			// chart outside those references. Without either, rejecting the
+			// chart — a usable SET.def reference or exact-rated fallback outside
+			// the claim. Without either, rejecting the
 			// claim would just move the stranding onto this row.
-			if (!hasUsableSetDefFallback(rowIndex, directKey) && !hadExactRatedStemFallback)
+			if (
+				!hasUsableSetDefFallback(rowIndex, directKey) &&
+				!hadExactRatedStemFallback &&
+				!hadNonStemExactRatedFallback
+			)
 				return false;
 			const afterClaim = await fallbackBackedDirectClaimCoverageAfterClaim(
 				rowIndex,
@@ -1570,13 +1586,22 @@ export const discoverCatalogFiles = async (
 	const hasAvailableExactRatedFallback = async (
 		rowIndex: number,
 		excludedKey: string,
-		rejectedExactStemKey?: string
+		rejectedExactStemKey?: string,
+		{
+			excludeRowStem = false,
+			probeUnreferencedKeys = true
+		}: { excludeRowStem?: boolean; probeUnreferencedKeys?: boolean } = {}
 	): Promise<boolean> => {
-		const rowLevel = normalizeLevel(dtxFiles[rowIndex].level);
+		const row = dtxFiles[rowIndex];
+		const rowLevel = normalizeLevel(row.level);
+		const rowStemKey = excludeRowStem
+			? uniqueEligibleStemKeyByStem.get(row.label.toLowerCase())
+			: undefined;
 		for (const key of dtxObjectKeys) {
 			if (
 				key === excludedKey ||
 				key === rejectedExactStemKey ||
+				key === rowStemKey ||
 				usedDtxKeys.has(key) ||
 				keyIsAssignedToRow(key) ||
 				!isCatalogEligibleKey(key) ||
@@ -1588,6 +1613,7 @@ export const discoverCatalogFiles = async (
 			if (stemOwnerIndex !== -1 && stemOwnerIndex !== rowIndex) continue;
 			let level = fileLevelByKey.get(key) ?? probedLevelByKey.get(key);
 			if (level === undefined) {
+				if (!probeUnreferencedKeys && !referencedKeys.has(key)) continue;
 				if (!exactFallbackProbeLevelByKey.has(key)) {
 					exactFallbackProbeLevelByKey.set(key, await probeChartLevel(key));
 				}

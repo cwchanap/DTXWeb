@@ -10793,6 +10793,33 @@ describe('PR365 review assignment regressions', () => {
 		]);
 	});
 
+	it('counts a non-stem exact fallback before bypassing capacity checks', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL BASIC\n#L1FILE ./basic.dtx\n#L2LABEL EXTRA\n#L2FILE 02.dtx\n#L3LABEL ADV\n#L3FILE ./basic.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 70\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 60 },
+					{ label: 'ADV', level: 50 },
+					{ label: 'HARD', level: 40 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/02.dtx',
+			'https://cdn.example.test/42/01.dtx',
+			'https://cdn.example.test/42/basic.dtx'
+		]);
+	});
 	it('retains a definitive zero probe result for the stem fallback', async () => {
 		const discovery = await discoverCatalogFiles(
 			makeChartBucket({

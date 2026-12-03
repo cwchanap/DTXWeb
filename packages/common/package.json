@@ -51,6 +51,7 @@
 		"svelte"
 	],
 	"dependencies": {
+		"eventemitter3": "^5.0.1",
 		"jszip": "^3.10.2",
 		"xa_decoder": "^0.1.2"
 	}

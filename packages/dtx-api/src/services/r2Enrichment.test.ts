@@ -10725,6 +10725,74 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/hard.dtx'
 		]);
 	});
+
+	it('counts deep positional coverage when comparing exact claims', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL HARD\n#L1FILE ./basic.dtx\n#L2LABEL HARD\n#L2FILE ./02.dtx\n',
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/02.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 40\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 40 },
+					{ label: 'ADV', level: 40 },
+					{ label: 'HARD', level: 50 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/a.dtx',
+			'https://cdn.example.test/42/nested/b.dtx',
+			'https://cdn.example.test/42/basic.dtx'
+		]);
+	});
+
+	it('keeps a blocked bare reference out of fixed coverage', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def': [
+					'#L1LABEL ADV',
+					'#L1FILE ./adv.dtx',
+					'#L2LABEL ADV',
+					'#L2FILE basic.dtx',
+					'#L3LABEL HARD',
+					'#L3FILE ./01.dtx',
+					'#L4LABEL HARD',
+					'#L4FILE ./adv.dtx',
+					'#L5LABEL BASIC',
+					'#L5FILE 01.dtx'
+				].join('\n'),
+				'42/basic.dtx': '#TITLE: Song\n#DLEVEL: 50\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 40\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 70 },
+					{ label: 'ADV', level: 40 },
+					{ label: 'HARD', level: 40 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/basic.dtx',
+			'https://cdn.example.test/42/adv.dtx',
+			'https://cdn.example.test/42/01.dtx'
+		]);
+	});
+
 	it('retains a definitive zero probe result for the stem fallback', async () => {
 		const discovery = await discoverCatalogFiles(
 			makeChartBucket({

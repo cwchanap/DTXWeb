@@ -5,11 +5,20 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DETECTOR="$SCRIPT_DIR/ci-affected-scope.sh"
 FIXTURES_DIR="$SCRIPT_DIR/fixtures"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/ci-affected-scope.XXXXXX")"
 REAL_GIT="$(command -v git)"
 ORIGINAL_PATH="$PATH"
+SMOKE_WORKTREE=""
+SMOKE_BRANCH=""
 
 cleanup() {
+	if [[ -n "$SMOKE_WORKTREE" ]]; then
+		"$REAL_GIT" -C "$REPO_ROOT" worktree remove --force "$SMOKE_WORKTREE" >/dev/null 2>&1 || true
+	fi
+	if [[ -n "$SMOKE_BRANCH" ]]; then
+		"$REAL_GIT" -C "$REPO_ROOT" branch -D "$SMOKE_BRANCH" >/dev/null 2>&1 || true
+	fi
 	rm -rf "$TEST_ROOT"
 }
 trap cleanup EXIT
@@ -207,6 +216,84 @@ run_expected() {
 	echo "PASS: $test_name"
 }
 
+run_real_detector() {
+	local repo="$1"
+	local mode="$2"
+	local base="$3"
+	local head="$4"
+
+	(
+		cd "$repo"
+		PATH="$ORIGINAL_PATH" \
+		TURBO_SCM_BASE="$base" \
+		TURBO_SCM_HEAD="$head" \
+		"$DETECTOR" "$mode"
+	)
+}
+
+commit_smoke_change() {
+	local repo="$1"
+	local message="$2"
+
+	"$REAL_GIT" -C "$repo" add -A
+	"$REAL_GIT" -C "$repo" \
+		-c user.email=ci-affected-scope@example.invalid \
+		-c user.name=ci-affected-scope-smoke \
+		commit -q --no-verify -m "$message"
+}
+
+assert_real_gate() {
+	local repo="$1"
+	local base="$2"
+	local head="$3"
+	local expected="$4"
+	local description="$5"
+	local mode
+	local output
+
+	for mode in unit lint; do
+		if ! output="$(run_real_detector "$repo" "$mode" "$base" "$head" 2>"$repo/stderr-real.log")"; then
+			fail "$description ($mode) failed: $(<"$repo/stderr-real.log")"
+		fi
+		assert_equals "$expected" "$output" "$description ($mode)"
+	done
+	echo "PASS: $description"
+}
+
+# Real Turbo smoke: exercise the actual turbo.json global inputs through the real
+# detector, which fetches the pinned turbo version inside the disposable worktree.
+run_real_turbo_smoke() {
+	local repo="$TEST_ROOT/real-turbo-smoke"
+	local base
+	local head
+
+	command -v bunx >/dev/null 2>&1 || fail 'bunx is required for the real Turbo smoke test'
+
+	SMOKE_WORKTREE="$repo"
+	SMOKE_BRANCH="ci-scope-smoke-$$"
+	"$REAL_GIT" -C "$REPO_ROOT" worktree add -q -b "$SMOKE_BRANCH" "$repo" HEAD ||
+		fail 'could not create the real Turbo smoke-test worktree'
+	base="$("$REAL_GIT" -C "$repo" rev-parse HEAD)"
+
+	printf '\n// real Turbo smoke: mock\n' >>"$repo/__mocks__/svelte-i18n.ts"
+	commit_smoke_change "$repo" 'smoke: isolated mock change'
+	head="$("$REAL_GIT" -C "$repo" rev-parse HEAD)"
+	assert_real_gate "$repo" "$base" "$head" true 'real Turbo mock-only gate'
+	"$REAL_GIT" -C "$repo" reset -q --hard "$base"
+
+	printf '\n# real Turbo smoke: named workflow\n' >>"$repo/.github/workflows/lint-and-format.yml"
+	commit_smoke_change "$repo" 'smoke: isolated named workflow change'
+	head="$("$REAL_GIT" -C "$repo" rev-parse HEAD)"
+	assert_real_gate "$repo" "$base" "$head" true 'real Turbo named-workflow gate'
+	"$REAL_GIT" -C "$repo" reset -q --hard "$base"
+
+	mkdir -p "$repo/docs"
+	printf 'real Turbo smoke\n' >"$repo/docs/real-turbo-smoke.md"
+	commit_smoke_change "$repo" 'smoke: docs only'
+	head="$("$REAL_GIT" -C "$repo" rev-parse HEAD)"
+	assert_real_gate "$repo" "$base" "$head" false 'real Turbo docs-only skip'
+}
+
 run_expected web-unit unit turbo-web.json true packages/dtx-web/src/change.ts web
 run_expected infrastructure-unit unit turbo-infrastructure.json true packages/infrastructure/src/access.ts infrastructure
 
@@ -223,6 +310,8 @@ run_expected mock-global-invalidation unit turbo-global-dependencies.json true _
 run_expected mock-global-invalidation-lint lint turbo-global-dependencies.json true __mocks__/svelte-i18n.ts mock
 run_expected workflow-global-invalidation unit turbo-global-dependencies.json true .github/workflows/lint-and-format.yml workflow
 run_expected workflow-global-invalidation-lint lint turbo-global-dependencies.json true .github/workflows/lint-and-format.yml workflow
+
+run_real_turbo_smoke
 
 run_expected codeql-typescript codeql turbo-empty.json '["javascript-typescript"]' packages/dtx-web/src/change.ts codeql
 

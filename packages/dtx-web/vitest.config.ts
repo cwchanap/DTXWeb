@@ -40,7 +40,6 @@ export default defineConfig({
 				'**/app.html',
 				'**/app.d.ts',
 				'**/app.css',
-				'**/constant.ts',
 				'**/global.d.ts',
 				'**/hooks.server.ts',
 				'**/e2e/**'

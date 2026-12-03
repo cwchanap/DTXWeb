@@ -5,8 +5,10 @@ describe('main game configuration', () => {
 	describe('scene management', () => {
 		it('should include all required scenes in correct order', () => {
 			const sceneClasses = config.scene as Phaser.Types.Scenes.SceneType[];
-			expect(sceneClasses.length).toBe(4);
+			expect(sceneClasses.length).toBe(3);
 			expect((sceneClasses[0] as any).name).toBe('Preloader'); // First scene must be Preloader
+			expect((sceneClasses[1] as any).name).toBe('Editor');
+			expect((sceneClasses[2] as any).name).toBe('Preview');
 		});
 
 		it('should have game configuration with expected dimensions and styling', () => {

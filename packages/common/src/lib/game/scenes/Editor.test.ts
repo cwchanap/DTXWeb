@@ -70,16 +70,6 @@ vi.mock('svelte/store', () => ({
 		return null; // Default fallback
 	})
 }));
-vi.mock('$lib/services/tempChartStorage', () => ({
-	TempChartStorage: {
-		save: vi.fn(),
-		load: vi.fn(() => null),
-		remove: vi.fn(),
-		exists: vi.fn(() => false),
-		clearAll: vi.fn(),
-		getStorageKey: vi.fn()
-	}
-}));
 
 describe('Editor Scene', () => {
 	let editorScene: Editor;
@@ -188,18 +178,6 @@ describe('Editor Scene', () => {
 		expect(editorScene['soundChipSubscription']).toBeNull();
 	});
 
-	it('should destroy and null out autoSaveTimeout when restarting with active timeout', () => {
-		editorScene.create();
-
-		const mockTimeout = { destroy: vi.fn() };
-		editorScene['autoSaveTimeout'] = mockTimeout as any;
-
-		editorScene.restart();
-
-		expect(mockTimeout.destroy).toHaveBeenCalled();
-		expect(editorScene['autoSaveTimeout']).toBeNull();
-	});
-
 	it('should enable browser context menu when scene is shut down', () => {
 		// First create the scene to set up the event listener
 		editorScene.create();
@@ -212,18 +190,6 @@ describe('Editor Scene', () => {
 
 		// Verify that removeEventListener was called
 		expect(removeEventListenerSpy).toHaveBeenCalledWith('contextmenu', expect.any(Function));
-	});
-
-	it('should destroy and null out autoSaveTimeout when shutting down with active timeout', () => {
-		editorScene.create();
-
-		const mockTimeout = { destroy: vi.fn() };
-		editorScene['autoSaveTimeout'] = mockTimeout as any;
-
-		editorScene.shutdown();
-
-		expect(mockTimeout.destroy).toHaveBeenCalled();
-		expect(editorScene['autoSaveTimeout']).toBeNull();
 	});
 
 	it('removes its EventBus handlers on shutdown so a destroyed scene cannot redraw later', () => {
@@ -918,20 +884,6 @@ describe('Editor Scene', () => {
 		});
 	});
 
-	describe('clearTempStorage', () => {
-		it('should set dirty to false after clearing temp storage', () => {
-			editorScene.setDirty(true);
-			editorScene.clearTempStorage();
-			expect(editorScene.getDirty()).toBe(false);
-		});
-	});
-
-	describe('autoSaveChart', () => {
-		it('should resolve without throwing (default no-op implementation)', async () => {
-			await expect(editorScene.autoSaveChart()).resolves.toBeUndefined();
-		});
-	});
-
 	describe('updateGridSpacing', () => {
 		it('should ignore invalid (zero) cellsPerMeasure values', () => {
 			const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -1097,20 +1049,15 @@ describe('Editor Scene', () => {
 	});
 
 	describe('setOnNotesModified callback', () => {
-		it('should call setDirty(true) and debouncedAutoSave when notes are modified', () => {
+		it('should mark the editor dirty when notes are modified', () => {
 			const setDirtySpy = vi.spyOn(editorScene, 'setDirty');
-			const debouncedAutoSaveSpy = vi
-				.spyOn(editorScene as any, 'debouncedAutoSave')
-				.mockImplementation(() => {});
 
 			// The callback was registered in the constructor via noteManager.setOnNotesModified
 			(editorScene['noteManager'] as any)['onNotesModified']();
 
 			expect(setDirtySpy).toHaveBeenCalledWith(true);
-			expect(debouncedAutoSaveSpy).toHaveBeenCalled();
 
 			setDirtySpy.mockRestore();
-			debouncedAutoSaveSpy.mockRestore();
 		});
 	});
 
@@ -1443,7 +1390,7 @@ describe('Editor Scene', () => {
 			syncNotesToStoreSpy.mockRestore();
 		});
 
-		it('should remove the last right-clicked note and mark the editor dirty for autosave', () => {
+		it('should remove the last right-clicked note and mark the editor dirty', () => {
 			editorScene.create();
 			editorScene['isEditing'] = true;
 
@@ -1480,9 +1427,6 @@ describe('Editor Scene', () => {
 				.spyOn(editorScene as any, 'syncNotesToStore')
 				.mockImplementation(() => {});
 			const setDirtySpy = vi.spyOn(editorScene, 'setDirty').mockImplementation(() => {});
-			const debouncedAutoSaveSpy = vi
-				.spyOn(editorScene as any, 'debouncedAutoSave')
-				.mockImplementation(() => {});
 
 			const inputOnMock = editorScene.input.on as MockedFn;
 			const pointerdownHandler = inputOnMock.mock.calls.find(
@@ -1496,13 +1440,11 @@ describe('Editor Scene', () => {
 			expect(editorScene['notes'][laneId]).toBeUndefined();
 			expect(syncNotesToStoreSpy).toHaveBeenCalled();
 			expect(setDirtySpy).toHaveBeenCalledWith(true);
-			expect(debouncedAutoSaveSpy).toHaveBeenCalled();
 
 			handlePointerDownSpy.mockRestore();
 			recordDeleteActionSpy.mockRestore();
 			syncNotesToStoreSpy.mockRestore();
 			setDirtySpy.mockRestore();
-			debouncedAutoSaveSpy.mockRestore();
 		});
 
 		it('should delete the stored off-grid note when right-clicking its drawn position', () => {
@@ -2025,20 +1967,6 @@ describe('Editor Scene', () => {
 		});
 	});
 
-	describe('debouncedAutoSave', () => {
-		it('should schedule auto-save using time.delayedCall', () => {
-			editorScene['debouncedAutoSave']();
-			expect(editorScene.time.delayedCall).toHaveBeenCalled();
-		});
-
-		it('should destroy existing timeout before creating a new one', () => {
-			const mockTimeout = { destroy: vi.fn() };
-			editorScene['autoSaveTimeout'] = mockTimeout as any;
-			editorScene['debouncedAutoSave']();
-			expect(mockTimeout.destroy).toHaveBeenCalled();
-		});
-	});
-
 	describe('markAsLoaded', () => {
 		it('should set isLoaded to true and emit EDITOR_LOADED event', () => {
 			expect(editorScene.getIsLoaded()).toBe(false);
@@ -2069,7 +1997,7 @@ describe('Editor Scene', () => {
 	});
 
 	describe('store subscription callbacks in create()', () => {
-		it('should set dirty and trigger auto-save when dtxFile changes after init', async () => {
+		it('should set dirty when dtxFile changes after init', async () => {
 			// Capture the subscribe callback via dynamic import of the mocked module
 			const storeModule = await import('../../store');
 			const store = storeModule.default;
@@ -2080,23 +2008,18 @@ describe('Editor Scene', () => {
 			expect(subscribeCallback).toBeDefined();
 
 			const setDirtySpy = vi.spyOn(editorScene, 'setDirty');
-			const debouncedAutoSaveSpy = vi
-				.spyOn(editorScene as any, 'debouncedAutoSave')
-				.mockImplementation(() => {});
 
 			// After create(), isInitializing=false; calling with non-null triggers dirty logic
 			subscribeCallback?.({ title: 'Test' });
 
 			expect(setDirtySpy).toHaveBeenCalledWith(true);
-			expect(debouncedAutoSaveSpy).toHaveBeenCalled();
 
 			setDirtySpy.mockRestore();
-			debouncedAutoSaveSpy.mockRestore();
 		});
 	});
 
 	describe('store subscription: soundChip changes after init', () => {
-		it('should set dirty and trigger auto-save when soundChips are truthy after init', async () => {
+		it('should set dirty when soundChips are truthy after init', async () => {
 			const storeModule = await import('../../store');
 			const store = storeModule.default;
 			editorScene.create();
@@ -2106,18 +2029,13 @@ describe('Editor Scene', () => {
 			expect(subscribeCallback).toBeDefined();
 
 			const setDirtySpy = vi.spyOn(editorScene, 'setDirty');
-			const debouncedAutoSaveSpy = vi
-				.spyOn(editorScene as any, 'debouncedAutoSave')
-				.mockImplementation(() => {});
 
 			// After create(), isInitializing=false; truthy soundChips triggers dirty logic
 			subscribeCallback?.([{ id: 1 }]);
 
 			expect(setDirtySpy).toHaveBeenCalledWith(true);
-			expect(debouncedAutoSaveSpy).toHaveBeenCalled();
 
 			setDirtySpy.mockRestore();
-			debouncedAutoSaveSpy.mockRestore();
 		});
 	});
 
@@ -2126,7 +2044,6 @@ describe('Editor Scene', () => {
 		let mockFooterContainer: { removeAll: ReturnType<typeof vi.fn> };
 		let drawPanelSpy: ReturnType<typeof vi.spyOn>;
 		let drawNotesSpy: ReturnType<typeof vi.spyOn>;
-		let debouncedAutoSaveSpy: ReturnType<typeof vi.spyOn>;
 
 		beforeEach(() => {
 			editorScene.create();
@@ -2137,15 +2054,11 @@ describe('Editor Scene', () => {
 
 			drawPanelSpy = vi.spyOn(editorScene, 'drawPanel').mockImplementation(() => {});
 			drawNotesSpy = vi.spyOn(editorScene, 'drawNotes').mockImplementation(() => {});
-			debouncedAutoSaveSpy = vi
-				.spyOn(editorScene as any, 'debouncedAutoSave')
-				.mockImplementation(() => {});
 		});
 
 		afterEach(() => {
 			drawPanelSpy.mockRestore();
 			drawNotesSpy.mockRestore();
-			debouncedAutoSaveSpy.mockRestore();
 		});
 
 		it('should clear panel and footer containers', () => {
@@ -2176,13 +2089,12 @@ describe('Editor Scene', () => {
 			expect(drawNotesSpy).toHaveBeenCalled();
 		});
 
-		it('should call setDirty and debouncedAutoSave', () => {
+		it('should call setDirty', () => {
 			const setDirtySpy = vi.spyOn(editorScene, 'setDirty');
 
 			editorScene['redrawScene']();
 
 			expect(setDirtySpy).toHaveBeenCalledWith(true);
-			expect(debouncedAutoSaveSpy).toHaveBeenCalled();
 
 			setDirtySpy.mockRestore();
 		});
@@ -2319,34 +2231,6 @@ describe('Editor Scene', () => {
 
 			expect(removeEventListenerSpy).not.toHaveBeenCalled();
 			removeEventListenerSpy.mockRestore();
-		});
-	});
-
-	describe('debouncedAutoSave callback execution', () => {
-		it('should call autoSaveChart and null out timeout in the delayed callback', async () => {
-			const autoSaveChartSpy = vi
-				.spyOn(editorScene, 'autoSaveChart')
-				.mockResolvedValue(undefined);
-
-			// Capture the callback passed to time.delayedCall
-			let capturedCallback: (() => Promise<void>) | null = null;
-			(editorScene.time.delayedCall as ReturnType<typeof vi.fn>).mockImplementation(
-				(_delay: number, cb: () => Promise<void>) => {
-					capturedCallback = cb;
-					return { destroy: vi.fn() };
-				}
-			);
-
-			editorScene['debouncedAutoSave']();
-			expect(capturedCallback).not.toBeNull();
-
-			// Execute the captured callback
-			await capturedCallback!();
-
-			expect(autoSaveChartSpy).toHaveBeenCalled();
-			expect(editorScene['autoSaveTimeout']).toBeNull();
-
-			autoSaveChartSpy.mockRestore();
 		});
 	});
 
@@ -2552,7 +2436,6 @@ describe('Editor Scene', () => {
 			addAt: ReturnType<typeof vi.fn>;
 		};
 		let drawHorizontalSpy: ReturnType<typeof vi.spyOn>;
-		let debouncedAutoSaveSpy: ReturnType<typeof vi.spyOn>;
 
 		beforeEach(() => {
 			editorScene.create();
@@ -2562,14 +2445,10 @@ describe('Editor Scene', () => {
 			drawHorizontalSpy = vi
 				.spyOn(editorScene as any, 'drawHorizontalGridLines')
 				.mockImplementation(() => {});
-			debouncedAutoSaveSpy = vi
-				.spyOn(editorScene as any, 'debouncedAutoSave')
-				.mockImplementation(() => {});
 		});
 
 		afterEach(() => {
 			drawHorizontalSpy.mockRestore();
-			debouncedAutoSaveSpy.mockRestore();
 		});
 
 		it('should remove and destroy existing grid graphics', () => {
@@ -2613,13 +2492,12 @@ describe('Editor Scene', () => {
 			expect(drawHorizontalSpy).toHaveBeenCalled();
 		});
 
-		it('should call setDirty and debouncedAutoSave', () => {
+		it('should call setDirty', () => {
 			const setDirtySpy = vi.spyOn(editorScene, 'setDirty');
 
 			editorScene['redrawGridLines']();
 
 			expect(setDirtySpy).toHaveBeenCalledWith(true);
-			expect(debouncedAutoSaveSpy).toHaveBeenCalled();
 
 			setDirtySpy.mockRestore();
 		});
@@ -2694,7 +2572,6 @@ describe('Editor Scene', () => {
 			const syncNotesToStoreSpy = vi
 				.spyOn(editorScene as any, 'syncNotesToStore')
 				.mockImplementation(() => {});
-			const autoSaveSpy = vi.spyOn(editorScene, 'autoSaveChart').mockResolvedValue(undefined);
 			const setDirtySpy = vi.spyOn(editorScene, 'setDirty');
 
 			const eventBusOnMock = EventBus.on as MockedFn;
@@ -2714,7 +2591,7 @@ describe('Editor Scene', () => {
 			] as any;
 			const mockBpmNotes = { '01': 120 };
 
-			await noteImportCallback?.(mockNotes, mockBpmNotes);
+			noteImportCallback?.(mockNotes, mockBpmNotes);
 
 			expect(editorScene['isLoaded']).toBe(false);
 			expect(editorScene['notes']['01']).toHaveLength(2);
@@ -2722,13 +2599,11 @@ describe('Editor Scene', () => {
 			expect(editorScene['bpmNotes']).toBe(mockBpmNotes);
 			expect(store.measureCount.set).toHaveBeenCalled();
 			expect(syncNotesToStoreSpy).toHaveBeenCalled();
-			expect(autoSaveSpy).toHaveBeenCalled();
 			expect(setDirtySpy).toHaveBeenCalledWith(false);
 			expect(restartSpy).toHaveBeenCalled();
 
 			restartSpy.mockRestore();
 			syncNotesToStoreSpy.mockRestore();
-			autoSaveSpy.mockRestore();
 			setDirtySpy.mockRestore();
 		});
 
@@ -2738,7 +2613,6 @@ describe('Editor Scene', () => {
 
 			const restartSpy = vi.spyOn(editorScene as any, 'restart').mockImplementation(() => {});
 			vi.spyOn(editorScene as any, 'syncNotesToStore').mockImplementation(() => {});
-			vi.spyOn(editorScene, 'autoSaveChart').mockResolvedValue(undefined);
 
 			const eventBusOnMock = EventBus.on as MockedFn;
 			const noteImportCallback = eventBusOnMock.mock.calls.find(
@@ -2746,7 +2620,7 @@ describe('Editor Scene', () => {
 			)?.[1];
 
 			const mockNotes = [{ laneID: '01', measure: 9, notes: [] }] as any;
-			await noteImportCallback?.(mockNotes, {});
+			noteImportCallback?.(mockNotes, {});
 
 			// measureCount should expand to maxMeasure + 1 = 10
 			expect(editorScene['measureCount']).toBe(10);
@@ -2761,7 +2635,6 @@ describe('Editor Scene', () => {
 
 			const restartSpy = vi.spyOn(editorScene as any, 'restart').mockImplementation(() => {});
 			vi.spyOn(editorScene as any, 'syncNotesToStore').mockImplementation(() => {});
-			vi.spyOn(editorScene, 'autoSaveChart').mockResolvedValue(undefined);
 
 			const eventBusOnMock = EventBus.on as MockedFn;
 			const noteImportCallback = eventBusOnMock.mock.calls.find(
@@ -2770,7 +2643,7 @@ describe('Editor Scene', () => {
 
 			// Notes only go to measure 2, but draft had 50 measures (trailing empty)
 			const mockNotes = [{ laneID: '01', measure: 2, notes: [] }] as any;
-			await noteImportCallback?.(mockNotes, {}, 50);
+			noteImportCallback?.(mockNotes, {}, 50);
 
 			// measureCount should be 50 (from draft), not 3 (maxMeasure + 1)
 			expect(editorScene['measureCount']).toBe(50);
@@ -2785,7 +2658,6 @@ describe('Editor Scene', () => {
 
 			const restartSpy = vi.spyOn(editorScene as any, 'restart').mockImplementation(() => {});
 			vi.spyOn(editorScene as any, 'syncNotesToStore').mockImplementation(() => {});
-			vi.spyOn(editorScene, 'autoSaveChart').mockResolvedValue(undefined);
 
 			const eventBusOnMock = EventBus.on as MockedFn;
 			const noteImportCallback = eventBusOnMock.mock.calls.find(
@@ -2795,7 +2667,7 @@ describe('Editor Scene', () => {
 			// Previous chart had 50 measures, recovered draft has notes only at measure 2
 			// with a draftMeasureCount of 5
 			const mockNotes = [{ laneID: '01', measure: 2, notes: [] }] as any;
-			await noteImportCallback?.(mockNotes, {}, 5);
+			noteImportCallback?.(mockNotes, {}, 5);
 
 			// measureCount should be 5 (from draft), not 50 (stale previous chart)
 			expect(editorScene['measureCount']).toBe(5);
@@ -2810,7 +2682,6 @@ describe('Editor Scene', () => {
 
 			const restartSpy = vi.spyOn(editorScene as any, 'restart').mockImplementation(() => {});
 			vi.spyOn(editorScene as any, 'syncNotesToStore').mockImplementation(() => {});
-			vi.spyOn(editorScene, 'autoSaveChart').mockResolvedValue(undefined);
 
 			const eventBusOnMock = EventBus.on as MockedFn;
 			const noteImportCallback = eventBusOnMock.mock.calls.find(
@@ -2819,7 +2690,7 @@ describe('Editor Scene', () => {
 
 			// Import notes that only go to measure 2, no draftMeasureCount
 			const mockNotes = [{ laneID: '01', measure: 2, notes: [] }] as any;
-			await noteImportCallback?.(mockNotes, {});
+			noteImportCallback?.(mockNotes, {});
 
 			// measureCount should shrink to 3 (maxMeasure + 1), not stay at 50
 			expect(editorScene['measureCount']).toBe(3);
@@ -2834,7 +2705,6 @@ describe('Editor Scene', () => {
 
 			const restartSpy = vi.spyOn(editorScene as any, 'restart').mockImplementation(() => {});
 			vi.spyOn(editorScene as any, 'syncNotesToStore').mockImplementation(() => {});
-			vi.spyOn(editorScene, 'autoSaveChart').mockResolvedValue(undefined);
 
 			const eventBusOnMock = EventBus.on as MockedFn;
 			const noteImportCallback = eventBusOnMock.mock.calls.find(
@@ -2842,7 +2712,7 @@ describe('Editor Scene', () => {
 			)?.[1];
 
 			// Empty notes (blank draft), draftMeasureCount of 4, but scene had 100 measures
-			await noteImportCallback?.([], {}, 4);
+			noteImportCallback?.([], {}, 4);
 
 			// measureCount should be 4 (from draft), not 100 (stale previous chart)
 			expect(editorScene['measureCount']).toBe(4);
@@ -2857,7 +2727,6 @@ describe('Editor Scene', () => {
 
 			const restartSpy = vi.spyOn(editorScene as any, 'restart').mockImplementation(() => {});
 			vi.spyOn(editorScene as any, 'syncNotesToStore').mockImplementation(() => {});
-			vi.spyOn(editorScene, 'autoSaveChart').mockResolvedValue(undefined);
 
 			const eventBusOnMock = EventBus.on as MockedFn;
 			const noteImportCallback = eventBusOnMock.mock.calls.find(
@@ -2865,7 +2734,7 @@ describe('Editor Scene', () => {
 			)?.[1];
 
 			// Empty notes, no draftMeasureCount — should preserve current measure count
-			await noteImportCallback?.([], {});
+			noteImportCallback?.([], {});
 
 			expect(editorScene['measureCount']).toBe(10);
 			expect(restartSpy).toHaveBeenCalledWith({ measureCount: 10 });
@@ -2879,7 +2748,6 @@ describe('Editor Scene', () => {
 
 			const restartSpy = vi.spyOn(editorScene as any, 'restart').mockImplementation(() => {});
 			vi.spyOn(editorScene as any, 'syncNotesToStore').mockImplementation(() => {});
-			vi.spyOn(editorScene, 'autoSaveChart').mockResolvedValue(undefined);
 
 			const eventBusOnMock = EventBus.on as MockedFn;
 			const noteImportCallback = eventBusOnMock.mock.calls.find(
@@ -2887,7 +2755,7 @@ describe('Editor Scene', () => {
 			)?.[1];
 
 			// Empty notes with draftMeasureCount=0 — 0 is invalid, preserve current
-			await noteImportCallback?.([], {}, 0);
+			noteImportCallback?.([], {}, 0);
 
 			expect(editorScene['measureCount']).toBe(10);
 			expect(restartSpy).toHaveBeenCalledWith({ measureCount: 10 });
@@ -2896,15 +2764,16 @@ describe('Editor Scene', () => {
 		});
 
 		it('emits VALIDATION_ERROR when handleNoteImport throws so the UI can surface it', async () => {
-			// autoSaveChart rejection (or any throw inside the try body) must not
-			// be swallowed silently — DesktopEditor listens for VALIDATION_ERROR
-			// and shows it in the UI. Only console.error would leave the user
-			// with a blank editor and no indication of failure.
+			// A throw inside the import body must not be swallowed silently —
+			// DesktopEditor listens for VALIDATION_ERROR and shows it in the UI.
+			// Only console.error would leave the user with a blank editor and no
+			// indication of failure.
 			editorScene.create();
 
 			vi.spyOn(editorScene as any, 'restart').mockImplementation(() => {});
-			vi.spyOn(editorScene as any, 'syncNotesToStore').mockImplementation(() => {});
-			vi.spyOn(editorScene, 'autoSaveChart').mockRejectedValue(new Error('disk full'));
+			vi.spyOn(editorScene as any, 'syncNotesToStore').mockImplementation(() => {
+				throw new Error('disk full');
+			});
 
 			const eventBusOnMock = EventBus.on as MockedFn;
 			const noteImportCallback = eventBusOnMock.mock.calls.find(
@@ -2912,40 +2781,12 @@ describe('Editor Scene', () => {
 			)?.[1];
 			expect(noteImportCallback).toBeDefined();
 
-			await noteImportCallback?.([], {});
+			noteImportCallback?.([], {});
 
 			expect(EventBus.emit).toHaveBeenCalledWith(
 				EventType.VALIDATION_ERROR,
 				expect.stringContaining('Failed to import notes')
 			);
-		});
-
-		it('skips restart when scene is torn down during handleNoteImport await', async () => {
-			// Liveness guard: if SHUTDOWN/DESTROY fires tearDown() while
-			// autoSaveChart() is awaited, isSceneActive becomes false and the
-			// post-import restart must be skipped to avoid operating on a
-			// torn-down scene.
-			editorScene.create();
-
-			const restartSpy = vi.spyOn(editorScene as any, 'restart').mockImplementation(() => {});
-			vi.spyOn(editorScene as any, 'syncNotesToStore').mockImplementation(() => {});
-
-			// Simulate tearDown() firing during the await by making autoSaveChart
-			// call shutdown() before resolving.
-			vi.spyOn(editorScene, 'autoSaveChart').mockImplementation(async () => {
-				editorScene.shutdown(); // sets isSceneActive = false via tearDown()
-			});
-
-			const eventBusOnMock = EventBus.on as MockedFn;
-			const noteImportCallback = eventBusOnMock.mock.calls.find(
-				(call) => call[0] === EventType.NOTE_IMPORT
-			)?.[1];
-
-			await noteImportCallback?.([], {});
-
-			expect(restartSpy).not.toHaveBeenCalled();
-
-			restartSpy.mockRestore();
 		});
 	});
 

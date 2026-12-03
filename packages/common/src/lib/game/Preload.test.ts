@@ -1,17 +1,6 @@
-// Mock svelte/store with controllable get function
-vi.mock('svelte/store', () => ({
-	get: vi.fn(),
-	writable: vi.fn(() => ({
-		subscribe: vi.fn(),
-		set: vi.fn(),
-		update: vi.fn()
-	}))
-}));
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Preloader } from './Preload';
-import { MainMenu } from './scenes/MainMenu';
-import { get } from 'svelte/store';
+import { Editor } from './scenes/Editor';
 
 describe('Preloader', () => {
 	let preloader: Preloader;
@@ -60,52 +49,18 @@ describe('Preloader', () => {
 	});
 
 	describe('scene transition logic', () => {
-		it('should start MainMenu scene when no active scene is set', () => {
-			vi.mocked(get).mockReturnValue(null);
-
+		it('should start the Editor scene directly when loading completes', () => {
 			preloader.init();
 			mockLoad._triggerComplete();
 
-			expect(mockScene.start).toHaveBeenCalledWith(MainMenu.key);
+			expect(mockScene.start).toHaveBeenCalledWith(Editor.key);
+			expect(mockScene.start).toHaveBeenCalledTimes(1);
 		});
 
-		it('should start MainMenu scene when active scene is undefined', () => {
-			vi.mocked(get).mockReturnValue(undefined);
-
+		it('should only start the scene on the complete event', () => {
 			preloader.init();
-			mockLoad._triggerComplete();
 
-			expect(mockScene.start).toHaveBeenCalledWith(MainMenu.key);
-		});
-
-		it('should start specified active scene when set', () => {
-			const customScene = 'CustomScene';
-			vi.mocked(get).mockReturnValue(customScene);
-
-			preloader.init();
-			mockLoad._triggerComplete();
-
-			expect(mockScene.start).toHaveBeenCalledWith(customScene);
-		});
-
-		it('should work with different scene transitions', () => {
-			const scenarios = [
-				{ activeScene: null, expectedStart: MainMenu.key },
-				{ activeScene: undefined, expectedStart: MainMenu.key },
-				{ activeScene: 'Editor', expectedStart: 'Editor' },
-				{ activeScene: 'Preview', expectedStart: 'Preview' },
-				{ activeScene: 'CustomScene', expectedStart: 'CustomScene' }
-			];
-
-			scenarios.forEach(({ activeScene, expectedStart }) => {
-				vi.clearAllMocks();
-				vi.mocked(get).mockReturnValue(activeScene);
-
-				preloader.init();
-				mockLoad._triggerComplete();
-
-				expect(mockScene.start).toHaveBeenCalledWith(expectedStart);
-			});
+			expect(mockScene.start).not.toHaveBeenCalled();
 		});
 	});
 
@@ -123,21 +78,10 @@ describe('Preloader', () => {
 	});
 
 	describe('error handling', () => {
-		it('should handle store access errors', () => {
-			vi.mocked(get).mockImplementation(() => {
-				throw new Error('Store access error');
-			});
-
-			preloader.init();
-
-			expect(() => mockLoad._triggerComplete()).toThrow('Store access error');
-		});
-
 		it('should handle scene.start errors', () => {
 			mockScene.start.mockImplementation(() => {
 				throw new Error('Scene start error');
 			});
-			vi.mocked(get).mockReturnValue('ValidScene');
 
 			preloader.init();
 

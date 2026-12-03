@@ -1,7 +1,6 @@
 import { writable } from 'svelte/store';
 import type { DTXFile, SoundChip, SimFile, LaneMeasureNote } from './index';
 
-const activeScene = writable<string | null>(null);
 const currentDtxFile = writable<DTXFile | null>(null);
 const currentSimfile = writable<SimFile | null>(null);
 const currentSoundChip = writable<SoundChip[]>([]);
@@ -17,7 +16,6 @@ const keyBindings = writable<Record<string, string>>({});
 const disableBgmPreview = writable<boolean>(false);
 
 export default {
-	activeScene,
 	currentDtxFile,
 	currentSimfile,
 	currentSoundChip,

@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { locale, locales } from 'svelte-i18n';
+	import { BadgeCheck, Music } from '@lucide/svelte/icons';
 	import toastStore from '$lib/toaster';
 	import { parseMidi, type ParsedMidi } from '@dtx/common';
 
@@ -226,19 +227,7 @@
 							<div
 								class="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-purple-500/20"
 							>
-								<svg
-									class="h-6 w-6 text-purple-400"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3"
-									/>
-								</svg>
+								<Music class="h-6 w-6 text-purple-400" />
 							</div>
 							<div>
 								<h3 class="text-lg font-medium text-slate-200">Upload MIDI File</h3>
@@ -257,19 +246,7 @@
 							<div
 								class="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-green-500/20"
 							>
-								<svg
-									class="h-6 w-6 text-green-400"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M9 12l2 2 4-4M7.835 4.697a3.42 3.42 0 001.946-.806 3.42 3.42 0 014.438 0 3.42 3.42 0 001.946.806 3.42 3.42 0 013.138 3.138 3.42 3.42 0 00.806 1.946 3.42 3.42 0 010 4.438 3.42 3.42 0 00-.806 1.946 3.42 3.42 0 01-3.138 3.138 3.42 3.42 0 00-1.946.806 3.42 3.42 0 01-4.438 0 3.42 3.42 0 00-1.946-.806 3.42 3.42 0 01-3.138-3.138 3.42 3.42 0 00-.806-1.946 3.42 3.42 0 010-4.438 3.42 3.42 0 00.806-1.946 3.42 3.42 0 013.138-3.138z"
-									/>
-								</svg>
+								<BadgeCheck class="h-6 w-6 text-green-400" />
 							</div>
 							<div>
 								<h3 class="text-lg font-medium text-slate-200">File Loaded</h3>

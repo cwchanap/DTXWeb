@@ -3,6 +3,7 @@
 	import { resolve } from '$app/paths';
 	import { locale, locales } from 'svelte-i18n';
 	import { Popover } from '@skeletonlabs/skeleton-svelte';
+	import { BadgeCheck, CloudUpload, FileDown } from '@lucide/svelte/icons';
 	import toastStore from '$lib/toaster';
 	import {
 		DTXFile,
@@ -361,19 +362,7 @@
 							<div
 								class="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-purple-500/30 bg-purple-900/50"
 							>
-								<svg
-									class="h-6 w-6 text-purple-400"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"
-									/>
-								</svg>
+								<CloudUpload class="h-6 w-6 text-purple-400" />
 							</div>
 							<div>
 								<h3 class="text-lg font-medium text-slate-200">Upload MIDI File</h3>
@@ -392,19 +381,7 @@
 							<div
 								class="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-green-500/30 bg-green-900/50"
 							>
-								<svg
-									class="h-6 w-6 text-green-400"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M9 12l2 2 4-4M7.835 4.697a3.42 3.42 0 001.946-.806 3.42 3.42 0 014.438 0 3.42 3.42 0 001.946.806 3.42 3.42 0 013.138 3.138 3.42 3.42 0 00.806 1.946 3.42 3.42 0 010 4.438 3.42 3.42 0 00-.806 1.946 3.42 3.42 0 01-3.138 3.138 3.42 3.42 0 00-1.946.806 3.42 3.42 0 01-4.438 0 3.42 3.42 0 00-1.946-.806 3.42 3.42 0 01-3.138-3.138 3.42 3.42 0 00-.806-1.946 3.42 3.42 0 010-4.438 3.42 3.42 0 00.806-1.946 3.42 3.42 0 013.138-3.138z"
-									/>
-								</svg>
+								<BadgeCheck class="h-6 w-6 text-green-400" />
 							</div>
 							<div>
 								<h3 class="text-lg font-medium text-slate-200">File Ready</h3>
@@ -661,19 +638,7 @@
 							<div
 								class="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-green-500/30 bg-green-900/50"
 							>
-								<svg
-									class="h-6 w-6 text-green-400"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-									/>
-								</svg>
+								<FileDown class="h-6 w-6 text-green-400" />
 							</div>
 							<div>
 								<h3 class="text-lg font-medium text-green-300">

@@ -88,7 +88,7 @@ export abstract class BaseGame extends Phaser.Scene {
 	}
 
 	get laneHeight() {
-		return this.getTotalMesaureOffest(this.measureCount);
+		return this.getTotalMeasureOffset(this.measureCount);
 	}
 
 	protected laneConfigs: LaneConfig[] = [
@@ -117,12 +117,12 @@ export abstract class BaseGame extends Phaser.Scene {
 
 	preload() {}
 
-	getTotalMesaureLength(measure: number) {
+	getTotalMeasureLength(measure: number) {
 		if (this.measureLength.length === 0) return measure;
 		return this.measureLength.slice(0, measure).reduce((acc, length) => acc + length, 0);
 	}
 
-	getTotalMesaureOffest(measure: number) {
+	getTotalMeasureOffset(measure: number) {
 		let totalOffset = 0;
 		for (let i = 0; i < measure; i++) {
 			totalOffset += this.getMeasureHeight(i);
@@ -148,7 +148,7 @@ export abstract class BaseGame extends Phaser.Scene {
 		return this.cellHeight;
 	}
 
-	parseMesaureLength() {
+	parseMeasureLength() {
 		if (!this.notes[BaseGame.measureLengthNoteID]) return;
 
 		let currentMeasureLength = 1;
@@ -180,7 +180,7 @@ export abstract class BaseGame extends Phaser.Scene {
 		});
 
 		const graphics = this.add.graphics();
-		this.drawMesaureLine(graphics, this.offsetY);
+		this.drawMeasureLine(graphics, this.offsetY);
 		graphics.strokePath();
 		this.footerContainer.add(graphics);
 	}
@@ -191,7 +191,7 @@ export abstract class BaseGame extends Phaser.Scene {
 		const scrollableHeight = this.laneHeight + this.bottomMargin;
 		this.panelContainer.setSize(this.scale.width, scrollableHeight);
 
-		this.parseMesaureLength();
+		this.parseMeasureLength();
 		// Constants for grid dimensions
 
 		// Create separate graphics objects for different line thicknesses
@@ -254,7 +254,7 @@ export abstract class BaseGame extends Phaser.Scene {
 		);
 	}
 
-	drawMesaureLine(graphics: Phaser.GameObjects.Graphics, yStart: number) {
+	drawMeasureLine(graphics: Phaser.GameObjects.Graphics, yStart: number) {
 		graphics.lineStyle(6, 0xffffff, 0.5);
 		graphics.moveTo(this.offsetX, yStart);
 		graphics.lineTo(this.offsetX + this.totalWidth, yStart);
@@ -337,7 +337,7 @@ export abstract class BaseGame extends Phaser.Scene {
 		const x = this.offsetX + this.cellWidth * laneIndex + this.cellMargin;
 
 		// Calculate Y position based on measure offset and cell position
-		const yOffset = this.getTotalMesaureOffest(measure);
+		const yOffset = this.getTotalMeasureOffset(measure);
 
 		// Calculate the position within the measure using high-resolution grid
 		// This allows for proper positioning of 24th, 32nd, 48th, and 64th notes

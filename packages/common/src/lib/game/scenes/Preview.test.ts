@@ -1098,7 +1098,7 @@ describe('Preview Scene', () => {
 				bpmNotes: {},
 				startMeasure: 0
 			});
-			expect(previewScene.getTotalMesaureOffest(0)).toBe(0);
+			expect(previewScene.getTotalMeasureOffset(0)).toBe(0);
 		});
 
 		it('should cache results and not recompute on repeated calls', () => {
@@ -1109,14 +1109,14 @@ describe('Preview Scene', () => {
 				bpmNotes: {},
 				startMeasure: 0
 			});
-			const first = previewScene.getTotalMesaureOffest(2);
+			const first = previewScene.getTotalMeasureOffset(2);
 			const cache = (previewScene as any)['calculations']['measureOffsetCache'] as Map<
 				number,
 				number
 			>;
 			expect(cache.has(2)).toBe(true);
 			const cacheSizeAfterFirst = cache.size;
-			const second = previewScene.getTotalMesaureOffest(2);
+			const second = previewScene.getTotalMeasureOffset(2);
 			expect(second).toBe(first);
 			expect(cache.size).toBe(cacheSizeAfterFirst);
 		});
@@ -1318,8 +1318,8 @@ describe('Preview Scene', () => {
 			previewScene['notesContainer'] = { add: vi.fn() } as any;
 			previewScene['measureLength'] = [1];
 
-			// Provide a getTotalMesaureOffest spy (Preview overrides it with caching)
-			vi.spyOn(previewScene, 'getTotalMesaureOffest').mockReturnValue(0);
+			// Provide a getTotalMeasureOffset spy (Preview overrides it with caching)
+			vi.spyOn(previewScene, 'getTotalMeasureOffset').mockReturnValue(0);
 			vi.spyOn(previewScene, 'getCellHeight').mockReturnValue(25);
 		});
 
@@ -1712,7 +1712,7 @@ describe('Preview Scene', () => {
 				.spyOn(previewScene as any, 'startPreview')
 				.mockImplementation(() => {});
 			const parseMeasureLengthSpy = vi
-				.spyOn(previewScene as any, 'parseMesaureLength')
+				.spyOn(previewScene as any, 'parseMeasureLength')
 				.mockImplementation(() => {});
 
 			previewScene.updateData({
@@ -1753,7 +1753,7 @@ describe('Preview Scene', () => {
 				.spyOn(previewScene as any, 'startPreview')
 				.mockImplementation(() => {});
 			const parseMeasureLengthSpy = vi
-				.spyOn(previewScene as any, 'parseMesaureLength')
+				.spyOn(previewScene as any, 'parseMeasureLength')
 				.mockImplementation(() => {});
 
 			expect(() =>
@@ -3407,7 +3407,7 @@ describe('Preview Scene', () => {
 			mockContainer = { setPosition: vi.fn() };
 			previewScene['panelContainer'] = mockContainer as any;
 			vi.spyOn(previewScene as any, 'getZoomOffset').mockReturnValue(10);
-			vi.spyOn(previewScene, 'getTotalMesaureOffest').mockReturnValue(500);
+			vi.spyOn(previewScene, 'getTotalMeasureOffset').mockReturnValue(500);
 			vi.spyOn(previewScene, 'getTimeElapsed').mockReturnValue(5);
 		});
 

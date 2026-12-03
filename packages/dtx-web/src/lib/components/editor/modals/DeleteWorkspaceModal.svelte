@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { TriangleAlert } from '@lucide/svelte/icons';
 	import type { Workspace } from '$lib/services/workspaceService';
 
 	interface Props {
@@ -17,20 +18,7 @@
 		<div class="mx-4 w-full max-w-lg rounded-lg bg-white p-6 shadow-xl">
 			<div class="mb-4 flex items-center space-x-3">
 				<div class="flex-shrink-0">
-					<svg
-						class="h-6 w-6 text-red-600"
-						fill="none"
-						stroke="currentColor"
-						viewBox="0 0 24 24"
-						aria-hidden="true"
-					>
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							stroke-width="2"
-							d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.866-.833-2.636 0L3.178 16.5c-.77.833.192 2.5 1.732 2.5z"
-						/>
-					</svg>
+					<TriangleAlert class="h-6 w-6 text-red-600" />
 				</div>
 				<h2 class="text-xl font-bold text-gray-900">Delete Workspace?</h2>
 			</div>

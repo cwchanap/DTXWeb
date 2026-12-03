@@ -10820,6 +10820,37 @@ describe('PR365 review assignment regressions', () => {
 			'https://cdn.example.test/42/basic.dtx'
 		]);
 	});
+
+	it('keeps a missing reference pending for an unreferenced exact fallback', async () => {
+		// HARD's later alias is stem-owned by ADV, so only the unreferenced
+		// exact-rated 01.dtx can recover the row after the missing reference.
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL HARD\n#L1FILE missing.dtx\n#L2LABEL HARD\n#L2FILE ./adv.dtx\n',
+				'42/hard.dtx': '#TITLE: Song\n#DLEVEL: 40\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/01.dtx': '#TITLE: Song\n#DLEVEL: 60\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 40 },
+					{ label: 'ADV', level: 60 },
+					{ label: 'HARD', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/hard.dtx',
+			'https://cdn.example.test/42/adv.dtx',
+			'https://cdn.example.test/42/01.dtx'
+		]);
+	});
+
 	it('retains a definitive zero probe result for the stem fallback', async () => {
 		const discovery = await discoverCatalogFiles(
 			makeChartBucket({

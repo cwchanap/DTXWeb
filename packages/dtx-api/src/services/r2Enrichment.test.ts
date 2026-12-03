@@ -8990,6 +8990,32 @@ describe('PR365 review assignment regressions', () => {
 		]);
 	});
 
+	it('keeps a shared alias pending behind a deferred exact claim', async () => {
+		const discovery = await discoverCatalogFiles(
+			makeChartBucket({
+				'42/set.def':
+					'#L1LABEL EXTRA\n#L1FILE adv.dtx\n#L2LABEL BASIC\n#L2FILE ./nested/b.dtx\n#L3LABEL ADV\n#L3FILE nested/b.dtx\n',
+				'42/adv.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/nested/b.dtx': '#TITLE: Song\n#DLEVEL: 60\n',
+				'42/nested/a.dtx': '#TITLE: Song\n#DLEVEL: 40\n'
+			}),
+			{
+				simfileId: 42,
+				dtxFiles: [
+					{ label: 'BASIC', level: 70 },
+					{ label: 'ADV', level: 60 }
+				],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts.map((chart) => chart.fileUrl)).toEqual([
+			'https://cdn.example.test/42/nested/b.dtx',
+			'https://cdn.example.test/42/adv.dtx'
+		]);
+	});
+
 	it.each([
 		{ surplusLevel: 60, basicChart: '01.dtx' },
 		{ surplusLevel: 70, basicChart: 'nested/b.dtx' }

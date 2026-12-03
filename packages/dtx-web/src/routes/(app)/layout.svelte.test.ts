@@ -60,7 +60,7 @@ describe('(app)/+layout.svelte', () => {
 	it('omits Play Game in the collapsed sidebar', async () => {
 		render(AppLayout, { props: { children: noopChildren } });
 
-		await fireEvent.click(screen.getAllByRole('button')[0]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Toggle sidebar' }));
 
 		expect(screen.getByLabelText('My Charts')).toBeInTheDocument();
 		expect(screen.getByLabelText('Scores')).toBeInTheDocument();
@@ -72,8 +72,10 @@ describe('(app)/+layout.svelte', () => {
 	it('toggles sidebar collapse on button click', async () => {
 		render(AppLayout, { props: { children: noopChildren } });
 
-		expect(screen.getByText('Drumery')).toBeInTheDocument();
-		await fireEvent.click(screen.getAllByRole('button')[0]);
+		const toggle = screen.getByRole('button', { name: 'Toggle sidebar' });
+		expect(toggle).toHaveAttribute('aria-expanded', 'true');
+		await fireEvent.click(toggle);
+		expect(toggle).toHaveAttribute('aria-expanded', 'false');
 		expect(screen.queryByText('Drumery')).not.toBeInTheDocument();
 	});
 

@@ -51,11 +51,7 @@ jobs:
 
       - name: Generate SvelteKit types
         if: steps.scope.outputs.run_expensive == 'true'
-        run: cd packages/dtx-web && bunx svelte-kit sync
-
-      - name: Build packages
-        if: steps.scope.outputs.run_expensive == 'true'
-        run: bun run --filter=@dtx/common build
+        run: cd packages/dtx-web && bunx svelte-kit sync --mode types-only
 
       - name: Run unit tests with coverage
         if: steps.scope.outputs.run_expensive == 'true'

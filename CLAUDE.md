@@ -48,7 +48,7 @@ cargo clippy --manifest-path packages/dtx-desktop/src-tauri/Cargo.toml    # Lint
 
 # Type checking
 bun run --filter=dtx-web check        # SvelteKit sync + svelte-check
-bun run --filter=dtx-desktop typecheck  # Desktop svelte-check (tsconfig.web.json)
+bun run --filter=dtx-desktop check     # Desktop svelte-check (tsconfig.web.json)
 bun run --filter=dtx-api check        # tsc --noEmit
 
 # GraphQL codegen (web client types are generated from the dtx-api schema)

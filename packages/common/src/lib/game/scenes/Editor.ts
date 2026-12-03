@@ -30,12 +30,9 @@ export class Editor extends BaseGame {
 	private dtxFileSubscription: (() => void) | null = null;
 	private soundChipSubscription: (() => void) | null = null;
 	private isDirty = false; // Track if editor has changes for preview rebuilding
-	private autoSaveTimeout: Phaser.Time.TimerEvent | null = null;
-	private readonly AUTO_SAVE_DELAY_MS = 2000; // Debounce auto-save by 2 seconds
 	private keyBindings: Record<string, string> = {}; // key -> noteId mapping
-	private isInitializing = false; // Flag to prevent auto-save during initialization
+	private isInitializing = false; // Flag to prevent dirty-marking during initialization
 	private isLoaded = false; // Flag to track if scene has finished loading and drawing
-	private isSceneActive = false; // Liveness guard: false after tearDown(), true after create()
 	private soundFileHashCache: Map<File, string> = new Map(); // Cache file hashes to avoid recomputing
 	private readonly clampY = (newY: number) =>
 		Phaser.Math.Clamp(
@@ -53,14 +50,13 @@ export class Editor extends BaseGame {
 		this.measureCount = get(store.measureCount);
 		this.restart({ measureCount });
 	};
-	private readonly handleNoteImport = async (
+	private readonly handleNoteImport = (
 		notes: LaneMeasureNote[],
 		bpmNotes: Record<string, number>,
 		draftMeasureCount?: number
 	) => {
-		// EventBus.emit is synchronous and does not await the returned promise,
-		// so a throw here would surface as an unhandled rejection. Wrap the
-		// body so failures are logged instead of swallowed silently.
+		// EventBus.emit runs handlers synchronously, so a throw here would
+		// surface in the emitting UI; report it as a validation error instead.
 		try {
 			// Mark as not loaded at the start of import process
 			this.isLoaded = false;
@@ -84,11 +80,6 @@ export class Editor extends BaseGame {
 			store.measureCount.set(this.measureCount);
 			this.bpmNotes = bpmNotes;
 			this.syncNotesToStore();
-			await this.autoSaveChart(); // Save immediately instead of debounced
-			// Liveness guard: the await above can allow SHUTDOWN/DESTROY to
-			// fire tearDown() mid-import. Skip the restart path if the scene
-			// is no longer active so we don't operate on a torn-down scene.
-			if (!this.isSceneActive) return;
 			this.setDirty(false); // Clear dirty state after importing notes
 			this.restart({ measureCount: this.measureCount });
 		} catch (error) {
@@ -187,7 +178,6 @@ export class Editor extends BaseGame {
 		// Set up callback for NoteManager to notify when notes are modified
 		this.noteManager.setOnNotesModified(() => {
 			this.setDirty(true);
-			this.debouncedAutoSave();
 		});
 		// SHUTDOWN/DESTROY listeners are registered by BaseGame.init(), which
 		// runs before create() on every scene start/restart. At DESTROY emit
@@ -203,7 +193,7 @@ export class Editor extends BaseGame {
 	}
 
 	create() {
-		// Set initialization flag to prevent auto-save during setup
+		// Set initialization flag to prevent dirty-marking during setup
 		this.isInitializing = true;
 
 		// Disable browser context menu on the game canvas
@@ -211,9 +201,6 @@ export class Editor extends BaseGame {
 
 		// Initialize NoteManager after scene is created
 		this.noteManager.initialize();
-
-		// Try to auto-load temporary data before drawing
-		this.autoLoadChart();
 
 		this.drawPanel();
 		this.drawNotes();
@@ -412,7 +399,6 @@ export class Editor extends BaseGame {
 							}
 							this.syncNotesToStore();
 							this.setDirty(true);
-							this.debouncedAutoSave();
 						}
 					} else {
 						// Left-click: Add a note using the shared addNoteToEditor method
@@ -527,29 +513,26 @@ export class Editor extends BaseGame {
 		// Listen for DTX file metadata changes (MainTab changes)
 		this.dtxFileSubscription = store.currentDtxFile.subscribe((dtxFile) => {
 			if (dtxFile && !this.isInitializing) {
-				// Set dirty and trigger auto-save when metadata changes
+				// Mark dirty when metadata changes
 				// Only after initialization to avoid marking as dirty during load
 				this.setDirty(true);
-				this.debouncedAutoSave();
 			}
 		});
 
 		// Listen for sound chip changes (SoundTab changes)
 		this.soundChipSubscription = store.currentSoundChip.subscribe((soundChips) => {
 			if (soundChips && !this.isInitializing) {
-				// Set dirty and trigger auto-save when sound chips change
+				// Mark dirty when sound chips change
 				// Only after initialization to avoid marking as dirty during load
 				this.setDirty(true);
-				this.debouncedAutoSave();
 			}
 		});
 
-		// Initialization complete - enable auto-save for future changes
+		// Initialization complete
 		this.isInitializing = false;
 
 		// All drawing operations are synchronous, so scene is loaded when create() completes
 		this.markAsLoaded();
-		this.isSceneActive = true;
 	}
 
 	update() {
@@ -610,7 +593,6 @@ export class Editor extends BaseGame {
 
 		// Mark as dirty since visual changes affect gameplay
 		this.setDirty(true);
-		this.debouncedAutoSave();
 	}
 
 	/**
@@ -641,7 +623,6 @@ export class Editor extends BaseGame {
 
 		// Mark as dirty since grid spacing affects gameplay
 		this.setDirty(true);
-		this.debouncedAutoSave();
 	}
 
 	/**
@@ -911,13 +892,11 @@ export class Editor extends BaseGame {
 	 * safe to call from the SHUTDOWN listener, the DESTROY listener, and
 	 * restart()/shutdown(), since removeEventBusListeners(),
 	 * enableBrowserContextMenu(), removeKeyBindingListener(), and the Svelte
-	 * store unsubscribe calls are no-ops when already cleaned up, and
-	 * autoSaveTimeout is null-guarded. NoteManager.destroy() is also
-	 * idempotent (Phaser GameObject.destroy guards on !this.scene, and all
-	 * DOM listener removals are null-guarded).
+	 * store unsubscribe calls are no-ops when already cleaned up.
+	 * NoteManager.destroy() is also idempotent (Phaser GameObject.destroy
+	 * guards on !this.scene, and all DOM listener removals are null-guarded).
 	 */
 	private tearDown(): void {
-		this.isSceneActive = false;
 		this.removeEventBusListeners();
 		// Reset cursor to default. Guard: on the DESTROY path (game.destroy()),
 		// InputPlugin registers its DESTROY handler during BOOT (before
@@ -950,11 +929,6 @@ export class Editor extends BaseGame {
 		// on document) that Phaser's scene shutdown does NOT handle, plus
 		// selection overlays and drag state.
 		this.noteManager.destroy();
-		// Clean up auto-save timeout
-		if (this.autoSaveTimeout !== null) {
-			this.autoSaveTimeout.destroy();
-			this.autoSaveTimeout = null;
-		}
 		// Clean up Svelte store subscriptions to prevent leaks across
 		// scene.stop()/scene.restart() (SHUTDOWN) and game.destroy() (DESTROY)
 		if (this.activeNoteSubscription) {
@@ -1185,54 +1159,6 @@ export class Editor extends BaseGame {
 			this.isLoaded = true;
 			EventBus.emit(EventType.EDITOR_LOADED, this);
 		}
-	}
-
-	/**
-	 * Debounced auto-save to avoid performance issues during rapid editing
-	 */
-	private debouncedAutoSave(): void {
-		// Clear existing timeout
-		if (this.autoSaveTimeout !== null) {
-			this.autoSaveTimeout.destroy();
-		}
-
-		// Set new timeout using Phaser's time management
-		this.autoSaveTimeout = this.time.delayedCall(this.AUTO_SAVE_DELAY_MS, async () => {
-			await this.autoSaveChart();
-			this.autoSaveTimeout = null;
-		});
-	}
-
-	/**
-	 * Auto-save current chart data to localStorage
-	 * NOTE: This method requires TempChartStorage and SoundLibrary services
-	 * that are implemented differently in dtx-web and dtx-desktop.
-	 * Override this method in your specific implementation.
-	 */
-	public async autoSaveChart(): Promise<void> {
-		// Default implementation does nothing
-		// Override in dtx-web and dtx-desktop implementations
-	}
-
-	/**
-	 * Auto-load chart data from localStorage if available
-	 * NOTE: This method requires TempChartStorage and SoundLibrary services.
-	 * Override this method in your specific implementation.
-	 */
-	private autoLoadChart(): boolean {
-		// Default implementation does nothing
-		// Override in dtx-web and dtx-desktop implementations
-		return false;
-	}
-
-	/**
-	 * Clear temporary storage (call this after successful save/export)
-	 * NOTE: This method requires TempChartStorage service.
-	 * Override this method in your specific implementation.
-	 */
-	public clearTempStorage(): void {
-		// Default implementation just clears dirty state
-		this.setDirty(false);
 	}
 
 	/**

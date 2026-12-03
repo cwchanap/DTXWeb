@@ -130,7 +130,6 @@ vi.mock('$lib/store', () => ({
 		currentDifficulty: { subscribe: vi.fn(), set: vi.fn() },
 		editorNotes: { subscribe: vi.fn(), set: vi.fn() },
 		measureCount: { subscribe: vi.fn(), set: vi.fn() },
-		activeScene: { subscribe: vi.fn(), set: vi.fn() },
 		isPreviewing: {
 			subscribe: vi.fn((cb: (v: boolean) => void) => {
 				cb(false);

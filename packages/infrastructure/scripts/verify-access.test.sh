@@ -165,7 +165,6 @@ is_pre_prod_protected_url() {
 		https://pre-prod.dtx.hapadona.com/preview/1|\
 		https://pre-prod.dtx.hapadona.com/editor|\
 		https://pre-prod.dtx.hapadona.com/tool/dtx-to-midi|\
-		https://pre-prod.dtx.hapadona.com/game|\
 		https://pre-prod.dtx.hapadona.com/app|\
 		https://pre-prod.dtx.hapadona.com/app/|\
 		https://pre-prod.dtx.hapadona.com/app/score|\
@@ -422,7 +421,6 @@ assert_urls 'pre-prod full matrix requests every specified URL' \
 	'https://pre-prod.dtx.hapadona.com/preview/1' \
 	'https://pre-prod.dtx.hapadona.com/editor' \
 	'https://pre-prod.dtx.hapadona.com/tool/dtx-to-midi' \
-	'https://pre-prod.dtx.hapadona.com/game' \
 	'https://pre-prod.dtx.hapadona.com/app' \
 	'https://pre-prod.dtx.hapadona.com/app/' \
 	'https://pre-prod.dtx.hapadona.com/app/score' \
@@ -442,6 +440,5 @@ assert_urls 'production full matrix requests every specified URL' \
 	'https://dtx.hapadona.com/preview/1' \
 	'https://dtx.hapadona.com/editor' \
 	'https://dtx.hapadona.com/tool/dtx-to-midi' \
-	'https://dtx.hapadona.com/game' \
 	'https://api.dtx.hapadona.com/' \
 	'https://api.dtx.hapadona.com/healthz'

@@ -90,6 +90,8 @@
 				{/if}
 				<button
 					onclick={toggleSidebar}
+					aria-label="Toggle sidebar"
+					aria-expanded={!isSidebarCollapsed}
 					class="rounded-lg p-2 text-purple-300 transition-colors hover:bg-purple-600/20 hover:text-purple-200"
 				>
 					{#if isSidebarCollapsed}

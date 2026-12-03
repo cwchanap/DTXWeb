@@ -1,0 +1,113 @@
+{
+	"data": {
+		"simfiles": {
+			"count": 4,
+			"data": [
+				{
+					"id": "1001",
+					"displayId": 1001,
+					"title": "E2E Lifecycle Chart",
+					"artist": "E2E",
+					"bpm": 120,
+					"userId": "00000000-0000-0000-0000-000000000001",
+					"isPublished": false,
+					"googleDriveFileId": null,
+					"downloadUrl": null,
+					"previewUrl": null,
+					"videoPreviewUrl": null,
+					"publishDate": "2026-12-03T21:26:02Z",
+					"createdAt": "2026-12-03T21:26:02Z",
+					"updatedAt": "2026-12-03T21:26:02Z",
+					"dtxFiles": [
+						{
+							"level": 40,
+							"label": "BASIC"
+						}
+					],
+					"hasUploadedFiles": true
+				},
+				{
+					"id": "1002",
+					"displayId": 1002,
+					"title": "E2E Download Chart",
+					"artist": "E2E",
+					"bpm": 140,
+					"userId": "00000000-0000-0000-0000-000000000001",
+					"isPublished": true,
+					"googleDriveFileId": null,
+					"downloadUrl": null,
+					"previewUrl": null,
+					"videoPreviewUrl": null,
+					"publishDate": "2026-12-03T21:26:02Z",
+					"createdAt": "2026-12-03T21:26:02Z",
+					"updatedAt": "2026-12-03T21:26:02Z",
+					"dtxFiles": [
+						{
+							"level": 50,
+							"label": "BASIC"
+						}
+					],
+					"hasUploadedFiles": true
+				},
+				{
+					"id": "1003",
+					"displayId": 1003,
+					"title": "E2E Private Download Chart",
+					"artist": "E2E",
+					"bpm": 130,
+					"userId": "00000000-0000-0000-0000-000000000001",
+					"isPublished": false,
+					"googleDriveFileId": null,
+					"downloadUrl": null,
+					"previewUrl": null,
+					"videoPreviewUrl": null,
+					"publishDate": "2026-12-03T21:26:02Z",
+					"createdAt": "2026-12-03T21:26:02Z",
+					"updatedAt": "2026-12-03T21:26:02Z",
+					"dtxFiles": [
+						{
+							"level": 45,
+							"label": "BASIC"
+						}
+					],
+					"hasUploadedFiles": true
+				},
+				{
+					"id": "1004",
+					"displayId": 1004,
+					"title": "E2E SET.def Chart",
+					"artist": "E2E",
+					"bpm": 150,
+					"userId": "00000000-0000-0000-0000-000000000001",
+					"isPublished": true,
+					"googleDriveFileId": null,
+					"downloadUrl": null,
+					"previewUrl": null,
+					"videoPreviewUrl": null,
+					"publishDate": "2026-12-03T21:26:02Z",
+					"createdAt": "2026-12-03T21:26:02Z",
+					"updatedAt": "2026-12-03T21:26:02Z",
+					"dtxFiles": [
+						{
+							"level": 40,
+							"label": "Basic Easy"
+						},
+						{
+							"level": 60,
+							"label": "Basic Multi"
+						},
+						{
+							"level": 50,
+							"label": "Basic Multi"
+						},
+						{
+							"level": 85,
+							"label": "Extreme L6"
+						}
+					],
+					"hasUploadedFiles": true
+				}
+			]
+		}
+	}
+}

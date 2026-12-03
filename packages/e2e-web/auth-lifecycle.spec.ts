@@ -59,6 +59,15 @@ test.describe('authenticated chart lifecycle (dual-path)', () => {
 		const card = page.locator('.music-card', { hasText: CHART_A_TITLE });
 		await expect(card).toBeVisible();
 
+		// The retired /game route was removed from both sidebar states.
+		const sidebarToggle = page.getByRole('button', { name: 'Toggle sidebar' });
+		await expect(page.getByRole('link', { name: 'Play Game' })).toHaveCount(0);
+		await sidebarToggle.click();
+		await expect(sidebarToggle).toHaveAttribute('aria-expanded', 'false');
+		await expect(page.getByRole('link', { name: 'Play Game' })).toHaveCount(0);
+		await sidebarToggle.click();
+		await expect(sidebarToggle).toHaveAttribute('aria-expanded', 'true');
+
 		// getSimfile — open the detail page via the card Actions → Edit menu item.
 		// ChartListItem.svelte:88-96: Popover triggerAriaLabel="Actions" (EllipsisVertical icon)
 		await card.getByRole('button', { name: 'Actions' }).click();
@@ -89,7 +98,21 @@ test.describe('authenticated chart lifecycle (dual-path)', () => {
 		await page.getByRole('button', { name: 'Delete' }).click();
 		// ChartListItem.svelte:323-364 + Modal.svelte:73-83:
 		// <div role="dialog" aria-modal="true" ...> wraps the confirmation UI.
-		const dialog = page.getByRole('dialog');
+		// Scope by title: the closed Actions popover can stay mounted as an inert
+		// unnamed role=dialog while the modal is open.
+		const dialog = page.getByRole('dialog', { name: 'Delete Chart' });
+		await expect(dialog).toBeVisible();
+
+		// Escape dismisses the confirmation without deleting the chart.
+		await dialog.getByRole('button', { name: 'Delete' }).first().focus();
+		await page.keyboard.press('Escape');
+		await expect(dialog).toHaveCount(0);
+		await expect(cardAgain).toBeVisible();
+
+		// Reopen and complete the same destructive confirmation.
+		await cardAgain.getByRole('button', { name: 'Actions' }).click();
+		await page.getByRole('button', { name: 'Delete' }).click();
+		await expect(dialog).toBeVisible();
 		// Modal.svelte:119-125: <button type="button">{confirmText}</button>
 		// ChartListItem.svelte:328: confirmText="Delete"
 		await dialog.getByRole('button', { name: 'Delete' }).first().click();

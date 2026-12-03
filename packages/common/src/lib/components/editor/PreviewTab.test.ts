@@ -48,9 +48,12 @@ vi.mock('@dtx/common', () => ({
 	store: mockStore
 }));
 
-vi.mock('@dtx/common/game', () => ({
-	EventBus: { on: vi.fn(), off: vi.fn(), emit: mockEmit },
-	EventType: {
+vi.mock('../../game/EventBus', () => ({
+	EventBus: { on: vi.fn(), off: vi.fn(), emit: mockEmit }
+}));
+
+vi.mock('../../game/EventType', () => ({
+	default: {
 		START_PREVIEW: 'start-preview',
 		STOP_PREVIEW: 'stop-preview'
 	}

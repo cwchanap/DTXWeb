@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { EventBus } from '@dtx/common/game';
-	import { EventType } from '@dtx/common/game';
+	import { EventBus } from '../../game/EventBus';
+	import EventType from '../../game/EventType';
 	import { onMount, onDestroy } from 'svelte';
 	import { store } from '@dtx/common';
 	import { Play, CirclePause } from '@lucide/svelte/icons';

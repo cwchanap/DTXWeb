@@ -1,15 +1,11 @@
 {
 	"packageManager": "bun",
 	"packages": {
-		"count": 7,
+		"count": 6,
 		"items": [
 			{
 				"name": "@dtx/common",
 				"path": "packages/common"
-			},
-			{
-				"name": "@dtx/ui-components",
-				"path": "packages/ui-components"
 			},
 			{
 				"name": "dtx-api",

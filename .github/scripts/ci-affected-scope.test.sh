@@ -219,6 +219,11 @@ run_expected e2e-only-lint lint turbo-e2e-web.json true packages/e2e-web/tests/c
 run_expected tsconfig-global-invalidation unit turbo-tsconfig.json true tsconfig.base.json tsconfig
 run_expected tsconfig-global-invalidation-lint lint turbo-tsconfig.json true tsconfig.base.json tsconfig
 
+run_expected mock-global-invalidation unit turbo-global-dependencies.json true __mocks__/svelte-i18n.ts mock
+run_expected mock-global-invalidation-lint lint turbo-global-dependencies.json true __mocks__/svelte-i18n.ts mock
+run_expected workflow-global-invalidation unit turbo-global-dependencies.json true .github/workflows/lint-and-format.yml workflow
+run_expected workflow-global-invalidation-lint lint turbo-global-dependencies.json true .github/workflows/lint-and-format.yml workflow
+
 run_expected codeql-typescript codeql turbo-empty.json '["javascript-typescript"]' packages/dtx-web/src/change.ts codeql
 
 malformed_repo="$TEST_ROOT/malformed-json"

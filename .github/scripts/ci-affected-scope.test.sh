@@ -233,13 +233,17 @@ run_real_detector() {
 
 commit_smoke_change() {
 	local repo="$1"
-	local message="$2"
+	local change_path="$2"
+	local message="$3"
+	local committed_paths
 
-	"$REAL_GIT" -C "$repo" add -A
+	"$REAL_GIT" -C "$repo" add -- "$change_path"
 	"$REAL_GIT" -C "$repo" \
 		-c user.email=ci-affected-scope@example.invalid \
 		-c user.name=ci-affected-scope-smoke \
 		commit -q --no-verify -m "$message"
+	committed_paths="$("$REAL_GIT" -C "$repo" show --name-only --pretty=format: HEAD)"
+	assert_equals "$change_path" "$committed_paths" "$message contains only $change_path"
 }
 
 assert_real_gate() {
@@ -250,10 +254,12 @@ assert_real_gate() {
 	local description="$5"
 	local mode
 	local output
+	local stderr_file
 
 	for mode in unit lint; do
-		if ! output="$(run_real_detector "$repo" "$mode" "$base" "$head" 2>"$repo/stderr-real.log")"; then
-			fail "$description ($mode) failed: $(<"$repo/stderr-real.log")"
+		stderr_file="$TEST_ROOT/real-turbo-stderr-$mode.log"
+		if ! output="$(run_real_detector "$repo" "$mode" "$base" "$head" 2>"$stderr_file")"; then
+			fail "$description ($mode) failed: $(<"$stderr_file")"
 		fi
 		assert_equals "$expected" "$output" "$description ($mode)"
 	done
@@ -276,20 +282,20 @@ run_real_turbo_smoke() {
 	base="$("$REAL_GIT" -C "$repo" rev-parse HEAD)"
 
 	printf '\n// real Turbo smoke: mock\n' >>"$repo/__mocks__/svelte-i18n.ts"
-	commit_smoke_change "$repo" 'smoke: isolated mock change'
+	commit_smoke_change "$repo" '__mocks__/svelte-i18n.ts' 'smoke: isolated mock change'
 	head="$("$REAL_GIT" -C "$repo" rev-parse HEAD)"
 	assert_real_gate "$repo" "$base" "$head" true 'real Turbo mock-only gate'
 	"$REAL_GIT" -C "$repo" reset -q --hard "$base"
 
 	printf '\n# real Turbo smoke: named workflow\n' >>"$repo/.github/workflows/lint-and-format.yml"
-	commit_smoke_change "$repo" 'smoke: isolated named workflow change'
+	commit_smoke_change "$repo" '.github/workflows/lint-and-format.yml' 'smoke: isolated named workflow change'
 	head="$("$REAL_GIT" -C "$repo" rev-parse HEAD)"
 	assert_real_gate "$repo" "$base" "$head" true 'real Turbo named-workflow gate'
 	"$REAL_GIT" -C "$repo" reset -q --hard "$base"
 
 	mkdir -p "$repo/docs"
 	printf 'real Turbo smoke\n' >"$repo/docs/real-turbo-smoke.md"
-	commit_smoke_change "$repo" 'smoke: docs only'
+	commit_smoke_change "$repo" 'docs/real-turbo-smoke.md' 'smoke: docs only'
 	head="$("$REAL_GIT" -C "$repo" rev-parse HEAD)"
 	assert_real_gate "$repo" "$base" "$head" false 'real Turbo docs-only skip'
 }

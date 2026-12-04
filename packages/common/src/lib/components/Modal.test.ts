@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 // Override the global @testing-library/svelte mock from setup.ts with the real implementation
 vi.mock('@testing-library/svelte', async () => await vi.importActual('@testing-library/svelte'));
 
-import { render, screen, fireEvent } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import type { Snippet } from 'svelte';
 import Modal from './Modal.svelte';
 
@@ -51,6 +51,37 @@ describe('Modal', () => {
 			expect(dialog.parentElement).toBe(document.body);
 			expect(container.contains(dialog)).toBe(false);
 		});
+
+		it('moves focus into the dialog when opened', async () => {
+			render(Modal, {
+				props: {
+					open: true,
+					title: 'Test Modal',
+					children: noopSnippet
+				}
+			});
+
+			await waitFor(() => expect(screen.getByRole('dialog')).toHaveFocus());
+		});
+
+		it('returns focus to the previously focused element when closed', async () => {
+			const trigger = document.createElement('button');
+			document.body.appendChild(trigger);
+			trigger.focus();
+
+			render(Modal, {
+				props: {
+					open: true,
+					title: 'Test Modal',
+					children: noopSnippet
+				}
+			});
+
+			await waitFor(() => expect(screen.getByRole('dialog')).toHaveFocus());
+			await fireEvent.click(screen.getByLabelText('Close modal'));
+
+			expect(trigger).toHaveFocus();
+		});
 	});
 
 	describe('close button', () => {
@@ -70,7 +101,7 @@ describe('Modal', () => {
 	});
 
 	describe('Escape key', () => {
-		it('closes the modal when Escape is pressed', async () => {
+		it('closes the modal when Escape is pressed from the focused dialog', async () => {
 			render(Modal, {
 				props: {
 					open: true,
@@ -79,7 +110,11 @@ describe('Modal', () => {
 				}
 			});
 
-			await fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+			const dialog = screen.getByRole('dialog');
+			await waitFor(() => expect(dialog).toHaveFocus());
+			const activeElement = document.activeElement;
+			expect(activeElement).toBe(dialog);
+			await fireEvent.keyDown(activeElement as Element, { key: 'Escape' });
 
 			expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 		});
@@ -113,6 +148,41 @@ describe('Modal', () => {
 			await fireEvent.click(backdrop, { target: backdrop, currentTarget: backdrop });
 
 			expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+		});
+
+		it('uses the Tailwind 4 translucent backdrop class', () => {
+			render(Modal, {
+				props: {
+					open: true,
+					title: 'Test Modal',
+					children: noopSnippet
+				}
+			});
+
+			const backdrop = screen.getByRole('dialog');
+			expect(backdrop.className).toContain('bg-black/50');
+			expect(backdrop.className).not.toContain('bg-opacity-50');
+		});
+	});
+
+	describe('accessibility', () => {
+		it('gives each open dialog a unique title id', () => {
+			render(Modal, {
+				props: { open: true, title: 'First Modal', children: noopSnippet }
+			});
+			render(Modal, {
+				props: { open: true, title: 'Second Modal', children: noopSnippet }
+			});
+
+			const ids = screen
+				.getAllByRole('dialog')
+				.map((dialog) => dialog.getAttribute('aria-labelledby'));
+
+			expect(ids[0]).toBeTruthy();
+			expect(ids[1]).toBeTruthy();
+			expect(ids[0]).not.toBe(ids[1]);
+			expect(document.getElementById(ids[0] as string)).toHaveTextContent('First Modal');
+			expect(document.getElementById(ids[1] as string)).toHaveTextContent('Second Modal');
 		});
 	});
 

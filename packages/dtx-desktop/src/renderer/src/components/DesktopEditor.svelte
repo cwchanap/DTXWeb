@@ -22,7 +22,7 @@
 	import EditorContextBar from './editor/EditorContextBar.svelte';
 	import EditorDock from './editor/EditorDock.svelte';
 	import TransportBar from './editor/TransportBar.svelte';
-	import { Editor, Preloader, MainMenu, EventBus, EventType } from '@dtx/common/game';
+	import { Editor, Preloader, EventBus, EventType } from '@dtx/common/game';
 	import { DesktopPreview } from '../scenes/DesktopPreview';
 	import { store } from '@dtx/common';
 	import { DTXFile, LaneMeasureNote, SimFile, SoundChip, setFileProvider } from '@dtx/common';
@@ -302,16 +302,13 @@
 				// above may still have been in flight when teardown began.
 				if (!mounted) return;
 				if (gameContainer) {
-					// Set the active scene to Editor for desktop
-					store.activeScene.set(Editor.key);
-
-					// Set up the game configuration for desktop
+					// Set up the game configuration for desktop; Preloader starts the Editor directly
 					const gameConfig = {
 						type: Phaser.AUTO,
 						width: gameContainer.clientWidth,
 						height: gameContainer.clientHeight,
 						parent: gameContainer,
-						scene: [Preloader, MainMenu, Editor, DesktopPreview],
+						scene: [Preloader, Editor, DesktopPreview],
 						backgroundColor: '#1e293b',
 						physics: {
 							default: 'arcade',

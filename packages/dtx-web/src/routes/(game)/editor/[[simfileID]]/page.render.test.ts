@@ -70,7 +70,7 @@ vi.mock('@dtx/common', () => ({
 	setFileProvider: vi.fn()
 }));
 
-vi.mock('@dtx/ui-components/components', () => ({
+vi.mock('@dtx/common/components', () => ({
 	Modal: vi.fn().mockReturnValue(null)
 }));
 

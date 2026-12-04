@@ -5,7 +5,7 @@
 	import { page } from '$app/stores';
 	import { _ } from 'svelte-i18n';
 	import { Pagination } from '@skeletonlabs/skeleton-svelte';
-	import { Button } from '@dtx/ui-components';
+	import { Button } from '@dtx/common/components';
 	import { myScoredSimfiles, type ScoredSimfile } from '$lib/api';
 	import ScoreCard from '$lib/components/ScoreCard.svelte';
 

@@ -21,7 +21,7 @@ export default defineConfig({
 		// Force browser conditions for Svelte 5
 		pool: 'forks',
 		// Exclude playwright tests
-		exclude: ['**/node_modules/**', '**/dist/**', '**/e2e/**'],
+		exclude: ['**/node_modules/**', '**/dist/**', '**/e2e/**', '**/.svelte-kit/**'],
 		coverage: {
 			provider: 'v8',
 			reporter: ['text', 'json', 'html', 'lcov'],
@@ -60,15 +60,7 @@ export default defineConfig({
 	resolve: {
 		alias: {
 			'@': path.resolve(__dirname, './src'),
-			$lib: path.resolve(__dirname, './src/lib'),
-			'@dtx/ui-components/components': path.resolve(
-				__dirname,
-				'../../__mocks__/@dtx/ui-components/components.ts'
-			),
-			'@dtx/ui-components': path.resolve(
-				__dirname,
-				'../../packages/ui-components/src/lib/index.ts'
-			)
+			$lib: path.resolve(__dirname, './src/lib')
 		},
 		conditions: ['browser']
 	}

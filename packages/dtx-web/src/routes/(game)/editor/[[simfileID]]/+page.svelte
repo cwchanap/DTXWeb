@@ -18,7 +18,7 @@
 	import { EventBus } from '@dtx/common/game';
 	import { goto } from '$app/navigation';
 	import { resolve as resolvePath } from '$app/paths';
-	import { Modal } from '@dtx/ui-components/components';
+	import { Modal } from '@dtx/common/components';
 	import EditorTips from '$lib/components/editor/EditorTips.svelte';
 	import EditorNavigation from '$lib/components/editor/EditorNavigation.svelte';
 	import EditorTabs from '$lib/components/editor/EditorTabs.svelte';

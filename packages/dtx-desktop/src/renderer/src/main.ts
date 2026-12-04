@@ -54,7 +54,10 @@ async function initializeApp() {
 	}
 
 	const app = mount(App, {
-		target: document.getElementById('app')!
+		target: document.getElementById('app')!,
+		// DOM renderer: Svelte's MountOptions conditional resolves undefined as a
+		// custom renderer while this project checks without strictNullChecks.
+		renderer: undefined
 	});
 
 	return app;

@@ -860,7 +860,7 @@ describe('NoteMove', () => {
 					])
 				]
 			};
-			const graphics = new Map<string, { name: string; destroy: ReturnType<typeof vi.fn> }>();
+			const graphics = new Map<string, { name: string; destroy: () => void }>();
 			const selectedNotes = new Set<string>();
 			const keyOf = (measure: number, offset: number) => `note-0-${measure}-${offset}`;
 
@@ -990,7 +990,7 @@ describe('NoteMove', () => {
 					new LaneMeasureNote(0, 'lane1', [{ noteID: '02', position: 0.5 }], 2)
 				]
 			};
-			const graphics = new Map<string, { name: string; destroy: ReturnType<typeof vi.fn> }>([
+			const graphics = new Map<string, { name: string; destroy: () => void }>([
 				['note-0-0-0.5', { name: 'note-0-0-0.5', destroy: vi.fn() }]
 			]);
 			const selectedNotes = new Set<string>();

@@ -24,12 +24,6 @@ fi
 # Install all workspace dependencies from the committed lockfile.
 bun install --frozen-lockfile
 
-# @dtx/ui-components and @dtx/common are consumed by the other packages through
-# their built dist/ exports (and their generated type declarations), so build
-# them once here. Other packages are built on demand.
-bun run --filter=@dtx/ui-components build
-bun run --filter=@dtx/common build
-
 # Prepare the local (Miniflare) D1 database for the API so a local
 # `wrangler dev` serves real queries. Idempotent: wrangler skips applied
 # migrations.

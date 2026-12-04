@@ -12,7 +12,7 @@ export default defineConfig({
 		exclude: ['**/node_modules/**', '**/dist/**', '**/out/**', '**/src-tauri/**', '**/e2e/**'],
 		server: {
 			deps: {
-				inline: [/^svelte/, /@testing-library\/svelte/],
+				inline: [/^svelte/, /@testing-library\/svelte/, /@dtx\/common/],
 				external: ['svelte/server']
 			}
 		},
@@ -52,19 +52,9 @@ export default defineConfig({
 			'@': path.resolve(__dirname, './src/renderer/src'),
 			$lib: path.resolve(__dirname, './src/renderer/src'),
 			'svelte-i18n': path.resolve(__dirname, './src/tests/svelte-i18n-mock.ts'),
-			'@dtx/common/game': path.resolve(__dirname, '../../packages/common/src/lib/game.ts'),
 			'@dtx/common/components': path.resolve(
 				__dirname,
 				'../../__mocks__/@dtx/common/components.ts'
-			),
-			'@dtx/common': path.resolve(__dirname, '../../packages/common/src/lib/index.ts'),
-			'@dtx/ui-components/components/Modal.svelte': path.resolve(
-				__dirname,
-				'../../__mocks__/@dtx/ui-components/Modal.svelte'
-			),
-			'@dtx/ui-components': path.resolve(
-				__dirname,
-				'../../packages/ui-components/src/lib/index.ts'
 			)
 		},
 		conditions: ['browser']

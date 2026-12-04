@@ -1,4 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
+
+// Override the global @testing-library/svelte mock from setup.ts with the real implementation
+vi.mock('@testing-library/svelte', async () => await vi.importActual('@testing-library/svelte'));
+
 import { render, screen, fireEvent } from '@testing-library/svelte';
 import type { Snippet } from 'svelte';
 import Modal from './Modal.svelte';
@@ -30,6 +34,22 @@ describe('Modal', () => {
 			});
 
 			expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+		});
+	});
+
+	describe('portal', () => {
+		it('renders the dialog into document.body instead of the rendering container', () => {
+			const { container } = render(Modal, {
+				props: {
+					open: true,
+					title: 'Test Modal',
+					children: noopSnippet
+				}
+			});
+
+			const dialog = screen.getByRole('dialog');
+			expect(dialog.parentElement).toBe(document.body);
+			expect(container.contains(dialog)).toBe(false);
 		});
 	});
 

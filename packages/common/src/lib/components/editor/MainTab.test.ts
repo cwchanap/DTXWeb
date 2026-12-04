@@ -44,9 +44,12 @@ vi.mock('@dtx/common', () => ({
 	DTXFile: vi.fn()
 }));
 
-vi.mock('@dtx/common/game', () => ({
-	EventBus: { on: vi.fn(), off: vi.fn(), emit: mockEmit },
-	EventType: {
+vi.mock('../../game/EventBus', () => ({
+	EventBus: { on: vi.fn(), off: vi.fn(), emit: mockEmit }
+}));
+
+vi.mock('../../game/EventType', () => ({
+	default: {
 		MEASURE_UPDATE: 'measure-update',
 		MEASURE_GOTO: 'measure-goto',
 		GRID_SPACING_UPDATE: 'grid-spacing-update',

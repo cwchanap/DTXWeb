@@ -81,9 +81,6 @@ jobs:
       - name: Install Dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build Shared Package
-        run: bun run --filter=@dtx/common build
-
       - name: Configure Google Drive build for preproduction
         if: github.ref == 'refs/heads/preview'
         shell: bash
@@ -201,9 +198,6 @@ jobs:
 
       - name: Install Dependencies
         run: bun install --frozen-lockfile
-
-      - name: Build Shared Package
-        run: bun run --filter=@dtx/common build
 
       - name: Configure Google Drive build for preproduction
         if: github.ref == 'refs/heads/preview'

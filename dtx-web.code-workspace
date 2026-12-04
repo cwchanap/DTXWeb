@@ -15,10 +15,6 @@
 		{
 			"name": "common",
 			"path": "packages/common"
-		},
-		{
-			"name": "ui-components",
-			"path": "packages/ui-components"
 		}
 	],
 	"settings": {

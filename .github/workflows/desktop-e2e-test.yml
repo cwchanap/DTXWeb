@@ -9,7 +9,6 @@ on:
       - 'packages/dtx-desktop/**'
       - 'packages/e2e-desktop/**'
       - 'packages/common/**'
-      - 'packages/ui-components/**'
       - '.github/workflows/desktop-e2e-test.yml'
       - 'package.json'
       - 'bun.lock'
@@ -24,7 +23,6 @@ on:
       - 'packages/dtx-desktop/**'
       - 'packages/e2e-desktop/**'
       - 'packages/common/**'
-      - 'packages/ui-components/**'
       - '.github/workflows/desktop-e2e-test.yml'
       - 'package.json'
       - 'bun.lock'
@@ -96,9 +94,6 @@ jobs:
 
       - name: Run harness unit tests
         run: bun run --filter=dtx-e2e-desktop test:harness
-
-      - name: Build shared packages
-        run: bun run --filter=@dtx/common build && bun run --filter=@dtx/ui-components build
 
       - name: Configure Rust coverage instrumentation
         if: runner.os == 'macOS'

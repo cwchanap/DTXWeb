@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Modal } from '@dtx/ui-components/components';
+	import { Modal } from '@dtx/common/components';
 	import { workspaceService, type Workspace } from '$lib/services/workspaceService';
 	import { TempChartStorage } from '$lib/services/tempChartStorage';
 	import { EventBus } from '@dtx/common/game';

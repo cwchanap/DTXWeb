@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { Trash2 } from '@lucide/svelte/icons';
 	import { workspaceService, type Workspace } from '$lib/services/workspaceService';
-	import { Modal } from '@dtx/ui-components/components';
+	import { Modal } from '@dtx/common/components';
 
 	interface Props {
 		show: boolean;

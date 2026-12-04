@@ -54,17 +54,6 @@ jobs:
       - name: Test infrastructure contracts
         run: bun run --filter=@dtx/infrastructure test
 
-      - name: Generate SvelteKit types
-        if: steps.scope.outputs.run_expensive == 'true'
-        run: |
-          bun run --filter=dtx-web build -- --mode types-only \
-            || (cd packages/dtx-web && bunx svelte-kit sync)
-        working-directory: ${{ github.workspace }}
-
-      - name: Build packages
-        if: steps.scope.outputs.run_expensive == 'true'
-        run: bun run --filter=@dtx/common build
-
       - name: Generate and verify GraphQL schema
         if: steps.scope.outputs.run_expensive == 'true'
         run: |
@@ -76,12 +65,9 @@ jobs:
         if: steps.scope.outputs.run_expensive == 'true'
         run: bun run --filter=dtx-web lint:codegen
 
-      - name: Typecheck e2e packages
+      - name: Typecheck all packages
         if: steps.scope.outputs.run_expensive == 'true'
-        run: |
-          bun run --filter=dtx-e2e-web check
-          bun run --filter=dtx-e2e-desktop check
-          bun run --filter=@dtx/infrastructure check
+        run: bun run check
 
       - name: Run linting
         run: bun run lint

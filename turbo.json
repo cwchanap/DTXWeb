@@ -6,33 +6,22 @@
 			"dependsOn": ["^build"],
 			"outputs": ["dist/**", ".svelte-kit/**", "build/**", "out/**", "src-tauri/target/**"]
 		},
+		"transit": {
+			"dependsOn": ["^transit"]
+		},
 		"test": {
-			"dependsOn": ["^build"],
+			"dependsOn": ["transit"],
 			"outputs": ["coverage/**"]
 		},
 		"test:coverage": {
-			"dependsOn": ["^build"],
-			"outputs": ["coverage/**"]
-		},
-		"@dtx/common#test": {
-			"dependsOn": ["^build", "build"],
-			"outputs": ["coverage/**"]
-		},
-		"@dtx/common#test:coverage": {
-			"dependsOn": ["^build", "build"],
-			"outputs": ["coverage/**"]
-		},
-		"@dtx/ui-components#test": {
-			"dependsOn": ["^build", "build"],
-			"outputs": ["coverage/**"]
-		},
-		"@dtx/ui-components#test:coverage": {
-			"dependsOn": ["^build", "build"],
+			"dependsOn": ["transit"],
 			"outputs": ["coverage/**"]
 		},
 		"lint": {},
 		"//#format:root": {},
-		"check": {},
+		"check": {
+			"dependsOn": ["transit"]
+		},
 		"dev": {
 			"cache": false,
 			"persistent": true
@@ -69,6 +58,11 @@
 		"package.json",
 		"turbo.json",
 		"tsconfig.base.json",
+		"eslint.config.js",
+		"__mocks__/**",
+		".github/workflows/lint-and-format.yml",
+		".github/workflows/unit-test.yml",
+		".github/scripts/ci-affected-scope.sh",
 		".env",
 		".env.local",
 		".env.production",

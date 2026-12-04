@@ -3,58 +3,28 @@
 	"version": "0.0.1",
 	"scripts": {
 		"dev": "vite dev --port 5175",
-		"build": "vite build && bun run prepack && node scripts/fix-extensions.js",
 		"preview": "vite preview",
 		"prepare": "svelte-kit sync || echo ''",
-		"prepack": "if [ \"$CI\" = \"true\" ]; then svelte-kit sync && svelte-package && publint; else svelte-kit sync && svelte-package; fi",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"test": "vitest run --passWithNoTests",
 		"test:watch": "vitest",
 		"test:coverage": "vitest run --coverage"
 	},
-	"files": [
-		"dist",
-		"!dist/**/*.test.*",
-		"!dist/**/*.spec.*"
-	],
 	"sideEffects": [
 		"**/*.css"
 	],
-	"svelte": "./dist/index.js",
-	"types": "./dist/index.d.ts",
 	"type": "module",
 	"exports": {
-		".": {
-			"types": "./dist/index.d.ts",
-			"import": "./dist/index.js",
-			"default": "./dist/index.js"
-		},
-		"./components": {
-			"types": "./dist/components.d.ts",
-			"svelte": "./dist/components.js",
-			"import": "./dist/components.js",
-			"default": "./dist/components.js"
-		},
-		"./game": {
-			"types": "./dist/game.d.ts",
-			"svelte": "./dist/game.js",
-			"import": "./dist/game.js",
-			"default": "./dist/game.js"
-		},
-		"./audio": {
-			"types": "./dist/audio.d.ts",
-			"import": "./dist/audio.js",
-			"default": "./dist/audio.js"
-		},
-		"./encoding": {
-			"types": "./dist/encoding.d.ts",
-			"import": "./dist/encoding.js",
-			"default": "./dist/encoding.js"
-		}
+		".": "./src/lib/index.ts",
+		"./components": "./src/lib/components.ts",
+		"./game": "./src/lib/game.ts",
+		"./audio": "./src/lib/audio.ts",
+		"./encoding": "./src/lib/encoding.ts",
+		"./services/fileManager": "./src/lib/services/fileManager.ts"
 	},
 	"peerDependencies": {
-		"@lucide/svelte": "^0.511.0",
+		"@lucide/svelte": "^1.82.0",
 		"@skeletonlabs/skeleton-svelte": "^1.0.0",
 		"dayjs": "^1.11.0",
 		"svelte": "^5.59.2",
@@ -63,7 +33,6 @@
 	"devDependencies": {
 		"@sveltejs/adapter-auto": "^7.0.1",
 		"@sveltejs/kit": "^2.70.3",
-		"@sveltejs/package": "^3.0.3",
 		"@sveltejs/vite-plugin-svelte": "^5.0.0",
 		"@tailwindcss/vite": "^4.3.5",
 		"@testing-library/dom": "^10.4.2",
@@ -71,7 +40,6 @@
 		"@testing-library/svelte": "^5.4.2",
 		"@vitest/coverage-v8": "^5.1.2",
 		"jsdom": "^30.1.2",
-		"publint": "^0.3.25",
 		"svelte": "^5.59.2",
 		"svelte-check": "^4.7.8",
 		"tailwindcss": "^4.1.4",
@@ -83,6 +51,7 @@
 		"svelte"
 	],
 	"dependencies": {
+		"eventemitter3": "^5.0.1",
 		"jszip": "^3.10.2",
 		"xa_decoder": "^0.1.2"
 	}

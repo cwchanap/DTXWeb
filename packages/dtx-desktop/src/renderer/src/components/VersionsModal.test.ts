@@ -35,14 +35,14 @@ describe('VersionsModal', () => {
 
 	it('modal is initially closed', () => {
 		render(VersionsModal);
-		expect(screen.queryByTestId('modal')).not.toBeInTheDocument();
+		expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 	});
 
 	it('opens modal when info button is clicked', async () => {
 		render(VersionsModal);
 		const infoBtn = screen.getByRole('button', { name: /Show application information/i });
 		await fireEvent.click(infoBtn);
-		expect(screen.getByTestId('modal')).toBeInTheDocument();
+		expect(screen.getByRole('dialog')).toBeInTheDocument();
 	});
 
 	it('shows modal title when opened', async () => {
@@ -83,9 +83,9 @@ describe('VersionsModal', () => {
 		await fireEvent.click(
 			screen.getByRole('button', { name: /Show application information/i })
 		);
-		expect(screen.getByTestId('modal')).toBeInTheDocument();
-		await fireEvent.click(screen.getByRole('button', { name: /Close/i }));
-		expect(screen.queryByTestId('modal')).not.toBeInTheDocument();
+		expect(screen.getByRole('dialog')).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+		expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 	});
 
 	it('keeps null versions when getVersions rejects', async () => {

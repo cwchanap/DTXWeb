@@ -21,9 +21,7 @@ const config = {
 			dir: workspaceRoot
 		},
 		alias: {
-			'@': './src',
-			'@dtx/common/components': '../common/src/lib/components.ts',
-			'@dtx/common': '../common/src/lib'
+			'@': './src'
 		},
 		csrf: {
 			checkOrigin: false

@@ -5,10 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/svelte';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const mockPlayingAudio = vi.hoisted(() => ({
 	subscribe: vi.fn((cb: (v: unknown) => void) => {
@@ -41,7 +38,7 @@ vi.mock('@skeletonlabs/skeleton-svelte', async () => {
 	const { default: PopoverStub } = await import('../../tests/stubs/PopoverStub.svelte');
 	return { Popover: PopoverStub };
 });
-vi.mock('@dtx/ui-components/components', async () => {
+vi.mock('@dtx/common/components', async () => {
 	const { default: ModalStub } = await import('../../tests/stubs/ModalStub.svelte');
 	const { default: ButtonStub } = await import('../../tests/stubs/ButtonStub.svelte');
 	return {
@@ -693,19 +690,6 @@ describe('ChartListItem Component Logic', () => {
 
 			// Verify overflow: visible is applied via inline style to win over .music-card
 			expect(source).toMatch(/style="overflow:\s*visible/);
-		});
-
-		it('Modal uses portal action so fixed positioning is not trapped by card transforms', () => {
-			const modalSource = readFileSync(
-				path.resolve(
-					__dirname,
-					'../../../../ui-components/src/lib/components/Modal.svelte'
-				),
-				'utf-8'
-			);
-
-			expect(modalSource).toContain('use:portal');
-			expect(modalSource).toContain('document.body.appendChild(node)');
 		});
 
 		it('card wrapper in ChartList does not have a standalone transform class', () => {

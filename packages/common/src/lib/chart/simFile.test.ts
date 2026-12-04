@@ -171,21 +171,22 @@ describe('SimFile', () => {
 		});
 
 		it('URL-encodes path segments when fetching remote SET.def charts', async () => {
-			const fetchSpy = vi.fn().mockResolvedValue({
-				ok: true,
-				blob: () => Promise.resolve(new Blob(['dtx'])),
-				clone() {
-					return this;
-				}
-			});
+			const defContent = '#L6LABEL LEAD\n#L6FILE sub/lead#take2.dtx\n';
+			const fetchSpy = vi.fn((url: string) =>
+				Promise.resolve({
+					ok: true,
+					blob: () =>
+						Promise.resolve(new Blob([url.endsWith('/set.def') ? defContent : 'dtx'])),
+					clone() {
+						return this;
+					}
+				})
+			);
 			vi.stubGlobal('fetch', fetchSpy);
-			const defFile = new File(['#L6LABEL LEAD\n#L6FILE sub/lead#take2.dtx\n'], 'set.def');
-			const simFile = new SimFile([defFile], 'https://cdn.example');
-			simFile.isParseFromRemoteURL = true;
-			simFile.simFileID = '42';
 
-			await simFile.parseHeader(defFile);
+			const simFile = await SimFile.parseFromRemoteURL('42', 'https://cdn.example');
 
+			expect(fetchSpy).toHaveBeenCalledWith('https://cdn.example/42/set.def', undefined);
 			expect(fetchSpy).toHaveBeenCalledWith(
 				'https://cdn.example/42/sub/lead%23take2.dtx',
 				undefined

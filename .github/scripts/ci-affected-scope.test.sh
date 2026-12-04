@@ -10,14 +10,10 @@ TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/ci-affected-scope.XXXXXX")"
 REAL_GIT="$(command -v git)"
 ORIGINAL_PATH="$PATH"
 SMOKE_WORKTREE=""
-SMOKE_BRANCH=""
 
 cleanup() {
 	if [[ -n "$SMOKE_WORKTREE" ]]; then
 		"$REAL_GIT" -C "$REPO_ROOT" worktree remove --force "$SMOKE_WORKTREE" >/dev/null 2>&1 || true
-	fi
-	if [[ -n "$SMOKE_BRANCH" ]]; then
-		"$REAL_GIT" -C "$REPO_ROOT" branch -D "$SMOKE_BRANCH" >/dev/null 2>&1 || true
 	fi
 	rm -rf "$TEST_ROOT"
 }
@@ -276,8 +272,7 @@ run_real_turbo_smoke() {
 	command -v bunx >/dev/null 2>&1 || fail 'bunx is required for the real Turbo smoke test'
 
 	SMOKE_WORKTREE="$repo"
-	SMOKE_BRANCH="ci-scope-smoke-$$"
-	"$REAL_GIT" -C "$REPO_ROOT" worktree add -q -b "$SMOKE_BRANCH" "$repo" HEAD ||
+	"$REAL_GIT" -C "$REPO_ROOT" worktree add -q --detach "$repo" HEAD ||
 		fail 'could not create the real Turbo smoke-test worktree'
 	base="$("$REAL_GIT" -C "$repo" rev-parse HEAD)"
 

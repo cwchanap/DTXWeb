@@ -2,6 +2,15 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import type { Snippet } from 'svelte';
+	import {
+		ChevronLeft,
+		ChevronRight,
+		CircleCheck,
+		LogOut,
+		Music,
+		SquarePen,
+		User
+	} from '@lucide/svelte';
 	import { authClient } from '$lib/auth/client';
 
 	interface Props {
@@ -81,26 +90,14 @@
 				{/if}
 				<button
 					onclick={toggleSidebar}
+					aria-label="Toggle sidebar"
+					aria-expanded={!isSidebarCollapsed}
 					class="rounded-lg p-2 text-purple-300 transition-colors hover:bg-purple-600/20 hover:text-purple-200"
 				>
 					{#if isSidebarCollapsed}
-						<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								stroke-width="2"
-								d="M9 5l7 7-7 7"
-							></path>
-						</svg>
+						<ChevronRight class="h-5 w-5" />
 					{:else}
-						<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								stroke-width="2"
-								d="M15 19l-7-7 7-7"
-							></path>
-						</svg>
+						<ChevronLeft class="h-5 w-5" />
 					{/if}
 				</button>
 			</div>
@@ -111,57 +108,25 @@
 						href={resolve('/app/chart')}
 						class="group flex items-center rounded-lg px-4 py-3 text-slate-300 transition-all duration-200 hover:bg-purple-600/20 hover:text-purple-300"
 					>
-						<svg
-							class="mr-3 h-5 w-5 transition-transform group-hover:scale-110"
-							fill="none"
-							stroke="currentColor"
-							viewBox="0 0 24 24"
-						>
-							<path
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								stroke-width="2"
-								d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3"
-							></path>
-						</svg>
+						<Music class="mr-3 h-5 w-5 transition-transform group-hover:scale-110" />
 						My Charts
 					</a>
 					<a
 						href={resolve('/app/score')}
 						class="group flex items-center rounded-lg px-4 py-3 text-slate-300 transition-all duration-200 hover:bg-cyan-600/20 hover:text-cyan-300"
 					>
-						<svg
+						<CircleCheck
 							class="mr-3 h-5 w-5 transition-transform group-hover:scale-110"
-							fill="none"
-							stroke="currentColor"
-							viewBox="0 0 24 24"
-						>
-							<path
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								stroke-width="2"
-								d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-							></path>
-						</svg>
+						/>
 						Scores
 					</a>
 					<a
 						href={resolve('/editor')}
 						class="group flex items-center rounded-lg px-4 py-3 text-slate-300 transition-all duration-200 hover:bg-amber-600/20 hover:text-amber-300"
 					>
-						<svg
+						<SquarePen
 							class="mr-3 h-5 w-5 transition-transform group-hover:scale-110"
-							fill="none"
-							stroke="currentColor"
-							viewBox="0 0 24 24"
-						>
-							<path
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								stroke-width="2"
-								d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-							></path>
-						</svg>
+						/>
 						Editor
 					</a>
 				</nav>
@@ -173,14 +138,7 @@
 						title="My Charts"
 						aria-label="My Charts"
 					>
-						<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								stroke-width="2"
-								d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3"
-							></path>
-						</svg>
+						<Music class="h-5 w-5" />
 					</a>
 					<a
 						href={resolve('/app/score')}
@@ -188,14 +146,7 @@
 						title="Scores"
 						aria-label="Scores"
 					>
-						<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								stroke-width="2"
-								d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-							></path>
-						</svg>
+						<CircleCheck class="h-5 w-5" />
 					</a>
 					<a
 						href={resolve('/editor')}
@@ -203,14 +154,7 @@
 						title="Editor"
 						aria-label="Editor"
 					>
-						<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								stroke-width="2"
-								d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-							></path>
-						</svg>
+						<SquarePen class="h-5 w-5" />
 					</a>
 				</nav>
 			{/if}
@@ -234,14 +178,7 @@
 						onclick={navigateToProfile}
 						class="flex items-center space-x-2 rounded-lg px-4 py-2 text-slate-300 transition-all duration-200 hover:bg-purple-600/20 hover:text-purple-300"
 					>
-						<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								stroke-width="2"
-								d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"
-							></path>
-						</svg>
+						<User class="h-4 w-4" />
 						<span>Profile</span>
 					</button>
 					{#if logoutError}
@@ -251,14 +188,7 @@
 						onclick={logout}
 						class="flex items-center space-x-2 rounded-lg px-4 py-2 text-slate-300 transition-all duration-200 hover:bg-red-600/20 hover:text-red-300"
 					>
-						<svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								stroke-width="2"
-								d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"
-							></path>
-						</svg>
+						<LogOut class="h-4 w-4" />
 						<span>Logout</span>
 					</button>
 				</nav>

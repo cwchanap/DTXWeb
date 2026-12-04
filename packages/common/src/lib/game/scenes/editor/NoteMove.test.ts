@@ -45,7 +45,7 @@ const createMockEditor = () => {
 		getCellWidth: vi.fn().mockReturnValue(50),
 		getCellHeightValue: vi.fn().mockReturnValue(25),
 		getCellMargin: vi.fn().mockReturnValue(2),
-		getTotalMesaureOffest: vi.fn().mockReturnValue(0),
+		getTotalMeasureOffset: vi.fn().mockReturnValue(0),
 		getCellHeightAt: vi.fn().mockReturnValue(20),
 		getNoteSize: vi.fn().mockReturnValue(18),
 		drawNote: vi.fn().mockReturnValue(true),
@@ -890,7 +890,7 @@ describe('NoteMove', () => {
 				getCellWidth: vi.fn().mockReturnValue(50),
 				getCellHeightValue: vi.fn().mockReturnValue(25),
 				getCellMargin: vi.fn().mockReturnValue(2),
-				getTotalMesaureOffest: vi.fn().mockReturnValue(0),
+				getTotalMeasureOffset: vi.fn().mockReturnValue(0),
 				getCellHeightAt: vi.fn().mockReturnValue(20),
 				getNoteSize: vi.fn().mockReturnValue(18),
 				drawNote: vi.fn((measure: number, _laneIndex: number, cellOffset: number) => {
@@ -1020,7 +1020,7 @@ describe('NoteMove', () => {
 				getCellWidth: vi.fn().mockReturnValue(50),
 				getCellHeightValue: vi.fn().mockReturnValue(25),
 				getCellMargin: vi.fn().mockReturnValue(2),
-				getTotalMesaureOffest: vi.fn().mockReturnValue(0),
+				getTotalMeasureOffset: vi.fn().mockReturnValue(0),
 				getCellHeightAt: vi.fn().mockReturnValue(20),
 				getNoteSize: vi.fn().mockReturnValue(18),
 				drawNote: vi.fn((measure: number, _laneIndex: number, cellOffset: number) => {

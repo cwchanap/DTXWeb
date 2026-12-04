@@ -68,7 +68,7 @@ export class Editor extends BaseGame {
 				}
 				this.notes[note.laneID].push(note);
 			});
-			this.parseMesaureLength();
+			this.parseMeasureLength();
 			if (notes.length > 0) {
 				const maxMeasure = notes.reduce((max, note) => Math.max(max, note.measure), 0);
 				const baseMeasureCount = maxMeasure + 1;
@@ -91,7 +91,7 @@ export class Editor extends BaseGame {
 		}
 	};
 	private readonly handleMeasureGoto = (measure: number) => {
-		this.panelContainer.y = this.clampY(this.getTotalMesaureOffest(measure));
+		this.panelContainer.y = this.clampY(this.getTotalMeasureOffset(measure));
 	};
 	private readonly handleStartPreview = (bpm: number) => {
 		const currentMeasure = Math.floor(
@@ -670,7 +670,7 @@ export class Editor extends BaseGame {
 		const scrollableHeight = this.laneHeight + this.bottomMargin;
 		this.panelContainer.setSize(this.scale.width, scrollableHeight);
 
-		this.parseMesaureLength();
+		this.parseMeasureLength();
 
 		// Create separate graphics objects for different line thicknesses
 		this.verticalLinesGraphics = this.add.graphics();
@@ -780,7 +780,7 @@ export class Editor extends BaseGame {
 		const baseX = this.offsetX + this.cellWidth * laneIndex + this.cellMargin;
 
 		// Calculate Y position using high-resolution positioning (same as BaseGame)
-		const yOffset = this.getTotalMesaureOffest(measure);
+		const yOffset = this.getTotalMeasureOffset(measure);
 		const { wholeCells, fractionalCell } = calculateHighResolutionPosition(
 			normalizedCellOffset,
 			this.cellsPerMeasure

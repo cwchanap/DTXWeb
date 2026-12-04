@@ -4,14 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Drumery is a rhythm game platform for DTX (drum simulation) files. It's a Bun-workspaces monorepo (orchestrated by Turborepo) with 8 packages:
+Drumery is a rhythm game platform for DTX (drum simulation) files. It's a Bun-workspaces monorepo (orchestrated by Turborepo) with seven packages:
 
-- `packages/common` (`@dtx/common`) - Shared Svelte component library and DTX file parsing
+- `packages/common` (`@dtx/common`) - Shared Svelte component library, DTX file parsing, game scenes and audio/encoding helpers
 - `packages/dtx-web` (`dtx-web`) - SvelteKit web application (main app), deployed to Cloudflare Workers
 - `packages/dtx-desktop` (`dtx-desktop`) - Tauri 2 desktop app: Svelte/Vite frontend (`src/`) + Rust backend (`src-tauri/`)
 - `packages/dtx-api` (`dtx-api`) - GraphQL API on Cloudflare Workers (Pothos + GraphQL Yoga), backing both web and desktop; owns D1 access/queries/migrations, R2 helpers, and KV rate limiting
 - `packages/infrastructure` (`@dtx/infrastructure`) - Pulumi infrastructure as code for Cloudflare resources (Zero Trust Access, D1 instances, R2 buckets, KV namespaces, Worker custom domains)
-- `packages/ui-components` (`@dtx/ui-components`) - Shadcn-Svelte UI component library (export-only components)
 - `packages/e2e-web` (`dtx-e2e-web`) - Playwright end-to-end tests for the web application
 - `packages/e2e-desktop` (`dtx-e2e-desktop`) - WebdriverIO/Tauri end-to-end tests for the desktop application
 
@@ -26,16 +25,12 @@ Drumery is a rhythm game platform for DTX (drum simulation) files. It's a Bun-wo
 Use `--filter={package}` flag to run commands in specific packages:
 
 ```bash
-# Building (only build common if modified)
-bun run --filter=@dtx/common build    # Build shared package ONLY if you modified it
-
 # Testing (JS/TS via Vitest)
 bun run --filter=dtx-web test         # Run web app tests
 bun run --filter=dtx-web test -- TestFile.test.ts  # Run a single test file
 bun run --filter=dtx-desktop test     # Run desktop frontend tests
 bun run --filter=dtx-api test         # Run API tests
 bun run --filter=@dtx/common test     # Run common package tests
-bun run --filter=@dtx/ui-components test  # Run UI components tests
 
 # Cloudflare infrastructure (Pulumi)
 bun run --filter=@dtx/infrastructure check
@@ -46,7 +41,8 @@ cargo test --manifest-path packages/dtx-desktop/src-tauri/Cargo.toml      # Rust
 cargo fmt --check --manifest-path packages/dtx-desktop/src-tauri/Cargo.toml  # Format check (enforced by pre-commit hook)
 cargo clippy --manifest-path packages/dtx-desktop/src-tauri/Cargo.toml    # Lints
 
-# Type checking
+# Type checking (source-only; no shared-package build step)
+bun run --filter=@dtx/common check    # svelte-kit sync + svelte-check
 bun run --filter=dtx-web check        # SvelteKit sync + svelte-check
 bun run --filter=dtx-desktop check     # Desktop svelte-check (tsconfig.web.json)
 bun run --filter=dtx-api check        # tsc --noEmit
@@ -75,7 +71,7 @@ bun run format                  # Prettier auto-format (tabs, single quotes, wid
 bun run check                   # Type-check across packages
 
 # Building and testing
-bun run build                   # Build all packages (Turborepo, respects ^build order)
+bun run build                   # Build the application bundles (Turborepo)
 bun run test                    # Run tests for all packages
 bun run test:coverage           # Run tests with coverage
 bun run test:web | test:desktop | test:common  # Per-package test shortcuts
@@ -123,24 +119,21 @@ The core of the application is DTX file parsing and gameplay:
 
 - `DTXFile` class handles parsing DTX drum chart files
 - `SimFile` manages sound chips and measure-based note timing
-- Phaser scenes: MainMenu → Editor → Preview → BaseGame
+- Phaser scenes: `Preloader` → `Editor` → `Preview` (web); `Preloader` → `Editor` → `DesktopPreview` (desktop)
 - Audio processing via xa_decoder for various audio formats
 
 ### Package Dependencies
 
-**Build order matters**: Only build `@dtx/common` if you made changes to it, as other packages depend on it.
+`@dtx/common` is consumed directly from source — there is no build step and no `dist` to produce before running tests, checks, dev servers or builds. The package declares explicit source exports:
 
-The common package exports:
+- `.` — root barrel (types, parsing, utilities)
+- `./components` — `Button`, `Modal` and their exports
+- `./game` — Phaser scenes and game helpers
+- `./audio` — audio engine entry points
+- `./encoding` — text/encoding helpers
+- `./services/fileManager` — the shared module-level FileManager map
 
-- Svelte components via `./components` export
-- Types and utilities via main export
-- Game-related exports via `./game` export
-- DTX file parsing classes (`DTXFile`, `SimFile`, `LaneMeasureNote`, `SoundChip`)
-
-The ui-components package exports:
-
-- Shadcn-Svelte UI components via main export and `./components` export
-- Built with Tailwind CSS variants and utilities
+Application builds (`vite build`, `tauri build`) and type checks resolve these TypeScript/Svelte sources directly through workspace linking.
 
 ### GraphQL API (`dtx-api`)
 
@@ -218,9 +211,10 @@ and revalidates it natively on startup. Clearing it forces a re-login.
 Check `__mocks__/` folder before creating new mocks:
 
 - `__mocks__/phaser.ts` - Complete Phaser.js mock with Scene, GameObjects, Sound, etc.
-- `__mocks__/EventBus.ts` - Event bus system mock
-- `__mocks__/audioDecoder.ts` - Audio decoder functionality mock
 - `__mocks__/svelte-i18n.ts` - Internationalization mock
+- `__mocks__/svelte/store.ts` - Svelte store helpers used by the i18n mock
+- `__mocks__/@dtx/common.ts` - Shared package mock for consumer tests
+- `__mocks__/@skeletonlabs/skeleton-svelte.ts` - Skeleton UI component mock
 
 ### Testing Commands
 
@@ -255,6 +249,7 @@ scans, and conservatively selects mapped languages for pull requests.
 
 - For unit tests, only write tests involving code logic
 - Never write trivial tests (like testing variable assignment, simple math)
+- Assert observable behavior through public APIs, not private members or internal implementation details
 - **ALWAYS check the `__mocks__` folder** before creating new mocks for external libraries
 - Prefer mocking dependencies over installing additional test packages
 - Enhance global mocks rather than creating local ones when possible; use local mocks only for project-specific modules or one-off test-specific behavior
@@ -352,4 +347,3 @@ Production and pre-production have separate R2 buckets (`simfile-dtx` and `simfi
 - ALWAYS prefer editing an existing file to creating a new one
 - NEVER proactively create documentation files (\*.md) or README files. Only create documentation files if explicitly requested by the User
 - NEVER run development servers (`bun run dev`) or build commands (`bun run build`) unless the user explicitly instructs you to do so
-- ONLY build the shared package (`@dtx/common`) if you have made changes to files within that package

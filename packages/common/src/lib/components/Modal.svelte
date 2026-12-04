@@ -3,12 +3,18 @@
 
 	function portal(node: HTMLElement) {
 		if (typeof document === 'undefined') {
-			return { destroy() {} };
+			return;
 		}
+
+		const previouslyFocused =
+			document.activeElement instanceof HTMLElement ? document.activeElement : null;
 		document.body.appendChild(node);
-		return {
-			destroy() {
-				node.remove();
+		node.focus();
+
+		return () => {
+			node.remove();
+			if (previouslyFocused?.isConnected) {
+				previouslyFocused.focus();
 			}
 		};
 	}
@@ -37,6 +43,8 @@
 		confirmVariant = 'primary',
 		size = 'md'
 	}: Props = $props();
+
+	const titleId = $props.id();
 
 	function closeModal() {
 		open = false;
@@ -74,18 +82,18 @@
 
 {#if open}
 	<div
-		use:portal
-		class="bg-opacity-50 fixed inset-0 z-50 flex items-center justify-center bg-black backdrop-blur-sm"
+		{@attach portal}
+		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
 		onclick={handleBackdropClick}
 		onkeydown={handleKeydown}
 		role="dialog"
 		aria-modal="true"
-		aria-labelledby="modal-title"
+		aria-labelledby={titleId}
 		tabindex="-1"
 	>
 		<div class="relative mx-4 w-full rounded-lg bg-white p-6 shadow-xl {sizeClasses[size]}">
 			<div class="mb-4 flex items-center justify-between">
-				<h3 id="modal-title" class="text-lg font-semibold text-gray-900">{title}</h3>
+				<h3 id={titleId} class="text-lg font-semibold text-gray-900">{title}</h3>
 				<button
 					onclick={closeModal}
 					class="rounded-full p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600"

@@ -4,14 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Drumery is a rhythm game platform for DTX (drum simulation) files. It's a Bun-workspaces monorepo (orchestrated by Turborepo) with 8 packages:
+Drumery is a rhythm game platform for DTX (drum simulation) files. It's a Bun-workspaces monorepo (orchestrated by Turborepo) with seven packages:
 
 - `packages/common` (`@dtx/common`) - Shared Svelte component library and DTX file parsing
 - `packages/dtx-web` (`dtx-web`) - SvelteKit web application (main app), deployed to Cloudflare Workers
 - `packages/dtx-desktop` (`dtx-desktop`) - Tauri 2 desktop app: Svelte/Vite frontend (`src/`) + Rust backend (`src-tauri/`)
 - `packages/dtx-api` (`dtx-api`) - GraphQL API on Cloudflare Workers (Pothos + GraphQL Yoga), backing both web and desktop; owns D1 access/queries/migrations, R2 helpers, and KV rate limiting
 - `packages/infrastructure` (`@dtx/infrastructure`) - Pulumi infrastructure as code for Cloudflare resources (Zero Trust Access, D1 instances, R2 buckets, KV namespaces, Worker custom domains)
-- `packages/ui-components` (`@dtx/ui-components`) - Shadcn-Svelte UI component library (export-only components)
 - `packages/e2e-web` (`dtx-e2e-web`) - Playwright end-to-end tests for the web application
 - `packages/e2e-desktop` (`dtx-e2e-desktop`) - WebdriverIO/Tauri end-to-end tests for the desktop application
 
@@ -26,16 +25,12 @@ Drumery is a rhythm game platform for DTX (drum simulation) files. It's a Bun-wo
 Use `--filter={package}` flag to run commands in specific packages:
 
 ```bash
-# Building (only build common if modified)
-bun run --filter=@dtx/common build    # Build shared package ONLY if you modified it
-
 # Testing (JS/TS via Vitest)
 bun run --filter=dtx-web test         # Run web app tests
 bun run --filter=dtx-web test -- TestFile.test.ts  # Run a single test file
 bun run --filter=dtx-desktop test     # Run desktop frontend tests
 bun run --filter=dtx-api test         # Run API tests
 bun run --filter=@dtx/common test     # Run common package tests
-bun run --filter=@dtx/ui-components test  # Run UI components tests
 
 # Cloudflare infrastructure (Pulumi)
 bun run --filter=@dtx/infrastructure check
@@ -46,7 +41,8 @@ cargo test --manifest-path packages/dtx-desktop/src-tauri/Cargo.toml      # Rust
 cargo fmt --check --manifest-path packages/dtx-desktop/src-tauri/Cargo.toml  # Format check (enforced by pre-commit hook)
 cargo clippy --manifest-path packages/dtx-desktop/src-tauri/Cargo.toml    # Lints
 
-# Type checking
+# Type checking (source-only; no shared-package build step)
+bun run --filter=@dtx/common check    # svelte-kit sync + svelte-check
 bun run --filter=dtx-web check        # SvelteKit sync + svelte-check
 bun run --filter=dtx-desktop check     # Desktop svelte-check (tsconfig.web.json)
 bun run --filter=dtx-api check        # tsc --noEmit
@@ -128,19 +124,16 @@ The core of the application is DTX file parsing and gameplay:
 
 ### Package Dependencies
 
-**Build order matters**: Only build `@dtx/common` if you made changes to it, as other packages depend on it.
+`@dtx/common` is consumed directly from source; there is no shared-package build step or `dist` output to produce before tests, checks, dev servers or application builds.
 
 The common package exports:
 
-- Svelte components via `./components` export
-- Types and utilities via main export
-- Game-related exports via `./game` export
-- DTX file parsing classes (`DTXFile`, `SimFile`, `LaneMeasureNote`, `SoundChip`)
-
-The ui-components package exports:
-
-- Shadcn-Svelte UI components via main export and `./components` export
-- Built with Tailwind CSS variants and utilities
+- Types, utilities and DTX file parsing classes (`DTXFile`, `SimFile`, `LaneMeasureNote`, `SoundChip`) via the main export
+- Svelte components via `./components`
+- Game-related exports via `./game`
+- Audio engine entry points via `./audio`
+- Encoding helpers via `./encoding`
+- The shared file-manager map via `./services/fileManager`
 
 ### GraphQL API (`dtx-api`)
 
@@ -237,7 +230,7 @@ only gates their expensive steps. The expected validation matrix is:
 | -------------------- | ---- | --------------- | ---------- | ------- | ----------- | ------- | --------- | ------ |
 | docs only            | skip | run             | skip       | skip    | skip        | skip    | skip      | skip   |
 | web/API              | run  | run             | run        | run     | skip        | skip    | skip      | JS/TS  |
-| common/ui            | run  | run             | run        | run     | run         | skip    | skip      | JS/TS  |
+| common               | run  | run             | run        | run     | run         | skip    | skip      | JS/TS  |
 | desktop renderer     | run  | run             | run        | skip    | run         | run     | skip      | JS/TS  |
 | desktop Rust         | run  | run             | run        | skip    | run         | run     | skip      | Rust   |
 | `tsconfig.base.json` | run  | run             | run        | run     | run         | skip    | skip      | JS/TS  |
@@ -273,7 +266,7 @@ scans, and conservatively selects mapped languages for pull requests.
 
 ### Accessibility
 
-Interactive elements (non-button tags with click handlers) must include `tabindex="0"`, `aria-label`, and `on:keydown` alongside `on:click`.
+Interactive elements (non-button tags with click handlers) must be keyboard-focusable (normally `tabindex="0"`), have an accessible name (`aria-label` or `aria-labelledby`), and handle keyboard interaction alongside `onclick`. Modal backdrops/dialog containers may use `tabindex="-1"` when the dialog is programmatically focused, has `aria-labelledby`, supports Escape, and exposes a visible close button; backdrop click must not be the only close path.
 
 ### Styling
 
@@ -352,4 +345,3 @@ Production and pre-production have separate R2 buckets (`simfile-dtx` and `simfi
 - ALWAYS prefer editing an existing file to creating a new one
 - NEVER proactively create documentation files (\*.md) or README files. Only create documentation files if explicitly requested by the User
 - NEVER run development servers (`bun run dev`) or build commands (`bun run build`) unless the user explicitly instructs you to do so
-- ONLY build the shared package (`@dtx/common`) if you have made changes to files within that package

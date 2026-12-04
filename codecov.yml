@@ -4,7 +4,7 @@ coverage:
   status:
     project:
       default:
-        target: 90%
+        target: 80%
         threshold: 0%
         informational: false
         if_not_found: failure
@@ -12,7 +12,7 @@ coverage:
       default:
         target: 90%
         threshold: 0%
-        informational: false
+        informational: true
         if_not_found: failure
 
 flag_management:

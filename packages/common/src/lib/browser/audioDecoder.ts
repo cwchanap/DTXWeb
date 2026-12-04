@@ -105,4 +105,22 @@ export class XAAudioContext extends AudioContextBase {
 	}
 }
 
-export const XAaudioContext = new XAAudioContext();
+let xaAudioContext: XAAudioContext | null = null;
+
+const getXAaudioContext = (): XAAudioContext => {
+	xaAudioContext ??= new XAAudioContext();
+	return xaAudioContext;
+};
+
+// Keep the shared context lazy: constructing it at module load opens an
+// AudioContext on every dev/E2E page that imports the component barrel.
+export const XAaudioContext = new Proxy(Object.create(XAAudioContext.prototype), {
+	get(_target, property) {
+		const context = getXAaudioContext();
+		const value = Reflect.get(context, property);
+		return typeof value === 'function' ? value.bind(context) : value;
+	},
+	set(_target, property, value) {
+		return Reflect.set(getXAaudioContext(), property, value);
+	}
+}) as XAAudioContext;

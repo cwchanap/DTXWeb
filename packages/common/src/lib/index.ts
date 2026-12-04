@@ -88,7 +88,4 @@ export {
 } from './midi/convert';
 
 // PreviewAudioEngine lives in the `./audio` subpath export to keep the main
-// barrel free of browser-only audio modules. Re-exporting it here would pull
-// `audioDecoder` (and its top-level `new XAAudioContext()`) into every page
-// that imports anything from `@dtx/common`, constructing an AudioContext before
-// the user reaches a preview/gameplay route. Import from `@dtx/common/audio`.
+// barrel free of browser-only audio modules. Import from `@dtx/common/audio`.

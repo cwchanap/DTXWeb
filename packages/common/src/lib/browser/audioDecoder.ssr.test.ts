@@ -17,8 +17,24 @@ describe('audioDecoder SSR safety', () => {
 		// Must not throw during evaluation.
 		const mod = await import('./audioDecoder');
 		expect(mod.XAAudioContext).toBeTypeOf('function');
-		// The eager `export const XAaudioContext = new XAAudioContext()` line must
-		// also survive evaluation without a real AudioContext.
 		expect(mod.XAaudioContext).toBeDefined();
+	});
+
+	it('does not construct an AudioContext when SoundTab is imported', async () => {
+		vi.resetModules();
+		const destination = {};
+		const audioContextConstructor = vi.fn(function (this: object) {
+			Object.assign(this, { destination });
+		});
+		vi.stubGlobal('AudioContext', audioContextConstructor);
+
+		const mod = await import('./audioDecoder');
+		await import('../components/editor/SoundTab.svelte');
+
+		expect(audioContextConstructor).not.toHaveBeenCalled();
+		expect(mod.XAaudioContext.destination).toBe(destination);
+		expect(audioContextConstructor).toHaveBeenCalledTimes(1);
+		expect(mod.XAaudioContext.destination).toBe(destination);
+		expect(audioContextConstructor).toHaveBeenCalledTimes(1);
 	});
 });

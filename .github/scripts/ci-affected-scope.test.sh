@@ -10,14 +10,11 @@ TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/ci-affected-scope.XXXXXX")"
 REAL_GIT="$(command -v git)"
 ORIGINAL_PATH="$PATH"
 SMOKE_WORKTREE=""
-SMOKE_BRANCH=""
 
 cleanup() {
 	if [[ -n "$SMOKE_WORKTREE" ]]; then
 		"$REAL_GIT" -C "$REPO_ROOT" worktree remove --force "$SMOKE_WORKTREE" >/dev/null 2>&1 || true
-	fi
-	if [[ -n "$SMOKE_BRANCH" ]]; then
-		"$REAL_GIT" -C "$REPO_ROOT" branch -D "$SMOKE_BRANCH" >/dev/null 2>&1 || true
+		"$REAL_GIT" -C "$REPO_ROOT" worktree prune >/dev/null 2>&1 || true
 	fi
 	rm -rf "$TEST_ROOT"
 }
@@ -109,6 +106,7 @@ create_repo() {
 	"$REAL_GIT" -C "$repo" init -q
 	"$REAL_GIT" -C "$repo" config user.email ci-affected-scope@example.invalid
 	"$REAL_GIT" -C "$repo" config user.name ci-affected-scope-test
+	"$REAL_GIT" -C "$repo" config commit.gpgsign false
 	printf 'base\n' >"$repo/README.md"
 	"$REAL_GIT" -C "$repo" add README.md
 	"$REAL_GIT" -C "$repo" commit -q -m base
@@ -154,6 +152,7 @@ create_empty_repo() {
 	"$REAL_GIT" -C "$repo" init -q
 	"$REAL_GIT" -C "$repo" config user.email ci-affected-scope@example.invalid
 	"$REAL_GIT" -C "$repo" config user.name ci-affected-scope-test
+	"$REAL_GIT" -C "$repo" config commit.gpgsign false
 	printf 'base\n' >"$repo/README.md"
 	"$REAL_GIT" -C "$repo" add README.md
 	"$REAL_GIT" -C "$repo" commit -q -m base
@@ -241,6 +240,7 @@ commit_smoke_change() {
 	"$REAL_GIT" -C "$repo" \
 		-c user.email=ci-affected-scope@example.invalid \
 		-c user.name=ci-affected-scope-smoke \
+		-c commit.gpgsign=false \
 		commit -q --no-verify -m "$message"
 	committed_paths="$("$REAL_GIT" -C "$repo" show --name-only --pretty=format: HEAD)"
 	assert_equals "$change_path" "$committed_paths" "$message contains only $change_path"
@@ -276,9 +276,14 @@ run_real_turbo_smoke() {
 	command -v bunx >/dev/null 2>&1 || fail 'bunx is required for the real Turbo smoke test'
 
 	SMOKE_WORKTREE="$repo"
-	SMOKE_BRANCH="ci-scope-smoke-$$"
-	"$REAL_GIT" -C "$REPO_ROOT" worktree add -q -b "$SMOKE_BRANCH" "$repo" HEAD ||
+	"$REAL_GIT" -C "$REPO_ROOT" worktree add -q --detach "$repo" HEAD ||
 		fail 'could not create the real Turbo smoke-test worktree'
+
+	# Exercise the caller's current turbo.json, including uncommitted local edits.
+	cp "$REPO_ROOT/turbo.json" "$repo/turbo.json"
+	if ! "$REAL_GIT" -C "$repo" diff --quiet -- turbo.json; then
+		commit_smoke_change "$repo" 'turbo.json' 'smoke: current turbo config'
+	fi
 	base="$("$REAL_GIT" -C "$repo" rev-parse HEAD)"
 
 	printf '\n// real Turbo smoke: mock\n' >>"$repo/__mocks__/svelte-i18n.ts"
@@ -311,11 +316,6 @@ run_expected e2e-only-lint lint turbo-e2e-web.json true packages/e2e-web/tests/c
 
 run_expected tsconfig-global-invalidation unit turbo-tsconfig.json true tsconfig.base.json tsconfig
 run_expected tsconfig-global-invalidation-lint lint turbo-tsconfig.json true tsconfig.base.json tsconfig
-
-run_expected mock-global-invalidation unit turbo-global-dependencies.json true __mocks__/svelte-i18n.ts mock
-run_expected mock-global-invalidation-lint lint turbo-global-dependencies.json true __mocks__/svelte-i18n.ts mock
-run_expected workflow-global-invalidation unit turbo-global-dependencies.json true .github/workflows/lint-and-format.yml workflow
-run_expected workflow-global-invalidation-lint lint turbo-global-dependencies.json true .github/workflows/lint-and-format.yml workflow
 
 run_real_turbo_smoke
 

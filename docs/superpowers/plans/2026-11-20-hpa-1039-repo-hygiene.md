@@ -1,11 +1,11 @@
-# HPA-1039 — Repository hygiene: single-PR implementation plan
+# HPA-1039 — Repository hygiene: stacked implementation plan
 
-**Status:** Design/plan draft only. Perform the implementation, tests, MCP acceptance and review fixes on **this same PR**; do not open a second implementation PR.  
+**Status:** Implemented as a four-PR stacked series. The grouped implementation plan below is authoritative for technical scope; the PR stack is authoritative for review and merge order.  
 **Linear:** https://linear.app/cwchanap/issue/HPA-1039/dtxwebmaintenance-repo-hygiene-shared-packages-from-source-ci-type  
 **Design:** [2026-11-20-hpa-1039-repo-hygiene-design.md](../specs/2026-11-20-hpa-1039-repo-hygiene-design.md)  
 **Inspected main:** `75c6d132becf5593c7ce1ab37a338ee84ef6b9ce` (2026-12-02 Vancouver; 111 commits after `3c11a9b`, 216 after `59edbe8`). #364, #365 and #377 are merged. HPA-1037 is Done. Rebase/inspect again before implementation.  
 **Dependencies:** None. HPA-1037 is Done; HPA-1039 is the remaining unfinished prerequisite for HPA-1042. [HPA-1261](https://linear.app/cwchanap/issue/HPA-1261) (SvelteKit 3 / Vite 8) is related but separate and not a blocker.  
-**PR strategy:** One PR/branch, five coherent implementation commits: (1) combined source exports + UI fold-in; (2) CI gate/scope; (3) dead runtime paths, auth seed and access probes; (4) coverage/harness; (5) mechanical cleanup. No transitional UI build or separate implementation PR. No art/SFX work.
+**PR strategy:** Four stacked PRs preserving five coherent implementation groups: part 1 combines (1) source exports + UI fold-in and (2) CI gate/scope because source-only common cannot pass the old shared-build workflow; part 2 is (3) dead runtime paths, auth seed and access probes; part 3 is (4) coverage/harness; part 4 is (5) mechanical cleanup plus acceptance evidence. No transitional UI build. No art/SFX work.
 
 ## Baseline and guardrails
 
@@ -57,11 +57,11 @@
 1. Confirm and remove unused root `@wdio/native-utils` + override/`@types/eslint`; web `@iconify/svelte`, `tslib`, `vite-tsconfig-paths`; desktop JS plugin-dialog/opener/updater packages only if there are no imports. Keep native Rust plugins. Remove packaging/UI-only dependencies that no longer have consumers. Regenerate lockfile; frozen install, no unrelated upgrade.
 2. Query Linear issue statuses once; delete completed/canceled historical `docs/superpowers/**` and `docs/plans/**` plus obsolete May requirements doc. Keep active/unmapped docs, runbooks and necessary references (HPA-1037 eligible if not needed by HPA-1042). Repair dangling active links, retain this spec/plan while open; git is archive. Remove `.cursor/` leftovers and update `CLAUDE.md` (8→7 packages, source-only commands, scene list, mocks, public API testing rule). Preserve `AGENTS.md` symlink. Do not mass-delete tests.
 3. Rename `Mesaure`/`Offest` mechanically in source/tests against merged #365/#377. No serialized DTX format or native/schema change. Preserve all behavioral regression tests.
-4. Replace equivalent web inline SVG icons with already-installed Lucide components, preserving labels, sizing/stroke, layout and recognizable semantics. Retain genuinely bespoke graphics and note exceptions. The moved shared Modal's close SVG remains unchanged. No new art, icon abstraction or separate PR.
+4. Replace equivalent web inline SVG icons with already-installed Lucide components, preserving labels, sizing/stroke, layout and recognizable semantics. Retain genuinely bespoke graphics and note exceptions. The moved shared Modal's close SVG remains unchanged. No new art or icon abstraction.
 
 **Exit:** clean lockfile/usage search, completed-doc cleanup, readable current guidance and visual identity preserved.
 
-## Verification and end-to-end acceptance (same PR)
+## Verification and end-to-end acceptance (stacked series)
 
 Use pinned Bun 1.3.9, no common dist, and isolated seeded web/Worker checkout. Configure E2E auth credentials to prevent silently skipped authenticated projects. Run:
 
@@ -92,6 +92,6 @@ bunx prettier --check .
 - [ ] Existing authenticated Playwright suite, including sidebar absence and Escape dismissal additions, chart/score/auth and MIDI download/reparse; fixtures verified. Ordinary desktop CI build/E2E and existing unit suites pass.
 - [ ] Focused MCP-driven web + backend E2E demonstrates real seeded D1-backed Worker response and editor/modal UI. Representative screenshot visual check confirms styles/icons/navigation without regressions; no manual approval.
 - [ ] Patch Codecov informational, project 80%; obsolete harness tests/runner and confirmed dead dependencies removed, real E2E retained. Completed docs purge preserves active references and runbooks; M4A backfill retained. No HPA-1261 major framework upgrade.
-- [ ] Record evidence and mark the same PR ready when implementation and local/MCP verification are complete. Check exact-head CI (lint/unit/web/desktop E2E skip drafts), address findings on this branch; no second implementation PR.
+- [ ] Record evidence and mark the final PR ready when implementation and local/MCP verification are complete. Check exact-head CI (lint/unit/web/desktop E2E skip drafts) and address findings on the appropriate branch in the stack.
 
-**Planning note:** no implementation code or tests have been run as part of this docs-only review.
+**Planning note:** the original docs-only review ran no implementation code or tests; verification evidence is recorded in the stacked PRs.

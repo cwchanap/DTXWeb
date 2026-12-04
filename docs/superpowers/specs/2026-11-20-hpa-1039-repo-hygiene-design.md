@@ -1,13 +1,13 @@
 # HPA-1039 — Source-workspace packages, CI gates and repository hygiene: design
 
-**Status:** Proposed design in a documentation-only draft PR. Implement, verify and address review comments on **this same PR**; do not open a separate implementation PR.  
+**Status:** Implemented as a four-PR stacked series. The design below is authoritative for technical scope; the PR stack is authoritative for review and merge order.  
 **Linear:** https://linear.app/cwchanap/issue/HPA-1039/dtxwebmaintenance-repo-hygiene-shared-packages-from-source-ci-type  
 **Plan:** [2026-11-20-hpa-1039-repo-hygiene.md](../plans/2026-11-20-hpa-1039-repo-hygiene.md)  
 **Reviewed baseline:** `main` at `75c6d132becf5593c7ce1ab37a338ee84ef6b9ce` (2026-12-02 Vancouver review; 111 commits since the 2026-11-29 baseline `3c11a9b`, 216 since `59edbe8`). Rebase this documentation branch onto current main before implementation.
 
 ## Goal
 
-Make this Bun/Turborepo hobby monorepo faster to change without disrupting the DTX editor or delivery pipeline. One PR covers the original ticket's three related areas: (1) consume shared code from source with real type checks in CI; (2) remove confirmed dead code, dependencies and stale documentation; (3) simplify test/coverage policy. Favor fewer moving parts, not new infrastructure.
+Make this Bun/Turborepo hobby monorepo faster to change without disrupting the DTX editor or delivery pipeline. The stacked series covers the original ticket's three related areas: (1) consume shared code from source with real type checks in CI; (2) remove confirmed dead code, dependencies and stale documentation; (3) simplify test/coverage policy. Favor fewer moving parts, not new infrastructure.
 
 ## Verified state and constraints
 
@@ -30,14 +30,14 @@ Retain the existing package name. Set the **complete explicit source export map*
 
 ```json
 {
-  "exports": {
-    ".": "./src/lib/index.ts",
-    "./components": "./src/lib/components.ts",
-    "./game": "./src/lib/game.ts",
-    "./audio": "./src/lib/audio.ts",
-    "./encoding": "./src/lib/encoding.ts",
-    "./services/fileManager": "./src/lib/services/fileManager.ts"
-  }
+	"exports": {
+		".": "./src/lib/index.ts",
+		"./components": "./src/lib/components.ts",
+		"./game": "./src/lib/game.ts",
+		"./audio": "./src/lib/audio.ts",
+		"./encoding": "./src/lib/encoding.ts",
+		"./services/fileManager": "./src/lib/services/fileManager.ts"
+	}
 }
 ```
 
@@ -53,10 +53,10 @@ Use the documented [Turborepo transit-node pattern](https://turborepo.dev/docs/c
 
 ```json
 {
-  "transit": { "dependsOn": ["^transit"] },
-  "check": { "dependsOn": ["transit"] },
-  "test": { "dependsOn": ["transit"], "outputs": ["coverage/**"] },
-  "test:coverage": { "dependsOn": ["transit"], "outputs": ["coverage/**"] }
+	"transit": { "dependsOn": ["^transit"] },
+	"check": { "dependsOn": ["transit"] },
+	"test": { "dependsOn": ["transit"], "outputs": ["coverage/**"] },
+	"test:coverage": { "dependsOn": ["transit"], "outputs": ["coverage/**"] }
 }
 ```
 
@@ -83,13 +83,13 @@ Apply mechanical `Mesaure`/`Offest` misspelling fixes as a repo-wide, behavior-p
 ## 4. Leaner test policy
 
 - Configure Codecov's **patch** status as informational, and project target as 80%. Keep project coverage observable; verify actual branch status/reports, and avoid introducing a custom gate.
-- Remove `packages/e2e-desktop/**/*.test.mjs` harness self-tests and the CI/npm `test:harness` step and dedicated `scripts/run-harness-tests.mjs` runner that only run those tests, *not* desktop integration tests, native type-generation validation, fixture verification or real cross-process E2E.
+- Remove `packages/e2e-desktop/**/*.test.mjs` harness self-tests and the CI/npm `test:harness` step and dedicated `scripts/run-harness-tests.mjs` runner that only run those tests, _not_ desktop integration tests, native type-generation validation, fixture verification or real cross-process E2E.
 - Add concise repository guidance: assert observable behavior through public APIs, not private members. Do not bulk-delete legacy tests or add tests for deleted internals. Keep narrow regression tests for renamed/public behavior and component moves.
 - Regenerate `bun.lock` with pinned Bun 1.3.9 and confirm `bun install --frozen-lockfile` from a clean checkout.
 
 ## Non-goals and risk controls
 
-No UI redesign, DB migrations, new auth/CI framework, Rust plugin removal, replacement build system, publishable common package, coverage inflation, private-method tests, major SvelteKit/Vite/adapter upgrades (HPA-1261), or separate PR. API behavior remains intact. Use the existing real E2E stacks for acceptance. Use five coherent implementation commits on this same branch: (1) combined source exports + UI fold-in + alias/CSS/TS/Vitest/transit changes with immediate source-layout checks; (2) CI gate/scope/workflow cleanup; (3) dead scene/no-op save/auth seed/access-probe cleanup; (4) Codecov and harness self-tests; (5) mechanical dependencies/docs/rename/icons. No transitional UI-package build phase. Keep landed commits buildable/testable.
+No UI redesign, DB migrations, new auth/CI framework, Rust plugin removal, replacement build system, publishable common package, coverage inflation, private-method tests, major SvelteKit/Vite/adapter upgrades (HPA-1261). API behavior remains intact. Use the existing real E2E stacks for acceptance. Use five coherent implementation groups across the four-PR stack: (1) combined source exports + UI fold-in + alias/CSS/TS/Vitest/transit changes with immediate source-layout checks; (2) CI gate/scope/workflow cleanup; (3) dead scene/no-op save/auth seed/access-probe cleanup; (4) Codecov and harness self-tests; (5) mechanical dependencies/docs/rename/icons. No transitional UI-package build phase. Keep landed commits buildable/testable within their containing PR.
 
 ## End-to-end acceptance contract (for implementation, not this docs-only draft)
 
@@ -97,4 +97,4 @@ No UI redesign, DB migrations, new auth/CI framework, Rust plugin removal, repla
 2. Root `bun run check` demonstrably includes common, web, desktop and API. Use one controlled desktop type-error probe to prove the renamed script and failure propagation; affected-scope tests plus actual root mock/workflow-only probes verify the gate. No committed artificial errors, skipped production checks or duplicate type-generation build.
 3. **Persistent E2E:** run the existing seeded Playwright suite in an isolated checkout with auth enabled (auth lifecycle, score, chart/editor/preview, converter download/reparse, fixture verification). Extend `auth-lifecycle.spec.ts` with no Play Game link in both sidebar states and Escape dismissal of its existing delete-confirm Modal before reopening/confirming; this spec already covers the dialog and real Worker CRUD. Extend existing editor tests/spec only for missing startup/dirty-state/refresh behavior; do not duplicate covered flows. Ordinary macOS/Windows desktop CI build/E2E must continue to pass, including direct Editor startup; no extra native acceptance for the shared renderer change.
 4. **One focused MCP acceptance session:** reuse the same running seeded web/Worker environment. Verify a real authenticated D1-backed GraphQL chart response (MCP browser network or MCP HTTP), and open the chart list/modal and editor/preview via MCP. Capture a representative screenshot of the affected UI and visually check icons, Tailwind styles, alignment, absence of Play Game and clipping (no Linear mockup). No separate before/after baseline capture or automated pixel-diff requirement, readiness-only HTTP walkthrough, repeat of the full Playwright suite, or human sign-off. Record API response and screenshot evidence; this fulfills web and backend MCP acceptance.
-5. Codecov patch is informational, project target 80%, obsolete harness tests and their runner are removed, real E2E remains, completed docs cleanup preserves active references, and the accepted icon replacements retain appearance. Existing MIDI/SET.def/R2/undo regression coverage remains intact. All evidence and implementation stay on this PR; no acceptance has been executed by the planning draft.
+5. Codecov patch is informational, project target 80%, obsolete harness tests and their runner are removed, real E2E remains, completed docs cleanup preserves active references, and the accepted icon replacements retain appearance. Existing MIDI/SET.def/R2/undo regression coverage remains intact. All evidence and implementation stay in the stacked series; no acceptance had been executed by the planning draft.

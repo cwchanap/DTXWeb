@@ -21,7 +21,7 @@ export const createBetterAuthSeedSql = async (): Promise<string> => {
 
 	return [
 		'-- Local E2E Better Auth identity; only user and credential account rows are emitted.',
-		`INSERT INTO "user" ("id", "name", "email", "email_verified", "image", "created_at", "updated_at") VALUES (${userId}, 'E2E Test User', ${sqlString(TEST_USER_EMAIL)}, 1, NULL, ${timestamp}, ${timestamp});`,
+		`INSERT INTO "user" ("id", "name", "email", "email_verified", "image", "created_at", "updated_at") VALUES (${userId}, 'E2E Test User', ${sqlString(TEST_USER_EMAIL.toLowerCase())}, 1, NULL, ${timestamp}, ${timestamp});`,
 		`INSERT INTO "account" ("id", "account_id", "provider_id", "user_id", "password", "created_at", "updated_at") VALUES (${sqlString(TEST_ACCOUNT_ID)}, ${userId}, 'credential', ${userId}, ${password}, ${timestamp}, ${timestamp});`
 	].join('\n');
 };

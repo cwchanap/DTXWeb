@@ -119,7 +119,7 @@ The core of the application is DTX file parsing and gameplay:
 
 - `DTXFile` class handles parsing DTX drum chart files
 - `SimFile` manages sound chips and measure-based note timing
-- Phaser scenes: MainMenu → Editor → Preview → BaseGame
+- Phaser scenes: Preloader → Editor → Preview; Editor and Preview extend BaseGame
 - Audio processing via xa_decoder for various audio formats
 
 ### Package Dependencies

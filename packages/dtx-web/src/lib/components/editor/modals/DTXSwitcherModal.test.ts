@@ -35,10 +35,6 @@ vi.mock('@dtx/common/game', () => ({
 	EventType: { STOP_PREVIEW: 'STOP_PREVIEW', NOTE_IMPORT: 'NOTE_IMPORT' }
 }));
 
-vi.mock('$lib/services/tempChartStorage', () => ({
-	TempChartStorage: { remove: vi.fn() }
-}));
-
 vi.mock('$lib/store', () => {
 	const makeStore = (value: unknown) => ({
 		subscribe: (cb: (v: unknown) => void) => {

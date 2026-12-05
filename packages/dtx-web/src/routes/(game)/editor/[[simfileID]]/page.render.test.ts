@@ -86,7 +86,6 @@ vi.mock('$lib/store', () => {
 		default: {
 			currentDtxFile: ms(),
 			currentSimfile: ms(),
-			activeScene: ms(),
 			editorNotes: ms(),
 			isPreviewing: ms(false),
 			measureCount: ms(),

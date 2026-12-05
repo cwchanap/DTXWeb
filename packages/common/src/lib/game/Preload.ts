@@ -1,7 +1,5 @@
 import Phaser from 'phaser';
-import { MainMenu } from './scenes/MainMenu';
-import store from '../store';
-import { get } from 'svelte/store';
+import { Editor } from './scenes/Editor';
 
 export class Preloader extends Phaser.Scene {
 	constructor() {
@@ -10,8 +8,7 @@ export class Preloader extends Phaser.Scene {
 
 	init() {
 		this.load.on('complete', () => {
-			const activeScene = get(store.activeScene);
-			this.scene.start(activeScene || MainMenu.key);
+			this.scene.start(Editor.key);
 		});
 	}
 

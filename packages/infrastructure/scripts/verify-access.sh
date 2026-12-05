@@ -134,7 +134,6 @@ verify_pre_prod() {
 		'/preview/1'
 		'/editor'
 		'/tool/dtx-to-midi'
-		'/game'
 		'/app'
 		'/app/'
 		'/app/score'
@@ -164,7 +163,6 @@ verify_production() {
 		'/preview/1'
 		'/editor'
 		'/tool/dtx-to-midi'
-		'/game'
 	)
 
 	for path in "${protected_paths[@]}"; do

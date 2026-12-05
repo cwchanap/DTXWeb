@@ -164,25 +164,6 @@
 						</svg>
 						Editor
 					</a>
-					<a
-						href={resolve('/game')}
-						class="group flex items-center rounded-lg px-4 py-3 text-slate-300 transition-all duration-200 hover:bg-pink-600/20 hover:text-pink-300"
-					>
-						<svg
-							class="mr-3 h-5 w-5 transition-transform group-hover:scale-110"
-							fill="none"
-							stroke="currentColor"
-							viewBox="0 0 24 24"
-						>
-							<path
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								stroke-width="2"
-								d="M14.828 14.828a4 4 0 01-5.656 0M9 10h1.5a2.5 2.5 0 010 5H9m6 0a9 9 0 11-18 0 9 9 0 0118 0z"
-							></path>
-						</svg>
-						Play Game
-					</a>
 				</nav>
 			{:else}
 				<nav class="space-y-3">
@@ -228,21 +209,6 @@
 								stroke-linejoin="round"
 								stroke-width="2"
 								d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-							></path>
-						</svg>
-					</a>
-					<a
-						href={resolve('/game')}
-						class="flex justify-center rounded-lg p-3 text-slate-300 transition-all duration-200 hover:bg-pink-600/20 hover:text-pink-300"
-						title="Play Game"
-						aria-label="Play Game"
-					>
-						<svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path
-								stroke-linecap="round"
-								stroke-linejoin="round"
-								stroke-width="2"
-								d="M14.828 14.828a4 4 0 01-5.656 0M9 10h1.5a2.5 2.5 0 010 5H9m6 0a9 9 0 11-18 0 9 9 0 0118 0z"
 							></path>
 						</svg>
 					</a>

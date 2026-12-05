@@ -20,6 +20,19 @@ describe('audioDecoder SSR safety', () => {
 		expect(mod.XAaudioContext).toBeDefined();
 	});
 
+	it('does not construct an AudioContext for promise assimilation checks', async () => {
+		vi.resetModules();
+		const audioContextConstructor = vi.fn(function (this: object) {
+			Object.assign(this, { destination: {} });
+		});
+		vi.stubGlobal('AudioContext', audioContextConstructor);
+
+		const mod = await import('./audioDecoder');
+
+		expect(Reflect.get(mod.XAaudioContext, 'then')).toBeUndefined();
+		expect(audioContextConstructor).not.toHaveBeenCalled();
+	});
+
 	it('does not construct an AudioContext when SoundTab is imported', async () => {
 		vi.resetModules();
 		const destination = {};

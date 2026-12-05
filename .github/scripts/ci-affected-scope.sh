@@ -79,7 +79,7 @@ if [[ "$mode" == codeql ]]; then
 	exit 0
 fi
 
-if ! turbo_json="$(bunx turbo@2.10.9 ls --affected --output=json)"; then
+if ! turbo_json="$(bunx turbo@2.11.13 ls --affected --output=json)"; then
 	die 'Turbo affected-package discovery failed'
 fi
 

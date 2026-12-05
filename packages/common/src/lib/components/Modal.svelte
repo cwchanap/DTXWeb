@@ -95,6 +95,7 @@
 			<div class="mb-4 flex items-center justify-between">
 				<h3 id={titleId} class="text-lg font-semibold text-gray-900">{title}</h3>
 				<button
+					type="button"
 					onclick={closeModal}
 					class="rounded-full p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
 					aria-label="Close modal"

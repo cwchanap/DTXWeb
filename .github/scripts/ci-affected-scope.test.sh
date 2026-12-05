@@ -43,7 +43,7 @@ create_fake_bunx() {
 
 set -euo pipefail
 
-if [[ "$#" -ne 4 || "$1" != "turbo@2.10.9" || "$2" != "ls" || "$3" != "--affected" || "$4" != "--output=json" ]]; then
+if [[ "$#" -ne 4 || "$1" != "turbo@2.11.13" || "$2" != "ls" || "$3" != "--affected" || "$4" != "--output=json" ]]; then
 	echo "fake bunx received an unexpected command: $*" >&2
 	exit 91
 fi
@@ -286,10 +286,10 @@ run_real_turbo_smoke() {
 	fi
 	base="$("$REAL_GIT" -C "$repo" rev-parse HEAD)"
 
-	printf '\n// real Turbo smoke: mock\n' >>"$repo/__mocks__/svelte-i18n.ts"
-	commit_smoke_change "$repo" '__mocks__/svelte-i18n.ts' 'smoke: isolated mock change'
+	printf '\n// real Turbo smoke: nested mock\n' >>"$repo/__mocks__/@dtx/common/components.ts"
+	commit_smoke_change "$repo" '__mocks__/@dtx/common/components.ts' 'smoke: isolated nested mock change'
 	head="$("$REAL_GIT" -C "$repo" rev-parse HEAD)"
-	assert_real_gate "$repo" "$base" "$head" true 'real Turbo mock-only gate'
+	assert_real_gate "$repo" "$base" "$head" true 'real Turbo nested-mock-only gate'
 	"$REAL_GIT" -C "$repo" reset -q --hard "$base"
 
 	printf '\n# real Turbo smoke: named workflow\n' >>"$repo/.github/workflows/lint-and-format.yml"

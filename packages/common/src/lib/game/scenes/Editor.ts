@@ -31,7 +31,6 @@ export class Editor extends BaseGame {
 	private keyBindings: Record<string, string> = {}; // key -> noteId mapping
 	private isInitializing = false; // Flag to prevent dirty-marking during initialization
 	private isLoaded = false; // Flag to track if scene has finished loading and drawing
-	private soundFileHashCache: Map<File, string> = new Map(); // Cache file hashes to avoid recomputing
 	private readonly clampY = (newY: number) =>
 		Phaser.Math.Clamp(
 			newY,
@@ -950,8 +949,6 @@ export class Editor extends BaseGame {
 	restart(data: Data = {}) {
 		// Reset loading state
 		this.isLoaded = false;
-		// Clear hash cache to avoid stale File references
-		this.soundFileHashCache.clear();
 		this.tearDown();
 		this.scene.restart(data);
 	}

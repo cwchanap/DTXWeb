@@ -226,14 +226,15 @@ Check `__mocks__/` folder before creating new mocks:
 Pull requests keep the required unit and lint workflows present; affected scope
 only gates their expensive steps. The expected validation matrix is:
 
-| Change               | Unit | ESLint/Prettier | Heavy lint | Web E2E | Desktop E2E | Rust CI | Packaging | CodeQL |
-| -------------------- | ---- | --------------- | ---------- | ------- | ----------- | ------- | --------- | ------ |
-| docs only            | skip | run             | skip       | skip    | skip        | skip    | skip      | skip   |
-| web/API              | run  | run             | run        | run     | skip        | skip    | skip      | JS/TS  |
-| common               | run  | run             | run        | run     | run         | skip    | skip      | JS/TS  |
-| desktop renderer     | run  | run             | run        | skip    | run         | run     | skip      | JS/TS  |
-| desktop Rust         | run  | run             | run        | skip    | run         | run     | skip      | Rust   |
-| `tsconfig.base.json` | run  | run             | run        | run     | run         | skip    | skip      | JS/TS  |
+| Change                                                                 | Unit | ESLint/Prettier | Heavy lint | Web E2E | Desktop E2E | Rust CI | Packaging | CodeQL         |
+| ---------------------------------------------------------------------- | ---- | --------------- | ---------- | ------- | ----------- | ------- | --------- | -------------- |
+| docs only                                                              | skip | run             | skip       | skip    | skip        | skip    | skip      | skip           |
+| web/API                                                                | run  | run             | run        | run     | skip        | skip    | skip      | JS/TS          |
+| common                                                                 | run  | run             | run        | run     | run         | skip    | skip      | JS/TS          |
+| desktop renderer                                                       | run  | run             | run        | skip    | run         | run     | skip      | JS/TS          |
+| desktop Rust                                                           | run  | run             | run        | skip    | run         | run     | skip      | Rust           |
+| `tsconfig.base.json`                                                   | run  | run             | run        | run     | run         | skip    | skip      | JS/TS          |
+| Turbo global inputs (`__mocks__/**`, `eslint.config.js`, unit/lint CI) | run  | run             | run        | skip    | skip        | skip    | skip      | file-dependent |
 
 The required `test` context belongs to the unit workflow; Playwright publishes
 the `playwright` context. Required workflows are never event-level path-skipped.

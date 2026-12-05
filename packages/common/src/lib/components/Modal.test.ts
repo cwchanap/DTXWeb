@@ -85,6 +85,18 @@ describe('Modal', () => {
 	});
 
 	describe('close button', () => {
+		it('uses type button so it does not submit a surrounding form', () => {
+			render(Modal, {
+				props: {
+					open: true,
+					title: 'Test Modal',
+					children: noopSnippet
+				}
+			});
+
+			expect(screen.getByLabelText('Close modal')).toHaveAttribute('type', 'button');
+		});
+
 		it('closes the modal when the X button is clicked', async () => {
 			render(Modal, {
 				props: {

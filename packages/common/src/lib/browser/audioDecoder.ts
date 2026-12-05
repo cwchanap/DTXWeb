@@ -116,6 +116,9 @@ const getXAaudioContext = (): XAAudioContext => {
 // AudioContext on every dev/E2E page that imports the component barrel.
 export const XAaudioContext = new Proxy(Object.create(XAAudioContext.prototype), {
 	get(_target, property) {
+		if (property === 'then') {
+			return undefined;
+		}
 		const context = getXAaudioContext();
 		const value = Reflect.get(context, property);
 		return typeof value === 'function' ? value.bind(context) : value;

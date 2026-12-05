@@ -1,11 +1,9 @@
 <script lang="ts">
 	import { Modal } from '@dtx/common/components';
 	import { workspaceService, type Workspace } from '$lib/services/workspaceService';
-	import { TempChartStorage } from '$lib/services/tempChartStorage';
 	import { EventBus } from '@dtx/common/game';
 	import { EventType } from '@dtx/common/game';
 	import store from '$lib/store';
-	import { get } from 'svelte/store';
 
 	interface Props {
 		show: boolean;
@@ -56,9 +54,6 @@
 
 			// Switch workspace current DTX
 			workspaceService.switchDTXFile(currentWorkspace, dtxPath);
-
-			// Clear any existing temp data
-			TempChartStorage.remove(null, get(store.currentDifficulty));
 
 			// Emit note import event
 			EventBus.emit(EventType.NOTE_IMPORT, notes, bpmNotes);

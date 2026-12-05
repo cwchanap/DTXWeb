@@ -10,8 +10,6 @@ import { LaneMeasureNote, getGroupNoteId } from '../../chart/note';
 import type { DeletedNoteData } from './editor/NoteBuffer';
 import { NoteManager } from './editor/NoteManager';
 import { calculateHighResolutionPosition, HIGH_RESOLUTION_CELLS } from '../utils/notePositioning';
-// Note: TempChartStorage and SoundLibrary services are implemented
-// differently in dtx-web and dtx-desktop, so they're not imported here
 
 interface Data {
 	measureCount?: number;

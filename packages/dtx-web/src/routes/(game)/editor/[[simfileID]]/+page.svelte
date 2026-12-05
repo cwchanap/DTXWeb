@@ -7,7 +7,6 @@
 	import {
 		DTXFile,
 		SimFile,
-		SoundChip,
 		decodeFileWithEncodingDetection,
 		LaneMeasureNote
 	} from '@dtx/common';
@@ -28,7 +27,6 @@
 	import ExportWorkspaceModal from '$lib/components/editor/modals/ExportWorkspaceModal.svelte';
 	import DTXSwitcherModal from '$lib/components/editor/modals/DTXSwitcherModal.svelte';
 	import NewFileModal from '$lib/components/editor/modals/NewFileModal.svelte';
-	import { TempChartStorage, type SoundChipData } from '$lib/services/tempChartStorage';
 	import { SoundLibrary } from '$lib/services/soundLibrary';
 	import toastStore from '$lib/toaster';
 	import { workspaceService, type Workspace } from '$lib/services/workspaceService';
@@ -69,7 +67,6 @@
 	let showRefreshResultModal = $state(false);
 	let showImportErrorModal = $state(false);
 	let showNewFileModal = $state(false);
-	let isNewFileRecovery = $state(false); // true when modal is from remote-load-failure recovery
 	let showWorkspaceSwitchModal = $state(false);
 	let showDTXSwitchModal = $state(false);
 	let showExportWorkspaceModal = $state(false);
@@ -260,9 +257,6 @@
 			store.currentSimfileID.set(null);
 			store.currentDifficulty.set('Imported');
 
-			// Clear any existing temp data for the imported chart
-			TempChartStorage.remove(null, 'Imported');
-
 			// Emit note import event directly - no need to wait
 			EventBus.emit(EventType.NOTE_IMPORT, notes, bpmNotes);
 		} catch (error) {
@@ -272,50 +266,20 @@
 		}
 	}
 
+	function getEditorScene(): Editor | null {
+		return (phaserRef.game?.scene.getScene(Editor.key) ?? null) as Editor | null;
+	}
+
 	function newFile() {
-		// Check if there's temp data that would be lost
-		const currentSimfileID = get(store.currentSimfileID);
-		const currentDifficulty = get(store.currentDifficulty);
-
-		// Use existsAny() on remote charts where currentDifficulty may be null
-		// (e.g. after a remote-load failure). A suffixed draft like
-		// dtx_temp_chart_<id>_master would be missed by exists(id, null).
-		// Wrap existsAny in try/catch — storage errors should default to showing
-		// the confirmation modal rather than silently proceeding.
-		let hasUnsavedChanges: boolean;
-		try {
-			hasUnsavedChanges =
-				simfileID && !currentDifficulty
-					? TempChartStorage.existsAny(currentSimfileID)
-					: TempChartStorage.exists(currentSimfileID, currentDifficulty);
-		} catch (storageError) {
-			console.error('Storage unavailable during unsaved-changes check:', storageError);
-			hasUnsavedChanges = true;
-		}
-
-		if (hasUnsavedChanges) {
-			// Show confirmation modal (normal new-file flow)
-			isNewFileRecovery = false;
+		const editorScene = getEditorScene();
+		if (editorScene?.getDirty()) {
 			showNewFileModal = true;
-		} else {
-			// No unsaved changes, proceed directly
-			createNewFile();
+			return;
 		}
+		createNewFile();
 	}
 
 	function createNewFile(redirectOnRemote = true) {
-		const currentSimfileID = get(store.currentSimfileID);
-		const currentDifficulty = get(store.currentDifficulty);
-
-		// When on a remote chart that failed to load (currentDifficulty is null),
-		// clear ALL drafts for that simfile — difficulty-specific keys like
-		// dtx_temp_chart_<id>_master would survive a simple remove(id, null).
-		if (simfileID && !currentDifficulty) {
-			TempChartStorage.removeAllForSimfile(currentSimfileID);
-		} else {
-			TempChartStorage.remove(currentSimfileID, currentDifficulty);
-		}
-
 		// Create new DTX file
 		const newDtxFile = new DTXFile();
 
@@ -331,8 +295,8 @@
 		store.currentSoundChip.set([]);
 
 		// Get the editor scene and clear its state
-		if (phaserRef.scene && phaserRef.scene.scene.key === Editor.key) {
-			const editorScene = phaserRef.scene as Editor;
+		const editorScene = getEditorScene();
+		if (editorScene) {
 			editorScene.setDirty(false);
 			// Clear the editor notes and reset the scene with proper empty data
 			// Pass default measureCount (10) so new charts don't inherit stale measure counts
@@ -343,140 +307,6 @@
 		if (redirectOnRemote && simfileID) {
 			goto(resolvePath('/editor'));
 		}
-	}
-
-	/**
-	 * Restore a local draft for the current simfileID when the remote load failed.
-	 * Keeps the user on the current route so they can continue editing.
-	 * Rehydrates sound files by attempting remote fetch first, then falling back to sound library.
-	 */
-	async function loadLocalDraft() {
-		const draft = TempChartStorage.loadAny(simfileID);
-		if (!draft) {
-			// No draft found — fall back to creating a new file
-			createNewFile();
-			return;
-		}
-
-		// Create a DTXFile and populate it from the draft metadata
-		const dtxFile = new DTXFile();
-		dtxFile.title = draft.metadata.title;
-		dtxFile.artist = draft.metadata.artist;
-		dtxFile.comment = draft.metadata.comment;
-		dtxFile.bpm = draft.metadata.bpm;
-		dtxFile.level = draft.metadata.level;
-
-		// Restore stores
-		store.currentDtxFile.set(dtxFile);
-		store.currentSimfile.set(null); // Clear stale simfile — draft has no SimFile object
-		store.currentSimfileID.set(simfileID);
-		store.currentDifficulty.set(draft.difficulty);
-		store.measureCount.set(draft.measureCount);
-
-		// Create SoundChip instances and set them in the store
-		const soundChips = draft.metadata.soundChips.map(
-			(chip) => new SoundChip(chip.label, chip.id, chip.volume, chip.position, chip.fileName)
-		);
-		dtxFile.soundChips = soundChips;
-		store.currentSoundChip.set(soundChips);
-
-		// Emit notes to the editor scene FIRST so the user sees their chart
-		// immediately, without waiting for best-effort audio rehydration.
-		if (phaserRef.scene && phaserRef.scene.scene.key === Editor.key) {
-			const editorScene = phaserRef.scene as Editor;
-			editorScene.setDirty(true);
-		}
-		// Flatten lane-indexed notes record into a flat array for NOTE_IMPORT.
-		// Draft notes come back from localStorage as plain JSON objects, so
-		// reconstruct them as LaneMeasureNote instances so class methods like
-		// toPattern() work correctly during export.
-		const flatNotes = Object.values(draft.notes)
-			.flat()
-			.map(
-				(note) =>
-					new LaneMeasureNote(note.measure, note.laneID, note.notes, note.measureLength)
-			);
-		EventBus.emit(EventType.NOTE_IMPORT, flatNotes, draft.bpmNotes, draft.measureCount);
-
-		toastStore.success({ title: 'Restored local draft', duration: 3000 });
-
-		// Rehydrate audio files in the background so Preview can play them.
-		// This is best-effort — don't block the editor on slow/unavailable R2.
-		// After rehydration, re-set the sound chip store so Preview's subscriber
-		// re-runs setupSoundsAsync() against the now-populated FileManager.
-		// Guard: only update if the user hasn't navigated to a different chart.
-		const recoveredSimfileID = simfileID;
-		const recoveredDifficulty = draft.difficulty;
-		rehydrateSoundFiles(soundChips, draft.metadata.soundChips)
-			.then(() => {
-				if (
-					get(store.currentSimfileID) === recoveredSimfileID &&
-					get(store.currentDifficulty) === recoveredDifficulty
-				) {
-					store.currentSoundChip.set(soundChips);
-				}
-			})
-			.catch((error) => {
-				console.error('Failed to rehydrate sound files:', error);
-			});
-	}
-
-	/**
-	 * Rehydrate sound chip files after draft restore.
-	 * Tries remote fetch first (server may be back), then falls back to local sound library.
-	 * Uses fileHash from persisted chip data for precise library lookup when available.
-	 * SoundLibrary.toFile decides recoverability: zero-byte records restore as empty
-	 * files, while entries with missing data (large in-memory files) are skipped.
-	 * Populates FileManager so Preview.setupSoundsAsync() can find the files.
-	 */
-	async function rehydrateSoundFiles(soundChips: SoundChip[], chipData: SoundChipData[]) {
-		await Promise.all(
-			soundChips.map(async (soundChip, index) => {
-				if (!soundChip.fileName) return;
-
-				// Strategy 1: Try remote fetch (server may have recovered)
-				try {
-					await soundChip.fetchRemote(simfileID, PUBLIC_SIMFILE_BUCKET_URL);
-					if (soundChip.file) {
-						const fileKey = FileManager.generateKey(simfileID, soundChip.fileName);
-						FileManager.setFile(fileKey, soundChip.file);
-						soundChip.file = undefined;
-						return;
-					}
-				} catch (remoteError) {
-					// Remote still unavailable — fall through to sound library
-					console.debug(
-						'Remote fetch failed for sound chip rehydration:',
-						soundChip.fileName,
-						remoteError
-					);
-				}
-
-				// Strategy 2: Look up in local sound library
-				const chipMeta = chipData[index];
-				let libraryFile: import('$lib/services/soundLibrary').SoundLibraryFile | null =
-					null;
-
-				// Prefer hash-based lookup when the draft persisted a fileHash
-				if (chipMeta?.fileHash) {
-					libraryFile = SoundLibrary.getByHash(chipMeta.fileHash);
-				}
-
-				// Fall back to filename match if no hash or hash miss
-				if (!libraryFile) {
-					const byName = SoundLibrary.findByFileName(soundChip.fileName);
-					libraryFile = byName.length > 0 ? byName[0] : null;
-				}
-
-				if (libraryFile) {
-					const file = SoundLibrary.toFile(libraryFile);
-					if (file) {
-						const fileKey = FileManager.generateKey(simfileID, soundChip.fileName);
-						FileManager.setFile(fileKey, file);
-					}
-				}
-			})
-		);
 	}
 
 	async function switchToLevel(level: number) {
@@ -595,15 +425,7 @@
 				return;
 			}
 
-			// Check if there's imported chart data available
-			const importedData = TempChartStorage.load(null, 'Imported');
-			if (importedData) {
-				// Set difficulty to 'Imported' so the Editor can find the temp data
-				store.currentDifficulty.set('Imported');
-			} else {
-				// No imported data, create a new file
-				newFile();
-			}
+			newFile();
 			return;
 		}
 
@@ -685,7 +507,7 @@
 
 			// Clear all editor stores so stale data from a previous chart
 			// (e.g. client-side navigation /editor/:id1 → /editor/:id2)
-			// doesn't leak behind the recovery modal.
+			// doesn't leak into the replacement chart.
 			store.currentDtxFile.set(null);
 			store.currentSimfile.set(null);
 			store.currentSoundChip.set([]);
@@ -694,30 +516,13 @@
 			// Clear the editor scene so it doesn't render stale notes.
 			// Pass explicit baseline measureCount (10) so the scene fully resets
 			// instead of preserving a stale measureCount from a previous chart.
-			if (phaserRef.scene && phaserRef.scene.scene.key === Editor.key) {
-				const editorScene = phaserRef.scene as Editor;
+			const editorScene = getEditorScene();
+			if (editorScene) {
 				editorScene.setDirty(false);
 				EventBus.emit(EventType.NOTE_IMPORT, [], {}, 10);
 			}
 
-			// When the remote chart fails to load, check if the user has local
-			// drafts for this simfile. If so, show a confirmation modal so they can
-			// choose whether to discard their work — do NOT auto-delete on transient
-			// fetch/R2 errors. On storage errors (Safari private mode, quota), default
-			// to showing the recovery modal rather than silently wiping data.
-			let hasAnyDraft = false;
-			try {
-				hasAnyDraft = TempChartStorage.existsAny(simfileID);
-			} catch (storageError) {
-				console.error('Storage unavailable during draft check:', storageError);
-				hasAnyDraft = true; // Assume drafts exist — safer than losing work
-			}
-			if (hasAnyDraft) {
-				isNewFileRecovery = true;
-				showNewFileModal = true;
-			} else {
-				createNewFile();
-			}
+			createNewFile();
 		}
 	});
 
@@ -889,14 +694,7 @@
 <NewFileModal
 	bind:show={showNewFileModal}
 	onConfirm={createNewFile}
-	onCancel={() => {
-		showNewFileModal = false;
-		// Only load draft in the remote-load-failure recovery flow.
-		// For normal "New File" cancellation, keep current state intact.
-		if (isNewFileRecovery && simfileID) {
-			loadLocalDraft();
-		}
-	}}
+	onCancel={() => (showNewFileModal = false)}
 />
 
 <!-- Workspace Manager Modal -->

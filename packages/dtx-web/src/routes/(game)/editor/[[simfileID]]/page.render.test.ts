@@ -120,18 +120,6 @@ vi.mock('$lib/toaster', () => ({
 	default: { success: vi.fn(), error: vi.fn(), warning: vi.fn() }
 }));
 
-vi.mock('$lib/services/tempChartStorage', () => ({
-	TempChartStorage: {
-		save: vi.fn(),
-		load: vi.fn().mockReturnValue(null),
-		loadAny: vi.fn().mockReturnValue(null),
-		remove: vi.fn(),
-		removeAllForSimfile: vi.fn(),
-		exists: vi.fn().mockReturnValue(false),
-		existsAny: vi.fn().mockReturnValue(false)
-	}
-}));
-
 vi.mock('$lib/services/soundLibrary', () => ({
 	SoundLibrary: {
 		addFiles: vi.fn(),
@@ -194,7 +182,6 @@ vi.mock('$lib/components/editor/modals/DeleteWorkspaceModal.svelte', () => ({
 import EditorPage from './+page.svelte';
 import store from '$lib/store';
 import { workspaceService } from '$lib/services/workspaceService';
-import { TempChartStorage } from '$lib/services/tempChartStorage';
 import toastStore from '$lib/toaster';
 import { get } from 'svelte/store';
 import { SoundLibrary } from '$lib/services/soundLibrary';
@@ -355,19 +342,8 @@ describe('Editor Page – onMount path variations', () => {
 		render(EditorPage, { props: { data: defaultData } });
 		// Workspace lookup ran
 		expect(workspaceService.getCurrentWorkspace).toHaveBeenCalled();
-		// Early return before TempChartStorage.load/newFile path
-		expect(TempChartStorage.load).not.toHaveBeenCalled();
-		expect(TempChartStorage.remove).not.toHaveBeenCalled();
-	});
-
-	it('sets currentDifficulty to Imported when TempChartStorage has imported data', async () => {
-		vi.mocked(TempChartStorage.load).mockReturnValue({ notes: [], bpmNotes: {} } as never);
-
-		render(EditorPage, { props: { data: defaultData } });
-
-		expect(TempChartStorage.load).toHaveBeenCalled();
-		// Should set difficulty to 'Imported' instead of creating a new file
-		expect(store.currentDifficulty.set).toHaveBeenCalledWith('Imported');
+		// Early return before the new-file initialization path
+		expect(store.currentDtxFile.set).not.toHaveBeenCalled();
 	});
 
 	it('loads simfile from remote when simfileID and metadata are provided', async () => {
@@ -405,138 +381,8 @@ describe('Editor Page – onMount path variations', () => {
 
 		render(EditorPage, { props: { data } });
 
-		// Even when loading fails, component should not crash
 		await vi.waitFor(() => {
-			// When remote load fails with simfileID set and currentDifficulty null,
-			// createNewFile uses removeAllForSimfile to clear all drafts
-			expect(TempChartStorage.removeAllForSimfile).toHaveBeenCalled();
-		});
-	});
-
-	it('shows the new file modal when remote loading fails and drafts exist', async () => {
-		const { SimFile } = await import('@dtx/common');
-		vi.mocked(SimFile.parseFromRemoteURLWithMetadata).mockRejectedValueOnce(
-			new Error('Network error')
-		);
-		vi.mocked(TempChartStorage.existsAny).mockReturnValue(true);
-
-		render(EditorPage, {
-			props: {
-				data: {
-					simfileID: 'recover-sim',
-					metadata: { title: 'Song', levels: {} }
-				}
-			}
-		});
-
-		await vi.waitFor(() => {
-			const newFileProps = getLastMockProps<Record<string, unknown>>(
-				vi.mocked(NewFileModalModule)
-			);
-			expect(newFileProps?.show).toBe(true);
-		});
-	});
-
-	it('clears all drafts when confirming the recovery modal after a remote load failure', async () => {
-		const { SimFile } = await import('@dtx/common');
-		vi.mocked(SimFile.parseFromRemoteURLWithMetadata).mockRejectedValueOnce(
-			new Error('Network error')
-		);
-		vi.mocked(TempChartStorage.existsAny).mockReturnValue(true);
-
-		render(EditorPage, {
-			props: {
-				data: {
-					simfileID: 'recover-sim',
-					metadata: { title: 'Song', levels: {} }
-				}
-			}
-		});
-
-		await vi.waitFor(() => {
-			const newFileProps = getLastMockProps<Record<string, unknown>>(
-				vi.mocked(NewFileModalModule)
-			);
-			expect(newFileProps?.show).toBe(true);
-		});
-
-		const newFileProps = getLastMockProps<Record<string, () => void>>(
-			vi.mocked(NewFileModalModule)
-		);
-		expect(newFileProps?.onConfirm).toBeDefined();
-		newFileProps!.onConfirm();
-
-		expect(TempChartStorage.removeAllForSimfile).toHaveBeenCalled();
-	});
-
-	it('restores the newest draft when cancelling the recovery modal after a remote load failure', async () => {
-		const { SimFile } = await import('@dtx/common');
-		vi.mocked(SimFile.parseFromRemoteURLWithMetadata).mockRejectedValueOnce(
-			new Error('Network error')
-		);
-		vi.mocked(TempChartStorage.existsAny).mockReturnValue(true);
-		vi.mocked(TempChartStorage.loadAny).mockReturnValue({
-			notes: {},
-			bpmNotes: {},
-			measureCount: 4,
-			metadata: {
-				title: 'Recovered Song',
-				artist: 'Recovered Artist',
-				comment: '',
-				bpm: 180,
-				level: 8,
-				soundChips: [
-					{
-						label: 'BD',
-						id: 1,
-						volume: 100,
-						position: 0,
-						fileName: 'kick.xa'
-					}
-				]
-			},
-			timestamp: Date.now(),
-			difficulty: 'master'
-		} as never);
-
-		render(EditorPage, {
-			props: {
-				data: {
-					simfileID: 'recover-sim',
-					metadata: { title: 'Song', levels: {} }
-				}
-			}
-		});
-
-		await vi.waitFor(() => {
-			const newFileProps = getLastMockProps<Record<string, unknown>>(
-				vi.mocked(NewFileModalModule)
-			);
-			expect(newFileProps?.show).toBe(true);
-		});
-
-		const newFileProps = getLastMockProps<Record<string, () => void>>(
-			vi.mocked(NewFileModalModule)
-		);
-		expect(newFileProps?.onCancel).toBeDefined();
-		newFileProps!.onCancel();
-
-		expect(TempChartStorage.loadAny).toHaveBeenCalledWith('recover-sim');
-		await vi.waitFor(() => {
-			expect(store.currentSoundChip.set).toHaveBeenCalledTimes(2);
-		});
-		expect(
-			vi
-				.mocked(store.currentSoundChip.set)
-				.mock.calls.some(
-					([soundChips]) => Array.isArray(soundChips) && soundChips.length === 1
-				)
-		).toBe(true);
-		expect(store.measureCount.set).toHaveBeenCalledWith(4);
-		expect(store.currentDifficulty.set).toHaveBeenCalledWith('master');
-		expect(vi.mocked(toastStore.success)).toHaveBeenCalledWith({
-			title: 'Restored local draft',
-			duration: 3000
+			expect(store.currentDifficulty.set).toHaveBeenCalledWith('New Chart');
 		});
 	});
 });
@@ -638,17 +484,16 @@ describe('Editor Page – functions via EditorNavigation props', () => {
 		});
 	});
 
-	it('onNewFile prop calls newFile which invokes createNewFile', () => {
+	it('onNewFile prop creates a new file when no editor scene is dirty', () => {
 		render(EditorPage, { props: { data: defaultData } });
-		vi.mocked(TempChartStorage.remove).mockClear();
+		vi.mocked(store.currentDifficulty.set).mockClear();
 
 		const navProps = getLastMockProps<Record<string, () => void>>(
 			vi.mocked(EditorNavigationModule)
 		);
 		expect(navProps?.onNewFile).toBeDefined();
-		// newFile → TempChartStorage.exists returns false → createNewFile → TempChartStorage.remove
 		navProps!.onNewFile();
-		expect(TempChartStorage.remove).toHaveBeenCalled();
+		expect(store.currentDifficulty.set).toHaveBeenCalledWith('New Chart');
 	});
 });
 
@@ -1288,6 +1133,12 @@ describe('Editor Page – handleFileImport callback', () => {
 });
 
 describe('Editor Page – newFile and createNewFile branches', () => {
+	type TestEditorScene = {
+		scene: { key: string };
+		getDirty: ReturnType<typeof vi.fn>;
+		setDirty: ReturnType<typeof vi.fn>;
+	};
+
 	beforeEach(() => {
 		vi.clearAllMocks();
 	});
@@ -1296,31 +1147,66 @@ describe('Editor Page – newFile and createNewFile branches', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('shows NewFileModal when TempChartStorage.exists returns true', () => {
-		vi.mocked(TempChartStorage.exists).mockReturnValue(true);
+	function attachEditorScene(dirty: boolean): TestEditorScene {
+		const mainProps = getLastMockProps<{
+			phaserRef: {
+				scene: TestEditorScene | null;
+				game: { scene: { getScene: (key: string) => TestEditorScene } } | null;
+			};
+		}>(vi.mocked(MainModule));
+		expect(mainProps?.phaserRef).toBeDefined();
+		const editorScene: TestEditorScene = {
+			scene: { key: 'EditorScene' },
+			getDirty: vi.fn().mockReturnValue(dirty),
+			setDirty: vi.fn()
+		};
+		mainProps!.phaserRef.scene = editorScene;
+		mainProps!.phaserRef.game = {
+			scene: { getScene: vi.fn().mockReturnValue(editorScene) }
+		};
+		return editorScene;
+	}
 
-		render(EditorPage, { props: { data: defaultData } });
-		vi.mocked(TempChartStorage.remove).mockClear();
-
+	function navigationProps(): Record<string, () => void> {
 		const navProps = getLastMockProps<Record<string, () => void>>(
 			vi.mocked(EditorNavigationModule)
 		);
-		navProps!.onNewFile();
+		expect(navProps?.onNewFile).toBeDefined();
+		return navProps!;
+	}
 
-		// hasUnsavedChanges = true → showNewFileModal = true, createNewFile NOT called
-		expect(TempChartStorage.remove).not.toHaveBeenCalled();
+	it('shows NewFileModal instead of discarding a dirty editor', async () => {
+		render(EditorPage, { props: { data: defaultData } });
+		const editorScene = attachEditorScene(true);
+		vi.mocked(store.currentDtxFile.set).mockClear();
 
-		// NewFileModal should have been rendered with onConfirm/onCancel bindings
-		const newFileProps = getLastMockProps<Record<string, () => void>>(
-			vi.mocked(NewFileModalModule)
-		);
-		expect(newFileProps?.onConfirm).toBeDefined();
-		expect(newFileProps?.onCancel).toBeDefined();
+		navigationProps().onNewFile();
+
+		expect(editorScene.getDirty).toHaveBeenCalled();
+		expect(store.currentDtxFile.set).not.toHaveBeenCalled();
+		await vi.waitFor(() => {
+			const newFileProps = getLastMockProps<Record<string, unknown>>(
+				vi.mocked(NewFileModalModule)
+			);
+			expect(newFileProps?.show).toBe(true);
+		});
+	});
+
+	it('creates a new file immediately when the editor is clean', () => {
+		render(EditorPage, { props: { data: defaultData } });
+		const editorScene = attachEditorScene(false);
+		vi.mocked(store.currentDtxFile.set).mockClear();
+
+		navigationProps().onNewFile();
+
+		expect(editorScene.getDirty).toHaveBeenCalled();
+		expect(store.currentDtxFile.set).toHaveBeenCalled();
+		expect(editorScene.setDirty).toHaveBeenCalledWith(false);
 	});
 
 	it('NewFileModal onConfirm calls createNewFile', () => {
 		render(EditorPage, { props: { data: defaultData } });
-		vi.mocked(TempChartStorage.remove).mockClear();
+		vi.mocked(store.currentDtxFile.set).mockClear();
 
 		const newFileProps = getLastMockProps<Record<string, () => void>>(
 			vi.mocked(NewFileModalModule)
@@ -1328,39 +1214,35 @@ describe('Editor Page – newFile and createNewFile branches', () => {
 		expect(newFileProps?.onConfirm).toBeDefined();
 		newFileProps!.onConfirm();
 
-		// createNewFile → TempChartStorage.remove
-		expect(TempChartStorage.remove).toHaveBeenCalled();
+		expect(store.currentDtxFile.set).toHaveBeenCalled();
 	});
 
-	it('NewFileModal onCancel closes the modal', () => {
+	it('NewFileModal onCancel does not create a new file', () => {
 		render(EditorPage, { props: { data: defaultData } });
 		const newFileProps = getLastMockProps<Record<string, () => void>>(
 			vi.mocked(NewFileModalModule)
 		);
 		expect(newFileProps?.onCancel).toBeDefined();
-		vi.mocked(TempChartStorage.remove).mockClear();
+		vi.mocked(store.currentDtxFile.set).mockClear();
+
 		newFileProps!.onCancel();
-		// cancel should not trigger createNewFile
-		expect(TempChartStorage.remove).not.toHaveBeenCalled();
+
+		expect(store.currentDtxFile.set).not.toHaveBeenCalled();
 	});
 
-	it('createNewFile calls goto when simfileID is set', () => {
+	it('createNewFile calls goto when simfileID is set', async () => {
+		const { goto } = await import('$app/navigation');
 		const data = {
 			simfileID: 'active-sim-id',
 			metadata: { title: 'Song', levels: { 25: { label: 'Basic', fileName: 'bas.dtx' } } }
 		};
 
 		render(EditorPage, { props: { data } });
-		vi.mocked(TempChartStorage.remove).mockClear();
+		vi.mocked(goto).mockClear();
 
-		const navProps = getLastMockProps<Record<string, () => void>>(
-			vi.mocked(EditorNavigationModule)
-		);
-		// TempChartStorage.exists returns false (default) → createNewFile() runs
-		navProps!.onNewFile();
+		navigationProps().onNewFile();
 
-		// simfileID = 'active-sim-id' in state → goto('/editor') called
-		expect(vi.mocked(workspaceService.getCurrentWorkspace)).toHaveBeenCalled();
+		expect(goto).toHaveBeenCalledWith('/editor');
 	});
 });
 

@@ -46,6 +46,7 @@ import { Editor } from './Editor';
 import { EventBus } from '../EventBus';
 import EventType from '../EventType';
 import { LaneMeasureNote } from '$lib/chart/note';
+import store from '../../store';
 
 type MockedFn = ReturnType<typeof vi.fn>;
 
@@ -2565,7 +2566,7 @@ describe('Editor Scene', () => {
 	});
 
 	describe('NOTE_IMPORT event handler', () => {
-		it('should reset notes, populate from imported notes, and restart', async () => {
+		it('should reset notes, populate from imported notes, and restart', () => {
 			editorScene.create();
 
 			const restartSpy = vi.spyOn(editorScene as any, 'restart').mockImplementation(() => {});
@@ -2580,9 +2581,6 @@ describe('Editor Scene', () => {
 			)?.[1];
 
 			expect(noteImportCallback).toBeDefined();
-
-			const storeModule = await import('../../store');
-			const store = storeModule.default;
 
 			const mockNotes = [
 				{ laneID: '01', measure: 0, notes: [{ noteID: '01', position: 0 }] },
@@ -2607,7 +2605,7 @@ describe('Editor Scene', () => {
 			setDirtySpy.mockRestore();
 		});
 
-		it('should expand measureCount when imported notes exceed current count', async () => {
+		it('should expand measureCount when imported notes exceed current count', () => {
 			editorScene.create();
 			editorScene['measureCount'] = 5;
 
@@ -2629,7 +2627,7 @@ describe('Editor Scene', () => {
 			restartSpy.mockRestore();
 		});
 
-		it('should use draftMeasureCount when it exceeds maxMeasure + 1', async () => {
+		it('should use draftMeasureCount when it exceeds maxMeasure + 1', () => {
 			editorScene.create();
 			editorScene['measureCount'] = 5;
 
@@ -2652,7 +2650,7 @@ describe('Editor Scene', () => {
 			restartSpy.mockRestore();
 		});
 
-		it('should reset measureCount to draft value when recovering a smaller chart', async () => {
+		it('should reset measureCount to draft value when recovering a smaller chart', () => {
 			editorScene.create();
 			editorScene['measureCount'] = 50;
 
@@ -2676,7 +2674,7 @@ describe('Editor Scene', () => {
 			restartSpy.mockRestore();
 		});
 
-		it('should shrink measureCount when imported notes have fewer measures', async () => {
+		it('should shrink measureCount when imported notes have fewer measures', () => {
 			editorScene.create();
 			editorScene['measureCount'] = 50;
 
@@ -2699,7 +2697,7 @@ describe('Editor Scene', () => {
 			restartSpy.mockRestore();
 		});
 
-		it('should honor draftMeasureCount for empty notes even when current measureCount is larger', async () => {
+		it('should honor draftMeasureCount for empty notes even when current measureCount is larger', () => {
 			editorScene.create();
 			editorScene['measureCount'] = 100;
 
@@ -2721,7 +2719,7 @@ describe('Editor Scene', () => {
 			restartSpy.mockRestore();
 		});
 
-		it('should preserve measureCount when importing empty notes without draftMeasureCount', async () => {
+		it('should preserve measureCount when importing empty notes without draftMeasureCount', () => {
 			editorScene.create();
 			editorScene['measureCount'] = 10;
 
@@ -2742,7 +2740,7 @@ describe('Editor Scene', () => {
 			restartSpy.mockRestore();
 		});
 
-		it('should treat draftMeasureCount of 0 as invalid and preserve current measureCount', async () => {
+		it('should treat draftMeasureCount of 0 as invalid and preserve current measureCount', () => {
 			editorScene.create();
 			editorScene['measureCount'] = 10;
 
@@ -2763,7 +2761,7 @@ describe('Editor Scene', () => {
 			restartSpy.mockRestore();
 		});
 
-		it('emits VALIDATION_ERROR when handleNoteImport throws so the UI can surface it', async () => {
+		it('emits VALIDATION_ERROR when handleNoteImport throws so the UI can surface it', () => {
 			// A throw inside the import body must not be swallowed silently —
 			// DesktopEditor listens for VALIDATION_ERROR and shows it in the UI.
 			// Only console.error would leave the user with a blank editor and no

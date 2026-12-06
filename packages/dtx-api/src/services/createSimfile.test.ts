@@ -164,19 +164,19 @@ describe('createSimfileWithDtx', () => {
 		expect(sanitizeDtxFileName(`${'曲'.repeat(333)}.dtx`)).toBe(`${'曲'.repeat(333)}.dtx`);
 	});
 
-	it('rejects duplicate file names after sanitization', async () => {
-		// Two names longer than the 1024-char sanitizer limit collapse onto the
-		// same truncated key.
-		const longStem = 'a'.repeat(1100);
+	it('rejects duplicate valid-length file names after sanitization', async () => {
 		await expect(
 			createSimfileWithDtx({} as never, {
 				...baseArgs,
 				dtxFiles: [
-					{ label: 'ONE', level: 9, fileName: `${longStem}.dtx` },
-					{ label: 'TWO', level: 9, fileName: `${longStem}b.dtx` }
+					{ label: 'ONE', level: 9, fileName: 'song.dtx' },
+					{ label: 'TWO', level: 9, fileName: 'song.dtx' }
 				]
 			})
-		).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+		).rejects.toMatchObject({
+			message: expect.stringContaining('duplicate'),
+			extensions: { code: 'BAD_USER_INPUT' }
+		});
 		expect(mockedCreate).not.toHaveBeenCalled();
 	});
 

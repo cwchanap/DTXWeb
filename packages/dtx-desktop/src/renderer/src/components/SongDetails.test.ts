@@ -131,6 +131,7 @@ vi.mock('../stores/authStore', () => ({
 }));
 
 import SongDetails from './SongDetails.svelte';
+import SnippetHost from '../test/SnippetHost.svelte';
 import CloudSongAutocomplete from './CloudSongAutocomplete.svelte';
 import { workspaceStore } from '../stores/workspaceStore';
 import { editorMappingStore } from '../stores/editorMappingStore';
@@ -586,6 +587,41 @@ describe('SongDetails', () => {
 				expect.objectContaining({
 					levels: [expect.objectContaining({ fileName: 'a.dtx' })]
 				})
+			);
+		});
+
+		it('shows an error and does not create when the current parse is rejected', async () => {
+			authState = { ...authState, isAuthenticated: true };
+			mockHostInvoke.mockImplementation(async (channel: string) => {
+				if (channel === 'parse-dtx-files') throw new Error('Parse failed');
+				if (channel === 'get-next-display-id') return 42;
+				if (channel === 'create-simfile-record') return createdSimfileResponse('TestSong');
+				return { files: [] };
+			});
+
+			const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
+			render(SongDetails, { props: { song } });
+			await waitFor(() => {
+				expect(mockHostInvoke).toHaveBeenCalledWith('parse-dtx-files', '/test/TestSong');
+			});
+
+			const chartDetailProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+			await chartDetailProps?.$$events?.onSave?.({ detail: saveDetail });
+
+			// The error status is rendered through ChartDetail's desktop_info
+			// snippet; the mocked ChartDetail does not render snippets, so render
+			// it through a host component to assert the user-visible error.
+			const statusProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+			const { container: statusContainer } = render(SnippetHost, {
+				props: { content: statusProps?.desktop_info as never }
+			});
+
+			await waitFor(() => {
+				expect(statusContainer.textContent).toContain('Could not parse local DTX files');
+			});
+			expect(mockHostInvoke).not.toHaveBeenCalledWith(
+				'create-simfile-record',
+				expect.anything()
 			);
 		});
 

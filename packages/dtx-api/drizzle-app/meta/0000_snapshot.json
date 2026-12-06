@@ -1,0 +1,623 @@
+{
+  "version": "6",
+  "dialect": "sqlite",
+  "id": "01917a1c-a703-4c05-a1f2-8ac924d1f328",
+  "prevId": "00000000-0000-0000-0000-000000000000",
+  "tables": {
+    "chart_scores": {
+      "name": "chart_scores",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "chart_id": {
+          "name": "chart_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "play_count": {
+          "name": "play_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "clear_count": {
+          "name": "clear_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "full_combo": {
+          "name": "full_combo",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "max_combo": {
+          "name": "max_combo",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "best_achievement_rate": {
+          "name": "best_achievement_rate",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "best_rank_label": {
+          "name": "best_rank_label",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "last_played_at": {
+          "name": "last_played_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+        }
+      },
+      "indexes": {
+        "idx_chart_scores_user_chart": {
+          "name": "idx_chart_scores_user_chart",
+          "columns": [
+            "user_id",
+            "chart_id"
+          ],
+          "isUnique": true
+        },
+        "idx_chart_scores_chart": {
+          "name": "idx_chart_scores_chart",
+          "columns": [
+            "chart_id"
+          ],
+          "isUnique": false
+        },
+        "idx_chart_scores_user_updated": {
+          "name": "idx_chart_scores_user_updated",
+          "columns": [
+            "user_id",
+            "updated_at"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "chart_scores_chart_id_dtx_files_id_fk": {
+          "name": "chart_scores_chart_id_dtx_files_id_fk",
+          "tableFrom": "chart_scores",
+          "tableTo": "dtx_files",
+          "columnsFrom": [
+            "chart_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "chart_scores_play_count_check": {
+          "name": "chart_scores_play_count_check",
+          "value": "\"chart_scores\".\"play_count\" >= 0"
+        },
+        "chart_scores_clear_count_check": {
+          "name": "chart_scores_clear_count_check",
+          "value": "\"chart_scores\".\"clear_count\" >= 0 AND \"chart_scores\".\"clear_count\" <= \"chart_scores\".\"play_count\""
+        },
+        "chart_scores_full_combo_check": {
+          "name": "chart_scores_full_combo_check",
+          "value": "\"chart_scores\".\"full_combo\" IN (0, 1)"
+        },
+        "chart_scores_max_combo_check": {
+          "name": "chart_scores_max_combo_check",
+          "value": "\"chart_scores\".\"max_combo\" >= 0"
+        },
+        "chart_scores_best_achievement_rate_check": {
+          "name": "chart_scores_best_achievement_rate_check",
+          "value": "\"chart_scores\".\"best_achievement_rate\" IS NULL OR (\"chart_scores\".\"best_achievement_rate\" >= 0 AND \"chart_scores\".\"best_achievement_rate\" <= 100)"
+        },
+        "chart_scores_best_rank_label_check": {
+          "name": "chart_scores_best_rank_label_check",
+          "value": "\"chart_scores\".\"best_rank_label\" IS NULL OR \"chart_scores\".\"best_rank_label\" IN ('SS', 'S', 'A', 'B', 'C', 'D', 'E', 'F')"
+        }
+      }
+    },
+    "dtx_files": {
+      "name": "dtx_files",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "label": {
+          "name": "label",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "''"
+        },
+        "level": {
+          "name": "level",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "simfile_id": {
+          "name": "simfile_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "idx_dtx_files_simfile_id": {
+          "name": "idx_dtx_files_simfile_id",
+          "columns": [
+            "simfile_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "dtx_files_simfile_id_simfiles_id_fk": {
+          "name": "dtx_files_simfile_id_simfiles_id_fk",
+          "tableFrom": "dtx_files",
+          "tableTo": "simfiles",
+          "columnsFrom": [
+            "simfile_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "scores": {
+      "name": "scores",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "chart_score_id": {
+          "name": "chart_score_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "is_best": {
+          "name": "is_best",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "score": {
+          "name": "score",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "achievement_rate": {
+          "name": "achievement_rate",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "rank_label": {
+          "name": "rank_label",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "cleared": {
+          "name": "cleared",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "perfect": {
+          "name": "perfect",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "great": {
+          "name": "great",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "good": {
+          "name": "good",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "poor": {
+          "name": "poor",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "miss": {
+          "name": "miss",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "performed_at": {
+          "name": "performed_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "display_order": {
+          "name": "display_order",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+        }
+      },
+      "indexes": {
+        "idx_scores_chart_score": {
+          "name": "idx_scores_chart_score",
+          "columns": [
+            "chart_score_id"
+          ],
+          "isUnique": false
+        },
+        "idx_scores_one_best": {
+          "name": "idx_scores_one_best",
+          "columns": [
+            "chart_score_id"
+          ],
+          "isUnique": true,
+          "where": "\"scores\".\"is_best\" = 1"
+        },
+        "idx_scores_display_order": {
+          "name": "idx_scores_display_order",
+          "columns": [
+            "chart_score_id",
+            "display_order"
+          ],
+          "isUnique": true,
+          "where": "\"scores\".\"display_order\" IS NOT NULL"
+        }
+      },
+      "foreignKeys": {
+        "scores_chart_score_id_chart_scores_id_fk": {
+          "name": "scores_chart_score_id_chart_scores_id_fk",
+          "tableFrom": "scores",
+          "tableTo": "chart_scores",
+          "columnsFrom": [
+            "chart_score_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "scores_is_best_check": {
+          "name": "scores_is_best_check",
+          "value": "\"scores\".\"is_best\" IN (0, 1)"
+        },
+        "scores_score_check": {
+          "name": "scores_score_check",
+          "value": "\"scores\".\"score\" IS NULL OR \"scores\".\"score\" >= 0"
+        },
+        "scores_achievement_rate_check": {
+          "name": "scores_achievement_rate_check",
+          "value": "\"scores\".\"achievement_rate\" IS NULL OR (\"scores\".\"achievement_rate\" >= 0 AND \"scores\".\"achievement_rate\" <= 100)"
+        },
+        "scores_rank_label_check": {
+          "name": "scores_rank_label_check",
+          "value": "\"scores\".\"rank_label\" IS NULL OR \"scores\".\"rank_label\" IN ('SS', 'S', 'A', 'B', 'C', 'D', 'E', 'F')"
+        },
+        "scores_cleared_check": {
+          "name": "scores_cleared_check",
+          "value": "\"scores\".\"cleared\" IS NULL OR \"scores\".\"cleared\" IN (0, 1)"
+        },
+        "scores_perfect_check": {
+          "name": "scores_perfect_check",
+          "value": "\"scores\".\"perfect\" IS NULL OR \"scores\".\"perfect\" >= 0"
+        },
+        "scores_great_check": {
+          "name": "scores_great_check",
+          "value": "\"scores\".\"great\" IS NULL OR \"scores\".\"great\" >= 0"
+        },
+        "scores_good_check": {
+          "name": "scores_good_check",
+          "value": "\"scores\".\"good\" IS NULL OR \"scores\".\"good\" >= 0"
+        },
+        "scores_poor_check": {
+          "name": "scores_poor_check",
+          "value": "\"scores\".\"poor\" IS NULL OR \"scores\".\"poor\" >= 0"
+        },
+        "scores_miss_check": {
+          "name": "scores_miss_check",
+          "value": "\"scores\".\"miss\" IS NULL OR \"scores\".\"miss\" >= 0"
+        },
+        "scores_display_order_check": {
+          "name": "scores_display_order_check",
+          "value": "\"scores\".\"display_order\" IS NULL OR (\"scores\".\"display_order\" >= 1 AND \"scores\".\"display_order\" <= 5)"
+        },
+        "scores_best_metadata_check": {
+          "name": "scores_best_metadata_check",
+          "value": "\"scores\".\"is_best\" = 0 OR (\"scores\".\"achievement_rate\" IS NULL AND \"scores\".\"rank_label\" IS NULL AND \"scores\".\"cleared\" IS NULL AND \"scores\".\"performed_at\" IS NULL AND \"scores\".\"display_order\" IS NULL)"
+        }
+      }
+    },
+    "simfiles": {
+      "name": "simfiles",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "''"
+        },
+        "artist": {
+          "name": "artist",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "''"
+        },
+        "bpm": {
+          "name": "bpm",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "is_published": {
+          "name": "is_published",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "display_id": {
+          "name": "display_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "download_url": {
+          "name": "download_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "google_drive_file_id": {
+          "name": "google_drive_file_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "preview_url": {
+          "name": "preview_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "video_preview_url": {
+          "name": "video_preview_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "publish_date": {
+          "name": "publish_date",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+        }
+      },
+      "indexes": {
+        "idx_simfiles_user_id": {
+          "name": "idx_simfiles_user_id",
+          "columns": [
+            "user_id"
+          ],
+          "isUnique": false
+        },
+        "idx_simfiles_is_published": {
+          "name": "idx_simfiles_is_published",
+          "columns": [
+            "is_published"
+          ],
+          "isUnique": false
+        },
+        "idx_simfiles_publish_date": {
+          "name": "idx_simfiles_publish_date",
+          "columns": [
+            "publish_date"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "user_profiles": {
+      "name": "user_profiles",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "username": {
+          "name": "username",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "user_profiles_user_id_unique": {
+          "name": "user_profiles_user_id_unique",
+          "columns": [
+            "user_id"
+          ],
+          "isUnique": true
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    }
+  },
+  "views": {},
+  "enums": {},
+  "_meta": {
+    "schemas": {},
+    "tables": {},
+    "columns": {}
+  },
+  "internal": {
+    "indexes": {}
+  }
+}

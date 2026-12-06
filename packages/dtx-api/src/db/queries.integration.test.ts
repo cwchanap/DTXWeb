@@ -28,7 +28,15 @@ import {
 	createDtxFiles,
 	deleteSimfile,
 	getUserProfile,
-	upsertUserProfile
+	upsertUserProfile,
+	createDrizzleDb,
+	upsertSimfileObject,
+	listSimfileObjects,
+	getInventoryPreviewKey,
+	buildPreviewKeyUpdate,
+	buildSimfileObjectUpsert,
+	replaceSimfileObjects,
+	listChartsWithObjects
 } from './queries';
 import type { D1Database } from '@cloudflare/workers-types';
 
@@ -123,6 +131,7 @@ const resetSchema = async () => {
 			'scores',
 			'chart_scores',
 			'dtx_files',
+			'simfile_objects',
 			'user_profiles',
 			'simfiles',
 			'device_code',
@@ -188,7 +197,7 @@ const defaultChartScoreFields = {
 };
 
 describe('Google Drive file migration and owner-constrained update (real D1)', () => {
-	it('applies every numbered migration through 0008 once and starts the Drive ID as NULL', async () => {
+	it('applies every numbered migration through 0009 once and starts the Drive ID as NULL', async () => {
 		expect(MIGRATIONS.map((migration) => migration.fileName)).toEqual([
 			'0001_initial_schema.sql',
 			'0002_scores.sql',
@@ -197,7 +206,8 @@ describe('Google Drive file migration and owner-constrained update (real D1)', (
 			'0005_fix_level_decoding_formula.sql',
 			'0006_google_drive_file_id.sql',
 			'0007_score_semantics.sql',
-			'0008_better_auth.sql'
+			'0008_better_auth.sql',
+			'0009_simfile_inventory.sql'
 		]);
 
 		const row = await db
@@ -1162,6 +1172,7 @@ const seedReadPathFixture = async (db: D1Database) => {
 	// beforeEach so the explicit fixture below is the only data present.
 	await db.prepare('DELETE FROM scores').run();
 	await db.prepare('DELETE FROM chart_scores').run();
+	await db.prepare('DELETE FROM simfile_objects').run();
 	await db.prepare('DELETE FROM dtx_files').run();
 	await db.prepare('DELETE FROM simfiles').run();
 
@@ -1410,6 +1421,7 @@ const clearCatalog = async () => {
 		[
 			'DELETE FROM scores',
 			'DELETE FROM chart_scores',
+			'DELETE FROM simfile_objects',
 			'DELETE FROM dtx_files',
 			'DELETE FROM simfiles',
 			'DELETE FROM user_profiles'
@@ -1815,5 +1827,326 @@ describe('simfile reads and writes (real D1)', () => {
 		expect(stored!.chartScore.playCount).toBe(5);
 		expect(stored!.chartScore.clearCount).toBe(2);
 		expect(stored!.scores.map((score) => score.score)).toEqual([900000, null]);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Exact R2 object inventory (simfile_objects) and declared chart keys.
+// ---------------------------------------------------------------------------
+
+const seedInventorySong = async (title = 'Inventory Song'): Promise<number> =>
+	(await createSimfile(db, { title, artist: 'Artist', bpm: 120, userId: 'user-1' })).id;
+
+const seedInventoryChart = async (
+	simfileId: number,
+	r2Key: string | null,
+	label = 'BASIC'
+): Promise<number> => (await createDtxFiles(db, [{ label, level: 5, simfileId, r2Key }]))[0].id;
+
+describe('simfile object inventory (real D1)', () => {
+	beforeEach(async () => {
+		await clearCatalog();
+	});
+
+	it('records metadata and keeps the newest timestamp on overwrite', async () => {
+		const songId = await seedInventorySong();
+
+		const inserted = await upsertSimfileObject(db, {
+			key: `${songId}/chart.dtx`,
+			simfileId: songId,
+			size: 10,
+			uploaded: '2026-01-01T00:00:00.000Z'
+		});
+		expect(inserted).toMatchObject({
+			status: 'written',
+			object: { key: `${songId}/chart.dtx`, size: 10, uploaded: '2026-01-01T00:00:00.000Z' }
+		});
+
+		const stale = await upsertSimfileObject(db, {
+			key: `${songId}/chart.dtx`,
+			simfileId: songId,
+			size: 5,
+			uploaded: '2025-12-31T00:00:00.000Z'
+		});
+		expect(stale).toEqual({ status: 'stale' });
+		expect((await listSimfileObjects(db, [songId])).get(songId)).toMatchObject([{ size: 10 }]);
+
+		// Equal timestamps are an accepted tie: the later write takes the row.
+		const equal = await upsertSimfileObject(db, {
+			key: `${songId}/chart.dtx`,
+			simfileId: songId,
+			size: 20,
+			uploaded: '2026-01-01T00:00:00.000Z'
+		});
+		expect(equal.status).toBe('written');
+
+		const newer = await upsertSimfileObject(db, {
+			key: `${songId}/chart.dtx`,
+			simfileId: songId,
+			size: 30,
+			uploaded: '2026-02-01T00:00:00.000Z'
+		});
+		expect(newer).toMatchObject({ status: 'written', object: { size: 30 } });
+		const rows = (await listSimfileObjects(db, [songId])).get(songId)!;
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({ size: 30, uploaded: '2026-02-01T00:00:00.000Z' });
+	});
+
+	it('distinguishes a stale live-parent write from a deleted parent', async () => {
+		const songId = await seedInventorySong();
+		await upsertSimfileObject(db, {
+			key: `${songId}/chart.dtx`,
+			simfileId: songId,
+			size: 10,
+			uploaded: '2026-01-01T00:00:00.000Z'
+		});
+
+		await deleteSimfile(db, songId);
+		const missing = await upsertSimfileObject(db, {
+			key: `${songId}/chart.dtx`,
+			simfileId: songId,
+			size: 99,
+			uploaded: '2027-01-01T00:00:00.000Z'
+		});
+		expect(missing).toEqual({ status: 'missing-parent' });
+		const objects = await db
+			.prepare('SELECT COUNT(*) AS cnt FROM simfile_objects WHERE simfile_id = ?')
+			.bind(songId)
+			.first<{ cnt: number }>();
+		expect(objects!.cnt).toBe(0);
+	});
+
+	it('enforces the simfile foreign key and the primary key', async () => {
+		await expect(
+			db
+				.prepare(
+					'INSERT INTO simfile_objects (key, simfile_id, size, uploaded) VALUES (?, ?, ?, ?)'
+				)
+				.bind('999/orphan.dtx', 999, 1, '2026-01-01T00:00:00.000Z')
+				.run()
+		).rejects.toThrow();
+
+		const songId = await seedInventorySong();
+		const row = {
+			key: `${songId}/chart.dtx`,
+			simfileId: songId,
+			size: 1,
+			uploaded: '2026-01-01T00:00:00.000Z'
+		};
+		await upsertSimfileObject(db, row);
+		await expect(
+			db
+				.prepare(
+					'INSERT INTO simfile_objects (key, simfile_id, size, uploaded) VALUES (?, ?, ?, ?)'
+				)
+				.bind(row.key, songId, 2, row.uploaded)
+				.run()
+		).rejects.toThrow();
+	});
+
+	it('lists only requested songs in BINARY key order, including duplicate basenames', async () => {
+		const song1 = await seedInventorySong('Song 1');
+		const song2 = await seedInventorySong('Song 2');
+		for (const [songId, key] of [
+			[song1, `${song1}/set.def`],
+			[song1, `${song1}/a.dtx`],
+			[song1, `${song1}/B.dtx`],
+			[song2, `${song2}/a.dtx`]
+		] as const) {
+			await upsertSimfileObject(db, {
+				key,
+				simfileId: songId,
+				size: key.length,
+				uploaded: '2026-01-01T00:00:00.000Z'
+			});
+		}
+
+		const listed = await listSimfileObjects(db, [song2, song1, 999]);
+		expect(listed.get(song1)!.map((row) => row.key)).toEqual([
+			`${song1}/B.dtx`,
+			`${song1}/a.dtx`,
+			`${song1}/set.def`
+		]);
+		expect(listed.get(song2)!.map((row) => row.key)).toEqual([`${song2}/a.dtx`]);
+		expect(listed.get(999)).toEqual([]);
+	});
+
+	it('chunks inventory reads over 100 simfile IDs', async () => {
+		const songs = Array.from({ length: 101 }, (_, index) => index + 1);
+		await db.exec(
+			`INSERT INTO simfiles (id, title, artist, bpm, user_id) VALUES ${songs
+				.map((id) => `(${id}, 'Song ${id}', 'A', 120, 'user-1')`)
+				.join(',')}`
+		);
+		await db.exec(
+			`INSERT INTO simfile_objects (key, simfile_id, size, uploaded) VALUES ${songs
+				.map((id) => `('${id}/chart.dtx', ${id}, ${id}, '2026-01-01T00:00:00.000Z')`)
+				.join(',')}`
+		);
+
+		const listed = await listSimfileObjects(db, [...songs].reverse());
+		expect(listed.size).toBe(101);
+		expect(listed.get(1)!.map((row) => row.key)).toEqual(['1/chart.dtx']);
+		expect(listed.get(101)!.map((row) => row.key)).toEqual(['101/chart.dtx']);
+	});
+
+	it('selects previews top-level first, then BINARY key, ignoring non-preview files', async () => {
+		const songId = await seedInventorySong();
+		for (const key of [
+			`${songId}/zzz/preview.mp3`,
+			`${songId}/xpreview.mp3`,
+			`${songId}/preview.jpg`,
+			`${songId}/audio/preview.mp3`
+		]) {
+			await upsertSimfileObject(db, {
+				key,
+				simfileId: songId,
+				size: 1,
+				uploaded: '2026-01-01T00:00:00.000Z'
+			});
+		}
+
+		// Task 3 composes the inventory write and preview selection in one batch.
+		const orm = createDrizzleDb(db);
+		const [previewRows] = await orm.batch([
+			buildSimfileObjectUpsert(orm, {
+				key: `${songId}/PREVIEW.MP3`,
+				simfileId: songId,
+				size: 1,
+				uploaded: '2026-01-01T00:00:00.000Z'
+			}),
+			buildPreviewKeyUpdate(orm, songId)
+		]);
+		expect(previewRows).toHaveLength(1);
+		expect(await getInventoryPreviewKey(db, songId)).toBe(`${songId}/PREVIEW.MP3`);
+		let stored = await db
+			.prepare('SELECT r2_preview_key FROM simfiles WHERE id = ?')
+			.bind(songId)
+			.first<{ r2_preview_key: string | null }>();
+		expect(stored!.r2_preview_key).toBe(`${songId}/PREVIEW.MP3`);
+
+		await db
+			.prepare('DELETE FROM simfile_objects WHERE key = ?')
+			.bind(`${songId}/PREVIEW.MP3`)
+			.run();
+		await orm.batch([buildPreviewKeyUpdate(orm, songId)]);
+		stored = await db
+			.prepare('SELECT r2_preview_key FROM simfiles WHERE id = ?')
+			.bind(songId)
+			.first<{ r2_preview_key: string | null }>();
+		expect(stored!.r2_preview_key).toBe(`${songId}/audio/preview.mp3`);
+
+		await db.prepare('DELETE FROM simfile_objects').run();
+		await orm.batch([buildPreviewKeyUpdate(orm, songId)]);
+		stored = await db
+			.prepare('SELECT r2_preview_key FROM simfiles WHERE id = ?')
+			.bind(songId)
+			.first<{ r2_preview_key: string | null }>();
+		expect(stored!.r2_preview_key).toBeNull();
+	});
+
+	it('replaces one song atomically without touching another song', async () => {
+		const song1 = await seedInventorySong('Replace 1');
+		const song2 = await seedInventorySong('Replace 2');
+		await upsertSimfileObject(db, {
+			key: `${song1}/old.dtx`,
+			simfileId: song1,
+			size: 1,
+			uploaded: '2026-01-01T00:00:00.000Z'
+		});
+		await upsertSimfileObject(db, {
+			key: `${song2}/keep.dtx`,
+			simfileId: song2,
+			size: 2,
+			uploaded: '2026-01-01T00:00:00.000Z'
+		});
+
+		await replaceSimfileObjects(db, song1, [
+			{ key: `${song1}/new.dtx`, size: 3, uploaded: '2026-02-01T00:00:00.000Z' },
+			{ key: `${song1}/preview.mp3`, size: 4, uploaded: '2026-02-01T00:00:00.000Z' }
+		]);
+		expect(
+			(await listSimfileObjects(db, [song1, song2])).get(song1)!.map((row) => row.key)
+		).toEqual([`${song1}/new.dtx`, `${song1}/preview.mp3`]);
+		expect((await listSimfileObjects(db, [song2])).get(song2)!.map((row) => row.key)).toEqual([
+			`${song2}/keep.dtx`
+		]);
+		const preview = await db
+			.prepare('SELECT r2_preview_key FROM simfiles WHERE id = ?')
+			.bind(song1)
+			.first<{ r2_preview_key: string | null }>();
+		expect(preview!.r2_preview_key).toBe(`${song1}/preview.mp3`);
+
+		await replaceSimfileObjects(db, song1, []);
+		expect((await listSimfileObjects(db, [song1])).get(song1)).toEqual([]);
+		const cleared = await db
+			.prepare('SELECT r2_preview_key FROM simfiles WHERE id = ?')
+			.bind(song1)
+			.first<{ r2_preview_key: string | null }>();
+		expect(cleared!.r2_preview_key).toBeNull();
+	});
+
+	it('LEFT JOINs declared chart keys to exact same-song inventory only', async () => {
+		const song1 = await seedInventorySong('Join 1');
+		const song2 = await seedInventorySong('Join 2');
+		const chart1 = await seedInventoryChart(song1, `${song1}/chart.dtx`, 'BASIC');
+		const chart2 = await seedInventoryChart(song1, `${song1}/missing.dtx`, 'ADV');
+		const otherSongChart = await seedInventoryChart(song2, `${song2}/chart.dtx`, 'EXT');
+
+		// Correct same-song inventory row for song2's chart.
+		await upsertSimfileObject(db, {
+			key: `${song2}/chart.dtx`,
+			simfileId: song2,
+			size: 222,
+			uploaded: '2026-01-01T00:00:00.000Z'
+		});
+		// A corrupt row with song2's ownership but song1's declared key must not
+		// satisfy song1's chart: the join requires the same simfile ID.
+		await db
+			.prepare(
+				'INSERT INTO simfile_objects (key, simfile_id, size, uploaded) VALUES (?, ?, ?, ?)'
+			)
+			.bind(`${song1}/chart.dtx`, song2, 111, '2026-01-01T00:00:00.000Z')
+			.run();
+
+		const rows = await listChartsWithObjects(db, [song2, song1]);
+		expect(rows).toEqual([
+			{
+				chartId: chart1,
+				simfileId: song1,
+				label: 'BASIC',
+				level: 5,
+				r2Key: `${song1}/chart.dtx`,
+				size: null,
+				uploaded: null
+			},
+			{
+				chartId: chart2,
+				simfileId: song1,
+				label: 'ADV',
+				level: 5,
+				r2Key: `${song1}/missing.dtx`,
+				size: null,
+				uploaded: null
+			},
+			{
+				chartId: otherSongChart,
+				simfileId: song2,
+				label: 'EXT',
+				level: 5,
+				r2Key: `${song2}/chart.dtx`,
+				size: 222,
+				uploaded: '2026-01-01T00:00:00.000Z'
+			}
+		]);
+	});
+
+	it('returns empty inventory and chart results for empty or unknown input', async () => {
+		const songId = await seedInventorySong();
+		expect(await listSimfileObjects(db, [])).toEqual(new Map());
+		expect((await listSimfileObjects(db, [songId])).get(songId)).toEqual([]);
+		expect(await getInventoryPreviewKey(db, songId)).toBeNull();
+		expect(await listChartsWithObjects(db, [])).toEqual([]);
+		expect(await listChartsWithObjects(db, [999])).toEqual([]);
 	});
 });

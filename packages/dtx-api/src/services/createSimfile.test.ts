@@ -46,6 +46,7 @@ const baseRow = {
 	downloadUrl: null,
 	googleDriveFileId: null,
 	previewUrl: null,
+	r2PreviewKey: null,
 	videoPreviewUrl: null,
 	publishDate: '2026-05-19T00:00:00Z',
 	createdAt: '2026-05-19T00:00:00Z',
@@ -64,8 +65,8 @@ describe('createSimfileWithDtx', () => {
 	it('creates a simfile and its dtxFiles', async () => {
 		mockedCreate.mockResolvedValue(baseRow);
 		mockedCreateDtx.mockResolvedValue([
-			{ id: 1, label: 'BSC', level: 5.5, simfileId: 7 },
-			{ id: 2, label: 'ADV', level: 7.5, simfileId: 7 }
+			{ id: 1, label: 'BSC', level: 5.5, simfileId: 7, r2Key: null },
+			{ id: 2, label: 'ADV', level: 7.5, simfileId: 7, r2Key: null }
 		]);
 		const result = await createSimfileWithDtx({} as never, {
 			...baseArgs,
@@ -118,8 +119,8 @@ describe('createSimfileWithDtx', () => {
 		// API boundary.
 		mockedCreate.mockResolvedValue(baseRow);
 		mockedCreateDtx.mockResolvedValue([
-			{ id: 1, label: 'BSC', level: 5, simfileId: 7 },
-			{ id: 2, label: 'ADV', level: 9, simfileId: 7 }
+			{ id: 1, label: 'BSC', level: 5, simfileId: 7, r2Key: null },
+			{ id: 2, label: 'ADV', level: 9, simfileId: 7, r2Key: null }
 		]);
 		const result = await createSimfileWithDtx({} as never, {
 			...baseArgs,
@@ -141,9 +142,9 @@ describe('createSimfileWithDtx', () => {
 	it('passes all level values through unchanged', async () => {
 		mockedCreate.mockResolvedValue(baseRow);
 		mockedCreateDtx.mockResolvedValue([
-			{ id: 1, label: 'BSC', level: 55, simfileId: 7 },
-			{ id: 2, label: 'ADV', level: 0, simfileId: 7 },
-			{ id: 3, label: 'EXT', level: 5.5, simfileId: 7 }
+			{ id: 1, label: 'BSC', level: 55, simfileId: 7, r2Key: null },
+			{ id: 2, label: 'ADV', level: 0, simfileId: 7, r2Key: null },
+			{ id: 3, label: 'EXT', level: 5.5, simfileId: 7, r2Key: null }
 		]);
 		await createSimfileWithDtx({} as never, {
 			...baseArgs,

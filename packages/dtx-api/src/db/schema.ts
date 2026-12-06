@@ -22,6 +22,7 @@ export const simfiles = sqliteTable(
 		downloadUrl: text('download_url'),
 		googleDriveFileId: text('google_drive_file_id'),
 		previewUrl: text('preview_url'),
+		r2PreviewKey: text('r2_preview_key'),
 		videoPreviewUrl: text('video_preview_url'),
 		publishDate: text('publish_date')
 			.notNull()
@@ -48,10 +49,30 @@ export const dtxFiles = sqliteTable(
 		level: integer('level').notNull().default(0),
 		simfileId: integer('simfile_id')
 			.notNull()
-			.references(() => simfiles.id, { onDelete: 'cascade' })
+			.references(() => simfiles.id, { onDelete: 'cascade' }),
+		// The declared exact key exists independently of an inventory row: a
+		// chart can be created before its upload. Reads LEFT JOIN inventory by
+		// (simfile_id, key) and treat only an actual row as present.
+		r2Key: text('r2_key')
 	},
 	(table) => ({
 		simfileIdIdx: index('idx_dtx_files_simfile_id').on(table.simfileId)
+	})
+);
+
+/** One row per non-placeholder R2 object, recorded after a successful put. */
+export const simfileObjects = sqliteTable(
+	'simfile_objects',
+	{
+		key: text('key').primaryKey(),
+		simfileId: integer('simfile_id')
+			.notNull()
+			.references(() => simfiles.id, { onDelete: 'cascade' }),
+		size: integer('size').notNull(),
+		uploaded: text('uploaded').notNull()
+	},
+	(table) => ({
+		simfileIdIdx: index('idx_simfile_objects_simfile_id').on(table.simfileId)
 	})
 );
 

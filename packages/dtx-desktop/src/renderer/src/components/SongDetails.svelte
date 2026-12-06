@@ -227,6 +227,7 @@
 	let parsedPath: string | null = null;
 	let parseGeneration = 0;
 	let pendingParse: { path: string; generation: number; promise: Promise<void> } | null = null;
+	let parseFailure: { path: string; message: string } | null = null;
 
 	// State for upload process
 	let uploadErrorsBySong = $state<Map<string, TimedPrimaryError>>(new Map());
@@ -917,28 +918,27 @@
 		void handleDriveUpload(true);
 	};
 
-	const applyParsedResult = (path: string, result: DtxParseResult | null): void => {
-		parsedLocalData = result
-			? {
-					bpm: result.bpm,
-					artist: result.artist,
-					levels: result.levels || []
-				}
-			: {};
+	const applyParsedResult = (path: string, result: DtxParseResult): void => {
+		parsedLocalData = {
+			bpm: result.bpm,
+			artist: result.artist,
+			levels: result.levels || []
+		};
 		parsedPath = path;
+		parseFailure = null;
 	};
 
 	// DetailPane reuses this component across selections, so parsed state is
 	// bound to the path that produced it and obsolete parse completions are
-	// ignored.
+	// ignored. A rejected parse never marks the path ready.
 	const ensureParsedForCurrentSong = async (path: string): Promise<void> => {
 		if (!path) return;
 		if (parsedPath === path) return;
 		const pending = pendingParse;
 		if (pending?.path === path) await pending.promise;
-		if (parsedPath !== path) {
-			throw new Error('Local DTX files are still being parsed. Try again.');
-		}
+		if (parsedPath === path) return;
+		if (parseFailure?.path === path) throw new Error(parseFailure.message);
+		throw new Error('Local DTX files are still being parsed. Try again.');
 	};
 
 	// Effect to parse local DTX files when needed
@@ -958,6 +958,7 @@
 			parsedLocalData = {};
 			parsedPath = null;
 			pendingParse = null;
+			parseFailure = null;
 			return;
 		}
 
@@ -965,6 +966,7 @@
 			parsedLocalData = {};
 			parsedPath = null;
 		}
+		parseFailure = null;
 
 		const generation = ++parseGeneration;
 		let cancelled = false;
@@ -976,7 +978,12 @@
 			} catch (error) {
 				if (cancelled || generation !== parseGeneration || song.path !== path) return;
 				console.warn('Failed to parse local DTX files via IPC:', error);
-				applyParsedResult(path, null);
+				parsedLocalData = {};
+				parsedPath = null;
+				parseFailure = {
+					path,
+					message: 'Could not parse local DTX files. Fix the chart files and try again.'
+				};
 			} finally {
 				if (!cancelled && generation === parseGeneration) pendingParse = null;
 			}

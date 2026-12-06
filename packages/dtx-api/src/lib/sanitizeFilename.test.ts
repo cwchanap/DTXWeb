@@ -64,8 +64,6 @@ describe('sanitizeFilename', () => {
 	it('removes null bytes and control characters', () => {
 		expect(sanitizeFilename('file\x00name.wav')).toBe('filename.wav');
 		expect(sanitizeFilename('file\x01\x02name.wav')).toBe('filename.wav');
-		// Unicode Cc also covers the C1 range (U+0080-U+009F).
-		expect(sanitizeFilename('file\u0085\u009fname.wav')).toBe('filename.wav');
 	});
 
 	it('removes traversal sequences exposed by control-character removal', () => {

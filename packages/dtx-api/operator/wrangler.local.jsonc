@@ -1,0 +1,14 @@
+{
+	"$schema": "../../node_modules/wrangler/config-schema.json",
+	"name": "dtx-inventory-backfill-local",
+	"compatibility_date": "2025-01-01",
+	"compatibility_flags": ["nodejs_compat"],
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "dtx-web",
+			"migrations_dir": "../d1-migrations"
+		}
+	],
+	"r2_buckets": [{ "binding": "DTXFILE_BUCKET", "bucket_name": "simfile-dtx" }]
+}

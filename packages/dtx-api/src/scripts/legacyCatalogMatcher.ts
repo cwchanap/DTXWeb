@@ -7,25 +7,14 @@ import {
 import type { WorkerLogger } from '../lib/workerLogger';
 import type { R2Bucket } from '@cloudflare/workers-types';
 import {
-	FULL_TRACK_AUDIO_EXTENSIONS,
-	isPreviewKey,
 	isPreviewMp3Key,
 	isTopLevelNamedR2Key,
 	isTopLevelR2Key,
 	listAllR2Objects,
-	listR2ObjectPages,
 	r2FileName,
-	selectTopLevelFullTrackObject,
 	toPublicR2Url,
 	type R2ObjectMeta
 } from '../lib/r2Files';
-import { isCanonicalBgmDerivativeKey } from './bgmM4a';
-
-export type R2FileEntry = {
-	key: string;
-	size: number;
-	uploaded: string;
-};
 
 export type CatalogDtxFileInput = {
 	label: string;
@@ -54,16 +43,7 @@ export type CatalogChartFile = CatalogChartFilePresent | CatalogChartFileMissing
 
 export type CatalogFileDiscovery = {
 	previewUrl: string | null;
-	downloadUrl: string | null;
 	charts: CatalogChartFile[];
-	/**
-	 * False when the caller passed an empty `dtxFiles` array (URL-only
-	 * discovery), meaning `charts` is empty because chart matching was
-	 * intentionally skipped — not because no .dtx files exist in R2.
-	 * Chart resolvers check this flag to detect stale URL-only cache
-	 * entries and trigger a full re-discovery on demand.
-	 */
-	chartsPopulated: boolean;
 };
 
 export type CatalogDiscoveryOptions = {
@@ -72,12 +52,39 @@ export type CatalogDiscoveryOptions = {
 	publicBaseUrl: string;
 };
 
+export type CatalogMatchOptions = {
+	simfileId: number;
+	dtxFiles: CatalogDtxFileInput[];
+};
+
 /**
- * Maximum number of concurrent R2 list calls when batch-enriching
- * hasUploadedFiles for a list of simfiles. Matches the cap used in the
- * dtx-web REST endpoint (MAX_CONCURRENT_R2_CHECKS = 4).
+ * Exact-key reads the matcher needs. Production callers pass a narrow
+ * bucket-backed reader; tests may pass a plain object map so the matcher can
+ * run over prelisted metadata without an R2 binding.
  */
-const MAX_CONCURRENT_R2_LIST = 4;
+export type CatalogObjectReader = {
+	/** Decoded text of an object, or null when it does not exist. */
+	readText: (key: string) => Promise<string | null>;
+	/**
+	 * Normalized #DLEVEL from the object's head window: number when read,
+	 * null when complete and unrated, undefined when the read was incomplete
+	 * or failed.
+	 */
+	readHeaderLevel: (
+		key: string,
+		maxBytes: number,
+		expectedEtag?: string
+	) => Promise<number | null | undefined>;
+};
+
+/**
+ * One chart-key slot per input dtx_files row, in the exact row order the
+ * legacy positional matcher used. `previewKey` is the selected preview object.
+ */
+export type CatalogMatch = {
+	previewKey: string | null;
+	chartKeys: (string | null)[];
+};
 
 /**
  * Only the chart header is probed for #DLEVEL, so same-label pairing
@@ -91,21 +98,10 @@ const CHART_LEVEL_PROBE_BYTES = 16 * 1024;
 /**
  * The ambiguous root stem-claim reads deeper than the pairing window —
  * a #DLEVEL behind a long #WAV/comment header is still a valid rating —
- * but stays bounded: uploads allow 50 MiB per file and batches run four
- * deep, so an unbounded read could buffer hundreds of MiB into one
- * isolate. A miss past this window reports unprobed, not unrated.
+ * but stays bounded: uploads allow 50 MiB per file and the operator runs
+ * sequentially, so an unbounded read could buffer hundreds of MiB.
  */
 const CHART_LEVEL_DEEP_PROBE_BYTES = 1024 * 1024;
-
-/**
- * Workers isolates commonly serve many requests. Cache definitive header
- * probes across those requests, keyed by the object's listing identity so an
- * overwrite cannot reuse a stale rating. Undefined results are not cached:
- * they include transient R2 failures as well as truncated probe windows.
- * The small FIFO bound keeps a large bucket corpus from growing isolate memory.
- */
-const MAX_SHARED_CHART_LEVEL_PROBES = 512;
-const sharedChartLevelProbeValues = new Map<string, number | null>();
 
 type SetDefFileRef = {
 	file: string;
@@ -255,23 +251,18 @@ const probeChartHeaderLevel = async (
 };
 
 const readSetDefFilesByLabel = async (
-	bucket: R2Bucket,
+	reader: CatalogObjectReader,
 	setDefKey: string | undefined,
 	logger: WorkerLogger
 ): Promise<Map<string, SetDefFileRef[]>> => {
 	if (!setDefKey) return new Map();
 
 	try {
-		const object = await bucket.get(setDefKey);
-		if (!object) return new Map();
-		// Decode with BOM detection: set.def files in this app are routinely
-		// written as UTF-16LE with BOM (see write_utf16le_with_bom in
+		// BOM-detected decode: set.def files in this app are routinely written
+		// as UTF-16LE with BOM (see write_utf16le_with_bom in
 		// packages/dtx-desktop/src-tauri/src/songs.rs) or UTF-8 with BOM.
-		// The default R2 text() path decodes as UTF-8 and
-		// would either garble UTF-16LE content or leave a BOM on the first
-		// directive, making it unparseable and silently falling back to
-		// sorted-key pairing.
-		const setDefText = decodeArrayBufferWithBomDetection(await object.arrayBuffer());
+		const setDefText = await reader.readText(setDefKey);
+		if (setDefText == null) return new Map();
 		return parseSetDefFilesByLabel(setDefText);
 	} catch (err) {
 		// Transient R2 errors or unexpected body issues: fall through
@@ -286,15 +277,18 @@ const readSetDefFilesByLabel = async (
 	}
 };
 
-export const discoverCatalogFiles = async (
-	bucket: R2Bucket,
-	{ simfileId, dtxFiles, publicBaseUrl }: CatalogDiscoveryOptions,
+/**
+ * Legacy catalog matcher over a prelisted object set. Script-only: the Worker
+ * reads inventory from D1; this runs in the one-time backfill after migration
+ * and is kept on the PR branch until cutover finishes.
+ */
+export const matchCatalogFiles = async (
+	objects: R2ObjectMeta[],
+	{ simfileId, dtxFiles }: CatalogMatchOptions,
+	reader: CatalogObjectReader,
 	logger: WorkerLogger
-): Promise<CatalogFileDiscovery> => {
+): Promise<CatalogMatch> => {
 	const prefix = `${simfileId}/`;
-	const objects = (await listAllR2Objects(bucket, prefix)).filter(
-		(obj: R2ObjectMeta) => obj.key.length > prefix.length
-	);
 	const objectsByKey = new Map(objects.map((obj: R2ObjectMeta) => [obj.key, obj]));
 	// Case-insensitive fallback map: SET.DEF file references may use a
 	// different case than the actual R2 object key (e.g. SET.DEF says
@@ -317,46 +311,7 @@ export const discoverCatalogFiles = async (
 	const previewObject =
 		objects.find((obj: R2ObjectMeta) => isTopLevelNamedR2Key(obj.key, prefix, 'preview.mp3')) ??
 		objects.find((obj: R2ObjectMeta) => isPreviewMp3Key(obj.key));
-	const previewUrl = previewObject ? toPublicR2Url(publicBaseUrl, previewObject.key) : null;
-
-	const isAudio = (key: string): boolean => {
-		const lower = key.toLowerCase();
-		return (
-			FULL_TRACK_AUDIO_EXTENSIONS.some((extension) => lower.endsWith(extension)) &&
-			!isPreviewMp3Key(key)
-		);
-	};
-	// A top-level audio file lives directly under the simfile prefix
-	// (e.g. 42/song.ogg) rather than in a subdirectory (e.g.
-	// 42/assets/kick.ogg). DTX simfiles ship individual drum sample
-	// chips under assets/, which are not full-audio files. When
-	// selecting a downloadUrl fallback we must prefer the top-level
-	// full-audio candidate over nested samples, otherwise lexicographic
-	// sort would return the sample chip first because
-	// '42/assets/...' sorts before '42/song.ogg' — mirroring the
-	// canonical-vs-nested preference used for preview.mp3 and set.def.
-	// Top-level must win over extension: a top-level .mp3 backing track
-	// is the full-audio download candidate even when nested .ogg sample
-	// chips exist, because .ogg has higher extension priority. Checking
-	// extension first would sort the nested sample ahead of the backing
-	// track and point downloadUrl at a drum chip instead of full audio.
-	const topLevelDownloadObject = selectTopLevelFullTrackObject(objects, prefix, (object) =>
-		isCanonicalBgmDerivativeKey(object.key, simfileId)
-	);
-	const nestedAudioObjects = objects
-		.filter((obj: R2ObjectMeta) => !isTopLevelR2Key(obj.key, prefix) && isAudio(obj.key))
-		.sort((a, b) => {
-			const aExt = FULL_TRACK_AUDIO_EXTENSIONS.findIndex((extension) =>
-				a.key.toLowerCase().endsWith(extension)
-			);
-			const bExt = FULL_TRACK_AUDIO_EXTENSIONS.findIndex((extension) =>
-				b.key.toLowerCase().endsWith(extension)
-			);
-			if (aExt !== bExt) return aExt - bExt;
-			return a.key.localeCompare(b.key);
-		});
-	const downloadObject = topLevelDownloadObject ?? nestedAudioObjects[0];
-	const downloadUrl = downloadObject ? toPublicR2Url(publicBaseUrl, downloadObject.key) : null;
+	const previewKey = previewObject?.key ?? null;
 
 	// Sort chart keys in the uploader's filename order: read_top_level_files
 	// uses Rust's case-sensitive path sort (songs.rs), which is what
@@ -394,44 +349,7 @@ export const discoverCatalogFiles = async (
 		const cacheKey = `${maxBytes}:${key}`;
 		let probe = probeCache.get(cacheKey);
 		if (!probe) {
-			const object = objectsByKey.get(key);
-			const uploaded =
-				object?.uploaded instanceof Date
-					? object.uploaded.toISOString()
-					: String(object?.uploaded);
-			const sharedKey = [
-				maxBytes,
-				key,
-				object?.etag ?? '',
-				object?.size ?? '',
-				uploaded
-			].join('|');
-			if (object?.etag && sharedChartLevelProbeValues.has(sharedKey)) {
-				probe = Promise.resolve(sharedChartLevelProbeValues.get(sharedKey));
-			}
-			if (!probe) {
-				const readProbe = probeChartHeaderLevel(
-					bucket,
-					key,
-					logger,
-					maxBytes,
-					object?.etag
-				);
-				if (!object?.etag) {
-					probe = readProbe;
-				} else {
-					probe = readProbe.then((level) => {
-						if (level !== undefined) {
-							sharedChartLevelProbeValues.set(sharedKey, level);
-							if (sharedChartLevelProbeValues.size > MAX_SHARED_CHART_LEVEL_PROBES) {
-								const oldest = sharedChartLevelProbeValues.keys().next().value;
-								if (oldest) sharedChartLevelProbeValues.delete(oldest);
-							}
-						}
-						return level;
-					});
-				}
-			}
+			probe = reader.readHeaderLevel(key, maxBytes, objectsByKey.get(key)?.etag);
 			probeCache.set(cacheKey, probe);
 		}
 		return probe;
@@ -453,7 +371,7 @@ export const discoverCatalogFiles = async (
 	// requests never read filesByLabel, so we avoid an unnecessary R2 GET.
 	const filesByLabel =
 		dtxFiles.length > 0
-			? await readSetDefFilesByLabel(bucket, setDefKey, logger)
+			? await readSetDefFilesByLabel(reader, setDefKey, logger)
 			: new Map<string, SetDefFileRef[]>();
 	// Derive the directory that contains the selected set.def so relative
 	// #LxFILE references resolve against it (e.g. 42/song/basic.dtx when
@@ -4092,8 +4010,55 @@ export const discoverCatalogFiles = async (
 		}
 	}
 
+	// Complete ordered row mapping: one key per input row, including null for
+	// rows the legacy matcher could not bind.
+	const chartKeys = dtxFiles.map((_, index) => matchedKeysByRowIndex.get(index) ?? null);
+	return { previewKey, chartKeys };
+};
+
+/**
+ * Bucket-backed narrow reader for the matcher. Uses only `get` (range reads
+ * for chart heads, full read for set.def) and never the R2 `.body` stream, so
+ * Wrangler `getPlatformProxy` objects (whose body is consumed on access) are
+ * read correctly.
+ */
+export const createR2CatalogObjectReader = (
+	bucket: R2Bucket,
+	logger: WorkerLogger
+): CatalogObjectReader => ({
+	readText: async (key) => {
+		const object = await bucket.get(key);
+		if (!object) return null;
+		return decodeArrayBufferWithBomDetection(await object.arrayBuffer());
+	},
+	readHeaderLevel: (key, maxBytes, expectedEtag) =>
+		probeChartHeaderLevel(bucket, key, logger, maxBytes, expectedEtag)
+});
+
+/**
+ * Compatibility wrapper used by the legacy matching tests: list the song
+ * prefix, run the matcher over the prelisted objects, then map the returned
+ * exact keys to public URLs. Test-only after this task; the Worker reads D1.
+ */
+export const discoverCatalogFiles = async (
+	bucket: R2Bucket,
+	{ simfileId, dtxFiles, publicBaseUrl }: CatalogDiscoveryOptions,
+	logger: WorkerLogger
+): Promise<CatalogFileDiscovery> => {
+	const prefix = `${simfileId}/`;
+	const objects = (await listAllR2Objects(bucket, prefix)).filter(
+		(obj: R2ObjectMeta) => obj.key.length > prefix.length
+	);
+	const objectsByKey = new Map(objects.map((obj: R2ObjectMeta) => [obj.key, obj]));
+	const match = await matchCatalogFiles(
+		objects,
+		{ simfileId, dtxFiles },
+		createR2CatalogObjectReader(bucket, logger),
+		logger
+	);
+
 	const charts = dtxFiles.map((file, index): CatalogChartFile => {
-		const key = matchedKeysByRowIndex.get(index);
+		const key = match.chartKeys[index];
 		const object = key ? objectsByKey.get(key) : undefined;
 		if (!object) {
 			return { ...file, fileUrl: null, fileSizeBytes: null, fileEncoding: 'SHIFT_JIS' };
@@ -4106,111 +4071,8 @@ export const discoverCatalogFiles = async (
 		};
 	});
 
-	return { previewUrl, downloadUrl, charts, chartsPopulated: dtxFiles.length > 0 };
-};
-
-export const batchDiscoverCatalogFiles = async (
-	bucket: R2Bucket,
-	options: CatalogDiscoveryOptions[],
-	logger: WorkerLogger
-): Promise<Map<number, CatalogFileDiscovery>> => {
-	const results = new Map<number, CatalogFileDiscovery>();
-	if (options.length === 0) return results;
-
-	let nextIndex = 0;
-	const worker: () => Promise<void> = async () => {
-		while (nextIndex < options.length) {
-			const option = options[nextIndex++];
-			results.set(option.simfileId, await discoverCatalogFiles(bucket, option, logger));
-		}
+	return {
+		previewUrl: match.previewKey ? toPublicR2Url(publicBaseUrl, match.previewKey) : null,
+		charts
 	};
-
-	await Promise.all(
-		Array.from({ length: Math.min(MAX_CONCURRENT_R2_LIST, options.length) }, () => worker())
-	);
-	return results;
-};
-
-export const enrichFiles = async (bucket: R2Bucket, simfileId: number): Promise<R2FileEntry[]> => {
-	const prefix = `${simfileId}/`;
-	const objects = await listAllR2Objects(bucket, prefix);
-	return objects
-		.filter((obj: R2ObjectMeta) => obj.key.length > prefix.length)
-		.map((obj: R2ObjectMeta) => ({
-			key: obj.key,
-			size: obj.size,
-			uploaded:
-				obj.uploaded instanceof Date ? obj.uploaded.toISOString() : String(obj.uploaded)
-		}));
-};
-
-/**
- * Batch-enrich `files` for multiple simfiles with bounded concurrency.
- * Returns a Map of simfileId → R2FileEntry[].
- *
- * Mirrors batchEnrichHasUploadedFiles to avoid unbounded R2 fan-out
- * when GraphQL resolves `files` for a list of simfiles.
- */
-export const batchEnrichFiles = async (
-	bucket: R2Bucket,
-	simfileIds: number[]
-): Promise<Map<number, R2FileEntry[]>> => {
-	const results = new Map<number, R2FileEntry[]>();
-	if (simfileIds.length === 0) return results;
-
-	let nextIndex = 0;
-	const worker: () => Promise<void> = async () => {
-		while (nextIndex < simfileIds.length) {
-			const idx = nextIndex++;
-			const id = simfileIds[idx];
-			results.set(id, await enrichFiles(bucket, id));
-		}
-	};
-
-	await Promise.all(
-		Array.from({ length: Math.min(MAX_CONCURRENT_R2_LIST, simfileIds.length) }, () => worker())
-	);
-	return results;
-};
-
-export const enrichHasUploadedFiles = async (
-	bucket: R2Bucket,
-	simfileId: number
-): Promise<boolean> => {
-	const prefix = `${simfileId}/`;
-	for await (const page of listR2ObjectPages(bucket, prefix)) {
-		if (page.some((obj) => obj.key.length > prefix.length && !isPreviewKey(obj.key))) {
-			return true;
-		}
-	}
-	return false;
-};
-
-/**
- * Batch-enrich `hasUploadedFiles` for multiple simfiles with bounded
- * concurrency. Returns a Map of simfileId → boolean.
- *
- * This should be used by GraphQL resolvers that resolve `hasUploadedFiles`
- * for a list of simfiles, to avoid unbounded R2 list fan-out.
- */
-export const batchEnrichHasUploadedFiles = async (
-	bucket: R2Bucket,
-	simfileIds: number[]
-): Promise<Map<number, boolean>> => {
-	const results = new Map<number, boolean>();
-	if (simfileIds.length === 0) return results;
-
-	let nextIndex = 0;
-	const worker: () => Promise<void> = async () => {
-		while (nextIndex < simfileIds.length) {
-			const idx = nextIndex++;
-			const id = simfileIds[idx];
-			results.set(id, await enrichHasUploadedFiles(bucket, id));
-		}
-	};
-
-	await Promise.all(
-		Array.from({ length: Math.min(MAX_CONCURRENT_R2_LIST, simfileIds.length) }, () => worker())
-	);
-	return results;
 };

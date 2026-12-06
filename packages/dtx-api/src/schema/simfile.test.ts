@@ -16,16 +16,23 @@ vi.mock('../db/queries', async () => {
 		createDtxFiles: vi.fn(),
 		updateSimfile: vi.fn(),
 		updateSimfileDriveFile: vi.fn(),
-		deleteSimfile: vi.fn()
+		deleteSimfile: vi.fn(),
+		listSimfileObjects: vi.fn(),
+		listUserChartScores: vi.fn()
 	};
 });
 
-const { getSimfile, getSimfileOwner, getNextDisplayId, updateSimfileDriveFile } =
+const { getSimfile, getSimfileOwner, getNextDisplayId, updateSimfile, updateSimfileDriveFile } =
 	await import('../db/queries');
 const mockedGetSimfile = vi.mocked(getSimfile);
 const mockedGetOwner = vi.mocked(getSimfileOwner);
 const mockedNextDisplayId = vi.mocked(getNextDisplayId);
+const mockedUpdate = vi.mocked(updateSimfile);
 const mockedUpdateDriveFile = vi.mocked(updateSimfileDriveFile);
+
+const { listSimfileObjects, listUserChartScores } = await import('../db/queries');
+const mockedListObjects = vi.mocked(listSimfileObjects);
+const mockedListChartScores = vi.mocked(listUserChartScores);
 
 const publishedSimfile = {
 	id: 42,
@@ -530,81 +537,38 @@ describe('Mutation.createSimfile', () => {
 	});
 });
 
-vi.mock('../services/r2Enrichment', () => ({
-	discoverCatalogFiles: vi.fn(),
-	enrichFiles: vi.fn(),
-	enrichHasUploadedFiles: vi.fn(),
-	batchEnrichHasUploadedFiles: vi.fn(async () => new Map()),
-	batchEnrichFiles: vi.fn(async () => new Map()),
-	batchDiscoverCatalogFiles: vi.fn(async () => new Map())
-}));
+type InventoryFixture = { key: string; size: number; uploaded: string };
 
-const {
-	discoverCatalogFiles,
-	enrichFiles,
-	enrichHasUploadedFiles,
-	batchEnrichHasUploadedFiles,
-	batchEnrichFiles,
-	batchDiscoverCatalogFiles
-} = await import('../services/r2Enrichment');
-const mockedDiscoverCatalogFiles = vi.mocked(discoverCatalogFiles);
-const mockedFiles = vi.mocked(enrichFiles);
-const mockedHasUploaded = vi.mocked(enrichHasUploadedFiles);
-const mockedBatchHasUploaded = vi.mocked(batchEnrichHasUploadedFiles);
-const mockedBatchFiles = vi.mocked(batchEnrichFiles);
-const mockedBatchCatalog = vi.mocked(batchDiscoverCatalogFiles);
+const inventoryMap = (entries: Record<number, InventoryFixture[]>) =>
+	new Map(
+		Object.entries(entries).map(([id, objects]) => [
+			Number(id),
+			objects.map((object) => ({ simfileId: Number(id), ...object }))
+		])
+	);
 
-beforeEach(() => {
-	mockedDiscoverCatalogFiles.mockReset().mockResolvedValue({
-		previewUrl: null,
-		downloadUrl: null,
-		charts: [],
-		chartsPopulated: true
-	});
-	mockedBatchCatalog.mockReset().mockResolvedValue(new Map());
-});
-
-describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
+describe('D1 inventory reader (files, chart metadata, preview)', () => {
 	beforeEach(() => {
-		mockedFiles.mockReset();
-		mockedHasUploaded.mockReset();
-		mockedBatchHasUploaded.mockReset().mockResolvedValue(new Map());
-		mockedBatchFiles.mockReset().mockResolvedValue(new Map());
-		mockedBatchCatalog.mockReset().mockResolvedValue(new Map());
+		mockedListObjects.mockReset().mockResolvedValue(new Map());
 	});
 
-	it('resolves catalog DTX file metadata from discovered R2 files', async () => {
+	it('resolves chart fileUrl and size from persisted exact keys, keeping duplicate labels distinct', async () => {
 		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
 			dtxFiles: [
-				{ id: 100, label: 'ADV', level: 5.25, r2Key: null },
-				{ id: 101, label: 'EXT', level: 8.75, r2Key: null }
+				{ id: 100, label: 'BSC', level: 3, r2Key: '42/chart-a.dtx' },
+				{ id: 101, label: 'BSC', level: 3, r2Key: '42/chart-b.dtx' }
 			]
 		});
-		mockedDiscoverCatalogFiles.mockResolvedValue({
-			previewUrl: null,
-			downloadUrl: null,
-			// charts are positional: charts[index] corresponds to
-			// dtx_files[index]. Order must match the dtx_files array.
-			charts: [
-				{
-					label: 'ADV',
-					level: 5.25,
-					fileUrl: 'https://cdn.example/42/adv.dtx',
-					fileSizeBytes: 1234,
-					fileEncoding: 'SHIFT_JIS'
-				},
-				{
-					label: 'EXT',
-					level: 8.75,
-					fileUrl: 'https://cdn.example/42/ext.dtx',
-					fileSizeBytes: 2345,
-					fileEncoding: 'SHIFT_JIS'
-				}
-			],
-			chartsPopulated: true
-		});
+		mockedListObjects.mockResolvedValue(
+			inventoryMap({
+				42: [
+					{ key: '42/chart-a.dtx', size: 100, uploaded: '2026-05-19T00:00:00.000Z' },
+					{ key: '42/chart-b.dtx', size: 200, uploaded: '2026-05-19T00:00:00.000Z' }
+				]
+			})
+		);
 
 		const result = await runQuery(
 			makeCtx({ env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://cdn.example' } }),
@@ -616,55 +580,6 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		expect(result.errors).toBeUndefined();
 		expect(result.data?.simfile).toEqual({
 			dtxFiles: [
-				{
-					label: 'ADV',
-					level: 5.25,
-					fileUrl: 'https://cdn.example/42/adv.dtx',
-					fileSizeBytes: 1234,
-					fileEncoding: 'SHIFT_JIS'
-				},
-				{
-					label: 'EXT',
-					level: 8.75,
-					fileUrl: 'https://cdn.example/42/ext.dtx',
-					fileSizeBytes: 2345,
-					fileEncoding: 'SHIFT_JIS'
-				}
-			]
-		});
-		expect(mockedDiscoverCatalogFiles).toHaveBeenCalledWith(
-			expect.anything(),
-			{
-				simfileId: 42,
-				dtxFiles: [
-					{ id: 100, label: 'ADV', level: 5.25, r2Key: null },
-					{ id: 101, label: 'EXT', level: 8.75, r2Key: null }
-				],
-				publicBaseUrl: 'https://cdn.example'
-			},
-			expect.anything()
-		);
-		expect(mockedDiscoverCatalogFiles).toHaveBeenCalledTimes(1);
-	});
-
-	it('resolves duplicate label+level rows by row index, not by label search', async () => {
-		// The DB schema has no UNIQUE constraint on (simfile_id, label, level),
-		// so two dtx_files rows can share the same label+level. The resolver
-		// must resolve each row positionally (charts[index]) rather than
-		// searching by label+level, which would return the first chart for
-		// both rows and expose the wrong R2 object for the second.
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue({
-			...publishedSimfile,
-			dtxFiles: [
-				{ id: 200, label: 'BSC', level: 3, r2Key: null },
-				{ id: 201, label: 'BSC', level: 3, r2Key: null }
-			]
-		});
-		mockedDiscoverCatalogFiles.mockResolvedValue({
-			previewUrl: null,
-			downloadUrl: null,
-			charts: [
 				{
 					label: 'BSC',
 					level: 3,
@@ -679,1042 +594,334 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 					fileSizeBytes: 200,
 					fileEncoding: 'SHIFT_JIS'
 				}
-			],
-			chartsPopulated: true
+			]
 		});
+		// Both chart rows resolve from the same shared simfile batch.
+		expect(mockedListObjects).toHaveBeenCalledTimes(1);
+		expect(mockedListObjects).toHaveBeenCalledWith(expect.anything(), [42]);
+	});
+
+	it('returns null fileUrl and INTERNAL size/encoding when the declared key has no inventory row', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+		mockedGetSimfile.mockResolvedValue({
+			...publishedSimfile,
+			dtxFiles: [{ id: 100, label: 'MISS', level: 5, r2Key: '42/missing.dtx' }]
+		});
+		mockedListObjects.mockResolvedValue(
+			inventoryMap({
+				42: [{ key: '42/present.dtx', size: 10, uploaded: '2026-05-19T00:00:00.000Z' }]
+			})
+		);
+
+		const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+		const urlResult = await runQuery(makeCtx({ logger }), {
+			query: '{ simfile(id: "42") { dtxFiles { fileUrl } } }'
+		});
+		expect(urlResult.errors).toBeUndefined();
+		expect(urlResult.data?.simfile).toEqual({ dtxFiles: [{ fileUrl: null }] });
+		expect(logger.error).toHaveBeenCalledWith('DTX chart file missing in R2', {
+			simfileId: 42,
+			label: 'MISS',
+			level: 5
+		});
+
+		const sizeResult = await runQuery(makeCtx(), {
+			query: '{ simfile(id: "42") { dtxFiles { fileSizeBytes } } }'
+		});
+		expect(sizeResult.errors?.[0]?.message).toBe('DTX chart file not found in R2');
+		expect(sizeResult.errors?.[0]?.extensions?.code).toBe('INTERNAL');
+		// A non-null field error null-propagates to the simfile, as before.
+		expect(sizeResult.data?.simfile).toBeNull();
+
+		const encodingResult = await runQuery(makeCtx(), {
+			query: '{ simfile(id: "42") { dtxFiles { fileEncoding } } }'
+		});
+		expect(encodingResult.errors?.[0]?.message).toBe('DTX chart file not found in R2');
+		expect(encodingResult.errors?.[0]?.extensions?.code).toBe('INTERNAL');
+	});
+
+	it('keeps a legacy row without a declared key unmatched even when inventory exists', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+		mockedGetSimfile.mockResolvedValue({
+			...publishedSimfile,
+			dtxFiles: [{ id: 100, label: 'BSC', level: 3, r2Key: null }]
+		});
+		mockedListObjects.mockResolvedValue(
+			inventoryMap({
+				42: [{ key: '42/basic.dtx', size: 10, uploaded: '2026-05-19T00:00:00.000Z' }]
+			})
+		);
+
+		const result = await runQuery(makeCtx(), {
+			query: '{ simfile(id: "42") { dtxFiles { fileUrl } } }'
+		});
+		expect(result.errors).toBeUndefined();
+		expect(result.data?.simfile).toEqual({ dtxFiles: [{ fileUrl: null }] });
+
+		const sizeResult = await runQuery(makeCtx(), {
+			query: '{ simfile(id: "42") { dtxFiles { fileSizeBytes } } }'
+		});
+		expect(sizeResult.errors?.[0]?.extensions?.code).toBe('INTERNAL');
+	});
+
+	it('serves the explicit preview_url override, then the stored preview key, else null', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+		mockedGetSimfile
+			.mockResolvedValueOnce({
+				...publishedSimfile,
+				id: 1,
+				previewUrl: 'https://db.example/preview.mp3',
+				r2PreviewKey: '1/stored.mp3'
+			})
+			.mockResolvedValueOnce({
+				...publishedSimfile,
+				id: 2,
+				previewUrl: '   ',
+				r2PreviewKey: '2/assets/preview.mp3'
+			})
+			.mockResolvedValueOnce({
+				...publishedSimfile,
+				id: 3,
+				previewUrl: null,
+				r2PreviewKey: null
+			});
+
+		const env = { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://bucket.example' };
+		expect(
+			(await runQuery(makeCtx({ env }), { query: '{ simfile(id: "42") { previewUrl } }' }))
+				.data?.simfile
+		).toEqual({ previewUrl: 'https://db.example/preview.mp3' });
+		expect(
+			(await runQuery(makeCtx({ env }), { query: '{ simfile(id: "42") { previewUrl } }' }))
+				.data?.simfile
+		).toEqual({ previewUrl: 'https://bucket.example/2/assets/preview.mp3' });
+		expect(
+			(await runQuery(makeCtx({ env }), { query: '{ simfile(id: "42") { previewUrl } }' }))
+				.data?.simfile
+		).toEqual({ previewUrl: null });
+		// Preview is parent-row data; no inventory read is needed.
+		expect(mockedListObjects).not.toHaveBeenCalled();
+	});
+
+	it('serves files from inventory in stored BINARY key order', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+		mockedGetSimfile.mockResolvedValue(publishedSimfile);
+		mockedListObjects.mockResolvedValue(
+			inventoryMap({
+				42: [
+					{ key: '42/B.dtx', size: 3, uploaded: '2026-05-19T00:00:00.000Z' },
+					{ key: '42/a.dtx', size: 1, uploaded: '2026-05-19T00:00:00.000Z' },
+					{ key: '42/preview.jpg', size: 2, uploaded: '2026-05-19T00:00:00.000Z' }
+				]
+			})
+		);
+
+		const result = await runQuery(makeCtx(), {
+			query: '{ simfile(id: "42") { files { key size uploaded } } }'
+		});
+		expect(result.data?.simfile).toEqual({
+			files: [
+				{ key: '42/B.dtx', size: 3, uploaded: '2026-05-19T00:00:00.000Z' },
+				{ key: '42/a.dtx', size: 1, uploaded: '2026-05-19T00:00:00.000Z' },
+				{ key: '42/preview.jpg', size: 2, uploaded: '2026-05-19T00:00:00.000Z' }
+			]
+		});
+	});
+
+	it('hasUploadedFiles ignores preview-only inventory and detects catalog objects', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+		mockedGetSimfile.mockResolvedValue(publishedSimfile);
+		mockedListObjects.mockResolvedValue(
+			inventoryMap({
+				42: [
+					{ key: '42/preview.jpg', size: 1, uploaded: '2026-05-19T00:00:00.000Z' },
+					{ key: '42/assets/preview.mp3', size: 1, uploaded: '2026-05-19T00:00:00.000Z' }
+				]
+			})
+		);
+		const previewOnly = await runQuery(makeCtx(), {
+			query: '{ simfile(id: "42") { hasUploadedFiles } }'
+		});
+		expect(previewOnly.data?.simfile).toEqual({ hasUploadedFiles: false });
+
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+		mockedListObjects.mockResolvedValue(
+			inventoryMap({
+				42: [
+					{ key: '42/preview.jpg', size: 1, uploaded: '2026-05-19T00:00:00.000Z' },
+					{ key: '42/song.dtx', size: 1, uploaded: '2026-05-19T00:00:00.000Z' }
+				]
+			})
+		);
+		const withCatalog = await runQuery(makeCtx(), {
+			query: '{ simfile(id: "42") { hasUploadedFiles } }'
+		});
+		expect(withCatalog.data?.simfile).toEqual({ hasUploadedFiles: true });
+	});
+
+	it('shares one inventory batch across files and hasUploadedFiles in a list query', async () => {
+		const sim1 = { ...publishedSimfile, id: 1 };
+		const sim2 = { ...publishedSimfile, id: 2 };
+		const mockedList = vi.mocked((await import('../db/queries')).listSimfiles);
+		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
+		mockedListObjects.mockResolvedValue(
+			inventoryMap({
+				1: [{ key: '1/song.dtx', size: 10, uploaded: '2026-05-19T00:00:00.000Z' }],
+				2: [{ key: '2/preview.jpg', size: 5, uploaded: '2026-05-19T00:00:00.000Z' }]
+			})
+		);
+
+		const result = await runQuery(makeCtx(), {
+			query: `{
+				simfiles(scope: PUBLISHED, pageSize: 2) {
+					data { id files { key } hasUploadedFiles }
+				}
+			}`
+		});
+
+		expect(result.errors).toBeUndefined();
+		expect(result.data?.simfiles).toEqual({
+			data: [
+				{ id: '1', files: [{ key: '1/song.dtx' }], hasUploadedFiles: true },
+				{ id: '2', files: [{ key: '2/preview.jpg' }], hasUploadedFiles: false }
+			]
+		});
+		// Both fields resolve through the one request inventory loader.
+		expect(mockedListObjects).toHaveBeenCalledTimes(1);
+		expect(mockedListObjects).toHaveBeenCalledWith(expect.anything(), [1, 2]);
+	});
+
+	it('chunks a 101-ID inventory batch into 100-ID queries in input order', async () => {
+		const ctx = makeCtx();
+		mockedListObjects.mockResolvedValue(new Map());
+		const ids = Array.from({ length: 101 }, (_, index) => index + 1);
+
+		const loaded = await ctx.inventoryLoader.loadMany(ids);
+
+		expect(loaded).toHaveLength(101);
+		expect(mockedListObjects).toHaveBeenCalledTimes(2);
+		expect(mockedListObjects.mock.calls[0][1]).toHaveLength(100);
+		expect(mockedListObjects.mock.calls[1][1]).toHaveLength(1);
+		expect(mockedListObjects.mock.calls[0][1][0]).toBe(1);
+		expect(mockedListObjects.mock.calls[1][1][0]).toBe(101);
+	});
+
+	it('propagates inventory failures for files and falls back to false for hasUploadedFiles', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+		mockedGetSimfile.mockResolvedValue(publishedSimfile);
+		mockedListObjects.mockRejectedValue(new Error('D1 unavailable'));
+
+		const filesResult = await runQuery(makeCtx(), {
+			query: '{ simfile(id: "42") { files { key } } }'
+		});
+		expect(filesResult.errors?.[0]?.message).toContain('D1 unavailable');
+
+		const uploadedResult = await runQuery(makeCtx(), {
+			query: '{ simfile(id: "42") { hasUploadedFiles } }'
+		});
+		expect(uploadedResult.errors).toBeUndefined();
+		expect(uploadedResult.data?.simfile).toEqual({ hasUploadedFiles: false });
+	});
+
+	it('does not read inventory for plain metadata selections', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+		mockedGetSimfile.mockResolvedValue(publishedSimfile);
+		await runQuery(makeCtx(), {
+			query: '{ simfile(id: "42") { id title artist downloadUrl } }'
+		});
+		expect(mockedListObjects).not.toHaveBeenCalled();
+	});
+
+	it('resolves full inventory selection through aliases and fragments', async () => {
+		const sim = {
+			...publishedSimfile,
+			id: 7,
+			r2PreviewKey: '7/preview.mp3',
+			dtxFiles: [
+				{ id: 70, label: 'ADV', level: 5.25, r2Key: '7/adv.dtx' },
+				{ id: 71, label: 'EXT', level: 8.75, r2Key: '7/sub/ext.dtx' }
+			]
+		};
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+		mockedGetSimfile.mockResolvedValue(sim);
+		mockedListObjects.mockResolvedValue(
+			inventoryMap({
+				7: [
+					{ key: '7/adv.dtx', size: 11, uploaded: '2026-05-19T00:00:00.000Z' },
+					{ key: '7/preview.mp3', size: 12, uploaded: '2026-05-19T00:00:00.000Z' },
+					{ key: '7/sub/ext.dtx', size: 13, uploaded: '2026-05-19T00:00:00.000Z' }
+				]
+			})
+		);
 
 		const result = await runQuery(
 			makeCtx({ env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://cdn.example' } }),
 			{
-				query: '{ simfile(id: "42") { dtxFiles { label level fileUrl fileSizeBytes } } }'
+				query: `
+					fragment Inventory on Simfile {
+						previewUrl
+						hasUploadedFiles
+						files { key size }
+						dtxFiles { id fileUrl fileSizeBytes }
+					}
+					{ aliased: simfile(id: "7") { ...Inventory } }
+				`
 			}
 		);
 
 		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfile).toEqual({
+		expect(result.data?.aliased).toEqual({
+			previewUrl: 'https://cdn.example/7/preview.mp3',
+			hasUploadedFiles: true,
+			files: [
+				{ key: '7/adv.dtx', size: 11 },
+				{ key: '7/preview.mp3', size: 12 },
+				{ key: '7/sub/ext.dtx', size: 13 }
+			],
 			dtxFiles: [
-				{
-					label: 'BSC',
-					level: 3,
-					fileUrl: 'https://cdn.example/42/chart-a.dtx',
-					fileSizeBytes: 100
-				},
-				{
-					label: 'BSC',
-					level: 3,
-					fileUrl: 'https://cdn.example/42/chart-b.dtx',
-					fileSizeBytes: 200
-				}
+				{ id: '70', fileUrl: 'https://cdn.example/7/adv.dtx', fileSizeBytes: 11 },
+				{ id: '71', fileUrl: 'https://cdn.example/7/sub/ext.dtx', fileSizeBytes: 13 }
 			]
 		});
 	});
 
-	it('falls back to discovered previewUrl when database preview_url is null', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, previewUrl: null });
-		mockedDiscoverCatalogFiles.mockResolvedValue({
-			previewUrl: 'https://cdn.example/42/preview.mp3',
-			downloadUrl: null,
-			charts: [],
-			chartsPopulated: true
-		});
-
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfile(id: "42") { previewUrl } }'
-		});
-
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfile).toEqual({
-			previewUrl: 'https://cdn.example/42/preview.mp3'
-		});
-	});
-
-	it('returns null downloadUrl when database download_url is null (no R2 discovery fallback)', async () => {
-		// downloadUrl is DB-only: discovered R2 audio objects (drum sample
-		// chips like bass.ogg) must NOT be returned as the external download
-		// link. The R2 download path is handled separately via
-		// hasUploadedFiles + downloadSimfile(), gated by the blog download
-		// feature flag.
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, downloadUrl: null });
-		mockedDiscoverCatalogFiles.mockResolvedValue({
-			previewUrl: null,
-			downloadUrl: 'https://cdn.example/42/music.ogg',
-			charts: [],
-			chartsPopulated: true
-		});
-
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfile(id: "42") { downloadUrl } }'
-		});
-
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfile).toEqual({
-			downloadUrl: null
-		});
-		expect(mockedDiscoverCatalogFiles).not.toHaveBeenCalled();
-	});
-
-	it('returns null downloadUrl when database download_url is whitespace-only (no R2 discovery fallback)', async () => {
-		// Mirrors the previewUrl coercion: empty / whitespace DB strings must
-		// be coerced to null so the GraphQL field renders as null rather than
-		// the raw '' to clients. But unlike previewUrl, downloadUrl does NOT
-		// fall back to catalog discovery — it stays null.
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, downloadUrl: '   ' });
-		mockedDiscoverCatalogFiles.mockResolvedValue({
-			previewUrl: null,
-			downloadUrl: 'https://cdn.example/42/music.ogg',
-			charts: [],
-			chartsPopulated: true
-		});
-
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfile(id: "42") { downloadUrl } }'
-		});
-
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfile).toEqual({
-			downloadUrl: null
-		});
-		expect(mockedDiscoverCatalogFiles).not.toHaveBeenCalled();
-	});
-
-	it('filters out R2 bucket URLs persisted in download_url by the old resolver', async () => {
-		// Regression: the old resolver returned discovered bass.ogg URLs as
-		// downloadUrl, ChartDetail pre-populated the edit form with that value,
-		// and saving wrote it back to the DB. The resolver must strip any
-		// download_url that starts with PUBLIC_SIMFILE_BUCKET_URL so those
-		// polluted rows render as "download not available".
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+	it('keeps chart score loaders isolated per request user', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'owner-1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
-			downloadUrl: 'https://chart.hapadona.com/375/bass.ogg'
-		});
-
-		const result = await runQuery(
-			makeCtx({
-				env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://chart.hapadona.com' }
-			}),
-			{
-				query: '{ simfile(id: "42") { downloadUrl } }'
-			}
-		);
-
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfile).toEqual({
-			downloadUrl: null
-		});
-		expect(mockedDiscoverCatalogFiles).not.toHaveBeenCalled();
-	});
-
-	it('filters out URLs with the public bucket prefix collision', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue({
-			...publishedSimfile,
-			downloadUrl: 'https://chart.hapadona.com.evil/file.zip'
-		});
-
-		const result = await runQuery(
-			makeCtx({
-				env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://chart.hapadona.com' }
-			}),
-			{ query: '{ simfile(id: "42") { downloadUrl } }' }
-		);
-
-		expect(result.data?.simfile).toEqual({ downloadUrl: null });
-	});
-
-	it('preserves external download_url that does not match the R2 bucket URL', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue({
-			...publishedSimfile,
-			downloadUrl: 'https://drive.google.com/file/d/abc/view'
-		});
-
-		const result = await runQuery(
-			makeCtx({
-				env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://chart.hapadona.com' }
-			}),
-			{
-				query: '{ simfile(id: "42") { downloadUrl } }'
-			}
-		);
-
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfile).toEqual({
-			downloadUrl: 'https://drive.google.com/file/d/abc/view'
-		});
-		expect(mockedDiscoverCatalogFiles).not.toHaveBeenCalled();
-	});
-
-	it('falls back to discovered previewUrl when database preview_url is an empty string', async () => {
-		// ChartDetail form submits empty inputs as '' which the update resolver
-		// stores verbatim. Blank strings must be treated like NULL so the
-		// catalog fallback runs instead of returning '' to clients.
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, previewUrl: '' });
-		mockedDiscoverCatalogFiles.mockResolvedValue({
-			previewUrl: 'https://cdn.example/42/preview.mp3',
-			downloadUrl: null,
-			charts: [],
-			chartsPopulated: true
-		});
-
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfile(id: "42") { previewUrl } }'
-		});
-
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfile).toEqual({
-			previewUrl: 'https://cdn.example/42/preview.mp3'
-		});
-		expect(mockedDiscoverCatalogFiles).toHaveBeenCalledTimes(1);
-	});
-
-	it('prefers database previewUrl and downloadUrl over discovered values', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue({
-			...publishedSimfile,
-			previewUrl: 'https://db.example/preview.mp3',
-			downloadUrl: 'https://db.example/download.zip'
-		});
-
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfile(id: "42") { previewUrl downloadUrl } }'
-		});
-
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfile).toEqual({
-			previewUrl: 'https://db.example/preview.mp3',
-			downloadUrl: 'https://db.example/download.zip'
-		});
-		expect(mockedDiscoverCatalogFiles).not.toHaveBeenCalled();
-	});
-
-	it('returns null fileUrl (no error) when a selected DTX chart fileUrl is missing', async () => {
-		// fileUrl is nullable + non-throwing so a single missing R2 object only
-		// drops that level in the /preview query, rather than null-propagating
-		// and killing the whole chart. fileSizeBytes/fileEncoding still throw.
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue(publishedSimfile);
-		mockedDiscoverCatalogFiles.mockResolvedValue({
-			previewUrl: null,
-			downloadUrl: null,
-			charts: [
-				{
-					label: 'BSC',
-					level: 7.5,
-					fileUrl: null,
-					fileSizeBytes: null,
-					fileEncoding: 'SHIFT_JIS'
-				}
-			],
-			chartsPopulated: true
-		});
-
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfile(id: "42") { dtxFiles { label fileUrl } } }'
-		});
-
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfile).toEqual({
-			dtxFiles: [{ label: 'BSC', fileUrl: null }]
-		});
-	});
-
-	it('returns INTERNAL for fileSizeBytes when the DTX chart file is missing', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue(publishedSimfile);
-		mockedDiscoverCatalogFiles.mockResolvedValue({
-			previewUrl: null,
-			downloadUrl: null,
-			charts: [
-				{
-					label: 'BSC',
-					level: 7.5,
-					fileUrl: null,
-					fileSizeBytes: null,
-					fileEncoding: 'SHIFT_JIS'
-				}
-			],
-			chartsPopulated: true
-		});
-
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfile(id: "42") { dtxFiles { label fileSizeBytes } } }'
-		});
-
-		expect(result.errors?.[0]?.message).toBe('DTX chart file not found in R2');
-		expect(result.errors?.[0]?.extensions?.code).toBe('INTERNAL');
-	});
-
-	it('returns INTERNAL for fileEncoding when the DTX chart file is missing', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue(publishedSimfile);
-		mockedDiscoverCatalogFiles.mockResolvedValue({
-			previewUrl: null,
-			downloadUrl: null,
-			charts: [
-				{
-					label: 'BSC',
-					level: 7.5,
-					fileUrl: null,
-					fileSizeBytes: null,
-					fileEncoding: 'SHIFT_JIS'
-				}
-			],
-			chartsPopulated: true
-		});
-
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfile(id: "42") { dtxFiles { label fileEncoding } } }'
-		});
-
-		expect(result.errors?.[0]?.message).toBe('DTX chart file not found in R2');
-		expect(result.errors?.[0]?.extensions?.code).toBe('INTERNAL');
-	});
-
-	it('logs to ctx.logger.error when a DTX chart file is missing', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue(publishedSimfile);
-		mockedDiscoverCatalogFiles.mockResolvedValue({
-			previewUrl: null,
-			downloadUrl: null,
-			charts: [
-				{
-					label: 'BSC',
-					level: 7.5,
-					fileUrl: null,
-					fileSizeBytes: null,
-					fileEncoding: 'SHIFT_JIS'
-				}
-			],
-			chartsPopulated: true
-		});
-
-		const logger = {
-			info: vi.fn(),
-			warn: vi.fn(),
-			error: vi.fn(),
-			debug: vi.fn()
-		};
-		await runQuery(makeCtx({ logger }), {
-			query: '{ simfile(id: "42") { dtxFiles { label fileUrl } } }'
-		});
-
-		expect(logger.error).toHaveBeenCalledWith('DTX chart file missing in R2', {
-			simfileId: 42,
-			label: 'BSC',
-			level: 7.5
-		});
-	});
-
-	it('does not call enrichFiles when files is not selected', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue(publishedSimfile);
-		await runQuery(makeCtx(), { query: '{ simfile(id: "42") { id title } }' });
-		expect(mockedFiles).not.toHaveBeenCalled();
-	});
-
-	it('calls enrichFiles when files is selected', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue(publishedSimfile);
-		mockedFiles.mockResolvedValue([
-			{ key: '42/a.dtx', size: 10, uploaded: '2026-05-19T00:00:00Z' }
-		]);
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfile(id: "42") { files { key size uploaded } } }'
-		});
-		expect(mockedFiles).toHaveBeenCalledWith(expect.anything(), 42);
-		expect(result.data?.simfile).toEqual({
-			files: [{ key: '42/a.dtx', size: 10, uploaded: '2026-05-19T00:00:00Z' }]
-		});
-	});
-
-	it('calls enrichHasUploadedFiles only when hasUploadedFiles is selected', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue(publishedSimfile);
-		mockedHasUploaded.mockResolvedValue(true);
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfile(id: "42") { hasUploadedFiles } }'
-		});
-		expect(mockedHasUploaded).toHaveBeenCalledWith(expect.anything(), 42);
-		expect(result.data?.simfile).toEqual({ hasUploadedFiles: true });
-	});
-
-	it('returns false for hasUploadedFiles when R2 enrichment fails', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue(publishedSimfile);
-		mockedHasUploaded.mockRejectedValue(new Error('R2 listing failed'));
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfile(id: "42") { hasUploadedFiles } }'
-		});
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfile).toEqual({ hasUploadedFiles: false });
-	});
-
-	it('propagates R2 errors for files instead of returning empty array', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue(publishedSimfile);
-		mockedFiles.mockRejectedValue(new Error('R2 listing failed'));
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfile(id: "42") { files { key size uploaded } } }'
-		});
-		// The files field should error (not silently return []) so the client
-		// can distinguish a transient R2 failure from a chart with no files.
-		expect(result.errors).toBeDefined();
-		expect(result.errors?.[0]?.message).toContain('R2 listing failed');
-	});
-
-	it('uses batch enrichment for hasUploadedFiles in list queries', async () => {
-		const sim1 = { ...publishedSimfile, id: 1 };
-		const sim2 = { ...publishedSimfile, id: 2 };
-		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
-		mockedBatchHasUploaded.mockResolvedValue(
-			new Map([
-				[1, true],
-				[2, false]
-			])
-		);
-
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfiles(scope: PUBLISHED, pageSize: 2) { data { hasUploadedFiles } } }'
-		});
-
-		const simfilesResult = result.data?.simfiles as
-			{ data: Array<{ hasUploadedFiles: boolean }> } | undefined;
-		expect(simfilesResult?.data).toEqual([
-			{ hasUploadedFiles: true },
-			{ hasUploadedFiles: false }
-		]);
-		// Batch enrichment should be called once with all simfile IDs
-		expect(mockedBatchHasUploaded).toHaveBeenCalledWith(expect.anything(), [1, 2]);
-		// Per-row enrichment should NOT be called (batch handled it)
-		expect(mockedHasUploaded).not.toHaveBeenCalled();
-	});
-
-	it('uses batch enrichment for files in list queries', async () => {
-		const sim1 = { ...publishedSimfile, id: 1 };
-		const sim2 = { ...publishedSimfile, id: 2 };
-		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
-		mockedBatchFiles.mockResolvedValue(
-			new Map<number, Array<{ key: string; size: number; uploaded: string }>>([
-				[1, [{ key: '1/a.dtx', size: 10, uploaded: '2026-05-19T00:00:00Z' }]],
-				[2, []]
-			])
-		);
-
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfiles(scope: PUBLISHED, pageSize: 2) { data { files { key size uploaded } } } }'
-		});
-
-		const simfilesResult = result.data?.simfiles as
-			| { data: Array<{ files: Array<{ key: string; size: number; uploaded: string }> }> }
-			| undefined;
-		expect(simfilesResult?.data).toEqual([
-			{ files: [{ key: '1/a.dtx', size: 10, uploaded: '2026-05-19T00:00:00Z' }] },
-			{ files: [] }
-		]);
-		// Batch enrichment should be called once with all simfile IDs
-		expect(mockedBatchFiles).toHaveBeenCalledWith(expect.anything(), [1, 2]);
-		// Per-row enrichment should NOT be called (batch handled it)
-		expect(mockedFiles).not.toHaveBeenCalled();
-		// hasUploadedFiles batch should NOT be called (field not selected)
-		expect(mockedBatchHasUploaded).not.toHaveBeenCalled();
-	});
-
-	it('uses batch catalog discovery for DTX file URLs in list queries', async () => {
-		const sim1 = {
-			...publishedSimfile,
-			id: 1,
 			dtxFiles: [{ id: 10, label: 'BSC', level: 3, r2Key: null }]
-		};
-		const sim2 = {
-			...publishedSimfile,
-			id: 2,
-			dtxFiles: [{ id: 20, label: 'EXT', level: 8, r2Key: null }]
-		};
-		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
-		mockedBatchCatalog.mockResolvedValue(
-			new Map([
-				[
-					1,
-					{
-						previewUrl: null,
-						downloadUrl: null,
-						charts: [
-							{
-								label: 'BSC',
-								level: 3,
-								fileUrl: 'https://bucket.example/1/basic.dtx',
-								fileSizeBytes: 100,
-								fileEncoding: 'SHIFT_JIS'
-							}
-						],
-						chartsPopulated: true
-					}
-				],
-				[
-					2,
-					{
-						previewUrl: null,
-						downloadUrl: null,
-						charts: [
-							{
-								label: 'EXT',
-								level: 8,
-								fileUrl: 'https://bucket.example/2/extreme.dtx',
-								fileSizeBytes: 200,
-								fileEncoding: 'SHIFT_JIS'
-							}
-						],
-						chartsPopulated: true
-					}
-				]
-			])
-		);
-
-		const result = await runQuery(
-			makeCtx({
-				env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://bucket.example' }
-			}),
-			{
-				query: '{ simfiles(scope: PUBLISHED, pageSize: 2) { data { id dtxFiles { label fileUrl } } } }'
-			}
-		);
-
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfiles).toEqual({
-			data: [
-				{
-					id: '1',
-					dtxFiles: [{ label: 'BSC', fileUrl: 'https://bucket.example/1/basic.dtx' }]
-				},
-				{
-					id: '2',
-					dtxFiles: [{ label: 'EXT', fileUrl: 'https://bucket.example/2/extreme.dtx' }]
-				}
-			]
 		});
-		expect(mockedBatchCatalog).toHaveBeenCalledTimes(1);
-		expect(mockedBatchCatalog).toHaveBeenCalledWith(
-			expect.anything(),
-			[
-				{
-					simfileId: 1,
-					dtxFiles: [{ id: 10, label: 'BSC', level: 3, r2Key: null }],
-					publicBaseUrl: 'https://bucket.example'
-				},
-				{
-					simfileId: 2,
-					dtxFiles: [{ id: 20, label: 'EXT', level: 8, r2Key: null }],
-					publicBaseUrl: 'https://bucket.example'
-				}
-			],
-			expect.anything()
-		);
-		expect(mockedDiscoverCatalogFiles).not.toHaveBeenCalled();
-	});
-
-	it('does not call catalog discovery for simple list metadata selections', async () => {
-		const sim1 = { ...publishedSimfile, id: 1 };
-		mockedList.mockResolvedValue({ data: [sim1], count: 1 });
-
-		await runQuery(makeCtx(), {
-			query: '{ simfiles(scope: PUBLISHED, pageSize: 1) { data { id title } } }'
-		});
-
-		expect(mockedBatchCatalog).not.toHaveBeenCalled();
-		expect(mockedDiscoverCatalogFiles).not.toHaveBeenCalled();
-	});
-
-	it('uses batch catalog discovery for list previewUrl selections and returns DB downloadUrl', async () => {
-		const sim1 = {
-			...publishedSimfile,
-			id: 1,
-			previewUrl: 'https://db.example/preview.mp3'
-		};
-		const sim2 = {
-			...publishedSimfile,
-			id: 2,
-			downloadUrl: 'https://db.example/download.zip'
-		};
-		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
-		// sim1 has both DB URLs set (preview_url from override, download_url from
-		// publishedSimfile default), so it is filtered out. Only sim2 needs
-		// discovery because its preview_url is null (publishedSimfile default).
-		// sim2's download_url is also set, so downloadUrl does not drive discovery.
-		mockedBatchCatalog.mockResolvedValue(
-			new Map([
-				[
-					2,
-					{
-						previewUrl: null,
-						downloadUrl: null,
-						charts: [],
-						chartsPopulated: false
-					}
-				]
-			])
-		);
-
-		const result = await runQuery(
-			makeCtx({
-				env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://bucket.example' }
-			}),
-			{
-				query: '{ simfiles(scope: PUBLISHED, pageSize: 2) { data { id previewUrl downloadUrl } } }'
-			}
-		);
-
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfiles).toEqual({
-			data: [
-				{
-					id: '1',
-					previewUrl: 'https://db.example/preview.mp3',
-					downloadUrl: 'https://ext.example/a'
-				},
-				{
-					id: '2',
-					previewUrl: null,
-					downloadUrl: 'https://db.example/download.zip'
-				}
-			]
-		});
-		expect(mockedBatchCatalog).toHaveBeenCalledTimes(1);
-		expect(mockedBatchCatalog).toHaveBeenCalledWith(
-			expect.anything(),
-			[
-				{
-					simfileId: 2,
-					// dtxFiles is [] because the query didn't select any dtxFiles
-					// fields — avoids an unnecessary SET.DEF fetch per simfile.
-					dtxFiles: [],
-					publicBaseUrl: 'https://bucket.example'
-				}
-			],
-			expect.anything()
-		);
-		expect(mockedDiscoverCatalogFiles).not.toHaveBeenCalled();
-	});
-
-	it('does not trigger catalog discovery when only downloadUrl is selected and DB has values', async () => {
-		// downloadUrl is DB-only. Selecting it in a list query must not
-		// pull simfiles into the discovery batch — the resolver just
-		// returns each row's DB value.
-		const sim1 = {
-			...publishedSimfile,
-			id: 1,
-			downloadUrl: 'https://db.example/1-download.zip'
-		};
-		const sim2 = {
-			...publishedSimfile,
-			id: 2,
-			downloadUrl: 'https://db.example/2-download.zip'
-		};
-		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
-
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfiles(scope: PUBLISHED, pageSize: 2) { data { id downloadUrl } } }'
-		});
-
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfiles).toEqual({
-			data: [
-				{ id: '1', downloadUrl: 'https://db.example/1-download.zip' },
-				{ id: '2', downloadUrl: 'https://db.example/2-download.zip' }
-			]
-		});
-		expect(mockedBatchCatalog).not.toHaveBeenCalled();
-		expect(mockedDiscoverCatalogFiles).not.toHaveBeenCalled();
-	});
-
-	it('does not batch catalog discovery for list URL selections when database URLs exist', async () => {
-		const sim1 = {
-			...publishedSimfile,
-			id: 1,
-			previewUrl: 'https://db.example/1-preview.mp3',
-			downloadUrl: 'https://db.example/1-download.zip'
-		};
-		const sim2 = {
-			...publishedSimfile,
-			id: 2,
-			previewUrl: 'https://db.example/2-preview.mp3',
-			downloadUrl: 'https://db.example/2-download.zip'
-		};
-		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
-
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfiles(scope: PUBLISHED, pageSize: 2) { data { id previewUrl downloadUrl } } }'
-		});
-
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfiles).toEqual({
-			data: [
-				{
-					id: '1',
-					previewUrl: 'https://db.example/1-preview.mp3',
-					downloadUrl: 'https://db.example/1-download.zip'
-				},
-				{
-					id: '2',
-					previewUrl: 'https://db.example/2-preview.mp3',
-					downloadUrl: 'https://db.example/2-download.zip'
-				}
-			]
-		});
-		expect(mockedBatchCatalog).not.toHaveBeenCalled();
-		expect(mockedDiscoverCatalogFiles).not.toHaveBeenCalled();
-	});
-
-	it('uses batch catalog discovery for list previewUrl selections when any database value is missing', async () => {
-		const sim1 = {
-			...publishedSimfile,
-			id: 1,
-			previewUrl: 'https://db.example/1-preview.mp3'
-		};
-		const sim2 = { ...publishedSimfile, id: 2, previewUrl: null };
-		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
-		// Only sim2 needs discovery — sim1 has a DB preview_url so it is filtered out.
-		mockedBatchCatalog.mockResolvedValue(
-			new Map([
-				[
-					2,
-					{
-						previewUrl: 'https://bucket.example/2/preview.mp3',
-						downloadUrl: null,
-						charts: [],
-						chartsPopulated: false
-					}
-				]
-			])
-		);
-
-		const result = await runQuery(
-			makeCtx({
-				env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://bucket.example' }
-			}),
-			{
-				query: '{ simfiles(scope: PUBLISHED, pageSize: 2) { data { id previewUrl } } }'
-			}
-		);
-
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfiles).toEqual({
-			data: [
-				{ id: '1', previewUrl: 'https://db.example/1-preview.mp3' },
-				{ id: '2', previewUrl: 'https://bucket.example/2/preview.mp3' }
-			]
-		});
-		expect(mockedBatchCatalog).toHaveBeenCalledTimes(1);
-		expect(mockedBatchCatalog).toHaveBeenCalledWith(
-			expect.anything(),
-			[
-				{
-					simfileId: 2,
-					dtxFiles: [],
-					publicBaseUrl: 'https://bucket.example'
-				}
-			],
-			expect.anything()
-		);
-		expect(mockedDiscoverCatalogFiles).not.toHaveBeenCalled();
-	});
-
-	it('does not trigger batch catalog discovery when only downloadUrl is selected and DB values are null/blank', async () => {
-		// downloadUrl is DB-only: null/blank DB values stay null and do NOT
-		// trigger R2 discovery. This prevents drum sample chips (e.g.
-		// bass.ogg) from being returned as the external download link.
-		const sim1 = { ...publishedSimfile, id: 1, downloadUrl: '   ' };
-		const sim2 = { ...publishedSimfile, id: 2, downloadUrl: null };
-		const sim3 = { ...publishedSimfile, id: 3, downloadUrl: 'https://db.example/3.zip' };
-		mockedList.mockResolvedValue({ data: [sim1, sim2, sim3], count: 3 });
-		mockedBatchCatalog.mockResolvedValue(new Map());
-
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfiles(scope: PUBLISHED, pageSize: 3) { data { id downloadUrl } } }'
-		});
-
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfiles).toEqual({
-			data: [
-				{ id: '1', downloadUrl: null },
-				{ id: '2', downloadUrl: null },
-				{ id: '3', downloadUrl: 'https://db.example/3.zip' }
-			]
-		});
-		expect(mockedBatchCatalog).not.toHaveBeenCalled();
-		expect(mockedDiscoverCatalogFiles).not.toHaveBeenCalled();
-	});
-
-	it('routes sims with blank DB preview_url through batch catalog discovery in list queries', async () => {
-		// Empty / whitespace-only DB preview_url must be treated like NULL in
-		// the prefetch filter so the sims are included in the discovery batch
-		// and the resolver falls back to the discovered value.
-		const sim1 = { ...publishedSimfile, id: 1, previewUrl: '' };
-		const sim2 = {
-			...publishedSimfile,
-			id: 2,
-			previewUrl: 'https://db.example/2-preview.mp3',
-			downloadUrl: 'https://db.example/2-download.zip'
-		};
-		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
-		mockedBatchCatalog.mockResolvedValue(
-			new Map([
-				[
-					1,
-					{
-						previewUrl: 'https://bucket.example/1/preview.mp3',
-						downloadUrl: null,
-						charts: [],
-						chartsPopulated: false
-					}
-				]
-			])
-		);
-
-		const result = await runQuery(
-			makeCtx({
-				env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://bucket.example' }
-			}),
-			{
-				query: '{ simfiles(scope: PUBLISHED, pageSize: 2) { data { id previewUrl downloadUrl } } }'
-			}
-		);
-
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfiles).toEqual({
-			data: [
-				{
-					id: '1',
-					previewUrl: 'https://bucket.example/1/preview.mp3',
-					// publishedSimfile's default download_url
-					downloadUrl: 'https://ext.example/a'
-				},
-				{
-					id: '2',
-					previewUrl: 'https://db.example/2-preview.mp3',
-					downloadUrl: 'https://db.example/2-download.zip'
-				}
-			]
-		});
-		// Only sim1 needed discovery (blank preview_url). sim2 has both DB
-		// URLs set, so it is skipped.
-		expect(mockedBatchCatalog).toHaveBeenCalledTimes(1);
-		expect(mockedBatchCatalog).toHaveBeenCalledWith(
-			expect.anything(),
-			[
-				{
-					simfileId: 1,
-					dtxFiles: [],
-					publicBaseUrl: 'https://bucket.example'
-				}
-			],
-			expect.anything()
-		);
-		expect(mockedDiscoverCatalogFiles).not.toHaveBeenCalled();
-	});
-
-	it('uses batch catalog discovery for nested DTX metadata selected via fragments', async () => {
-		const sim1 = {
-			...publishedSimfile,
-			id: 1,
-			dtxFiles: [{ id: 10, label: 'BSC', level: 3, r2Key: null }]
-		};
-		mockedList.mockResolvedValue({ data: [sim1], count: 1 });
-		mockedBatchCatalog.mockResolvedValue(
-			new Map([
-				[
-					1,
-					{
-						previewUrl: null,
-						downloadUrl: null,
-						charts: [
-							{
-								label: 'BSC',
-								level: 3,
-								fileUrl: 'https://cdn.example/1/bsc.dtx',
-								fileSizeBytes: 1234,
-								fileEncoding: 'SHIFT_JIS'
-							}
-						],
-						chartsPopulated: true
-					}
-				]
-			])
-		);
-
-		const result = await runQuery(makeCtx(), {
-			query: `
-				fragment DtxMetadata on DtxFile { fileSizeBytes fileEncoding }
-				{
-					simfiles(scope: PUBLISHED, pageSize: 1) {
-						data {
-							id
-							dtxFiles {
-								label
-								...DtxMetadata
-							}
-						}
-					}
-				}
-			`
-		});
-
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfiles).toEqual({
-			data: [
-				{
-					id: '1',
-					dtxFiles: [
-						{
-							label: 'BSC',
-							fileSizeBytes: 1234,
-							fileEncoding: 'SHIFT_JIS'
-						}
-					]
-				}
-			]
-		});
-		expect(mockedBatchCatalog).toHaveBeenCalledTimes(1);
-		expect(mockedDiscoverCatalogFiles).not.toHaveBeenCalled();
-	});
-
-	it('does not call hasUploadedFiles batch when field is not selected', async () => {
-		const sim1 = { ...publishedSimfile, id: 1 };
-		mockedList.mockResolvedValue({ data: [sim1], count: 1 });
-
-		await runQuery(makeCtx(), {
-			query: '{ simfiles(scope: PUBLISHED, pageSize: 1) { data { id title } count } }'
-		});
-
-		expect(mockedBatchHasUploaded).not.toHaveBeenCalled();
-		expect(mockedBatchFiles).not.toHaveBeenCalled();
-	});
-
-	it('does not call files batch when only hasUploadedFiles is selected', async () => {
-		const sim1 = { ...publishedSimfile, id: 1 };
-		mockedList.mockResolvedValue({ data: [sim1], count: 1 });
-		mockedBatchHasUploaded.mockResolvedValue(new Map([[1, true]]));
-
-		await runQuery(makeCtx(), {
-			query: '{ simfiles(scope: PUBLISHED, pageSize: 1) { data { hasUploadedFiles } count } }'
-		});
-
-		expect(mockedBatchHasUploaded).toHaveBeenCalledWith(expect.anything(), [1]);
-		expect(mockedBatchFiles).not.toHaveBeenCalled();
-	});
-
-	it('does not trigger batch enrichment when __typename is in selection but files/hasUploadedFiles are not', async () => {
-		const sim1 = { ...publishedSimfile, id: 1 };
-		mockedList.mockResolvedValue({ data: [sim1], count: 1 });
-
-		await runQuery(makeCtx(), {
-			query: '{ simfiles(scope: PUBLISHED, pageSize: 1) { data { id title __typename } count } }'
-		});
-
-		expect(mockedBatchHasUploaded).not.toHaveBeenCalled();
-		expect(mockedBatchFiles).not.toHaveBeenCalled();
-	});
-
-	it('resolves fields selected via fragment spread for batch enrichment', async () => {
-		const sim1 = { ...publishedSimfile, id: 1 };
-		mockedList.mockResolvedValue({ data: [sim1], count: 1 });
-		mockedBatchHasUploaded.mockResolvedValue(new Map([[1, true]]));
-
-		await runQuery(makeCtx(), {
-			query: `
-				fragment SimFields on Simfile { id hasUploadedFiles }
-				{ simfiles(scope: PUBLISHED, pageSize: 1) { data { ...SimFields } count } }
-			`
-		});
-
-		expect(mockedBatchHasUploaded).toHaveBeenCalledWith(expect.anything(), [1]);
-		expect(mockedBatchFiles).not.toHaveBeenCalled();
-	});
-
-	it('does not poison catalog cache for sims skipped by list when same simfile is queried via another path', async () => {
-		// Regression: previously the list resolver wrote a partial cache entry
-		// (DB URLs only, charts: []) for every sim that did not need discovery.
-		// If the same simfile was also resolved via `simfile(id)` in the same
-		// GraphQL document with a different field selection, its preview/download
-		// resolvers would hit the partial entry and return stale null/empty
-		// values instead of triggering R2 discovery.
-		//
-		// Setup (downloadUrl is now DB-only and never triggers discovery):
-		// - List selects downloadUrl. No batch discovery runs at all. sim1
-		//   has a DB download_url; sim2 has null (stays null, no fallback).
-		//   No cache entries are written for either sim.
-		// - Detail selects previewUrl for sim1. sim1's preview_url is null on
-		//   the DB row, so the resolver must trigger single-sim discovery and
-		//   return the R2 URL — not a stale partial cache entry.
-		const sim1 = {
-			...publishedSimfile,
-			id: 1,
-			downloadUrl: 'https://db.example/1-download.zip',
-			previewUrl: null
-		};
-		const sim2 = { ...publishedSimfile, id: 2, downloadUrl: null };
-		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
-		mockedGetSimfile.mockResolvedValue(sim1);
-		mockedBatchCatalog.mockResolvedValue(new Map());
-		// This discovery result is what the detail path's single-sim call
-		// should produce for sim1. If a poisoned partial cache entry from
-		// the list path leaks, the detail path skips discovery and returns
-		// the stale DB value instead of this R2 URL.
-		mockedDiscoverCatalogFiles.mockResolvedValue({
-			previewUrl: 'https://bucket.example/1/preview.mp3',
-			downloadUrl: null,
-			charts: [],
-			chartsPopulated: true
-		});
-
-		const result = await runQuery(
-			makeCtx({
-				env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://bucket.example' }
-			}),
-			{
-				query: `{
-					list: simfiles(scope: PUBLISHED, pageSize: 2) { data { id downloadUrl } }
-					detail: simfile(id: "1") { id previewUrl }
-				}`
-			}
-		);
-
-		expect(result.errors).toBeUndefined();
-		expect(result.data?.list).toEqual({
-			data: [
-				{ id: '1', downloadUrl: 'https://db.example/1-download.zip' },
-				{ id: '2', downloadUrl: null }
-			]
-		});
-		expect(result.data?.detail).toEqual({
-			id: '1',
-			previewUrl: 'https://bucket.example/1/preview.mp3'
-		});
-		// downloadUrl is DB-only, so the list path does not trigger batch
-		// discovery at all.
-		expect(mockedBatchCatalog).not.toHaveBeenCalled();
-		// Single-sim discovery must fire for sim1 from the detail path — it must
-		// NOT have been served by a stale partial cache entry from the list path.
-		expect(mockedDiscoverCatalogFiles).toHaveBeenCalledTimes(1);
-		expect(mockedDiscoverCatalogFiles).toHaveBeenCalledWith(
-			expect.anything(),
-			{
-				simfileId: 1,
-				dtxFiles: sim1.dtxFiles,
-				publicBaseUrl: 'https://bucket.example'
+		const chartScore = {
+			chartScore: {
+				id: 3,
+				chartId: 10,
+				userId: 'user-a',
+				playCount: 7,
+				clearCount: 2,
+				fullCombo: 1,
+				maxCombo: 100,
+				bestAchievementRate: 90,
+				bestRankLabel: 'S',
+				lastPlayedAt: null,
+				createdAt: 't',
+				updatedAt: 't'
 			},
-			expect.anything()
+			scores: []
+		};
+		mockedListChartScores.mockImplementation(async (_db, userId) =>
+			userId === 'user-a' ? new Map([[10, chartScore]]) : new Map()
 		);
+
+		const query = '{ simfile(id: "42") { dtxFiles { myChartScore { playCount } } } }';
+		const a = await runQuery(makeCtx({ user: { id: 'user-a' } as Ctx['user'] }), { query });
+		const b = await runQuery(makeCtx({ user: { id: 'user-b' } as Ctx['user'] }), { query });
+
+		expect(a.data?.simfile).toEqual({ dtxFiles: [{ myChartScore: { playCount: 7 } }] });
+		expect(b.data?.simfile).toEqual({ dtxFiles: [{ myChartScore: null }] });
+		expect(mockedListChartScores).toHaveBeenCalledWith(expect.anything(), 'user-a', [10]);
+		expect(mockedListChartScores).toHaveBeenCalledWith(expect.anything(), 'user-b', [10]);
 	});
 });
-
-const { updateSimfile } = await import('../db/queries');
-const mockedUpdate = vi.mocked(updateSimfile);
 
 describe('Mutation.updateSimfileDriveFile', () => {
 	beforeEach(() => {

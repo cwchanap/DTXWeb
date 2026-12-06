@@ -1,0 +1,16 @@
+{
+	"$schema": "../../node_modules/wrangler/config-schema.json",
+	"name": "dtx-inventory-backfill-production",
+	"compatibility_date": "2025-01-01",
+	"compatibility_flags": ["nodejs_compat"],
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "dtx-web",
+			"database_id": "19376000-d389-4e0e-a5a8-00d9e31a9ffb",
+			"remote": true,
+			"migrations_dir": "../d1-migrations"
+		}
+	],
+	"r2_buckets": [{ "binding": "DTXFILE_BUCKET", "bucket_name": "simfile-dtx", "remote": true }]
+}

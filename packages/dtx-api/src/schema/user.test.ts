@@ -46,8 +46,7 @@ const makeCtx = (overrides: Partial<Ctx> = {}): Ctx => ({
 	request: new Request('http://test'),
 	logger: workerLogger,
 	ownerByIdCache: new Map(),
-	hasUploadedFilesCache: new Map(),
-	filesCache: new Map(),
+	inventoryLoader: undefined as unknown as Ctx['inventoryLoader'],
 	...overrides
 });
 

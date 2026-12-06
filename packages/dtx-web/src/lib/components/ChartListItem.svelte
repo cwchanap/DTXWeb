@@ -9,9 +9,9 @@
 		Eye,
 		EyeOff,
 		FileDown,
-		Music,
+		EighthNotes,
 		SquarePen,
-		Trash2,
+		Trash,
 		TriangleAlert,
 		User
 	} from '@lucide/svelte/icons';
@@ -121,7 +121,7 @@
 									justify="start"
 									class="text-slate-300 hover:bg-purple-600/20 hover:text-purple-200"
 								>
-									<Music class="mr-3 h-4 w-4" />
+									<EighthNotes class="mr-3 h-4 w-4" />
 									{$_('chart_list.open_in_editor')}
 								</Button>
 							{/if}
@@ -173,7 +173,7 @@
 									justify="start"
 									class="text-slate-300 hover:bg-red-600/20 hover:text-red-200"
 								>
-									<Trash2 class="mr-3 h-4 w-4" />
+									<Trash class="mr-3 h-4 w-4" />
 									Delete
 								</Button>
 							{/if}
@@ -190,7 +190,7 @@
 				<span class="font-medium text-slate-300">{item.artist}</span>
 			</div>
 			<div class="flex items-center gap-2">
-				<Music class="h-4 w-4 text-cyan-400" />
+				<EighthNotes class="h-4 w-4 text-cyan-400" />
 				<span class="font-medium text-slate-300">{item.bpm} BPM</span>
 			</div>
 		</div>

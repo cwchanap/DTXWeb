@@ -175,9 +175,6 @@ vi.mock('$lib/components/editor/modals/DTXSwitcherModal.svelte', () => ({
 vi.mock('$lib/components/editor/modals/NewFileModal.svelte', () => ({
 	default: vi.fn().mockReturnValue(null)
 }));
-vi.mock('$lib/components/editor/modals/DeleteWorkspaceModal.svelte', () => ({
-	default: vi.fn().mockReturnValue(null)
-}));
 
 import EditorPage from './+page.svelte';
 import store from '$lib/store';

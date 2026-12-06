@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { _ } from 'svelte-i18n';
-	import { Play, CirclePause, Ellipsis, Image } from '@lucide/svelte/icons';
+	import { Play, CirclePause, Ellipsis, Image as ImageIcon } from '@lucide/svelte/icons';
 	import { audioToggleLabelKey, type AudioPreview } from '$lib/audioPreview.svelte';
 
 	interface Props {
@@ -62,7 +62,7 @@
 					class="flex h-60 w-full items-center justify-center rounded-lg border border-purple-500/20 bg-gradient-to-br from-slate-800 to-slate-700"
 				>
 					<div class="text-center">
-						<Image class="mx-auto mb-2 h-12 w-12 text-slate-500" />
+						<ImageIcon class="mx-auto mb-2 h-12 w-12 text-slate-500" />
 						<span class="text-sm text-slate-500">
 							{$_('chart_list.preview_unavailable')}
 						</span>

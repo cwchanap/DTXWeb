@@ -36,7 +36,7 @@
 	import IconChevronRight from '@lucide/svelte/icons/chevron-right';
 	import IconChevronsLeft from '@lucide/svelte/icons/chevrons-left';
 	import IconChevronsRight from '@lucide/svelte/icons/chevrons-right';
-	import IconMusic from '@lucide/svelte/icons/music';
+	import IconMusic from '@lucide/svelte/icons/eighth-notes';
 	import IconUser from '@lucide/svelte/icons/user';
 	import { formatLevelDisplay } from '../utils';
 

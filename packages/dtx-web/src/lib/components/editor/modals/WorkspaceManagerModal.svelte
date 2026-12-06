@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Trash2 } from '@lucide/svelte/icons';
+	import { Trash } from '@lucide/svelte/icons';
 	import { workspaceService, type Workspace } from '$lib/services/workspaceService';
 	import { Modal } from '@dtx/common/components';
 
@@ -141,7 +141,7 @@
 							title="Delete workspace"
 							aria-label="Delete workspace"
 						>
-							<Trash2 class="h-4 w-4" />
+							<Trash class="h-4 w-4" />
 						</button>
 					</div>
 				{/each}

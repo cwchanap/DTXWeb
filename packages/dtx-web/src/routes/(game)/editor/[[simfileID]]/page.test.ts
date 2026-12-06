@@ -203,7 +203,6 @@ vi.mock('$lib/components/editor/EditorTabs.svelte', () => ({}));
 vi.mock('$lib/components/editor/modals/DifficultyModal.svelte', () => ({}));
 vi.mock('$lib/components/editor/modals/SoundLibraryModal.svelte', () => ({}));
 vi.mock('$lib/components/editor/modals/WorkspaceManagerModal.svelte', () => ({}));
-vi.mock('$lib/components/editor/modals/DeleteWorkspaceModal.svelte', () => ({}));
 vi.mock('$lib/components/editor/modals/ExportWorkspaceModal.svelte', () => ({}));
 vi.mock('$lib/components/editor/modals/DTXSwitcherModal.svelte', () => ({}));
 vi.mock('$lib/components/editor/modals/NewFileModal.svelte', () => ({}));

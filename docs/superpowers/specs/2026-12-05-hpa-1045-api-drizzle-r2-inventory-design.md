@@ -32,17 +32,17 @@ Retain the pure escapeLikePattern unit cases from queries.test.ts:113 in a focus
 
 Wrangler remains the only migration applier. Reconcile app schema against actual migrated D1 tables, defaults, foreign keys, indexes and checks (including SQL-only details). Keep old numbered migrations and Wrangler history immutable; keep auth generation config independent. Establish app-only drizzle-kit baseline snapshot/journal outside `d1-migrations`; never apply its CREATE TABLE SQL. Generate additive migration (expected 0009; verify latest main), publish generated SQL under next four-digit filename, and track metadata. A small generation/check command must ensure published SQL matches generated SQL (normalize statement separators only as needed for existing runners). Add CI check that drizzle-kit generate produces no diff/new migration. No drizzle push/migrate against deployed DB.
 
-Known baseline fixes: add idx_chart_scores_user_updated on (userId, updatedAt), mirroring 0003_chart_scores_user_updated_index.sql:17–18; use inline userProfiles.userId.unique() to match 0001_initial_schema.sql:42 instead of the separately named unique index. Verify remaining DDL against the actual migrated schema rather than assuming these are the only differences. These are model/baseline corrections, not new live DDL.
+Known baseline fix: add idx_chart_scores_user_updated on (userId, updatedAt), mirroring 0003_chart_scores_user_updated_index.sql:17–18. No user_profiles change is needed: drizzle-kit 0.31 emits the same named unique index for inline `userProfiles.userId.unique()` as for the explicit uniqueIndex, and the historical inline UNIQUE is not reproducible, so parity compares uniqueness semantically (Task 0 finding). Verify remaining DDL against the actual migrated schema rather than assuming these are the only differences. These are model/baseline corrections, not new live DDL.
 
 Verify fresh real-D1 migration path, including updating `queries.integration.test.ts:181-191` (explicit 0001–0008 assertion) and reset table list. Playwright prepare-stack already discovers numbered SQL automatically; no redundant discovery test. Inspect generated migration for only one CREATE TABLE/index and additive nullable columns, no rebuild or DROP. Do not add a heavyweight standalone populated-upgrade suite; verify existing rows/constraints in pre-prod migration rehearsal and add one focused upgrade smoke only if generated SQL is not strictly additive.
 
 ## 3. Persisted metadata and exact chart identity
 
-| Table | New fields |
-| --- | --- |
+| Table             | New fields                                                                                                                                             |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `simfile_objects` | key TEXT PK (full exact R2 key), simfile_id FK with cascade, size INTEGER, uploaded TEXT ISO; index on simfile_id. One row per non-placeholder object. |
-| `dtx_files` | nullable r2_key TEXT; the declared exact key may exist before upload; old unmatched rows may remain null. |
-| `simfiles` | nullable r2_preview_key TEXT (discovered audio preview; explicit preview_url remains override). |
+| `dtx_files`       | nullable r2_key TEXT; the declared exact key may exist before upload; old unmatched rows may remain null.                                              |
+| `simfiles`        | nullable r2_preview_key TEXT (discovered audio preview; explicit preview_url remains override).                                                        |
 
 No revision or ETag column, no stored URL, no FK requiring an inventory row at chart creation. LEFT JOIN the chart's key and same simfile ID to inventory; only an actual inventory match is considered present. Missing chart fileUrl is null; fileSizeBytes and fileEncoding preserve existing missing-chart INTERNAL error behavior; present chart size comes from inventory and encoding remains SHIFT_JIS. Construct URL from exact key using `toPublicR2Url`. Preview is nonblank explicit preview_url or the stored preview key URL or null. downloadUrl stays DB-only (existing external link filtering). files lists key/size/uploaded including previews/derivatives, excluding prefix placeholders, ordered by SQLite BINARY key (R2 byte order). hasUploadedFiles uses existing non-preview classifier, not mere inventory existence. No R2 list/header probe on reads.
 

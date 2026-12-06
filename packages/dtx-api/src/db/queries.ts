@@ -48,45 +48,26 @@ export type SimfileWithDtxFiles = Omit<SimfileRow, 'userId' | 'googleDriveFileId
 
 /** Narrow create payload: Google Drive ownership columns are only writable by
  * updateSimfileDriveFile. */
-export type SimfileInsert = {
-	title?: string;
-	artist?: string;
-	bpm: number;
-	userId: string;
-	isPublished?: boolean;
-	displayId?: number | null;
-	downloadUrl?: string | null;
-	previewUrl?: string | null;
-	videoPreviewUrl?: string | null;
-	publishDate?: string;
-};
+export type SimfileInsert = Omit<
+	typeof simfiles.$inferInsert,
+	'id' | 'googleDriveFileId' | 'isPublished' | 'createdAt' | 'updatedAt'
+> & { isPublished?: boolean };
 
-export type SimfileUpdate = {
-	title?: string;
-	artist?: string;
-	bpm?: number;
-	isPublished?: boolean;
-	displayId?: number | null;
-	downloadUrl?: string | null;
-	previewUrl?: string | null;
-	videoPreviewUrl?: string | null;
-	publishDate?: string;
-};
+export type SimfileUpdate = Partial<
+	Omit<
+		typeof simfiles.$inferInsert,
+		'id' | 'userId' | 'googleDriveFileId' | 'isPublished' | 'createdAt' | 'updatedAt'
+	>
+> & { isPublished?: boolean };
 
-export type ScoreInsert = {
-	isBest: boolean;
-	score?: number | null;
-	achievementRate?: number | null;
-	rankLabel?: string | null;
-	cleared?: boolean | null;
-	perfect?: number | null;
-	great?: number | null;
-	good?: number | null;
-	poor?: number | null;
-	miss?: number | null;
-	performedAt?: string | null;
-	displayOrder?: number | null;
-};
+export type DtxFileInsert = Pick<typeof dtxFiles.$inferInsert, 'label' | 'level' | 'simfileId'>;
+
+export type UserProfileInsert = Pick<typeof userProfiles.$inferInsert, 'userId' | 'username'>;
+
+export type ScoreInsert = Omit<
+	typeof scores.$inferInsert,
+	'id' | 'chartScoreId' | 'isBest' | 'cleared' | 'createdAt'
+> & { isBest: boolean; cleared?: boolean | null };
 
 // ---------------------------------------------------------------------------
 // Simfiles
@@ -524,7 +505,7 @@ export const deleteSimfile = async (db: D1Database, id: number): Promise<void> =
 
 export const createDtxFiles = async (
 	db: D1Database,
-	files: { label?: string; level?: number; simfileId: number }[]
+	files: DtxFileInsert[]
 ): Promise<DtxFileRow[]> => {
 	if (files.length === 0) return [];
 
@@ -573,7 +554,7 @@ export const getUserProfile = async (
 
 export const upsertUserProfile = async (
 	db: D1Database,
-	data: { userId: string; username: string }
+	data: UserProfileInsert
 ): Promise<UserProfileRow> => {
 	const orm = createDrizzleDb(db);
 	const [result] = await orm
@@ -719,7 +700,7 @@ export const upsertChartScoreAndReplaceScores = async (
 					miss: sql`${s.miss ?? null}`.as('miss'),
 					performedAt: sql`${s.performedAt ?? null}`.as('performed_at'),
 					displayOrder: sql`${s.displayOrder ?? null}`.as('display_order'),
-					createdAt: sql`${now}`.as('created_at')
+					createdAt: sql`(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`.as('created_at')
 				})
 				.from(chartScores)
 				.innerJoin(dtxFiles, eq(dtxFiles.id, chartScores.chartId))
@@ -734,11 +715,9 @@ export const upsertChartScoreAndReplaceScores = async (
 		)
 	);
 
-	const statements = [upsert, deleteScores, ...scoreInserts];
-	const batchResults = await orm.batch(
-		statements as [(typeof statements)[number], ...(typeof statements)[number][]]
-	);
-	const chartScore = (batchResults[0] as ChartScoreRow[])[0];
+	const batch = [upsert, deleteScores, ...scoreInserts] as const;
+	const batchResults = await orm.batch(batch);
+	const chartScore = batchResults[0][0];
 	if (!chartScore) throw new Error('Failed to upsert chart_score');
 	return chartScore;
 };

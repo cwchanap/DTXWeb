@@ -725,15 +725,13 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 			.run();
 		await db.prepare('DELETE FROM dtx_files WHERE id = 1').run();
 
-		// The upsert must throw (so the caller reports "write failed") AND the
-		// batch must roll back — the orphaned chart_scores row must retain its
-		// original scores, not have them replaced. The EXISTS-gated subquery
-		// yields NULL for chart_score_id (dtx_files row is gone), and D1's NOT
-		// NULL constraint rejects the INSERT, rolling back the entire batch.
-		// (With an empty scores array, the batch commits zero changes and the
-		// JS code throws "Failed to upsert chart_score" instead. Both paths
-		// produce no partial write — the caller's allSettled reports "write
-		// failed" either way.)
+		// The upsert must throw (so the caller reports "write failed"). The
+		// visibility-gated INSERT ... SELECT now yields zero rows because the
+		// dtx_files row is gone, and the child delete/inserts are also no-ops,
+		// so the batch commits no changes and the JS code throws
+		// "Failed to upsert chart_score" (this is not a constraint rollback).
+		// The orphaned chart_scores aggregate and its scores must remain
+		// untouched — no partial write either way.
 		await expect(
 			upsertChartScoreAndReplaceScores(db, {
 				chartId: 1,
@@ -1714,29 +1712,108 @@ describe('simfile reads and writes (real D1)', () => {
 		expect((await getUserChartScore(db, 'user-2', chart.id))!.chartScore.playCount).toBe(9);
 	});
 
-	it('chunks more than 100 ids instead of exceeding the D1 bind limit', async () => {
+	it('chunks chart ids and child scores across both 99-row boundaries', async () => {
+		const simfile = await createSimfile(db, { bpm: 120, userId: 'user-1' });
+		const chartIds = Array.from({ length: 110 }, (_, i) => i + 1);
+
+		// Seed charts and aggregate rows on both sides of the 99-id boundaries.
+		// Twenty rows per statement keeps the bind count under the D1 limit.
+		for (let i = 0; i < chartIds.length; i += 20) {
+			const chunk = chartIds.slice(i, i + 20);
+			await db
+				.prepare(
+					`INSERT INTO dtx_files (id, label, level, simfile_id) VALUES ${chunk
+						.map(() => '(?, ?, ?, ?)')
+						.join(', ')}`
+				)
+				.bind(...chunk.flatMap((id) => [id, 'BSC', 5, simfile.id]))
+				.run();
+			await db
+				.prepare(
+					`INSERT INTO chart_scores (chart_id, user_id, play_count, clear_count) VALUES ${chunk
+						.map(() => '(?, ?, ?, ?)')
+						.join(', ')}`
+				)
+				.bind(...chunk.flatMap((id) => [id, 'user-1', 1, 0]))
+				.run();
+		}
+
+		// Chart 99 is the last id of the first chart-id/aggregate chunk and
+		// chart 100 the first of the second, so a dropped later chunk loses a
+		// matching row (and its child score).
+		const boundary = async (chartId: number, score: number) => {
+			const chartScore = await db
+				.prepare('SELECT id FROM chart_scores WHERE chart_id = ?')
+				.bind(chartId)
+				.first<{ id: number }>();
+			await db
+				.prepare('INSERT INTO scores (chart_score_id, is_best, score) VALUES (?, 1, ?)')
+				.bind(chartScore!.id, score)
+				.run();
+		};
+		await boundary(99, 990);
+		await boundary(100, 1000);
+
+		const scoresByChart = await listUserChartScores(db, 'user-1', chartIds);
+		expect(scoresByChart.size).toBe(110);
+		expect(scoresByChart.get(99)!.scores.map((score) => score.score)).toEqual([990]);
+		expect(scoresByChart.get(100)!.scores.map((score) => score.score)).toEqual([1000]);
+		expect(scoresByChart.get(1)!.scores).toEqual([]);
+		expect(scoresByChart.get(110)!.chartScore.chartId).toBe(110);
+
+		const deduped = await listUserChartScores(db, 'user-1', [99, 99, 100, 100]);
+		expect(deduped.size).toBe(2);
+
+		// Visibility chunking: 110 existing ids + 40 missing ids spans a second
+		// chunk that starts at chart 101 (boundary 100).
+		const visibility = await getChartVisibilityBatch(db, [
+			...chartIds,
+			...Array.from({ length: 40 }, (_, i) => 1000 + i)
+		]);
+		expect(visibility.size).toBe(110);
+		expect(visibility.get(99)).toEqual({ userId: 'user-1', isPublished: 0 });
+		expect(visibility.get(100)).toEqual({ userId: 'user-1', isPublished: 0 });
+		expect(visibility.get(101)).toEqual({ userId: 'user-1', isPublished: 0 });
+	});
+
+	it('rolls back the aggregate and scores when a later child insert violates a CHECK', async () => {
 		const simfile = await createSimfile(db, { bpm: 120, userId: 'user-1' });
 		const [chart] = await createDtxFiles(db, [
 			{ label: 'BSC', level: 5, simfileId: simfile.id }
 		]);
+
 		await upsertChartScoreAndReplaceScores(db, {
 			chartId: chart.id,
 			userId: 'user-1',
-			playCount: 1,
-			clearCount: 0,
+			playCount: 5,
+			clearCount: 2,
 			...defaultChartScoreFields,
-			scores: [scoreInput({ isBest: true, score: 1 })]
+			scores: [
+				scoreInput({ isBest: true, score: 900000 }),
+				scoreInput({ isBest: false, displayOrder: 1, achievementRate: 80 })
+			]
 		});
 
-		const chartIds = [chart.id, ...Array.from({ length: 149 }, (_, i) => 1000 + i)];
-		const scoresByChart = await listUserChartScores(db, 'user-1', chartIds);
-		expect(scoresByChart.size).toBe(1);
-		expect(scoresByChart.get(chart.id)!.chartScore.chartId).toBe(chart.id);
+		// First child insert is valid; the second violates the
+		// achievement_rate <= 100 CHECK after it. D1 batch atomicity must roll
+		// back the aggregate upsert and the valid child too.
+		await expect(
+			upsertChartScoreAndReplaceScores(db, {
+				chartId: chart.id,
+				userId: 'user-1',
+				playCount: 99,
+				clearCount: 99,
+				...defaultChartScoreFields,
+				scores: [
+					scoreInput({ isBest: true, score: 999999 }),
+					scoreInput({ isBest: false, displayOrder: 1, achievementRate: 150 })
+				]
+			})
+		).rejects.toThrow();
 
-		const deduped = await listUserChartScores(db, 'user-1', [chart.id, chart.id, chart.id]);
-		expect(deduped.size).toBe(1);
-
-		const visibility = await getChartVisibilityBatch(db, chartIds);
-		expect(visibility.get(chart.id)).toEqual({ userId: 'user-1', isPublished: 0 });
+		const stored = await getUserChartScore(db, 'user-1', chart.id);
+		expect(stored!.chartScore.playCount).toBe(5);
+		expect(stored!.chartScore.clearCount).toBe(2);
+		expect(stored!.scores.map((score) => score.score)).toEqual([900000, null]);
 	});
 });

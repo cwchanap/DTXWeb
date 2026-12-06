@@ -91,18 +91,6 @@ type StatusFetch = (
 	ok: boolean;
 }>;
 
-export type StandaloneSessionDependencies = {
-	clock?: Clock;
-	evaluate?: (port: number, script: string, args: unknown[]) => Promise<unknown>;
-	fetch?: StatusFetch;
-	nonce?: () => string;
-	platform?: NodeJS.Platform;
-	rename?: typeof renameSync;
-	remote?: Remote;
-	reservePort?: () => Promise<PortReservation>;
-	spawn?: Spawn;
-};
-
 type OwnedSession = {
 	browser: WebdriverIO.Browser;
 	child: ChildLike;
@@ -111,7 +99,6 @@ type OwnedSession = {
 	lease: PortLease;
 	port: number;
 	clock: Clock;
-	evaluate: (port: number, script: string, args: unknown[]) => Promise<unknown>;
 	ownershipVerified: boolean;
 };
 
@@ -347,11 +334,7 @@ const directEvaluate = async (port: number, script: string, args: unknown[]): Pr
 	return payload.undef === true ? undefined : payload.value;
 };
 
-const addTauriExecute = (
-	browser: WebdriverIO.Browser,
-	port: number,
-	evaluate: (port: number, script: string, args: unknown[]) => Promise<unknown>
-): void => {
+const addTauriExecute = (browser: WebdriverIO.Browser, port: number): void => {
 	const ownedBrowser = browser as unknown as {
 		tauri: {
 			execute: <Result>(
@@ -364,7 +347,7 @@ const addTauriExecute = (
 		execute: async <Result>(
 			script: (...args: never[]) => unknown,
 			...args: unknown[]
-		): Promise<Result> => (await evaluate(port, script.toString(), args)) as Result
+		): Promise<Result> => (await directEvaluate(port, script.toString(), args)) as Result
 	};
 };
 
@@ -678,27 +661,27 @@ const cleanupStartupFailure = async (
 	throw new AggregateError(errors, 'Standalone Tauri startup failed and cleanup was incomplete');
 };
 
-export const startStandaloneTauriSession = async (
-	{ appBinaryPath, dataDir, drumeryUserId, logDir }: StandaloneTauriSessionInput,
-	dependencies: StandaloneSessionDependencies = {}
-): Promise<WebdriverIO.Browser> => {
-	const clock = dependencies.clock ?? defaultClock;
-	const nonce = dependencies.nonce ?? createNonce;
-	const reservePort = dependencies.reservePort ?? reserveEmbeddedPort;
-	const spawnProcess = dependencies.spawn ?? (spawn as Spawn);
-	const createRemote = dependencies.remote ?? (remote as unknown as Remote);
-	const evaluate = dependencies.evaluate ?? directEvaluate;
-	const fetchStatus = dependencies.fetch ?? (fetch as StatusFetch);
-	const rename = dependencies.rename ?? renameSync;
-	const platform = dependencies.platform ?? process.platform;
-	const sessionNonce = nonce();
+export const startStandaloneTauriSession = async ({
+	appBinaryPath,
+	dataDir,
+	drumeryUserId,
+	logDir
+}: StandaloneTauriSessionInput): Promise<WebdriverIO.Browser> => {
+	const clock = defaultClock;
+	const sessionNonce = createNonce();
 	let reservation: PortReservation | undefined;
 	let lease: PortLease | null = null;
 
 	for (let attempt = 0; attempt < EMBEDDED_PORT_ATTEMPTS && lease === null; attempt += 1) {
-		reservation = await reservePort();
+		reservation = await reserveEmbeddedPort();
 		try {
-			lease = acquirePortLease(reservation.port, sessionNonce, clock, rename, platform);
+			lease = acquirePortLease(
+				reservation.port,
+				sessionNonce,
+				clock,
+				renameSync,
+				process.platform
+			);
 		} catch (error) {
 			await reservation.release();
 			throw error;
@@ -717,7 +700,7 @@ export const startStandaloneTauriSession = async (
 
 	let child: ChildProcess;
 	try {
-		child = spawnProcess(appBinaryPath, [], {
+		child = (spawn as Spawn)(appBinaryPath, [], {
 			env: {
 				...process.env,
 				DTX_E2E_DATA_DIR: dataDir,
@@ -740,15 +723,21 @@ export const startStandaloneTauriSession = async (
 	let browser: WebdriverIO.Browser | undefined;
 	let ownershipVerified = false;
 	try {
-		await waitForEmbeddedReadiness(reservation.port, child, exitPromise, clock, fetchStatus);
-		browser = await createRemote({
+		await waitForEmbeddedReadiness(
+			reservation.port,
+			child,
+			exitPromise,
+			clock,
+			fetch as StatusFetch
+		);
+		browser = await (remote as unknown as Remote)({
 			hostname: '127.0.0.1',
 			port: reservation.port,
 			capabilities: { 'tauri:options': { application: appBinaryPath } },
 			connectionRetryCount: 0,
 			connectionRetryTimeout: 60_000
 		});
-		addTauriExecute(browser, reservation.port, evaluate);
+		addTauriExecute(browser, reservation.port);
 		const observedNonce = await waitForTauriInvokeReadiness(
 			async () =>
 				await browser!.tauri.execute<string, []>(
@@ -769,13 +758,12 @@ export const startStandaloneTauriSession = async (
 			lease,
 			port: reservation.port,
 			clock,
-			evaluate,
 			ownershipVerified
 		});
 		return browser;
 	} catch (error) {
 		if (browser) {
-			addTauriExecute(browser, reservation.port, evaluate);
+			addTauriExecute(browser, reservation.port);
 			const failedSession: OwnedSession = {
 				browser,
 				child,
@@ -784,7 +772,6 @@ export const startStandaloneTauriSession = async (
 				lease,
 				port: reservation.port,
 				clock,
-				evaluate,
 				ownershipVerified
 			};
 			try {

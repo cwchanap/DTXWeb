@@ -23,10 +23,10 @@ import {
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const executableName = process.platform === 'win32' ? 'dtx-desktop.exe' : 'dtx-desktop';
-const defaultAppBinaryPath =
+const appBinaryPath =
 	process.env.DTX_DESKTOP_BINARY ??
 	resolve(packageRoot, '../dtx-desktop/src-tauri/target-e2e/debug', executableName);
-const defaultDiagnosticsRoot = join(packageRoot, 'logs');
+const diagnosticsRoot = join(packageRoot, 'logs');
 const MAX_RETAINED_RELAUNCH_LOGS = 10;
 const MAX_RELAUNCH_LOG_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const ACTIVE_RUN_MAX_AGE_MS = 30 * 60 * 1000;
@@ -40,11 +40,6 @@ const RELAUNCH_SENTINEL = {
 	scoreLinks: { 'desktop-relaunch-smoke': 'native-process-restarted' }
 } as const satisfies PreferencesShape;
 
-type RelaunchSmokeInput = {
-	appBinaryPath?: string;
-	diagnosticsRoot?: string;
-};
-
 type RunLease = {
 	createdAt: number;
 	nonce: string;
@@ -55,11 +50,6 @@ type PruneLock = {
 	nonce: string;
 	path: string;
 	record: RunLease;
-};
-
-type PruneLockDependencies = {
-	platform?: NodeJS.Platform;
-	rename?: typeof renameSync;
 };
 
 const isPidAlive = (pid: number): boolean => {
@@ -177,23 +167,18 @@ const removeOwnedActiveMarker = (path: string, nonce: string): void => {
 	}
 };
 
-const acquirePruneLock = (
-	diagnosticsRoot: string,
-	dependencies: PruneLockDependencies = {}
-): PruneLock | null => {
+const acquirePruneLock = (diagnosticsRoot: string): PruneLock | null => {
 	const path = join(diagnosticsRoot, PRUNE_LOCK_FILE);
-	const rename = dependencies.rename ?? renameSync;
-	const platform = dependencies.platform ?? process.platform;
 	for (let attempt = 0; attempt < 3; attempt += 1) {
 		const nonce = randomBytes(16).toString('hex');
 		const record = { pid: process.pid, nonce, createdAt: Date.now() };
 		const pending = createPrivateLock(path, record);
 		try {
-			rename(pending, path);
+			renameSync(pending, path);
 			return { nonce, path, record };
 		} catch (error) {
 			removeDirectory(pending);
-			if (!isPrunePublicationContention(error, path, platform)) {
+			if (!isPrunePublicationContention(error, path, process.platform)) {
 				return null;
 			}
 			const observed = readPublishedLease(path);
@@ -259,13 +244,7 @@ const pruneRelaunchDiagnostics = (diagnosticsRoot: string): void => {
 	}
 };
 
-export const __acquireRelaunchPruneLockForTests = acquirePruneLock;
-export const __releaseRelaunchPruneLockForTests = releasePruneLock;
-
-export const runRelaunchSmoke = async ({
-	appBinaryPath = defaultAppBinaryPath,
-	diagnosticsRoot = defaultDiagnosticsRoot
-}: RelaunchSmokeInput = {}): Promise<void> => {
+const runRelaunchSmoke = async (): Promise<void> => {
 	if (!existsSync(appBinaryPath)) {
 		throw new Error(`Desktop E2E binary not found at ${appBinaryPath}. Run e2e:build first.`);
 	}

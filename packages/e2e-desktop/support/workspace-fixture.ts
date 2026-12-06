@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 export const fixtureFolderName = 'FixtureSong';
 export const fixtureSongTitle = 'Critical Workspace Song';
-export const fixtureEscapeLinkName = 'outside-link';
+const fixtureEscapeLinkName = 'outside-link';
 
 export type WorkspaceFixture = {
 	workspaceRoot: string;
@@ -12,10 +12,6 @@ export type WorkspaceFixture = {
 	exportRoot: string;
 	escapeLinkPath: string | null;
 	escapeLinkUnavailableReason?: string;
-};
-
-export type CanonicalPathOptions = {
-	realpath?: (path: string) => string;
 };
 
 /**
@@ -27,10 +23,7 @@ export type CanonicalPathOptions = {
  * `realpathSync.native` resolves the same symlinks and short names without
  * adding a verbatim prefix.
  */
-export const canonicalExpectedPath = (
-	path: string,
-	{ realpath = realpathSync.native }: CanonicalPathOptions = {}
-): string => realpath(path);
+const canonicalExpectedPath = (path: string): string => realpathSync.native(path);
 
 const encodeUtf16Le = (value: string): Uint8Array => {
 	const bytes = new Uint8Array(2 + value.length * 2);
@@ -47,11 +40,9 @@ const encodeUtf16Le = (value: string): Uint8Array => {
 };
 
 export const createWorkspaceFixture = ({
-	parentPath,
-	includeSong = true
+	parentPath
 }: {
 	parentPath: string;
-	includeSong?: boolean;
 }): WorkspaceFixture => {
 	mkdirSync(parentPath, { recursive: true });
 	const fixtureParent = canonicalExpectedPath(parentPath);
@@ -68,25 +59,20 @@ export const createWorkspaceFixture = ({
 	let escapeLinkUnavailableReason: string | undefined;
 	mkdirSync(exportRoot, { recursive: true });
 
-	if (includeSong) {
-		mkdirSync(songFolder);
-		writeFileSync(
-			join(songFolder, 'SET.def'),
-			encodeUtf16Le(
-				[`#TITLE ${fixtureSongTitle}`, '#L1LABEL BASIC', '#L1FILE basic.dtx'].join('\n')
-			)
-		);
-		writeFileSync(
-			join(songFolder, 'basic.dtx'),
-			[
-				`#TITLE:${fixtureSongTitle}`,
-				'#ARTIST:Integration Test',
-				'#BPM:120',
-				'#DLEVEL:50'
-			].join('\n')
-		);
-		writeFileSync(join(songFolder, 'preview.wav'), new Uint8Array([0, 1, 2, 127, 255]));
-	}
+	mkdirSync(songFolder);
+	writeFileSync(
+		join(songFolder, 'SET.def'),
+		encodeUtf16Le(
+			[`#TITLE ${fixtureSongTitle}`, '#L1LABEL BASIC', '#L1FILE basic.dtx'].join('\n')
+		)
+	);
+	writeFileSync(
+		join(songFolder, 'basic.dtx'),
+		[`#TITLE:${fixtureSongTitle}`, '#ARTIST:Integration Test', '#BPM:120', '#DLEVEL:50'].join(
+			'\n'
+		)
+	);
+	writeFileSync(join(songFolder, 'preview.wav'), new Uint8Array([0, 1, 2, 127, 255]));
 
 	writeFileSync(join(canonicalOutsideRoot, 'private.dtx'), '#TITLE:Outside Workspace');
 	try {

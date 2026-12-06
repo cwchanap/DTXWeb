@@ -18,32 +18,20 @@ import {
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const executableName = process.platform === 'win32' ? 'dtx-desktop.exe' : 'dtx-desktop';
-const defaultAppBinaryPath =
+const appBinaryPath =
 	process.env.DTX_DESKTOP_BINARY ??
 	resolve(packageRoot, '../dtx-desktop/src-tauri/target-e2e/debug', executableName);
-const defaultDiagnosticsRoot = join(packageRoot, 'logs');
+const diagnosticsRoot = join(packageRoot, 'logs');
 const e2eUserId = 'dtx-e2e-user';
 const simfileId = '311001';
 const expectedDriveFileId = 'e2e-drive-file-0001';
 const expectedDownloadUrl = `https://drive.google.test/download/${expectedDriveFileId}`;
-
-type CrashRecoveryInput = {
-	appBinaryPath?: string;
-	diagnosticsRoot?: string;
-};
 
 type ReloadReadinessProbe = {
 	documentToken: string | null;
 	readyState: DocumentReadyState;
 	workspacePresent: boolean;
 	workspaceVisible: boolean;
-};
-
-type ReloadWaitOptions = {
-	timeoutMs?: number;
-	intervalMs?: number;
-	now?: () => number;
-	sleep?: (milliseconds: number) => Promise<void>;
 };
 
 type TimedOperationOutcome<T> =
@@ -153,27 +141,22 @@ const reloadProbeSummary = (
 	].join(', ');
 };
 
-export const waitForReloadedWorkspace = async (
+const waitForReloadedWorkspace = async (
 	session: WebdriverIO.Browser,
-	previousDocumentToken: string,
-	{
-		timeoutMs = 20_000,
-		intervalMs = 100,
-		now = Date.now,
-		sleep = async (milliseconds) =>
-			await new Promise((resolve) => setTimeout(resolve, milliseconds))
-	}: ReloadWaitOptions = {}
+	previousDocumentToken: string
 ): Promise<ReloadReadinessProbe> => {
-	const deadline = now() + timeoutMs;
+	const timeoutMs = 20_000;
+	const intervalMs = 100;
+	const deadline = Date.now() + timeoutMs;
 	let latest: ReloadReadinessProbe | undefined;
 	let lastTransientError: string | undefined;
 	let lastNativeError: string | undefined;
 	let nativeProbeState: NativeProbeState = 'not-attempted';
 
-	while (now() < deadline) {
+	while (Date.now() < deadline) {
 		const outcome = await runBeforeDeadline(
 			async () => await session.tauri.execute<ReloadReadinessProbe, []>(reloadProbe),
-			Math.max(1, deadline - now())
+			Math.max(1, deadline - Date.now())
 		);
 
 		if (outcome.kind === 'deadline') break;
@@ -203,7 +186,7 @@ export const waitForReloadedWorkspace = async (
 			) {
 				const nativeOutcome = await runBeforeDeadline(
 					async () => await readSnapshot(session),
-					Math.max(1, deadline - now())
+					Math.max(1, deadline - Date.now())
 				);
 				if (nativeOutcome.kind === 'deadline') {
 					nativeProbeState = 'timed-out';
@@ -218,8 +201,8 @@ export const waitForReloadedWorkspace = async (
 			}
 		}
 
-		const delayMs = Math.min(intervalMs, Math.max(0, deadline - now()));
-		if (delayMs > 0) await sleep(delayMs);
+		const delayMs = Math.min(intervalMs, Math.max(0, deadline - Date.now()));
+		if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
 	}
 
 	const transientDiagnostic = lastTransientError
@@ -327,7 +310,7 @@ const isExpectedDisconnect = (error: unknown): boolean =>
 		error instanceof Error ? error.message : String(error)
 	);
 
-export const assertRecoveredDriveSnapshot = (snapshot: E2eDriveSnapshot): void => {
+const assertRecoveredDriveSnapshot = (snapshot: E2eDriveSnapshot): void => {
 	if (snapshot.objects.length !== 1) {
 		throw new Error(
 			`Expected exactly one persisted Drive object after restart, received ${snapshot.objects.length}`
@@ -385,10 +368,7 @@ const waitForReconciliation = async (session: WebdriverIO.Browser): Promise<E2eD
 	);
 };
 
-export const runGoogleDriveCrashRecovery = async ({
-	appBinaryPath = defaultAppBinaryPath,
-	diagnosticsRoot = defaultDiagnosticsRoot
-}: CrashRecoveryInput = {}): Promise<void> => {
+const runGoogleDriveCrashRecovery = async (): Promise<void> => {
 	if (!existsSync(appBinaryPath)) {
 		throw new Error(`Desktop E2E binary not found at ${appBinaryPath}. Run e2e:build first.`);
 	}

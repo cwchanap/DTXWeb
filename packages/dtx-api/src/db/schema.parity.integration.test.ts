@@ -51,8 +51,8 @@ afterAll(async () => {
 	await mf.dispose();
 });
 
-const normalize = (expr: string): string =>
-	expr
+const normalizeFragment = (fragment: string): string =>
+	fragment
 		.toLowerCase()
 		.replace(/"[a-z_]+"\./g, '')
 		.replace(/["`]/g, '')
@@ -75,6 +75,15 @@ const normalize = (expr: string): string =>
 				return op;
 			}
 		)
+		.trim();
+
+// SQLite CHECK expressions compare string literals case-sensitively, so keep
+// quoted literals verbatim while normalizing the surrounding SQL syntax.
+const normalize = (expr: string): string =>
+	expr
+		.split(/('(?:[^']|'')*')/)
+		.map((part, index) => (index % 2 === 1 ? part : normalizeFragment(part)))
+		.join('')
 		.trim();
 
 const parseChecks = (sql: string): string[] => {

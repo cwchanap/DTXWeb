@@ -164,24 +164,28 @@ describe('Query.simfile', () => {
 		expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
 	});
 
-	it('returns null when scope passes but fetched row is private and unowned (TOCTOU)', async () => {
-		// Simulate race: publicOrOwner scope saw null (simfile missing → passes),
-		// but by the time the resolver reads the full row, a private simfile
-		// owned by someone else exists.  The defense-in-depth check must
-		// return null instead of leaking the private data.
-		mockedGetOwner.mockResolvedValue(null);
-		mockedGetSimfile.mockResolvedValue({
-			...publishedSimfile,
-			isPublished: 0,
-			userId: 'attacker'
-		});
+	it.each([0, 2])(
+		'returns null when scope passes but fetched row is private (isPublished %i) and unowned (TOCTOU)',
+		async (isPublished) => {
+			// Simulate race: publicOrOwner scope saw null (simfile missing → passes),
+			// but by the time the resolver reads the full row, a private simfile
+			// owned by someone else exists.  The defense-in-depth check must
+			// return null instead of leaking the private data. The migrated column
+			// allows noncanonical integers, so only 1 is public.
+			mockedGetOwner.mockResolvedValue(null);
+			mockedGetSimfile.mockResolvedValue({
+				...publishedSimfile,
+				isPublished: isPublished as 0 | 1,
+				userId: 'attacker'
+			});
 
-		const result = await runQuery(makeCtx(), {
-			query: '{ simfile(id: "42") { id } }'
-		});
-		expect(result.data?.simfile).toBeNull();
-		expect(result.errors).toBeUndefined();
-	});
+			const result = await runQuery(makeCtx(), {
+				query: '{ simfile(id: "42") { id } }'
+			});
+			expect(result.data?.simfile).toBeNull();
+			expect(result.errors).toBeUndefined();
+		}
+	);
 
 	it('returns null when scope passes (missing) and fetched row is private, even for authed user', async () => {
 		// Same TOCTOU scenario but with an authenticated non-owner.

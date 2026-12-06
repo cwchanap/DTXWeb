@@ -666,8 +666,10 @@ builder.queryField('simfile', (t) =>
 			// Defense-in-depth: re-verify visibility after fetch.  If the
 			// simfile was inserted between the publicOrOwner scope check and
 			// here (scope passed because the row was missing), enforce the
-			// same is_published / ownership rules on the actual row.
-			if (!row.isPublished && row.userId !== ctx.user?.id) {
+			// same is_published / ownership rules on the actual row. Only the
+			// canonical 1 value is public; the migrated column allows other
+			// integers that previous mapping treated as private.
+			if (row.isPublished !== 1 && row.userId !== ctx.user?.id) {
 				return null;
 			}
 			return row;

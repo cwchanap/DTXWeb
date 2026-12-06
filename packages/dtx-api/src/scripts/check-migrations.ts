@@ -77,10 +77,27 @@ const run = (): void => {
 		rmSync(tempDir, { recursive: true, force: true });
 	}
 
-	// 2. The published migration must be the generated additive SQL.
+	// 2. Every generated migration must be mapped. Only the 0000 baseline and
+	// the single published 0001 -> 0009 pair are allowed; an unpublished
+	// non-baseline migration means the numbered Wrangler SQL was skipped.
 	// shortcut: HPA-1045 publishes exactly one additive migration; extend this
 	// mapping when a later schema change generates another numbered pair.
-	const additiveFiles = readdirSync(outDir).filter((name) => /^0001_.+\.sql$/.test(name));
+	const generatedSqlFiles = readdirSync(outDir)
+		.filter((name) => /^\d{4}_.+\.sql$/.test(name))
+		.sort();
+	const baselineFiles = generatedSqlFiles.filter((name) => /^0000_/.test(name));
+	const additiveFiles = generatedSqlFiles.filter((name) => /^0001_/.test(name));
+	const unmappedFiles = generatedSqlFiles.filter(
+		(name) => !/^0000_/.test(name) && !/^0001_/.test(name)
+	);
+	if (unmappedFiles.length > 0) {
+		fail(`unpublished generated migration(s): ${unmappedFiles.join(', ')}`);
+	}
+	if (baselineFiles.length !== 1) {
+		fail(
+			`expected exactly one generated baseline migration, found ${baselineFiles.join(', ')}`
+		);
+	}
 	if (additiveFiles.length !== 1) {
 		fail(
 			`expected exactly one generated additive migration, found ${additiveFiles.join(', ')}`
@@ -92,22 +109,39 @@ const run = (): void => {
 		fail('published 0009_simfile_inventory.sql does not match the generated additive SQL');
 	}
 
-	// 3. The published migration must stay strictly additive: one new table, one
-	// index, and bare nullable columns. No rebuild, DROP, RENAME or defaults.
+	// 3. The published migration must stay strictly additive: exactly one new
+	// table, one index, and the two exact bare nullable columns. Comparing the
+	// full ALTER strings rejects NOT NULL/DEFAULT or any other clause that the
+	// generated SQL could also contain.
 	if (publishedStatements.length !== 4) {
 		fail(`expected 4 additive statements, found ${publishedStatements.length}`);
 	}
-	for (const statement of publishedStatements) {
-		if (/\b(DROP|RENAME)\b|PRAGMA/i.test(statement)) {
-			fail(`non-additive statement: ${statement}`);
-		}
-		if (
-			!/^(CREATE TABLE `simfile_objects`|CREATE INDEX `idx_simfile_objects_simfile_id`|ALTER TABLE `\w+` ADD `\w+` (text|integer|real))/.test(
-				statement
-			)
-		) {
-			fail(`unexpected additive statement: ${statement}`);
-		}
+	const createTables = publishedStatements.filter((statement) =>
+		statement.startsWith('CREATE TABLE')
+	);
+	const createIndexes = publishedStatements.filter((statement) =>
+		statement.startsWith('CREATE INDEX')
+	);
+	const alters = publishedStatements.filter((statement) => statement.startsWith('ALTER TABLE'));
+	if (
+		createTables.length !== 1 ||
+		!createTables[0].startsWith('CREATE TABLE `simfile_objects` (')
+	) {
+		fail(`expected one CREATE TABLE for simfile_objects, found ${createTables.join(' | ')}`);
+	}
+	const expectedIndex =
+		'CREATE INDEX `idx_simfile_objects_simfile_id` ON `simfile_objects` (`simfile_id`)';
+	if (createIndexes.length !== 1 || createIndexes[0] !== expectedIndex) {
+		fail(
+			`expected exact index statement "${expectedIndex}", found ${createIndexes.join(' | ')}`
+		);
+	}
+	const expectedAlters = [
+		'ALTER TABLE `dtx_files` ADD `r2_key` text',
+		'ALTER TABLE `simfiles` ADD `r2_preview_key` text'
+	];
+	if (JSON.stringify(alters) !== JSON.stringify(expectedAlters)) {
+		fail(`expected exactly ${expectedAlters.join(' and ')}, found ${alters.join(' | ')}`);
 	}
 };
 

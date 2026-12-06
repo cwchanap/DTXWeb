@@ -7,10 +7,14 @@
 // subquery chart_score_id resolution, and the CHECK / partial-unique
 // constraints from 0002_scores.sql.
 
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { Miniflare } from 'miniflare';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+
+// Real D1 batches and Miniflare migration setup can exceed Vitest's 5s/10s
+// defaults when the full 33-file suite runs in parallel.
+vi.setConfig({ testTimeout: 20_000, hookTimeout: 30_000 });
 import {
 	upsertChartScoreAndReplaceScores,
 	getUserChartScore,
@@ -1927,6 +1931,15 @@ describe('simfile object inventory (real D1)', () => {
 		).rejects.toThrow();
 
 		const songId = await seedInventorySong();
+		await expect(
+			db
+				.prepare(
+					'INSERT INTO simfile_objects (key, simfile_id, size, uploaded) VALUES (?, ?, ?, ?)'
+				)
+				.bind(null, songId, 1, '2026-01-01T00:00:00.000Z')
+				.run()
+		).rejects.toThrow();
+
 		const row = {
 			key: `${songId}/chart.dtx`,
 			simfileId: songId,

@@ -5,7 +5,7 @@
 // Historical migrations are immutable, so comparing a drizzle-kit no-op alone
 // would not catch drift from the live constraint/index set.
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { Miniflare } from 'miniflare';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -13,6 +13,9 @@ import { getTableConfig, SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { SQL } from 'drizzle-orm';
 import type { D1Database } from '@cloudflare/workers-types';
 import { chartScores, dtxFiles, scores, simfileObjects, simfiles, userProfiles } from './schema';
+
+// Real D1 migration setup can exceed Vitest's defaults under full-suite load.
+vi.setConfig({ testTimeout: 20_000, hookTimeout: 30_000 });
 
 const MIGRATIONS_DIR = join(__dirname, '..', '..', 'd1-migrations');
 const dialect = new SQLiteSyncDialect();
@@ -281,8 +284,9 @@ const liveColumns = async (table: string): Promise<ColumnShape[]> => {
 			name: row.name,
 			type: row.type.toLowerCase(),
 			// SQLite reports INTEGER PRIMARY KEY columns as nullable; they are
-			// implicitly NOT NULL, matching Drizzle's primary-key columns.
-			notNull: row.not_null === 1 || row.pk > 0,
+			// implicitly NOT NULL, matching Drizzle. Other primary keys (for
+			// example the text inventory key) must be explicitly NOT NULL.
+			notNull: row.not_null === 1 || (row.pk > 0 && row.type.toLowerCase() === 'integer'),
 			defaultValue: normalizeDefault(row.dflt_value),
 			primaryKey: row.pk > 0
 		}))
@@ -304,7 +308,7 @@ const schemaColumns = (table: AppTable): ColumnShape[] =>
 			return {
 				name: column.name,
 				type: column.getSQLType().toLowerCase(),
-				notNull: column.notNull || column.primary,
+				notNull: column.notNull,
 				defaultValue: normalizeDefault(defaultValue),
 				primaryKey: column.primary
 			};

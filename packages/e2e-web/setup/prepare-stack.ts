@@ -147,7 +147,7 @@ if (isAuthConfigured) {
 	}
 }
 
-// 3. Seed application rows (idempotent: the seed deletes ids 1001/1002/1003 first).
+// 3. Seed application rows (idempotent: the seed deletes ids 1001/1002/1003/1004 first).
 const seedSql = readFileSync(seedFile, 'utf8').replaceAll('__TEST_USER_ID__', ownerId);
 const tmpSeedDir = mkdtempSync(join(tmpdir(), 'e2e-seed-'));
 const tmpSeed = join(tmpSeedDir, 'seed.sql');

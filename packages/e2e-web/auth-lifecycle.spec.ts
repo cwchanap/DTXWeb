@@ -19,7 +19,7 @@ test.describe('authenticated chart lifecycle (dual-path)', () => {
 	//
 	// NOTE: the Actions menu uses Skeleton's <Popover>, which renders its content in a body
 	// portal. Content exists only while open, plus a brief close transition. All seeded
-	// charts are owned by the test user, so /app/chart shows three cards. That is why the
+	// charts are owned by the test user, so /app/chart shows four cards. That is why the
 	// Edit/Delete menu items are selected page-level (NOT scoped to the card): scoping to
 	// the card would miss the portaled content. The test opens one popover at a time, so the
 	// page-level selectors stay unambiguous.

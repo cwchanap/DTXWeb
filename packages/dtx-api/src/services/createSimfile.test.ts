@@ -138,6 +138,32 @@ describe('createSimfileWithDtx', () => {
 		expect(mockedCreateDtx).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		['ASCII', `${'a'.repeat(1200)}.dtx`],
+		['multibyte', `${'曲'.repeat(400)}.dtx`],
+		['C1 control character', 'song\u0085.dtx']
+	])(
+		'rejects a %s name that would exceed the R2 key byte limit before creating',
+		async (_case, fileName) => {
+			await expect(
+				createSimfileWithDtx({} as never, {
+					...baseArgs,
+					dtxFiles: [{ label: 'EXT', level: 9, fileName }]
+				})
+			).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+			expect(mockedCreate).not.toHaveBeenCalled();
+			expect(mockedCreateDtx).not.toHaveBeenCalled();
+		}
+	);
+
+	it('allows a suffix at the R2 key byte boundary', () => {
+		// 1000-byte stem + ".dtx" = 1004 bytes, the reserved limit for a
+		// 19-digit simfile id prefix plus the slash.
+		expect(sanitizeDtxFileName(`${'a'.repeat(1000)}.dtx`)).toBe(`${'a'.repeat(1000)}.dtx`);
+		// 333 three-byte characters (999 bytes) + ".dtx" = 1003 bytes.
+		expect(sanitizeDtxFileName(`${'曲'.repeat(333)}.dtx`)).toBe(`${'曲'.repeat(333)}.dtx`);
+	});
+
 	it('rejects duplicate file names after sanitization', async () => {
 		// Two names longer than the 1024-char sanitizer limit collapse onto the
 		// same truncated key.

@@ -38,9 +38,9 @@ const normalizePathSegments = (value: string): string => {
 export const sanitizeFilename = (filename: string): string => {
 	let sanitized = filename;
 
-	// Remove control characters before segment parsing because their removal can join tokens.
-	// eslint-disable-next-line no-control-regex
-	sanitized = sanitized.replace(/[\x00-\x1f\x7f]/g, '');
+	// Remove control characters (Unicode Cc, including C1) before segment
+	// parsing because their removal can join tokens.
+	sanitized = sanitized.replace(/\p{Cc}/gu, '');
 
 	// Parse the path structurally rather than deleting traversal substrings.
 	sanitized = normalizePathSegments(sanitized);

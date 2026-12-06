@@ -220,8 +220,13 @@
 		}
 	});
 
-	// State for parsed local DTX data (generated native contract)
+	// State for parsed local DTX data (generated native contract). The path is
+	// tracked separately so a late parse from a previously selected song cannot
+	// be saved under the current song's folder.
 	let parsedLocalData = $state<Partial<DtxParseResult>>({});
+	let parsedPath: string | null = null;
+	let parseGeneration = 0;
+	let pendingParse: { path: string; generation: number; promise: Promise<void> } | null = null;
 
 	// State for upload process
 	let uploadErrorsBySong = $state<Map<string, TimedPrimaryError>>(new Map());
@@ -438,6 +443,7 @@
 		primarySaveSuccess = undefined;
 
 		try {
+			await ensureParsedForCurrentSong(targetPath);
 			const submittedDisplayId = Number(displayId);
 			const displayIdForCreate =
 				submittedDisplayId === 0 ||
@@ -911,11 +917,36 @@
 		void handleDriveUpload(true);
 	};
 
+	const applyParsedResult = (path: string, result: DtxParseResult | null): void => {
+		parsedLocalData = result
+			? {
+					bpm: result.bpm,
+					artist: result.artist,
+					levels: result.levels || []
+				}
+			: {};
+		parsedPath = path;
+	};
+
+	// DetailPane reuses this component across selections, so parsed state is
+	// bound to the path that produced it and obsolete parse completions are
+	// ignored.
+	const ensureParsedForCurrentSong = async (path: string): Promise<void> => {
+		if (!path) return;
+		if (parsedPath === path) return;
+		const pending = pendingParse;
+		if (pending?.path === path) await pending.promise;
+		if (parsedPath !== path) {
+			throw new Error('Local DTX files are still being parsed. Try again.');
+		}
+	};
+
 	// Effect to parse local DTX files when needed
 	$effect(() => {
 		// Only parse local files if we have a folder path and linked simfile data is missing key information
+		const path = song.path;
 		const shouldParse =
-			song.path &&
+			path &&
 			(!song.linkedSimFile ||
 				song.linkedSimFile.bpm === undefined ||
 				song.linkedSimFile.bpm === null ||
@@ -923,29 +954,38 @@
 				song.linkedSimFile.artist === null ||
 				song.linkedSimFile.artist === '');
 
-		if (shouldParse) {
-			// Use async function inside effect
-			(async () => {
-				try {
-					const result = await desktopHost.parseDtxFiles(song.path);
-
-					if (result) {
-						parsedLocalData = {
-							bpm: result.bpm,
-							artist: result.artist,
-							levels: result.levels || []
-						};
-					} else {
-						parsedLocalData = {};
-					}
-				} catch (error) {
-					console.warn('Failed to parse local DTX files via IPC:', error);
-					parsedLocalData = {};
-				}
-			})();
-		} else {
+		if (!shouldParse) {
 			parsedLocalData = {};
+			parsedPath = null;
+			pendingParse = null;
+			return;
 		}
+
+		if (parsedPath !== path) {
+			parsedLocalData = {};
+			parsedPath = null;
+		}
+
+		const generation = ++parseGeneration;
+		let cancelled = false;
+		const promise = (async () => {
+			try {
+				const result = await desktopHost.parseDtxFiles(path);
+				if (cancelled || generation !== parseGeneration || song.path !== path) return;
+				applyParsedResult(path, result);
+			} catch (error) {
+				if (cancelled || generation !== parseGeneration || song.path !== path) return;
+				console.warn('Failed to parse local DTX files via IPC:', error);
+				applyParsedResult(path, null);
+			} finally {
+				if (!cancelled && generation === parseGeneration) pendingParse = null;
+			}
+		})();
+		pendingParse = { path, generation, promise };
+
+		return () => {
+			cancelled = true;
+		};
 	});
 
 	// Convert song data to simfile format for ChartDetail component

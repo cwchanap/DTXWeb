@@ -24,6 +24,17 @@ export type CreateSimfileResult = {
 	dtxFiles: { id: number; label: string; level: number; r2Key: string | null }[];
 };
 
+/**
+ * R2 limits an object key to 1024 UTF-8 bytes. The simfile ID is unknown until
+ * after insertion, so reserve the largest possible `<id>/` prefix (a 19-digit
+ * i64 row id plus the slash) when validating the chart suffix.
+ */
+const MAX_R2_KEY_BYTES = 1024;
+const MAX_SIMFILE_ID_PREFIX_BYTES = 20;
+const MAX_DTX_SUFFIX_BYTES = MAX_R2_KEY_BYTES - MAX_SIMFILE_ID_PREFIX_BYTES;
+
+const utf8Bytes = new TextEncoder();
+
 const invalidDtxFileName = (fileName: string, reason: string): never => {
 	throw new GraphQLError(`Invalid DTX file name: ${reason}`, {
 		extensions: { code: 'BAD_USER_INPUT', fileName }
@@ -41,8 +52,7 @@ export const sanitizeDtxFileName = (fileName: string): string => {
 	if (fileName.includes('/') || fileName.includes('\\')) {
 		invalidDtxFileName(fileName, 'name must be a top-level basename');
 	}
-	// eslint-disable-next-line no-control-regex
-	if (/[\x00-\x1f\x7f]/.test(fileName)) {
+	if (/\p{Cc}/u.test(fileName)) {
 		invalidDtxFileName(fileName, 'name must not contain control characters');
 	}
 	if (!/\.dtx$/i.test(fileName)) {
@@ -57,6 +67,9 @@ export const sanitizeDtxFileName = (fileName: string): string => {
 	const sanitizedStem = sanitized.slice(0, -4);
 	if (!/\.dtx$/i.test(sanitized) || sanitizedStem === '' || /^\.+$/.test(sanitizedStem)) {
 		invalidDtxFileName(fileName, 'sanitized name is not a usable .dtx file');
+	}
+	if (utf8Bytes.encode(sanitized).byteLength > MAX_DTX_SUFFIX_BYTES) {
+		invalidDtxFileName(fileName, 'name is too long for an R2 object key');
 	}
 	return sanitized;
 };

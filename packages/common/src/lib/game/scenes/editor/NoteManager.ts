@@ -818,7 +818,7 @@ export class NoteManager {
 			this.editor.getCellMargin();
 
 		// Calculate Y position using high-resolution positioning
-		const yOffset = this.editor.getTotalMesaureOffest(measure);
+		const yOffset = this.editor.getTotalMeasureOffset(measure);
 		const { wholeCells, fractionalCell } = calculateHighResolutionPosition(
 			drawnOffset,
 			this.editor.getCellsPerMeasure()
@@ -904,7 +904,7 @@ export class NoteManager {
 		const x = baseX + stackOffset;
 
 		// Calculate Y position using high-resolution positioning (same as Editor.drawNote)
-		const yOffset = this.editor.getTotalMesaureOffest(measure);
+		const yOffset = this.editor.getTotalMeasureOffset(measure);
 		const { wholeCells, fractionalCell } = calculateHighResolutionPosition(
 			drawnOffset,
 			this.editor.getCellsPerMeasure()

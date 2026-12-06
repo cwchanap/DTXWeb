@@ -48,7 +48,6 @@
 	},
 	"devDependencies": {
 		"@eslint/js": "^10.0.1",
-		"@types/eslint": "^9.6.1",
 		"@types/node": "^25.9.12",
 		"@typescript-eslint/eslint-plugin": "^8.74.0",
 		"@typescript-eslint/parser": "^8.74.0",
@@ -77,11 +76,5 @@
 		"packages/e2e-web",
 		"packages/e2e-desktop",
 		"packages/infrastructure"
-	],
-	"dependencies": {
-		"@wdio/native-utils": "^2.8.1"
-	},
-	"overrides": {
-		"@wdio/native-utils": "^2.8.1"
-	}
+	]
 }

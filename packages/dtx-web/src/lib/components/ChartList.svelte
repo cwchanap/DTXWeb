@@ -31,6 +31,13 @@
 	import IconCheck from '@lucide/svelte/icons/check';
 	import IconTable from '@lucide/svelte/icons/table';
 	import IconGrid from '@lucide/svelte/icons/grid';
+	import IconCalendar from '@lucide/svelte/icons/calendar';
+	import IconChevronLeft from '@lucide/svelte/icons/chevron-left';
+	import IconChevronRight from '@lucide/svelte/icons/chevron-right';
+	import IconChevronsLeft from '@lucide/svelte/icons/chevrons-left';
+	import IconChevronsRight from '@lucide/svelte/icons/chevrons-right';
+	import IconMusic from '@lucide/svelte/icons/music';
+	import IconUser from '@lucide/svelte/icons/user';
 	import { formatLevelDisplay } from '../utils';
 
 	interface Props {
@@ -398,52 +405,16 @@
 						</div>
 						<div class="flex flex-wrap items-center gap-6 text-sm">
 							<div class="flex items-center gap-2 text-slate-300">
-								<svg
-									class="h-4 w-4 text-purple-400"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"
-									></path>
-								</svg>
+								<IconUser class="h-4 w-4 text-purple-400" />
 								<span class="font-medium text-purple-300">{item.artist}</span>
 							</div>
 							<div class="flex items-center gap-2 text-slate-300">
-								<svg
-									class="h-4 w-4 text-cyan-400"
-									fill="none"
-									stroke="currentColor"
-									viewBox="0 0 24 24"
-								>
-									<path
-										stroke-linecap="round"
-										stroke-linejoin="round"
-										stroke-width="2"
-										d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3"
-									></path>
-								</svg>
+								<IconMusic class="h-4 w-4 text-cyan-400" />
 								<span class="font-medium text-cyan-300">{item.bpm} BPM</span>
 							</div>
 							{#if item.publishDate}
 								<div class="flex items-center gap-2 text-slate-300">
-									<svg
-										class="h-4 w-4 text-amber-400"
-										fill="none"
-										stroke="currentColor"
-										viewBox="0 0 24 24"
-									>
-										<path
-											stroke-linecap="round"
-											stroke-linejoin="round"
-											stroke-width="2"
-											d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
-										></path>
-									</svg>
+									<IconCalendar class="h-4 w-4 text-amber-400" />
 									<span class="font-medium text-amber-300">
 										{new Date(item.publishDate).toLocaleDateString()}
 									</span>
@@ -543,44 +514,16 @@
 				buttonInactive="bg-slate-800/50 text-slate-300 hover:bg-purple-600/20 hover:text-purple-300 hover:border-purple-400/50"
 			>
 				{#snippet labelFirst()}
-					<svg class="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							stroke-width="2"
-							d="M11 19l-7-7 7-7m8 14l-7-7 7-7"
-						></path>
-					</svg>
+					<IconChevronsLeft class="h-3 w-3" />
 				{/snippet}
 				{#snippet labelPrevious()}
-					<svg class="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							stroke-width="2"
-							d="M15 19l-7-7 7-7"
-						></path>
-					</svg>
+					<IconChevronLeft class="h-3 w-3" />
 				{/snippet}
 				{#snippet labelNext()}
-					<svg class="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							stroke-width="2"
-							d="M9 5l7 7-7 7"
-						></path>
-					</svg>
+					<IconChevronRight class="h-3 w-3" />
 				{/snippet}
 				{#snippet labelLast()}
-					<svg class="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path
-							stroke-linecap="round"
-							stroke-linejoin="round"
-							stroke-width="2"
-							d="M13 5l7 7-7 7M5 5l7 7-7 7"
-						></path>
-					</svg>
+					<IconChevronsRight class="h-3 w-3" />
 				{/snippet}
 			</Pagination>
 		</div>

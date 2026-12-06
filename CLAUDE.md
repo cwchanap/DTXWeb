@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Drumery is a rhythm game platform for DTX (drum simulation) files. It's a Bun-workspaces monorepo (orchestrated by Turborepo) with seven packages:
 
-- `packages/common` (`@dtx/common`) - Shared Svelte component library and DTX file parsing
+- `packages/common` (`@dtx/common`) - Shared Svelte component library, DTX file parsing, game scenes and audio/encoding helpers
 - `packages/dtx-web` (`dtx-web`) - SvelteKit web application (main app), deployed to Cloudflare Workers
 - `packages/dtx-desktop` (`dtx-desktop`) - Tauri 2 desktop app: Svelte/Vite frontend (`src/`) + Rust backend (`src-tauri/`)
 - `packages/dtx-api` (`dtx-api`) - GraphQL API on Cloudflare Workers (Pothos + GraphQL Yoga), backing both web and desktop; owns D1 access/queries/migrations, R2 helpers, and KV rate limiting
@@ -71,7 +71,7 @@ bun run format                  # Prettier auto-format (tabs, single quotes, wid
 bun run check                   # Type-check across packages
 
 # Building and testing
-bun run build                   # Build all packages (Turborepo, respects ^build order)
+bun run build                   # Build the application bundles (Turborepo)
 bun run test                    # Run tests for all packages
 bun run test:coverage           # Run tests with coverage
 bun run test:web | test:desktop | test:common  # Per-package test shortcuts
@@ -119,21 +119,21 @@ The core of the application is DTX file parsing and gameplay:
 
 - `DTXFile` class handles parsing DTX drum chart files
 - `SimFile` manages sound chips and measure-based note timing
-- Phaser scenes: Preloader → Editor → Preview; Editor and Preview extend BaseGame
+- Phaser scenes: `Preloader` → `Editor` → `Preview` (web); `Preloader` → `Editor` → `DesktopPreview` (desktop); `Editor` and `Preview` extend `BaseGame`
 - Audio processing via xa_decoder for various audio formats
 
 ### Package Dependencies
 
-`@dtx/common` is consumed directly from source; there is no shared-package build step or `dist` output to produce before tests, checks, dev servers or application builds.
+`@dtx/common` is consumed directly from source; there is no shared-package build step or `dist` output to produce before tests, checks, dev servers or application builds. The package declares explicit source exports:
 
-The common package exports:
+- `.` — root barrel (types, parsing, utilities)
+- `./components` — `Button`, `Modal` and their exports
+- `./game` — Phaser scenes and game helpers
+- `./audio` — audio engine entry points
+- `./encoding` — text/encoding helpers
+- `./services/fileManager` — the shared module-level FileManager map
 
-- Types, utilities and DTX file parsing classes (`DTXFile`, `SimFile`, `LaneMeasureNote`, `SoundChip`) via the main export
-- Svelte components via `./components`
-- Game-related exports via `./game`
-- Audio engine entry points via `./audio`
-- Encoding helpers via `./encoding`
-- The shared file-manager map via `./services/fileManager`
+Application builds (`vite build`, `tauri build`) and type checks resolve these TypeScript/Svelte sources directly through workspace linking.
 
 ### GraphQL API (`dtx-api`)
 
@@ -211,9 +211,10 @@ and revalidates it natively on startup. Clearing it forces a re-login.
 Check `__mocks__/` folder before creating new mocks:
 
 - `__mocks__/phaser.ts` - Complete Phaser.js mock with Scene, GameObjects, Sound, etc.
-- `__mocks__/EventBus.ts` - Event bus system mock
-- `__mocks__/audioDecoder.ts` - Audio decoder functionality mock
 - `__mocks__/svelte-i18n.ts` - Internationalization mock
+- `__mocks__/svelte/store.ts` - Svelte store helpers used by the i18n mock
+- `__mocks__/@dtx/common.ts` - Shared package mock for consumer tests
+- `__mocks__/@skeletonlabs/skeleton-svelte.ts` - Skeleton UI component mock
 
 ### Testing Commands
 
@@ -249,6 +250,7 @@ scans, and conservatively selects mapped languages for pull requests.
 
 - For unit tests, only write tests involving code logic
 - Never write trivial tests (like testing variable assignment, simple math)
+- Assert observable behavior through public APIs, not private members or internal implementation details
 - **ALWAYS check the `__mocks__` folder** before creating new mocks for external libraries
 - Prefer mocking dependencies over installing additional test packages
 - Enhance global mocks rather than creating local ones when possible; use local mocks only for project-specific modules or one-off test-specific behavior

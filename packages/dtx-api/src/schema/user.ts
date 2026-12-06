@@ -1,14 +1,14 @@
 import { GraphQLError } from 'graphql';
 import { z } from 'zod';
 import { getUserProfile, upsertUserProfile } from '../db/queries';
-import type { UserProfileRow } from '../db/types';
+import type { UserProfileRow } from '../db/queries';
 import { builder } from './builder';
 
 builder.mutationType({});
 
 const UserProfileRef = builder.objectRef<UserProfileRow>('UserProfile').implement({
 	fields: (t) => ({
-		userId: t.id({ resolve: (row) => row.user_id }),
+		userId: t.id({ resolve: (row) => row.userId }),
 		username: t.exposeString('username')
 	})
 });
@@ -55,7 +55,7 @@ builder.mutationField('upsertUserProfile', (t) =>
 					extensions: { code: 'BAD_USER_INPUT' }
 				});
 			}
-			return upsertUserProfile(ctx.db, { user_id: ctx.user!.id, username: parsed.data });
+			return upsertUserProfile(ctx.db, { userId: ctx.user!.id, username: parsed.data });
 		}
 	})
 );

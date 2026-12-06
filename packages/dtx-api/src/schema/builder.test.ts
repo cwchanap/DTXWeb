@@ -197,7 +197,7 @@ describe('auth scopes', () => {
 	});
 
 	it('owner scope: passes when caller is the owner', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		const result = await runQuery(
 			baseCtx({ user: { id: 'u1' } as Ctx['user'] }),
 			'{ probeOwner(id: "42") }'
@@ -206,7 +206,7 @@ describe('auth scopes', () => {
 	});
 
 	it('owner scope: rejects when caller is not owner', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'other', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'other', isPublished: 0 });
 		const result = await runQuery(
 			baseCtx({ user: { id: 'u1' } as Ctx['user'] }),
 			'{ probeOwner(id: "42") }'
@@ -215,26 +215,26 @@ describe('auth scopes', () => {
 	});
 
 	it('owner scope: rejects anonymous', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		const result = await runQuery(baseCtx(), '{ probeOwner(id: "42") }');
 		expect(result.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
 	});
 
 	it('owner scope: caches lookup per request', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		const ctx = baseCtx({ user: { id: 'u1' } as Ctx['user'] });
 		await runQuery(ctx, '{ a: probeOwner(id: "42")  b: probeOwner(id: "42") }');
 		expect(mockedGetOwner).toHaveBeenCalledTimes(1);
 	});
 
 	it('publicOrOwner: anonymous passes when simfile is published', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'someone', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'someone', isPublished: 1 });
 		const result = await runQuery(baseCtx(), '{ probePublicOrOwner(id: "42") }');
 		expect(result.data?.probePublicOrOwner).toBe('ok');
 	});
 
 	it('publicOrOwner: owner passes for unpublished', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		const result = await runQuery(
 			baseCtx({ user: { id: 'u1' } as Ctx['user'] }),
 			'{ probePublicOrOwner(id: "42") }'
@@ -243,7 +243,7 @@ describe('auth scopes', () => {
 	});
 
 	it('publicOrOwner: rejects non-owner anon when unpublished', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'someone', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'someone', isPublished: 0 });
 		const result = await runQuery(baseCtx(), '{ probePublicOrOwner(id: "42") }');
 		expect(result.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
 	});
@@ -279,7 +279,7 @@ describe('auth scopes', () => {
 	it('owner scope: retries after a transient DB rejection in the same request', async () => {
 		mockedGetOwner
 			.mockRejectedValueOnce(new Error('D1 timeout'))
-			.mockResolvedValueOnce({ user_id: 'u1', is_published: 0 });
+			.mockResolvedValueOnce({ userId: 'u1', isPublished: 0 });
 		const ctx = baseCtx({ user: { id: 'u1' } as Ctx['user'] });
 		const first = await runQuery(ctx, '{ probeOwner(id: "42") }');
 		expect(first.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');

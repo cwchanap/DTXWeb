@@ -22,17 +22,17 @@ const ownedSimfile = {
 	title: 'Song A',
 	artist: 'Artist A',
 	bpm: 120,
-	user_id: 'u1',
-	is_published: false as const,
-	display_id: 1,
-	download_url: 'https://drive.google.com/old',
-	google_drive_file_id: 'old-drive-file',
-	preview_url: null,
-	video_preview_url: null,
-	publish_date: '2026-05-19T00:00:00Z',
-	created_at: '2026-05-19T00:00:00Z',
-	updated_at: '2026-05-19T00:00:00Z',
-	dtx_files: []
+	userId: 'u1',
+	isPublished: 0 as const,
+	displayId: 1,
+	downloadUrl: 'https://drive.google.com/old',
+	googleDriveFileId: 'old-drive-file',
+	previewUrl: null,
+	videoPreviewUrl: null,
+	publishDate: '2026-05-19T00:00:00Z',
+	createdAt: '2026-05-19T00:00:00Z',
+	updatedAt: '2026-05-19T00:00:00Z',
+	dtxFiles: []
 };
 
 const mutation = `mutation UpdateDrive(
@@ -82,7 +82,7 @@ describe('Mutation.updateSimfileDriveFile error paths', () => {
 		mockedGetSimfile.mockReset();
 		mockedGetOwner.mockReset();
 		mockedUpdateDriveFile.mockReset();
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 	});
 
 	it('rejects an unsafe simfile id before querying or updating', async () => {
@@ -184,7 +184,7 @@ describe('Mutation.updateSimfileDriveFileGuarded error paths', () => {
 		mockedGetSimfile.mockReset();
 		mockedGetOwner.mockReset();
 		mockedUpdateDriveFile.mockReset();
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 	});
 
 	const executeGuarded = (
@@ -229,7 +229,7 @@ describe('Mutation.updateSimfileDriveFileGuarded error paths', () => {
 	});
 
 	it('returns FORBIDDEN when the simfile belongs to another user', async () => {
-		mockedGetSimfile.mockResolvedValue({ ...ownedSimfile, user_id: 'attacker' });
+		mockedGetSimfile.mockResolvedValue({ ...ownedSimfile, userId: 'attacker' });
 
 		const result = await executeGuarded(makeCtx({ user: { id: 'u1' } as Ctx['user'] }));
 
@@ -275,8 +275,8 @@ describe('Mutation.updateSimfileDriveFileGuarded error paths', () => {
 	it('succeeds and returns the updated simfile with guarded args forwarded', async () => {
 		mockedGetSimfile.mockResolvedValue({
 			...ownedSimfile,
-			google_drive_file_id: 'drive-file-456',
-			download_url: 'https://drive.google.com/uc?id=drive-file-456'
+			googleDriveFileId: 'drive-file-456',
+			downloadUrl: 'https://drive.google.com/uc?id=drive-file-456'
 		});
 		mockedUpdateDriveFile.mockResolvedValue(
 			{} as Awaited<ReturnType<typeof updateSimfileDriveFile>>

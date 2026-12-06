@@ -151,7 +151,7 @@ describe('POST /downloads/bulk', () => {
 	});
 
 	it('dedupes ids', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		const response = await routeDownloadBulk(jsonReq({ ids: [1, 1, 2] }), makeEnv());
 		expect(response.status).toBe(200);
 		expect(mockedGetOwner).toHaveBeenCalledTimes(2);
@@ -159,14 +159,14 @@ describe('POST /downloads/bulk', () => {
 
 	it('401 for anonymous when any id is unpublished', async () => {
 		mockedGetOwner.mockImplementation(async (_db, id) =>
-			id === 1 ? { user_id: 'u1', is_published: 1 } : { user_id: 'u1', is_published: 0 }
+			id === 1 ? { userId: 'u1', isPublished: 1 } : { userId: 'u1', isPublished: 0 }
 		);
 		const response = await routeDownloadBulk(jsonReq({ ids: [1, 2] }), makeEnv());
 		expect(response.status).toBe(401);
 	});
 
 	it('returns validate=1 envelope without streaming', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		const response = await routeDownloadBulk(jsonReq({ ids: [1] }, '?validate=1'), makeEnv());
 		expect(response.status).toBe(200);
 		const body = (await response.json()) as { ok: boolean; fileCount: number };
@@ -183,21 +183,21 @@ describe('POST /downloads/bulk', () => {
 	});
 
 	it('429 on validate-only when rate limit exceeded', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedRate.mockResolvedValue({ allowed: false });
 		const response = await routeDownloadBulk(jsonReq({ ids: [1] }, '?validate=1'), makeEnv());
 		expect(response.status).toBe(429);
 	});
 
 	it('accepts form-urlencoded body', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		const response = await routeDownloadBulk(formReq([1, 2]), makeEnv());
 		expect(response.status).toBe(200);
 		expect(response.headers.get('content-type')).toBe('application/zip');
 	});
 
 	it('accepts form-urlencoded body for validate-only', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		const response = await routeDownloadBulk(formReq([1], '?validate=1'), makeEnv());
 		expect(response.status).toBe(200);
 		const body = (await response.json()) as { ok: boolean; fileCount: number };
@@ -205,7 +205,7 @@ describe('POST /downloads/bulk', () => {
 	});
 
 	it('401 when anonymous and PUBLIC_ENABLE_BLOG_DOWNLOAD is false', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		const response = await routeDownloadBulk(
 			jsonReq({ ids: [1] }),
 			makeEnv({ PUBLIC_ENABLE_BLOG_DOWNLOAD: 'false' })
@@ -218,7 +218,7 @@ describe('POST /downloads/bulk', () => {
 
 	it('accepts a valid Better Auth cookie session', async () => {
 		mockedResolveAuthSession.mockResolvedValue(validAuthSession());
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		const request = jsonReq({ ids: [1] }, '?validate=1', {
 			Cookie: 'dtx-local-session=session',
 			Origin: 'http://localhost:5173'
@@ -234,7 +234,7 @@ describe('POST /downloads/bulk', () => {
 
 	it('accepts a valid desktop Bearer session without Origin', async () => {
 		mockedResolveAuthSession.mockResolvedValue(validAuthSession());
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		const request = jsonReq({ ids: [1] }, '?validate=1', {
 			Authorization: 'Bearer opaque-session-token'
 		});
@@ -274,7 +274,7 @@ describe('POST /downloads/bulk', () => {
 
 	it('reuses the early Better Auth session for private bulk downloads', async () => {
 		mockedResolveAuthSession.mockResolvedValue(validAuthSession());
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 
 		const request = jsonReq({ ids: [1] }, '?validate=1', {
 			Authorization: 'Bearer opaque-session-token'
@@ -290,7 +290,7 @@ describe('POST /downloads/bulk', () => {
 	});
 
 	it('200 streams ZIP for accessible ids', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		const response = await routeDownloadBulk(jsonReq({ ids: [1, 2] }), makeEnv());
 		expect(response.status).toBe(200);
 		expect(response.headers.get('content-type')).toBe('application/zip');
@@ -298,7 +298,7 @@ describe('POST /downloads/bulk', () => {
 	});
 
 	it('reports accessible charts that have no downloadable files', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedListAllR2Objects.mockImplementation(async (_bucket, prefix) => {
 			return prefix === '2/' ? [] : [{ key: '1/song.dtx', size: 100, uploaded: new Date() }];
 		});
@@ -314,7 +314,7 @@ describe('POST /downloads/bulk', () => {
 	});
 
 	it('reports empty accessible charts during validate-only requests', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedListAllR2Objects.mockImplementation(async (_bucket, prefix) => {
 			return prefix === '2/' ? [] : [{ key: '1/song.dtx', size: 100, uploaded: new Date() }];
 		});
@@ -330,7 +330,7 @@ describe('POST /downloads/bulk', () => {
 	});
 
 	it('429 on rate limit hit', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedRate.mockResolvedValue({ allowed: false });
 		const response = await routeDownloadBulk(jsonReq({ ids: [1] }), makeEnv());
 		expect(response.status).toBe(429);
@@ -339,7 +339,7 @@ describe('POST /downloads/bulk', () => {
 	});
 
 	it('consumes rate limit for non-validate requests', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		await routeDownloadBulk(jsonReq({ ids: [1] }), makeEnv());
 		expect(mockedRate).toHaveBeenCalledWith(
 			expect.anything(),
@@ -353,7 +353,7 @@ describe('POST /downloads/bulk', () => {
 	it('400 when client IP is unavailable', async () => {
 		const { getClientIp } = await import('../lib/rateLimiter');
 		vi.mocked(getClientIp).mockReturnValueOnce(null);
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		const response = await routeDownloadBulk(jsonReq({ ids: [1] }), makeEnv());
 		expect(response.status).toBe(400);
 		expect(await response.json()).toEqual({

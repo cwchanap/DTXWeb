@@ -1,6 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { createSimfile, createDtxFiles, deleteSimfile } from '../db/queries';
-import type { SimfileRow } from '../db/types';
+import type { SimfileRow } from '../db/queries';
 
 export type CreateSimfileArgs = {
 	userId: string;
@@ -18,7 +18,7 @@ export type CreateSimfileArgs = {
 
 export type CreateSimfileResult = {
 	simfile: SimfileRow;
-	dtxFiles: { id?: number; label: string; level: number }[];
+	dtxFiles: { id: number; label: string; level: number }[];
 };
 
 export const createSimfileWithDtx = async (
@@ -29,13 +29,13 @@ export const createSimfileWithDtx = async (
 		title: args.title,
 		artist: args.artist,
 		bpm: args.bpm,
-		user_id: args.userId,
-		is_published: args.isPublished ? 1 : 0,
-		display_id: args.displayId,
-		download_url: args.downloadUrl,
-		preview_url: args.previewUrl,
-		video_preview_url: args.videoPreviewUrl,
-		publish_date: args.publishDate
+		userId: args.userId,
+		isPublished: args.isPublished,
+		displayId: args.displayId,
+		downloadUrl: args.downloadUrl,
+		previewUrl: args.previewUrl,
+		videoPreviewUrl: args.videoPreviewUrl,
+		publishDate: args.publishDate
 	});
 
 	if (args.dtxFiles.length === 0) {
@@ -48,7 +48,7 @@ export const createSimfileWithDtx = async (
 			args.dtxFiles.map((f) => ({
 				label: f.label,
 				level: f.level,
-				simfile_id: simfile.id
+				simfileId: simfile.id
 			}))
 		);
 		return {

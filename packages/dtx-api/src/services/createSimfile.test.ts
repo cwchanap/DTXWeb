@@ -40,16 +40,16 @@ const baseRow = {
 	title: 'T',
 	artist: 'A',
 	bpm: 120,
-	user_id: 'u1',
-	is_published: 0 as const,
-	display_id: 1,
-	download_url: null,
-	google_drive_file_id: null,
-	preview_url: null,
-	video_preview_url: null,
-	publish_date: '2026-05-19T00:00:00Z',
-	created_at: '2026-05-19T00:00:00Z',
-	updated_at: '2026-05-19T00:00:00Z'
+	userId: 'u1',
+	isPublished: 0 as const,
+	displayId: 1,
+	downloadUrl: null,
+	googleDriveFileId: null,
+	previewUrl: null,
+	videoPreviewUrl: null,
+	publishDate: '2026-05-19T00:00:00Z',
+	createdAt: '2026-05-19T00:00:00Z',
+	updatedAt: '2026-05-19T00:00:00Z'
 };
 
 describe('createSimfileWithDtx', () => {
@@ -64,8 +64,8 @@ describe('createSimfileWithDtx', () => {
 	it('creates a simfile and its dtxFiles', async () => {
 		mockedCreate.mockResolvedValue(baseRow);
 		mockedCreateDtx.mockResolvedValue([
-			{ id: 1, label: 'BSC', level: 5.5, simfile_id: 7 },
-			{ id: 2, label: 'ADV', level: 7.5, simfile_id: 7 }
+			{ id: 1, label: 'BSC', level: 5.5, simfileId: 7 },
+			{ id: 2, label: 'ADV', level: 7.5, simfileId: 7 }
 		]);
 		const result = await createSimfileWithDtx({} as never, {
 			...baseArgs,
@@ -79,8 +79,8 @@ describe('createSimfileWithDtx', () => {
 			{ id: 2, label: 'ADV', level: 7.5 }
 		]);
 		expect(mockedCreateDtx).toHaveBeenCalledWith(expect.anything(), [
-			{ label: 'BSC', level: 5.5, simfile_id: 7 },
-			{ label: 'ADV', level: 7.5, simfile_id: 7 }
+			{ label: 'BSC', level: 5.5, simfileId: 7 },
+			{ label: 'ADV', level: 7.5, simfileId: 7 }
 		]);
 	});
 
@@ -118,8 +118,8 @@ describe('createSimfileWithDtx', () => {
 		// API boundary.
 		mockedCreate.mockResolvedValue(baseRow);
 		mockedCreateDtx.mockResolvedValue([
-			{ id: 1, label: 'BSC', level: 5, simfile_id: 7 },
-			{ id: 2, label: 'ADV', level: 9, simfile_id: 7 }
+			{ id: 1, label: 'BSC', level: 5, simfileId: 7 },
+			{ id: 2, label: 'ADV', level: 9, simfileId: 7 }
 		]);
 		const result = await createSimfileWithDtx({} as never, {
 			...baseArgs,
@@ -129,8 +129,8 @@ describe('createSimfileWithDtx', () => {
 			]
 		});
 		expect(mockedCreateDtx).toHaveBeenCalledWith(expect.anything(), [
-			{ label: 'BSC', level: 5, simfile_id: 7 },
-			{ label: 'ADV', level: 9, simfile_id: 7 }
+			{ label: 'BSC', level: 5, simfileId: 7 },
+			{ label: 'ADV', level: 9, simfileId: 7 }
 		]);
 		expect(result.dtxFiles).toEqual([
 			{ id: 1, label: 'BSC', level: 5 },
@@ -141,9 +141,9 @@ describe('createSimfileWithDtx', () => {
 	it('passes all level values through unchanged', async () => {
 		mockedCreate.mockResolvedValue(baseRow);
 		mockedCreateDtx.mockResolvedValue([
-			{ id: 1, label: 'BSC', level: 55, simfile_id: 7 },
-			{ id: 2, label: 'ADV', level: 0, simfile_id: 7 },
-			{ id: 3, label: 'EXT', level: 5.5, simfile_id: 7 }
+			{ id: 1, label: 'BSC', level: 55, simfileId: 7 },
+			{ id: 2, label: 'ADV', level: 0, simfileId: 7 },
+			{ id: 3, label: 'EXT', level: 5.5, simfileId: 7 }
 		]);
 		await createSimfileWithDtx({} as never, {
 			...baseArgs,
@@ -154,9 +154,9 @@ describe('createSimfileWithDtx', () => {
 			]
 		});
 		expect(mockedCreateDtx).toHaveBeenCalledWith(expect.anything(), [
-			{ label: 'BSC', level: 55, simfile_id: 7 },
-			{ label: 'ADV', level: 0, simfile_id: 7 },
-			{ label: 'EXT', level: 5.5, simfile_id: 7 }
+			{ label: 'BSC', level: 55, simfileId: 7 },
+			{ label: 'ADV', level: 0, simfileId: 7 },
+			{ label: 'EXT', level: 5.5, simfileId: 7 }
 		]);
 	});
 });

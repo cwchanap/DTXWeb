@@ -96,7 +96,7 @@ describe('uploadSimfileFile', () => {
 	});
 
 	it('returns 403 when caller is not the owner', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'someone', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'someone', isPublished: 0 });
 		const result = await uploadSimfileFile(
 			makeEnv(),
 			{ id: 'u1' } as { id: string },
@@ -108,7 +108,7 @@ describe('uploadSimfileFile', () => {
 	});
 
 	it('puts the file with sanitized key and returns upload identity separately', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		const bucket = makeBucket({ ...successfulR2Object, key: '42/escape/song.dtx' });
 		const file = makeFile(2048, '../escape/song.dtx');
 		const result = await uploadSimfileFile(
@@ -152,7 +152,7 @@ describe('uploadSimfileFile', () => {
 	it.each(['bgm.m4a', 'BGM.M4A', './bgm.m4a'])(
 		'returns 409 for reserved canonical derivative upload %s',
 		async (fileName) => {
-			mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+			mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 			const bucket = makeBucket();
 
 			const result = await uploadSimfileFile(
@@ -171,7 +171,7 @@ describe('uploadSimfileFile', () => {
 	it.each(['assets/bgm.ogg', 'assets/bgm.m4a', 'music.ogg', 'song.flac'])(
 		'allows non-canonical authored upload %s when generation is off',
 		async (fileName) => {
-			mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+			mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 			const bucket = makeBucket({
 				...successfulR2Object,
 				key: `42/${fileName}`,
@@ -194,7 +194,7 @@ describe('uploadSimfileFile', () => {
 	it.each(['etag', 'version', 'uploaded', 'size'])(
 		'returns 500 when successful R2 PUT omits identity field %s',
 		async (field) => {
-			mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+			mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 			const incomplete = { ...successfulR2Object };
 			delete incomplete[field as keyof typeof incomplete];
 
@@ -212,7 +212,7 @@ describe('uploadSimfileFile', () => {
 	);
 
 	it('returns 500 when R2 PUT returns null', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 
 		const result = await uploadSimfileFile(
 			makeEnv(),

@@ -32,16 +32,16 @@ const publishedSimfile = {
 	title: 'Song A',
 	artist: 'Artist A',
 	bpm: 120,
-	user_id: 'u1',
-	is_published: true as const,
-	display_id: 1,
-	download_url: 'https://ext.example/a',
-	preview_url: null,
-	video_preview_url: null,
-	publish_date: '2026-05-19T00:00:00Z',
-	created_at: '2026-05-19T00:00:00Z',
-	updated_at: '2026-05-19T00:00:00Z',
-	dtx_files: [{ id: 1, level: 7.5, label: 'BSC' }]
+	userId: 'u1',
+	isPublished: 1 as const,
+	displayId: 1,
+	downloadUrl: 'https://ext.example/a',
+	previewUrl: null,
+	videoPreviewUrl: null,
+	publishDate: '2026-05-19T00:00:00Z',
+	createdAt: '2026-05-19T00:00:00Z',
+	updatedAt: '2026-05-19T00:00:00Z',
+	dtxFiles: [{ id: 1, level: 7.5, label: 'BSC' }]
 };
 
 beforeEach(() => {
@@ -52,7 +52,7 @@ beforeEach(() => {
 
 describe('Query.simfile', () => {
 	it('returns a published simfile anonymously', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 
 		const result = await runQuery(makeCtx(), {
@@ -72,7 +72,7 @@ describe('Query.simfile', () => {
 	});
 
 	it('exposes compatibility metadata defaults on a published simfile', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 
 		const result = await runQuery(makeCtx(), {
@@ -89,10 +89,10 @@ describe('Query.simfile', () => {
 	});
 
 	it('only exposes googleDriveFileId to the simfile owner while published downloadUrl stays public', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
-			google_drive_file_id: 'drive-file-123'
+			googleDriveFileId: 'drive-file-123'
 		});
 		const query = '{ simfile(id: "42") { googleDriveFileId downloadUrl } }';
 
@@ -122,7 +122,7 @@ describe('Query.simfile', () => {
 	});
 
 	it('FORBIDDEN for anonymous unpublished', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		const result = await runQuery(makeCtx(), {
 			query: '{ simfile(id: "42") { id } }'
 		});
@@ -130,8 +130,8 @@ describe('Query.simfile', () => {
 	});
 
 	it('owner sees own unpublished simfile', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, is_published: false });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, isPublished: 0 });
 		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
 			query: '{ simfile(id: "42") { id isPublished } }'
 		});
@@ -139,7 +139,7 @@ describe('Query.simfile', () => {
 	});
 
 	it('FORBIDDEN when non-owner authed and unpublished', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		const result = await runQuery(makeCtx({ user: { id: 'someone-else' } as Ctx['user'] }), {
 			query: '{ simfile(id: "42") { id } }'
 		});
@@ -147,7 +147,7 @@ describe('Query.simfile', () => {
 	});
 
 	it('returns null when scope passes but row missing', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue(null);
 		const result = await runQuery(makeCtx(), {
 			query: '{ simfile(id: "42") { id } }'
@@ -172,8 +172,8 @@ describe('Query.simfile', () => {
 		mockedGetOwner.mockResolvedValue(null);
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
-			is_published: false,
-			user_id: 'attacker'
+			isPublished: 0,
+			userId: 'attacker'
 		});
 
 		const result = await runQuery(makeCtx(), {
@@ -188,8 +188,8 @@ describe('Query.simfile', () => {
 		mockedGetOwner.mockResolvedValue(null);
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
-			is_published: false,
-			user_id: 'attacker'
+			isPublished: 0,
+			userId: 'attacker'
 		});
 
 		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
@@ -314,7 +314,7 @@ describe('Query.simfileSearch', () => {
 
 	it('forwards args to the search service', async () => {
 		mockedSearch.mockResolvedValue([
-			{ id: 7, title: 'X', artist: 'Y', bpm: 100, is_published: 1 }
+			{ id: 7, title: 'X', artist: 'Y', bpm: 100, isPublished: 1 }
 		]);
 		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
 			query: '{ simfileSearch(query: "abc", excludeIds: ["3","5"], limit: 4) { id title isPublished } }'
@@ -387,16 +387,16 @@ describe('Mutation.createSimfile', () => {
 				title: '',
 				artist: '',
 				bpm: 0,
-				user_id: 'u1',
-				is_published: 0 as const,
-				display_id: 1,
-				download_url: null,
-				google_drive_file_id: null,
-				preview_url: null,
-				video_preview_url: null,
-				publish_date: '2026-05-19T00:00:00Z',
-				created_at: '2026-05-19T00:00:00Z',
-				updated_at: '2026-05-19T00:00:00Z'
+				userId: 'u1',
+				isPublished: 0 as const,
+				displayId: 1,
+				downloadUrl: null,
+				googleDriveFileId: null,
+				previewUrl: null,
+				videoPreviewUrl: null,
+				publishDate: '2026-05-19T00:00:00Z',
+				createdAt: '2026-05-19T00:00:00Z',
+				updatedAt: '2026-05-19T00:00:00Z'
 			},
 			dtxFiles: []
 		});
@@ -413,16 +413,16 @@ describe('Mutation.createSimfile', () => {
 				title: 'T',
 				artist: 'A',
 				bpm: 120,
-				user_id: 'u1',
-				is_published: 1 as const,
-				display_id: 7,
-				download_url: 'https://ext',
-				google_drive_file_id: null,
-				preview_url: null,
-				video_preview_url: 'https://yt',
-				publish_date: '2026-05-19T00:00:00Z',
-				created_at: '2026-05-19T00:00:00Z',
-				updated_at: '2026-05-19T00:00:00Z'
+				userId: 'u1',
+				isPublished: 1 as const,
+				displayId: 7,
+				downloadUrl: 'https://ext',
+				googleDriveFileId: null,
+				previewUrl: null,
+				videoPreviewUrl: 'https://yt',
+				publishDate: '2026-05-19T00:00:00Z',
+				createdAt: '2026-05-19T00:00:00Z',
+				updatedAt: '2026-05-19T00:00:00Z'
 			},
 			dtxFiles: [{ id: 1, label: 'BSC', level: 5.5 }]
 		});
@@ -474,16 +474,16 @@ describe('Mutation.createSimfile', () => {
 				title: '',
 				artist: '',
 				bpm: 120,
-				user_id: 'u1',
-				is_published: 0 as const,
-				display_id: null,
-				download_url: null,
-				google_drive_file_id: null,
-				preview_url: null,
-				video_preview_url: null,
-				publish_date: '2026-05-19T00:00:00Z',
-				created_at: '2026-05-19T00:00:00Z',
-				updated_at: '2026-05-19T00:00:00Z'
+				userId: 'u1',
+				isPublished: 0 as const,
+				displayId: null,
+				downloadUrl: null,
+				googleDriveFileId: null,
+				previewUrl: null,
+				videoPreviewUrl: null,
+				publishDate: '2026-05-19T00:00:00Z',
+				createdAt: '2026-05-19T00:00:00Z',
+				updatedAt: '2026-05-19T00:00:00Z'
 			},
 			dtxFiles: []
 		});
@@ -556,10 +556,10 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 	});
 
 	it('resolves catalog DTX file metadata from discovered R2 files', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
-			dtx_files: [
+			dtxFiles: [
 				{ id: 100, label: 'ADV', level: 5.25 },
 				{ id: 101, label: 'EXT', level: 8.75 }
 			]
@@ -635,10 +635,10 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		// must resolve each row positionally (charts[index]) rather than
 		// searching by label+level, which would return the first chart for
 		// both rows and expose the wrong R2 object for the second.
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
-			dtx_files: [
+			dtxFiles: [
 				{ id: 200, label: 'BSC', level: 3 },
 				{ id: 201, label: 'BSC', level: 3 }
 			]
@@ -692,8 +692,8 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 	});
 
 	it('falls back to discovered previewUrl when database preview_url is null', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, preview_url: null });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, previewUrl: null });
 		mockedDiscoverCatalogFiles.mockResolvedValue({
 			previewUrl: 'https://cdn.example/42/preview.mp3',
 			downloadUrl: null,
@@ -717,8 +717,8 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		// link. The R2 download path is handled separately via
 		// hasUploadedFiles + downloadSimfile(), gated by the blog download
 		// feature flag.
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, download_url: null });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, downloadUrl: null });
 		mockedDiscoverCatalogFiles.mockResolvedValue({
 			previewUrl: null,
 			downloadUrl: 'https://cdn.example/42/music.ogg',
@@ -742,8 +742,8 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		// be coerced to null so the GraphQL field renders as null rather than
 		// the raw '' to clients. But unlike previewUrl, downloadUrl does NOT
 		// fall back to catalog discovery — it stays null.
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, download_url: '   ' });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, downloadUrl: '   ' });
 		mockedDiscoverCatalogFiles.mockResolvedValue({
 			previewUrl: null,
 			downloadUrl: 'https://cdn.example/42/music.ogg',
@@ -768,10 +768,10 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		// and saving wrote it back to the DB. The resolver must strip any
 		// download_url that starts with PUBLIC_SIMFILE_BUCKET_URL so those
 		// polluted rows render as "download not available".
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
-			download_url: 'https://chart.hapadona.com/375/bass.ogg'
+			downloadUrl: 'https://chart.hapadona.com/375/bass.ogg'
 		});
 
 		const result = await runQuery(
@@ -791,10 +791,10 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 	});
 
 	it('filters out URLs with the public bucket prefix collision', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
-			download_url: 'https://chart.hapadona.com.evil/file.zip'
+			downloadUrl: 'https://chart.hapadona.com.evil/file.zip'
 		});
 
 		const result = await runQuery(
@@ -808,10 +808,10 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 	});
 
 	it('preserves external download_url that does not match the R2 bucket URL', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
-			download_url: 'https://drive.google.com/file/d/abc/view'
+			downloadUrl: 'https://drive.google.com/file/d/abc/view'
 		});
 
 		const result = await runQuery(
@@ -834,8 +834,8 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		// ChartDetail form submits empty inputs as '' which the update resolver
 		// stores verbatim. Blank strings must be treated like NULL so the
 		// catalog fallback runs instead of returning '' to clients.
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, preview_url: '' });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, previewUrl: '' });
 		mockedDiscoverCatalogFiles.mockResolvedValue({
 			previewUrl: 'https://cdn.example/42/preview.mp3',
 			downloadUrl: null,
@@ -855,11 +855,11 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 	});
 
 	it('prefers database previewUrl and downloadUrl over discovered values', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
-			preview_url: 'https://db.example/preview.mp3',
-			download_url: 'https://db.example/download.zip'
+			previewUrl: 'https://db.example/preview.mp3',
+			downloadUrl: 'https://db.example/download.zip'
 		});
 
 		const result = await runQuery(makeCtx(), {
@@ -878,7 +878,7 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		// fileUrl is nullable + non-throwing so a single missing R2 object only
 		// drops that level in the /preview query, rather than null-propagating
 		// and killing the whole chart. fileSizeBytes/fileEncoding still throw.
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 		mockedDiscoverCatalogFiles.mockResolvedValue({
 			previewUrl: null,
@@ -906,7 +906,7 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 	});
 
 	it('returns INTERNAL for fileSizeBytes when the DTX chart file is missing', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 		mockedDiscoverCatalogFiles.mockResolvedValue({
 			previewUrl: null,
@@ -932,7 +932,7 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 	});
 
 	it('returns INTERNAL for fileEncoding when the DTX chart file is missing', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 		mockedDiscoverCatalogFiles.mockResolvedValue({
 			previewUrl: null,
@@ -958,7 +958,7 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 	});
 
 	it('logs to ctx.logger.error when a DTX chart file is missing', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 		mockedDiscoverCatalogFiles.mockResolvedValue({
 			previewUrl: null,
@@ -993,14 +993,14 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 	});
 
 	it('does not call enrichFiles when files is not selected', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 		await runQuery(makeCtx(), { query: '{ simfile(id: "42") { id title } }' });
 		expect(mockedFiles).not.toHaveBeenCalled();
 	});
 
 	it('calls enrichFiles when files is selected', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 		mockedFiles.mockResolvedValue([
 			{ key: '42/a.dtx', size: 10, uploaded: '2026-05-19T00:00:00Z' }
@@ -1015,7 +1015,7 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 	});
 
 	it('calls enrichHasUploadedFiles only when hasUploadedFiles is selected', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 		mockedHasUploaded.mockResolvedValue(true);
 		const result = await runQuery(makeCtx(), {
@@ -1026,7 +1026,7 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 	});
 
 	it('returns false for hasUploadedFiles when R2 enrichment fails', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 		mockedHasUploaded.mockRejectedValue(new Error('R2 listing failed'));
 		const result = await runQuery(makeCtx(), {
@@ -1037,7 +1037,7 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 	});
 
 	it('propagates R2 errors for files instead of returning empty array', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 		mockedFiles.mockRejectedValue(new Error('R2 listing failed'));
 		const result = await runQuery(makeCtx(), {
@@ -1110,12 +1110,12 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		const sim1 = {
 			...publishedSimfile,
 			id: 1,
-			dtx_files: [{ id: 10, label: 'BSC', level: 3 }]
+			dtxFiles: [{ id: 10, label: 'BSC', level: 3 }]
 		};
 		const sim2 = {
 			...publishedSimfile,
 			id: 2,
-			dtx_files: [{ id: 20, label: 'EXT', level: 8 }]
+			dtxFiles: [{ id: 20, label: 'EXT', level: 8 }]
 		};
 		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
 		mockedBatchCatalog.mockResolvedValue(
@@ -1215,12 +1215,12 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		const sim1 = {
 			...publishedSimfile,
 			id: 1,
-			preview_url: 'https://db.example/preview.mp3'
+			previewUrl: 'https://db.example/preview.mp3'
 		};
 		const sim2 = {
 			...publishedSimfile,
 			id: 2,
-			download_url: 'https://db.example/download.zip'
+			downloadUrl: 'https://db.example/download.zip'
 		};
 		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
 		// sim1 has both DB URLs set (preview_url from override, download_url from
@@ -1289,12 +1289,12 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		const sim1 = {
 			...publishedSimfile,
 			id: 1,
-			download_url: 'https://db.example/1-download.zip'
+			downloadUrl: 'https://db.example/1-download.zip'
 		};
 		const sim2 = {
 			...publishedSimfile,
 			id: 2,
-			download_url: 'https://db.example/2-download.zip'
+			downloadUrl: 'https://db.example/2-download.zip'
 		};
 		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
 
@@ -1317,14 +1317,14 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		const sim1 = {
 			...publishedSimfile,
 			id: 1,
-			preview_url: 'https://db.example/1-preview.mp3',
-			download_url: 'https://db.example/1-download.zip'
+			previewUrl: 'https://db.example/1-preview.mp3',
+			downloadUrl: 'https://db.example/1-download.zip'
 		};
 		const sim2 = {
 			...publishedSimfile,
 			id: 2,
-			preview_url: 'https://db.example/2-preview.mp3',
-			download_url: 'https://db.example/2-download.zip'
+			previewUrl: 'https://db.example/2-preview.mp3',
+			downloadUrl: 'https://db.example/2-download.zip'
 		};
 		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
 
@@ -1355,9 +1355,9 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		const sim1 = {
 			...publishedSimfile,
 			id: 1,
-			preview_url: 'https://db.example/1-preview.mp3'
+			previewUrl: 'https://db.example/1-preview.mp3'
 		};
-		const sim2 = { ...publishedSimfile, id: 2, preview_url: null };
+		const sim2 = { ...publishedSimfile, id: 2, previewUrl: null };
 		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
 		// Only sim2 needs discovery — sim1 has a DB preview_url so it is filtered out.
 		mockedBatchCatalog.mockResolvedValue(
@@ -1409,9 +1409,9 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		// downloadUrl is DB-only: null/blank DB values stay null and do NOT
 		// trigger R2 discovery. This prevents drum sample chips (e.g.
 		// bass.ogg) from being returned as the external download link.
-		const sim1 = { ...publishedSimfile, id: 1, download_url: '   ' };
-		const sim2 = { ...publishedSimfile, id: 2, download_url: null };
-		const sim3 = { ...publishedSimfile, id: 3, download_url: 'https://db.example/3.zip' };
+		const sim1 = { ...publishedSimfile, id: 1, downloadUrl: '   ' };
+		const sim2 = { ...publishedSimfile, id: 2, downloadUrl: null };
+		const sim3 = { ...publishedSimfile, id: 3, downloadUrl: 'https://db.example/3.zip' };
 		mockedList.mockResolvedValue({ data: [sim1, sim2, sim3], count: 3 });
 		mockedBatchCatalog.mockResolvedValue(new Map());
 
@@ -1435,12 +1435,12 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		// Empty / whitespace-only DB preview_url must be treated like NULL in
 		// the prefetch filter so the sims are included in the discovery batch
 		// and the resolver falls back to the discovered value.
-		const sim1 = { ...publishedSimfile, id: 1, preview_url: '' };
+		const sim1 = { ...publishedSimfile, id: 1, previewUrl: '' };
 		const sim2 = {
 			...publishedSimfile,
 			id: 2,
-			preview_url: 'https://db.example/2-preview.mp3',
-			download_url: 'https://db.example/2-download.zip'
+			previewUrl: 'https://db.example/2-preview.mp3',
+			downloadUrl: 'https://db.example/2-download.zip'
 		};
 		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
 		mockedBatchCatalog.mockResolvedValue(
@@ -1503,7 +1503,7 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		const sim1 = {
 			...publishedSimfile,
 			id: 1,
-			dtx_files: [{ id: 10, label: 'BSC', level: 3 }]
+			dtxFiles: [{ id: 10, label: 'BSC', level: 3 }]
 		};
 		mockedList.mockResolvedValue({ data: [sim1], count: 1 });
 		mockedBatchCatalog.mockResolvedValue(
@@ -1635,12 +1635,12 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		const sim1 = {
 			...publishedSimfile,
 			id: 1,
-			download_url: 'https://db.example/1-download.zip',
-			preview_url: null
+			downloadUrl: 'https://db.example/1-download.zip',
+			previewUrl: null
 		};
-		const sim2 = { ...publishedSimfile, id: 2, download_url: null };
+		const sim2 = { ...publishedSimfile, id: 2, downloadUrl: null };
 		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue(sim1);
 		mockedBatchCatalog.mockResolvedValue(new Map());
 		// This discovery result is what the detail path's single-sim call
@@ -1687,7 +1687,7 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 			expect.anything(),
 			{
 				simfileId: 1,
-				dtxFiles: sim1.dtx_files,
+				dtxFiles: sim1.dtxFiles,
 				publicBaseUrl: 'https://bucket.example'
 			},
 			expect.anything()
@@ -1706,7 +1706,7 @@ describe('Mutation.updateSimfileDriveFile', () => {
 	});
 
 	it('rejects anonymous and cross-user callers', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		const mutation = `mutation {
 			updateSimfileDriveFile(
 				id: "42"
@@ -1726,8 +1726,8 @@ describe('Mutation.updateSimfileDriveFile', () => {
 	});
 
 	it('rechecks ownership immediately before atomically updating the Drive binding', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, user_id: 'attacker' });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, userId: 'attacker' });
 
 		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
 			query: `mutation {
@@ -1744,18 +1744,18 @@ describe('Mutation.updateSimfileDriveFile', () => {
 	});
 
 	it('trims a Drive ID and preserves the trimmed HTTPS URL query, resource key, and fragment', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		const url = 'https://drive.google.com/uc?export=download&resourcekey=abc123#section';
 		mockedGetSimfile
 			.mockResolvedValueOnce({
 				...publishedSimfile,
-				google_drive_file_id: 'drive-file-123',
-				download_url: 'https://drive.google.com/old'
+				googleDriveFileId: 'drive-file-123',
+				downloadUrl: 'https://drive.google.com/old'
 			})
 			.mockResolvedValueOnce({
 				...publishedSimfile,
-				google_drive_file_id: 'drive-file-456',
-				download_url: url
+				googleDriveFileId: 'drive-file-456',
+				downloadUrl: url
 			});
 		mockedUpdateDriveFile.mockResolvedValue(
 			{} as Awaited<ReturnType<typeof updateSimfileDriveFile>>
@@ -1794,11 +1794,11 @@ describe('Mutation.updateSimfileDriveFile', () => {
 	])(
 		'rejects %s without changing either existing Drive field',
 		async (_case, googleDriveFileId, downloadUrl) => {
-			mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+			mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 			const existing = {
 				...publishedSimfile,
-				google_drive_file_id: 'old-drive-file',
-				download_url: 'https://drive.google.com/old'
+				googleDriveFileId: 'old-drive-file',
+				downloadUrl: 'https://drive.google.com/old'
 			};
 			mockedGetSimfile.mockResolvedValue(existing);
 
@@ -1825,11 +1825,11 @@ describe('Mutation.updateSimfileDriveFile', () => {
 	);
 
 	it('leaves both fields unchanged when the atomic update fails', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		const existing = {
 			...publishedSimfile,
-			google_drive_file_id: 'old-drive-file',
-			download_url: 'https://drive.google.com/old'
+			googleDriveFileId: 'old-drive-file',
+			downloadUrl: 'https://drive.google.com/old'
 		};
 		mockedGetSimfile.mockResolvedValue(existing);
 		mockedUpdateDriveFile.mockRejectedValue(new Error('Simfile not found'));
@@ -1872,7 +1872,7 @@ describe('Mutation.updateSimfile', () => {
 	});
 
 	it('rejects anonymous (FORBIDDEN via owner scope)', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		const result = await runQuery(makeCtx(), {
 			query: 'mutation { updateSimfile(id: "42", input: { title: "X" }) { id } }'
 		});
@@ -1880,7 +1880,7 @@ describe('Mutation.updateSimfile', () => {
 	});
 
 	it('rejects non-owner with FORBIDDEN', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'someone-else', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'someone-else', isPublished: 0 });
 		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
 			query: 'mutation { updateSimfile(id: "42", input: { title: "X" }) { id } }'
 		});
@@ -1888,16 +1888,16 @@ describe('Mutation.updateSimfile', () => {
 	});
 
 	it('updates a simfile and returns the full record', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		mockedUpdate.mockResolvedValue({} as Awaited<ReturnType<typeof updateSimfile>>);
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, title: 'X', is_published: true });
+		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, title: 'X', isPublished: 1 });
 
 		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
 			query: 'mutation { updateSimfile(id: "42", input: { title: "X", isPublished: true }) { id title isPublished } }'
 		});
 		expect(mockedUpdate).toHaveBeenCalledWith(expect.anything(), 42, {
 			title: 'X',
-			is_published: 1
+			isPublished: true
 		});
 		expect(result.data?.updateSimfile).toEqual({
 			id: '42',
@@ -1907,14 +1907,14 @@ describe('Mutation.updateSimfile', () => {
 	});
 
 	it('preserves explicit nulls for nullable fields', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		mockedUpdate.mockResolvedValue({} as Awaited<ReturnType<typeof updateSimfile>>);
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
-			display_id: null,
-			download_url: null,
-			preview_url: null,
-			video_preview_url: null
+			displayId: null,
+			downloadUrl: null,
+			previewUrl: null,
+			videoPreviewUrl: null
 		});
 
 		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
@@ -1939,10 +1939,10 @@ describe('Mutation.updateSimfile', () => {
 
 		expect(result.errors).toBeUndefined();
 		expect(mockedUpdate).toHaveBeenCalledWith(expect.anything(), 42, {
-			display_id: null,
-			download_url: null,
-			preview_url: null,
-			video_preview_url: null
+			displayId: null,
+			downloadUrl: null,
+			previewUrl: null,
+			videoPreviewUrl: null
 		});
 		expect(result.data?.updateSimfile).toEqual({
 			id: '42',
@@ -1954,7 +1954,7 @@ describe('Mutation.updateSimfile', () => {
 	});
 
 	it('rejects invalid publishDate with BAD_USER_INPUT', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
 			query: 'mutation { updateSimfile(id: "42", input: { publishDate: "not-a-date" }) { id } }'
@@ -1966,9 +1966,9 @@ describe('Mutation.updateSimfile', () => {
 		// Defense-in-depth: even if a client sends an R2 bucket URL (e.g.
 		// a cached bass.ogg value from the old resolver), the mutation must
 		// store null instead of persisting the sample-chip URL.
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		mockedUpdate.mockResolvedValue({} as Awaited<ReturnType<typeof updateSimfile>>);
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, download_url: null });
+		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, downloadUrl: null });
 
 		await runQuery(
 			makeCtx({
@@ -1986,16 +1986,16 @@ describe('Mutation.updateSimfile', () => {
 		);
 
 		expect(mockedUpdate).toHaveBeenCalledWith(expect.anything(), 42, {
-			download_url: null
+			downloadUrl: null
 		});
 	});
 
 	it('preserves external downloadUrl input that does not match the R2 bucket', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		mockedUpdate.mockResolvedValue({} as Awaited<ReturnType<typeof updateSimfile>>);
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
-			download_url: 'https://drive.google.com/file/d/abc/view'
+			downloadUrl: 'https://drive.google.com/file/d/abc/view'
 		});
 
 		await runQuery(
@@ -2014,7 +2014,7 @@ describe('Mutation.updateSimfile', () => {
 		);
 
 		expect(mockedUpdate).toHaveBeenCalledWith(expect.anything(), 42, {
-			download_url: 'https://drive.google.com/file/d/abc/view'
+			downloadUrl: 'https://drive.google.com/file/d/abc/view'
 		});
 	});
 
@@ -2024,12 +2024,12 @@ describe('Mutation.updateSimfile', () => {
 		// call that sends a cached downloadUrl must not independently overwrite
 		// it — that would break the file_id <-> url pair and reintroduce the
 		// cross-device race where a stale URL overwrites a newer binding.
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		mockedUpdate.mockResolvedValue({} as Awaited<ReturnType<typeof updateSimfile>>);
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
-			google_drive_file_id: 'drive-file-abc',
-			download_url: 'https://drive.google.com/uc?id=drive-file-abc'
+			googleDriveFileId: 'drive-file-abc',
+			downloadUrl: 'https://drive.google.com/uc?id=drive-file-abc'
 		});
 
 		await runQuery(
@@ -2057,7 +2057,7 @@ describe('Mutation.updateSimfile', () => {
 	});
 
 	it('rejects empty input with BAD_USER_INPUT', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
 			query: 'mutation { updateSimfile(id: "42", input: {}) { id } }'
@@ -2066,7 +2066,7 @@ describe('Mutation.updateSimfile', () => {
 	});
 
 	it('NOT_FOUND when updateSimfile throws Simfile not found', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 		mockedUpdate.mockRejectedValue(new Error('Simfile not found'));
 
@@ -2077,21 +2077,21 @@ describe('Mutation.updateSimfile', () => {
 	});
 
 	it('falls back to updateSimfile return when getSimfile returns null (concurrent delete)', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		const updatedRow = {
 			id: 42,
 			title: 'Updated',
 			artist: 'Artist',
 			bpm: 120,
-			is_published: 1,
-			display_id: null,
-			download_url: null,
-			preview_url: null,
-			video_preview_url: null,
-			publish_date: '2026-01-01',
-			created_at: '2026-01-01',
-			updated_at: '2026-01-01',
-			user_id: 'u1'
+			isPublished: 1,
+			displayId: null,
+			downloadUrl: null,
+			previewUrl: null,
+			videoPreviewUrl: null,
+			publishDate: '2026-01-01',
+			createdAt: '2026-01-01',
+			updatedAt: '2026-01-01',
+			userId: 'u1'
 		};
 		mockedUpdate.mockResolvedValue(updatedRow as Awaited<ReturnType<typeof updateSimfile>>);
 		// First call: ownership recheck returns the simfile (user_id matches).
@@ -2109,7 +2109,7 @@ describe('Mutation.updateSimfile', () => {
 		// Simulate race: owner scope saw null (simfile didn't exist → scope passes),
 		// but by the time the resolver runs, a simfile exists owned by someone else.
 		mockedGetOwner.mockResolvedValue(null);
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, user_id: 'attacker' });
+		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, userId: 'attacker' });
 
 		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
 			query: 'mutation { updateSimfile(id: "42", input: { title: "X" }) { id } }'
@@ -2156,7 +2156,7 @@ describe('Mutation.deleteSimfile', () => {
 	});
 
 	it('rejects anonymous (FORBIDDEN via owner scope)', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		const result = await runQuery(makeCtx(), {
 			query: 'mutation { deleteSimfile(id: "42") { id deleted } }'
 		});
@@ -2164,7 +2164,7 @@ describe('Mutation.deleteSimfile', () => {
 	});
 
 	it('rejects non-owner with FORBIDDEN', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'someone-else', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'someone-else', isPublished: 0 });
 		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
 			query: 'mutation { deleteSimfile(id: "42") { id deleted } }'
 		});
@@ -2172,8 +2172,8 @@ describe('Mutation.deleteSimfile', () => {
 	});
 
 	it('lists + deletes R2 objects and the DB row', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
-		mockedGetSimfile.mockResolvedValue({ id: 42, user_id: 'u1' } as never);
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue({ id: 42, userId: 'u1' } as never);
 		const r2 = makeR2([{ key: '42/a.dtx' }, { key: '42/b.dtx' }]);
 		mockedDelete.mockResolvedValue(undefined as never);
 
@@ -2192,7 +2192,7 @@ describe('Mutation.deleteSimfile', () => {
 	});
 
 	it('NOT_FOUND when DB delete fails because simfile is missing', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		// Simulate race condition: row existed for scope check, gone by resolver time.
 		mockedGetSimfile.mockResolvedValue(null as never);
 		const r2 = makeR2([]);
@@ -2223,8 +2223,8 @@ describe('Mutation.deleteSimfile', () => {
 	});
 
 	it('walks multiple R2 pages via cursor before deleting the DB row', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
-		mockedGetSimfile.mockResolvedValue({ id: 42, user_id: 'u1' } as never);
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue({ id: 42, userId: 'u1' } as never);
 		const r2 = makeR2Pages([
 			{ objects: [{ key: '42/a.dtx' }], truncated: true, cursor: 'p2' },
 			{ objects: [{ key: '42/b.dtx' }], truncated: false }
@@ -2246,8 +2246,8 @@ describe('Mutation.deleteSimfile', () => {
 	});
 
 	it('throws INTERNAL when the stalled-cursor guard fires', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
-		mockedGetSimfile.mockResolvedValue({ id: 42, user_id: 'u1' } as never);
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue({ id: 42, userId: 'u1' } as never);
 		const r2 = makeR2Pages([{ objects: [{ key: '42/a.dtx' }], truncated: true }]);
 
 		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'], r2 }), {
@@ -2258,8 +2258,8 @@ describe('Mutation.deleteSimfile', () => {
 	});
 
 	it('throws INTERNAL when R2 list() rejects', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
-		mockedGetSimfile.mockResolvedValue({ id: 42, user_id: 'u1' } as never);
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue({ id: 42, userId: 'u1' } as never);
 		const r2 = makeR2ListFailure();
 
 		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'], r2 }), {
@@ -2270,8 +2270,8 @@ describe('Mutation.deleteSimfile', () => {
 	});
 
 	it('continues DB deletion after partial R2 delete failures', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
-		mockedGetSimfile.mockResolvedValue({ id: 42, user_id: 'u1' } as never);
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue({ id: 42, userId: 'u1' } as never);
 		const listMock = vi.fn(async () => ({
 			objects: [{ key: '42/a.dtx' }, { key: '42/b.dtx' }],
 			truncated: false
@@ -2300,7 +2300,7 @@ describe('Mutation.deleteSimfile', () => {
 		// Simulate race: owner scope saw null (simfile didn't exist → scope passes),
 		// but by the time the resolver runs, a simfile exists owned by someone else.
 		mockedGetOwner.mockResolvedValue(null);
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, user_id: 'attacker' } as never);
+		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, userId: 'attacker' } as never);
 		const r2 = makeR2([]);
 
 		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'], r2 }), {

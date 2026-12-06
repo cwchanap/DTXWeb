@@ -9,9 +9,10 @@ import {
 	updateSimfileDriveFile,
 	deleteSimfile,
 	getUserChartScore,
-	listUserChartScores
+	listUserChartScores,
+	type SimfileUpdate,
+	type SimfileWithDtxFiles
 } from '../db/queries';
-import { toSimfileWithDtx, type SimfileWithDtxFiles } from '../db/types';
 import { builder } from './builder';
 import { ChartScoreRef } from './score';
 import {
@@ -138,7 +139,7 @@ type DtxFileParent = {
 	id: number;
 	level: number;
 	label: string;
-	/** Row index within simfile.dtx_files. Carried so the resolver can
+	/** Row index within simfile.dtxFiles. Carried so the resolver can
 	 * look up the chart by position rather than by (label, level),
 	 * which is not unique — duplicate dtx_files rows with the same
 	 * label+level would otherwise all resolve to the first chart. */
@@ -237,7 +238,7 @@ const getCatalogDiscovery = (
 		ctx.r2,
 		{
 			simfileId: simfile.id,
-			dtxFiles: simfile.dtx_files,
+			dtxFiles: simfile.dtxFiles,
 			publicBaseUrl: ctx.env.PUBLIC_SIMFILE_BUCKET_URL
 		},
 		ctx.logger
@@ -364,13 +365,13 @@ export const SimfileRef = builder.objectRef<SimfileWithDtxFiles>('Simfile').impl
 		title: t.exposeString('title'),
 		artist: t.exposeString('artist'),
 		bpm: t.exposeFloat('bpm'),
-		userId: t.id({ nullable: true, resolve: (s) => s.user_id ?? null }),
-		isPublished: t.boolean({ resolve: (s) => s.is_published }),
-		displayId: t.int({ nullable: true, resolve: (s) => s.display_id }),
+		userId: t.id({ nullable: true, resolve: (s) => s.userId ?? null }),
+		isPublished: t.boolean({ resolve: (s) => s.isPublished === 1 }),
+		displayId: t.int({ nullable: true, resolve: (s) => s.displayId }),
 		googleDriveFileId: t.string({
 			nullable: true,
 			resolve: (simfile, _args, ctx) =>
-				ctx.user?.id === simfile.user_id ? (simfile.google_drive_file_id ?? null) : null
+				ctx.user?.id === simfile.userId ? (simfile.googleDriveFileId ?? null) : null
 		}),
 		downloadUrl: t.string({
 			nullable: true,
@@ -381,24 +382,24 @@ export const SimfileRef = builder.objectRef<SimfileWithDtxFiles>('Simfile').impl
 			// separately via hasUploadedFiles + downloadSimfile(), gated by
 			// the blog download feature flag.
 			resolve: (s, _args, ctx) =>
-				filterDownloadUrl(s.download_url, ctx.env.PUBLIC_SIMFILE_BUCKET_URL)
+				filterDownloadUrl(s.downloadUrl, ctx.env.PUBLIC_SIMFILE_BUCKET_URL)
 		}),
 		previewUrl: t.string({
 			nullable: true,
 			resolve: async (s, _args, ctx) =>
-				nonBlank(s.preview_url) ?? (await getCatalogDiscovery(ctx, s)).previewUrl
+				nonBlank(s.previewUrl) ?? (await getCatalogDiscovery(ctx, s)).previewUrl
 		}),
-		videoPreviewUrl: t.string({ nullable: true, resolve: (s) => s.video_preview_url }),
-		publishDate: t.string({ resolve: (s) => s.publish_date }),
-		createdAt: t.string({ resolve: (s) => s.created_at }),
-		updatedAt: t.string({ resolve: (s) => s.updated_at }),
+		videoPreviewUrl: t.string({ nullable: true, resolve: (s) => s.videoPreviewUrl }),
+		publishDate: t.string({ resolve: (s) => s.publishDate }),
+		createdAt: t.string({ resolve: (s) => s.createdAt }),
+		updatedAt: t.string({ resolve: (s) => s.updatedAt }),
 		genre: t.string({ nullable: true, resolve: () => null }),
 		tags: t.stringList({ resolve: () => [] }),
 		durationSeconds: t.int({ nullable: true, resolve: () => null }),
 		dtxFiles: t.field({
 			type: [DtxFile],
 			resolve: (s, _args, ctx) =>
-				s.dtx_files
+				s.dtxFiles
 					.map((file, index) => ({ ...file, index, simfile: s }))
 					.filter((file): file is DtxFileParent => {
 						if (file.id == null) {
@@ -492,7 +493,7 @@ export const SimfileConnectionRef = builder
 						// downloadUrl is DB-only (no discovery fallback), so it never
 						// triggers discovery here.
 						const simsNeedingDiscovery = c.data.filter((s) => {
-							if (previewSelected && nonBlank(s.preview_url) == null) return true;
+							if (previewSelected && nonBlank(s.previewUrl) == null) return true;
 							if (dtxSelected) return true;
 							return false;
 						});
@@ -507,7 +508,7 @@ export const SimfileConnectionRef = builder
 									// the SET.DEF fetch and chart matching. The result is
 									// cached with chartsPopulated: false; chart resolvers
 									// detect this and re-discover on demand.
-									dtxFiles: dtxSelected ? s.dtx_files : [],
+									dtxFiles: dtxSelected ? s.dtxFiles : [],
 									publicBaseUrl: ctx.env.PUBLIC_SIMFILE_BUCKET_URL
 								})),
 								ctx.logger
@@ -547,9 +548,7 @@ export const SimfileConnectionRef = builder
 						// chart. Mirrors the hasUploadedFiles / files batch pattern above.
 						if (ctx.user && isNestedFieldSelected(info, 'dtxFiles', ['myChartScore'])) {
 							const chartIds = c.data.flatMap((s) =>
-								s.dtx_files
-									.map((d) => d.id)
-									.filter((id): id is number => id != null)
+								s.dtxFiles.map((d) => d.id).filter((id): id is number => id != null)
 							);
 							if (chartIds.length > 0) {
 								const cache =
@@ -581,7 +580,7 @@ export const SimfileSearchResultRef = builder
 		title: string;
 		artist: string;
 		bpm: number;
-		is_published: 0 | 1;
+		isPublished: 0 | 1;
 	}>('SimfileSearchResult')
 	.implement({
 		fields: (t) => ({
@@ -589,7 +588,7 @@ export const SimfileSearchResultRef = builder
 			title: t.exposeString('title'),
 			artist: t.exposeString('artist'),
 			bpm: t.exposeFloat('bpm'),
-			isPublished: t.boolean({ resolve: (s) => s.is_published === 1 })
+			isPublished: t.boolean({ resolve: (s) => s.isPublished === 1 })
 		})
 	});
 
@@ -668,7 +667,7 @@ builder.queryField('simfile', (t) =>
 			// simfile was inserted between the publicOrOwner scope check and
 			// here (scope passed because the row was missing), enforce the
 			// same is_published / ownership rules on the actual row.
-			if (!row.is_published && row.user_id !== ctx.user?.id) {
+			if (!row.isPublished && row.userId !== ctx.user?.id) {
 				return null;
 			}
 			return row;
@@ -793,7 +792,7 @@ builder.mutationField('createSimfile', (t) =>
 				dtxFiles: (input.dtxFiles ?? []).map((f) => ({ label: f.label, level: f.level }))
 			});
 
-			return toSimfileWithDtx(simfile, dtxFiles);
+			return { ...simfile, dtxFiles };
 		}
 	})
 );
@@ -820,7 +819,7 @@ const resolveUpdateSimfileDriveFile = async (
 			extensions: { code: 'NOT_FOUND' }
 		});
 	}
-	if (existing.user_id !== ctx.user!.id) {
+	if (existing.userId !== ctx.user!.id) {
 		throw new GraphQLError('Forbidden', { extensions: { code: 'FORBIDDEN' } });
 	}
 
@@ -953,11 +952,11 @@ builder.mutationField('updateSimfile', (t) =>
 					extensions: { code: 'NOT_FOUND' }
 				});
 			}
-			if (existing.user_id !== ctx.user!.id) {
+			if (existing.userId !== ctx.user!.id) {
 				throw new GraphQLError('Forbidden', { extensions: { code: 'FORBIDDEN' } });
 			}
 
-			const updateData: Record<string, unknown> = {};
+			const updateData: SimfileUpdate = {};
 			if (input.title != null) updateData.title = input.title;
 			if (input.artist != null) updateData.artist = input.artist;
 			if (input.bpm != null) {
@@ -968,8 +967,8 @@ builder.mutationField('updateSimfile', (t) =>
 				}
 				updateData.bpm = input.bpm;
 			}
-			if (input.isPublished != null) updateData.is_published = input.isPublished ? 1 : 0;
-			if (input.displayId !== undefined) updateData.display_id = input.displayId;
+			if (input.isPublished != null) updateData.isPublished = input.isPublished;
+			if (input.displayId !== undefined) updateData.displayId = input.displayId;
 			// When the row is Drive-bound (google_drive_file_id is set), the
 			// download_url is owned by the `updateSimfileDriveFile` mutation,
 			// which atomically updates both fields with optimistic-concurrency
@@ -982,21 +981,21 @@ builder.mutationField('updateSimfile', (t) =>
 			// a cached downloadUrl do not corrupt the pair.  An intentional
 			// switch to a manually managed URL must go through an explicit
 			// operation that atomically clears google_drive_file_id.
-			if (input.downloadUrl !== undefined && !existing.google_drive_file_id)
-				updateData.download_url = filterDownloadUrl(
+			if (input.downloadUrl !== undefined && !existing.googleDriveFileId)
+				updateData.downloadUrl = filterDownloadUrl(
 					input.downloadUrl,
 					ctx.env.PUBLIC_SIMFILE_BUCKET_URL
 				);
-			if (input.previewUrl !== undefined) updateData.preview_url = input.previewUrl;
+			if (input.previewUrl !== undefined) updateData.previewUrl = input.previewUrl;
 			if (input.videoPreviewUrl !== undefined)
-				updateData.video_preview_url = input.videoPreviewUrl;
+				updateData.videoPreviewUrl = input.videoPreviewUrl;
 			if (input.publishDate != null) {
 				if (Number.isNaN(Date.parse(input.publishDate))) {
 					throw new GraphQLError('Invalid publishDate', {
 						extensions: { code: 'BAD_USER_INPUT' }
 					});
 				}
-				updateData.publish_date = input.publishDate;
+				updateData.publishDate = input.publishDate;
 			}
 
 			if (Object.keys(updateData).length === 0) {
@@ -1008,10 +1007,10 @@ builder.mutationField('updateSimfile', (t) =>
 			try {
 				const updatedRow = await updateSimfile(ctx.db, numeric, updateData);
 				// Re-read to get the joined DTX files; fall back to the authoritative
-				// RETURNING * row if the simfile is concurrently deleted between
+				// RETURNING row if the simfile is concurrently deleted between
 				// update and read (avoids a false NOT_FOUND on a successful update).
 				const full = await getSimfile(ctx.db, numeric);
-				return full ?? toSimfileWithDtx(updatedRow, []);
+				return full ?? { ...updatedRow, dtxFiles: [] };
 			} catch (err) {
 				if (err instanceof Error && err.message.includes('not found')) {
 					throw new GraphQLError('Simfile not found', {
@@ -1050,7 +1049,7 @@ builder.mutationField('deleteSimfile', (t) =>
 					extensions: { code: 'NOT_FOUND' }
 				});
 			}
-			if (existing.user_id !== ctx.user!.id) {
+			if (existing.userId !== ctx.user!.id) {
 				throw new GraphQLError('Forbidden', { extensions: { code: 'FORBIDDEN' } });
 			}
 

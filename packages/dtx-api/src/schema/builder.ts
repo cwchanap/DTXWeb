@@ -39,7 +39,7 @@ const loadOwner = (ctx: Ctx, cacheKey: string): Promise<OwnerCacheEntry | null> 
 	const promise = getSimfileOwner(ctx.db, id)
 		.then((row): OwnerCacheEntry | null => {
 			const entry: OwnerCacheEntry | null = row
-				? { userId: row.user_id, isPublished: row.is_published === 1 }
+				? { userId: row.userId, isPublished: row.isPublished === 1 }
 				: null;
 			// Populate the resolved cache so subsequent (non-concurrent) callers skip the DB.
 			ctx.ownerByIdCache.set(cacheKey, entry);

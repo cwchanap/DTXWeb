@@ -18,7 +18,17 @@ import {
 	listUserChartScores,
 	getChartVisibilityBatch,
 	updateSimfile,
-	updateSimfileDriveFile
+	updateSimfileDriveFile,
+	getSimfile,
+	getSimfileOwner,
+	listSimfiles,
+	searchSimfiles,
+	getNextDisplayId,
+	createSimfile,
+	createDtxFiles,
+	deleteSimfile,
+	getUserProfile,
+	upsertUserProfile
 } from './queries';
 import type { D1Database } from '@cloudflare/workers-types';
 
@@ -140,32 +150,32 @@ beforeEach(async () => {
 
 const scoreInput = (
 	overrides: Partial<{
-		is_best: boolean;
+		isBest: boolean;
 		score: number | null;
-		achievement_rate: number | null;
-		rank_label: string | null;
+		achievementRate: number | null;
+		rankLabel: string | null;
 		cleared: boolean | null;
 		perfect: number | null;
 		great: number | null;
 		good: number | null;
 		poor: number | null;
 		miss: number | null;
-		performed_at: string | null;
-		display_order: number | null;
+		performedAt: string | null;
+		displayOrder: number | null;
 	}> = {}
 ) => ({
-	is_best: false,
+	isBest: false,
 	score: null,
-	achievement_rate: null,
-	rank_label: null,
+	achievementRate: null,
+	rankLabel: null,
 	cleared: null,
 	perfect: null,
 	great: null,
 	good: null,
 	poor: null,
 	miss: null,
-	performed_at: null,
-	display_order: null,
+	performedAt: null,
+	displayOrder: null,
 	...overrides
 });
 
@@ -202,8 +212,8 @@ describe('Google Drive file migration and owner-constrained update (real D1)', (
 			googleDriveFileId: 'drive-file-123',
 			downloadUrl: 'https://drive.google.com/uc?id=drive-file-123'
 		});
-		expect(updated.google_drive_file_id).toBe('drive-file-123');
-		expect(updated.download_url).toBe('https://drive.google.com/uc?id=drive-file-123');
+		expect(updated.googleDriveFileId).toBe('drive-file-123');
+		expect(updated.downloadUrl).toBe('https://drive.google.com/uc?id=drive-file-123');
 
 		const persisted = await db
 			.prepare('SELECT google_drive_file_id, download_url FROM simfiles WHERE id = ?')
@@ -242,7 +252,7 @@ describe('Google Drive file migration and owner-constrained update (real D1)', (
 			downloadUrl: 'https://drive.google.com/uc?id=first-upload-file',
 			expectNoExistingDriveFile: true
 		});
-		expect(updated.google_drive_file_id).toBe('first-upload-file');
+		expect(updated.googleDriveFileId).toBe('first-upload-file');
 	});
 
 	it('rejects a FirstUpload guard when the row already has a Drive binding', async () => {
@@ -282,7 +292,7 @@ describe('Google Drive file migration and owner-constrained update (real D1)', (
 			downloadUrl: 'https://drive.google.com/uc?id=replacement-file',
 			expectedPreviousDriveFileId: 'initial-file'
 		});
-		expect(updated.google_drive_file_id).toBe('replacement-file');
+		expect(updated.googleDriveFileId).toBe('replacement-file');
 	});
 
 	it('rejects an ExplicitReplacement guard when the binding changed to a different file', async () => {
@@ -451,12 +461,12 @@ describe('updateSimfile preserves the Drive URL invariant (real D1)', () => {
 		// change. The CASE expression in updateSimfile must keep URL-Y.
 		const updated = await updateSimfile(db, 1, {
 			title: 'Updated Title',
-			download_url: 'https://ext.example/stale-url-x'
+			downloadUrl: 'https://ext.example/stale-url-x'
 		});
 
 		expect(updated.title).toBe('Updated Title');
-		expect(updated.google_drive_file_id).toBe('device-b-file-y');
-		expect(updated.download_url).toBe('https://drive.google.com/uc?id=device-b-file-y');
+		expect(updated.googleDriveFileId).toBe('device-b-file-y');
+		expect(updated.downloadUrl).toBe('https://drive.google.com/uc?id=device-b-file-y');
 
 		// Verify persistence — the binding pair is intact.
 		const persisted = await db
@@ -477,10 +487,10 @@ describe('updateSimfile preserves the Drive URL invariant (real D1)', () => {
 	it('still applies download_url when the row has no Drive binding', async () => {
 		// No binding exists — the CASE branch assigns the supplied URL.
 		const updated = await updateSimfile(db, 1, {
-			download_url: 'https://ext.example/manual-url'
+			downloadUrl: 'https://ext.example/manual-url'
 		});
-		expect(updated.download_url).toBe('https://ext.example/manual-url');
-		expect(updated.google_drive_file_id).toBeNull();
+		expect(updated.downloadUrl).toBe('https://ext.example/manual-url');
+		expect(updated.googleDriveFileId).toBeNull();
 
 		const persisted = await db
 			.prepare('SELECT google_drive_file_id, download_url FROM simfiles WHERE id = ?')
@@ -494,9 +504,9 @@ describe('updateSimfile preserves the Drive URL invariant (real D1)', () => {
 
 	it('clears download_url via a generic update only when no binding exists', async () => {
 		// No binding — explicitly clearing download_url is permitted.
-		const updated = await updateSimfile(db, 1, { download_url: null });
-		expect(updated.download_url).toBeNull();
-		expect(updated.google_drive_file_id).toBeNull();
+		const updated = await updateSimfile(db, 1, { downloadUrl: null });
+		expect(updated.downloadUrl).toBeNull();
+		expect(updated.googleDriveFileId).toBeNull();
 	});
 
 	it('does not clear a Drive-bound download_url via a generic update sending null', async () => {
@@ -507,9 +517,9 @@ describe('updateSimfile preserves the Drive URL invariant (real D1)', () => {
 			downloadUrl: 'https://drive.google.com/uc?id=device-b-file-y'
 		});
 
-		const updated = await updateSimfile(db, 1, { download_url: null });
-		expect(updated.google_drive_file_id).toBe('device-b-file-y');
-		expect(updated.download_url).toBe('https://drive.google.com/uc?id=device-b-file-y');
+		const updated = await updateSimfile(db, 1, { downloadUrl: null });
+		expect(updated.googleDriveFileId).toBe('device-b-file-y');
+		expect(updated.downloadUrl).toBe('https://drive.google.com/uc?id=device-b-file-y');
 	});
 });
 
@@ -526,30 +536,30 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 			bestRankLabel: 'SS',
 			lastPlayedAt: '2026-08-14T13:00:00Z',
 			scores: [
-				scoreInput({ is_best: true, score: 950000 }),
-				scoreInput({ is_best: false, achievement_rate: 82.4, display_order: 1 })
+				scoreInput({ isBest: true, score: 950000 }),
+				scoreInput({ isBest: false, achievementRate: 82.4, displayOrder: 1 })
 			]
 		});
 
-		expect(result.chart_id).toBe(1);
-		expect(result.user_id).toBe('user-1');
-		expect(result.play_count).toBe(10);
-		expect(result.clear_count).toBe(4);
-		expect(result.full_combo).toBe(1);
-		expect(result.max_combo).toBe(812);
-		expect(result.best_achievement_rate).toBe(96.25);
-		expect(result.best_rank_label).toBe('SS');
-		expect(result.last_played_at).toBe('2026-08-14T13:00:00Z');
+		expect(result.chartId).toBe(1);
+		expect(result.userId).toBe('user-1');
+		expect(result.playCount).toBe(10);
+		expect(result.clearCount).toBe(4);
+		expect(result.fullCombo).toBe(1);
+		expect(result.maxCombo).toBe(812);
+		expect(result.bestAchievementRate).toBe(96.25);
+		expect(result.bestRankLabel).toBe('SS');
+		expect(result.lastPlayedAt).toBe('2026-08-14T13:00:00Z');
 
 		// Verify the scores were inserted via the subquery resolution.
 		const fetched = await getUserChartScore(db, 'user-1', 1);
 		expect(fetched).not.toBeNull();
 		expect(fetched!.scores).toHaveLength(2);
 		// is_best DESC ordering: best row first.
-		expect(fetched!.scores[0].is_best).toBe(1);
+		expect(fetched!.scores[0].isBest).toBe(1);
 		expect(fetched!.scores[0].score).toBe(950000);
-		expect(fetched!.scores[1].is_best).toBe(0);
-		expect(fetched!.scores[1].display_order).toBe(1);
+		expect(fetched!.scores[1].isBest).toBe(0);
+		expect(fetched!.scores[1].displayOrder).toBe(1);
 	});
 
 	it('replaces old scores when called again (old scores gone, new present)', async () => {
@@ -561,9 +571,9 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 			clearCount: 4,
 			...defaultChartScoreFields,
 			scores: [
-				scoreInput({ is_best: true, score: 950000 }),
-				scoreInput({ is_best: false, display_order: 1, achievement_rate: 80.0 }),
-				scoreInput({ is_best: false, display_order: 2, achievement_rate: 70.0 })
+				scoreInput({ isBest: true, score: 950000 }),
+				scoreInput({ isBest: false, displayOrder: 1, achievementRate: 80.0 }),
+				scoreInput({ isBest: false, displayOrder: 2, achievementRate: 70.0 })
 			]
 		});
 
@@ -577,16 +587,16 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 			playCount: 15,
 			clearCount: 8,
 			...defaultChartScoreFields,
-			scores: [scoreInput({ is_best: true, score: 990000 })]
+			scores: [scoreInput({ isBest: true, score: 990000 })]
 		});
 
-		expect(result.play_count).toBe(15);
-		expect(result.clear_count).toBe(8);
+		expect(result.playCount).toBe(15);
+		expect(result.clearCount).toBe(8);
 
 		fetched = await getUserChartScore(db, 'user-1', 1);
 		expect(fetched!.scores).toHaveLength(1);
 		expect(fetched!.scores[0].score).toBe(990000);
-		expect(fetched!.scores[0].achievement_rate).toBeNull();
+		expect(fetched!.scores[0].achievementRate).toBeNull();
 	});
 
 	it('upserts the chart_scores aggregate on conflict (same user + chart)', async () => {
@@ -599,7 +609,7 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 			...defaultChartScoreFields,
 			scores: []
 		});
-		expect(first.play_count).toBe(5);
+		expect(first.playCount).toBe(5);
 
 		// Second call with same (user, chart) hits ON CONFLICT -> UPDATE.
 		const second = await upsertChartScoreAndReplaceScores(db, {
@@ -611,8 +621,8 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 			scores: []
 		});
 		expect(second.id).toBe(first.id); // same row, updated
-		expect(second.play_count).toBe(20);
-		expect(second.clear_count).toBe(10);
+		expect(second.playCount).toBe(20);
+		expect(second.clearCount).toBe(10);
 
 		// Only one chart_scores row exists (unique index enforced).
 		const rows = await db
@@ -731,7 +741,7 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 				playCount: 99,
 				clearCount: 99,
 				...defaultChartScoreFields,
-				scores: [scoreInput({ is_best: true, score: 999999 })]
+				scores: [scoreInput({ isBest: true, score: 999999 })]
 			})
 		).rejects.toThrow();
 
@@ -777,7 +787,7 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 				playCount: 1,
 				clearCount: 1,
 				...defaultChartScoreFields,
-				scores: [scoreInput({ is_best: true, score: 900000 })]
+				scores: [scoreInput({ isBest: true, score: 900000 })]
 			})
 		).rejects.toThrow();
 
@@ -798,9 +808,9 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 			playCount: 3,
 			clearCount: 1,
 			...defaultChartScoreFields,
-			scores: [scoreInput({ is_best: true, score: 700000 })]
+			scores: [scoreInput({ isBest: true, score: 700000 })]
 		});
-		expect(result.user_id).toBe('user-1');
+		expect(result.userId).toBe('user-1');
 		const fetched = await getUserChartScore(db, 'user-1', 1);
 		expect(fetched!.scores).toHaveLength(1);
 	});
@@ -812,7 +822,7 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 			playCount: 2,
 			clearCount: 1,
 			...defaultChartScoreFields,
-			scores: [scoreInput({ is_best: true, score: 700000 }), scoreInput({ display_order: 1 })]
+			scores: [scoreInput({ isBest: true, score: 700000 }), scoreInput({ displayOrder: 1 })]
 		});
 
 		const second = await upsertChartScoreAndReplaceScores(db, {
@@ -826,10 +836,10 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 			bestRankLabel: 'A',
 			lastPlayedAt: null,
 			scores: [
-				scoreInput({ is_best: true, score: 800000 }),
-				scoreInput({ display_order: 1 }),
-				scoreInput({ display_order: 2 }),
-				scoreInput({ display_order: 3 })
+				scoreInput({ isBest: true, score: 800000 }),
+				scoreInput({ displayOrder: 1 }),
+				scoreInput({ displayOrder: 2 }),
+				scoreInput({ displayOrder: 3 })
 			]
 		});
 
@@ -849,31 +859,31 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 			lastPlayedAt: '2026-10-04T18:30:00Z',
 			scores: [
 				scoreInput({
-					display_order: 2,
-					achievement_rate: 83.25,
-					rank_label: 'A',
+					displayOrder: 2,
+					achievementRate: 83.25,
+					rankLabel: 'A',
 					cleared: false,
 					perfect: 31,
 					great: 22,
 					good: 13,
 					poor: 4,
 					miss: 1,
-					performed_at: '2026-10-02T14:00:00Z'
+					performedAt: '2026-10-02T14:00:00Z'
 				}),
 				scoreInput({
-					display_order: 1,
-					achievement_rate: 94.5,
-					rank_label: 'S',
+					displayOrder: 1,
+					achievementRate: 94.5,
+					rankLabel: 'S',
 					cleared: true,
 					perfect: 61,
 					great: 42,
 					good: 23,
 					poor: 4,
 					miss: 2,
-					performed_at: '2026-10-03T16:00:00Z'
+					performedAt: '2026-10-03T16:00:00Z'
 				}),
 				scoreInput({
-					is_best: true,
+					isBest: true,
 					score: 990000,
 					perfect: 501,
 					great: 402,
@@ -886,68 +896,66 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 
 		expect(second.id).toBe(first.id);
 		expect(third.id).toBe(first.id);
-		expect(third.created_at).toBe(first.created_at);
-		expect(Date.parse(third.updated_at)).toBeGreaterThan(Date.parse(first.updated_at));
+		expect(third.createdAt).toBe(first.createdAt);
+		expect(Date.parse(third.updatedAt)).toBeGreaterThan(Date.parse(first.updatedAt));
 		expect(third).toMatchObject({
-			chart_id: 1,
-			user_id: 'user-1',
-			play_count: 9,
-			clear_count: 7,
-			full_combo: 0,
-			max_combo: 913,
-			best_achievement_rate: 98.5,
-			best_rank_label: null,
-			last_played_at: '2026-10-04T18:30:00Z'
+			chartId: 1,
+			userId: 'user-1',
+			playCount: 9,
+			clearCount: 7,
+			fullCombo: 0,
+			maxCombo: 913,
+			bestAchievementRate: 98.5,
+			bestRankLabel: null,
+			lastPlayedAt: '2026-10-04T18:30:00Z'
 		});
 
 		const finalBest = {
-			is_best: 1,
+			isBest: 1,
 			score: 990000,
-			achievement_rate: null,
-			rank_label: null,
+			achievementRate: null,
+			rankLabel: null,
 			cleared: null,
 			perfect: 501,
 			great: 402,
 			good: 303,
 			poor: 204,
 			miss: 105,
-			performed_at: null,
-			display_order: null
+			performedAt: null,
+			displayOrder: null
 		};
 		const finalRecent1 = {
-			is_best: 0,
+			isBest: 0,
 			score: null,
-			achievement_rate: 94.5,
-			rank_label: 'S',
+			achievementRate: 94.5,
+			rankLabel: 'S',
 			cleared: 1,
 			perfect: 61,
 			great: 42,
 			good: 23,
 			poor: 4,
 			miss: 2,
-			performed_at: '2026-10-03T16:00:00Z',
-			display_order: 1
+			performedAt: '2026-10-03T16:00:00Z',
+			displayOrder: 1
 		};
 		const finalRecent2 = {
-			is_best: 0,
+			isBest: 0,
 			score: null,
-			achievement_rate: 83.25,
-			rank_label: 'A',
+			achievementRate: 83.25,
+			rankLabel: 'A',
 			cleared: 0,
 			perfect: 31,
 			great: 22,
 			good: 13,
 			poor: 4,
 			miss: 1,
-			performed_at: '2026-10-02T14:00:00Z',
-			display_order: 2
+			performedAt: '2026-10-02T14:00:00Z',
+			displayOrder: 2
 		};
 
 		const fetched = await getUserChartScore(db, 'user-1', 1);
 		expect(fetched).not.toBeNull();
-		const projected = fetched!.scores.map(
-			({ id, chart_score_id, created_at, ...rest }) => rest
-		);
+		const projected = fetched!.scores.map(({ id, chartScoreId, createdAt, ...rest }) => rest);
 		expect(projected).toEqual([finalBest, finalRecent1, finalRecent2]);
 
 		const scoreCount = await db
@@ -992,7 +1000,7 @@ describe('D1 CHECK constraints (real D1)', () => {
 				playCount: 1,
 				clearCount: 0,
 				...defaultChartScoreFields,
-				scores: [scoreInput({ is_best: true, score: -100 })]
+				scores: [scoreInput({ isBest: true, score: -100 })]
 			})
 		).rejects.toThrow();
 	});
@@ -1005,7 +1013,7 @@ describe('D1 CHECK constraints (real D1)', () => {
 				playCount: 1,
 				clearCount: 0,
 				...defaultChartScoreFields,
-				scores: [scoreInput({ is_best: false, score: 100, achievement_rate: 150.0 })]
+				scores: [scoreInput({ isBest: false, score: 100, achievementRate: 150.0 })]
 			})
 		).rejects.toThrow();
 	});
@@ -1018,7 +1026,7 @@ describe('D1 CHECK constraints (real D1)', () => {
 				playCount: 1,
 				clearCount: 0,
 				...defaultChartScoreFields,
-				scores: [scoreInput({ is_best: false, display_order: 6 })]
+				scores: [scoreInput({ isBest: false, displayOrder: 6 })]
 			})
 		).rejects.toThrow();
 	});
@@ -1066,7 +1074,7 @@ describe('D1 partial unique indexes (real D1)', () => {
 			playCount: 1,
 			clearCount: 1,
 			...defaultChartScoreFields,
-			scores: [scoreInput({ is_best: true, score: 900000 })]
+			scores: [scoreInput({ isBest: true, score: 900000 })]
 		});
 
 		const chartScore = await getUserChartScore(db, 'user-1', 1);
@@ -1088,8 +1096,8 @@ describe('D1 partial unique indexes (real D1)', () => {
 			clearCount: 2,
 			...defaultChartScoreFields,
 			scores: [
-				scoreInput({ is_best: true, score: 900000 }),
-				scoreInput({ is_best: false, display_order: 1, achievement_rate: 80.0 })
+				scoreInput({ isBest: true, score: 900000 }),
+				scoreInput({ isBest: false, displayOrder: 1, achievementRate: 80.0 })
 			]
 		});
 
@@ -1120,9 +1128,9 @@ describe('D1 partial unique indexes (real D1)', () => {
 			clearCount: 2,
 			...defaultChartScoreFields,
 			scores: [
-				scoreInput({ is_best: true, score: 900000 }),
-				scoreInput({ is_best: false, display_order: null }),
-				scoreInput({ is_best: false, display_order: null })
+				scoreInput({ isBest: true, score: 900000 }),
+				scoreInput({ isBest: false, displayOrder: null }),
+				scoreInput({ isBest: false, displayOrder: null })
 			]
 		});
 
@@ -1136,7 +1144,7 @@ describe('D1 partial unique indexes (real D1)', () => {
 // or a broken visibility filter / recency ORDER BY would pass the mocks but
 // fail in prod. This block seeds two users against real D1 and verifies
 // pagination, the visibility filter (published OR owned), the
-// ORDER BY MAX(cs.updated_at) recency ordering, the batched chart-score fetch,
+// ORDER BY MAX(cs.updatedAt) recency ordering, the batched chart-score fetch,
 // and the visibility-batch map shape.
 //
 // Fixture (all ids are explicit so assertions can reference them):
@@ -1220,7 +1228,7 @@ describe('read-path SQL (real D1)', () => {
 			// chart_score on it. A broken filter would leak it.
 			expect(count).toBe(3);
 			expect(data.map((s) => s.id)).toEqual([1, 2, 4]);
-			// Recency: MAX(cs.updated_at) DESC -> sim1 (07-10), sim2 (07-09), sim4 (07-08).
+			// Recency: MAX(cs.updatedAt) DESC -> sim1 (07-10), sim2 (07-09), sim4 (07-08).
 			expect(data.map((s) => s.title)).toEqual(['Pub Other', 'Mine Unpub', 'Pub Other 2']);
 		});
 
@@ -1299,7 +1307,7 @@ describe('read-path SQL (real D1)', () => {
 				pageSize: 20
 			});
 			const sim1 = data.find((s) => s.id === 1);
-			expect(sim1?.dtx_files).toEqual([{ id: 10, level: 5, label: 'BASIC' }]);
+			expect(sim1?.dtxFiles).toEqual([{ id: 10, level: 5, label: 'BASIC' }]);
 		});
 
 		it('returns empty data with count 0 for a user with no scores', async () => {
@@ -1311,6 +1319,23 @@ describe('read-path SQL (real D1)', () => {
 			expect(count).toBe(0);
 			expect(data).toEqual([]);
 		});
+
+		it('clamps page 0 to the first page and returns count for a page past the data', async () => {
+			const clamped = await listUserScoredSimfiles(db, {
+				userId: 'user-1',
+				page: 0,
+				pageSize: 2
+			});
+			expect(clamped.count).toBe(3);
+			expect(clamped.data.map((s) => s.id)).toEqual([1, 2]);
+
+			const beyond = await listUserScoredSimfiles(db, {
+				userId: 'user-1',
+				page: 999,
+				pageSize: 2
+			});
+			expect(beyond).toEqual({ data: [], count: 3 });
+		});
 	});
 
 	describe('listUserChartScores', () => {
@@ -1320,18 +1345,18 @@ describe('read-path SQL (real D1)', () => {
 			expect(map.size).toBe(2);
 			const chart10 = map.get(10)!;
 			expect(chart10.chartScore.id).toBe(100);
-			expect(chart10.chartScore.play_count).toBe(7);
+			expect(chart10.chartScore.playCount).toBe(7);
 			// best-first (is_best DESC), then display_order ASC.
 			expect(chart10.scores).toHaveLength(2);
-			expect(chart10.scores[0].is_best).toBe(1);
+			expect(chart10.scores[0].isBest).toBe(1);
 			expect(chart10.scores[0].score).toBe(950000);
-			expect(chart10.scores[1].is_best).toBe(0);
-			expect(chart10.scores[1].display_order).toBe(1);
+			expect(chart10.scores[1].isBest).toBe(0);
+			expect(chart10.scores[1].displayOrder).toBe(1);
 
 			const chart11 = map.get(11)!;
 			expect(chart11.chartScore.id).toBe(101);
 			expect(chart11.scores).toHaveLength(1);
-			expect(chart11.scores[0].is_best).toBe(1);
+			expect(chart11.scores[0].isBest).toBe(1);
 		});
 
 		it('returns an empty map for an empty chart-id list', async () => {
@@ -1355,10 +1380,10 @@ describe('read-path SQL (real D1)', () => {
 		it('resolves owner + published flag for each chart id', async () => {
 			const map = await getChartVisibilityBatch(db, [10, 11, 12, 13]);
 			expect(map.size).toBe(4);
-			expect(map.get(10)).toEqual({ user_id: 'user-2', is_published: 1 });
-			expect(map.get(11)).toEqual({ user_id: 'user-1', is_published: 0 });
-			expect(map.get(12)).toEqual({ user_id: 'user-2', is_published: 0 });
-			expect(map.get(13)).toEqual({ user_id: 'user-2', is_published: 1 });
+			expect(map.get(10)).toEqual({ userId: 'user-2', isPublished: 1 });
+			expect(map.get(11)).toEqual({ userId: 'user-1', isPublished: 0 });
+			expect(map.get(12)).toEqual({ userId: 'user-2', isPublished: 0 });
+			expect(map.get(13)).toEqual({ userId: 'user-2', isPublished: 1 });
 		});
 
 		it('omits unknown chart ids from the map', async () => {
@@ -1372,5 +1397,346 @@ describe('read-path SQL (real D1)', () => {
 			const map = await getChartVisibilityBatch(db, []);
 			expect(map.size).toBe(0);
 		});
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Simfile/user/profile CRUD and paged reads. These cases were previously only
+// covered by the mock-based queries.test.ts; the real-D1 cases below keep the
+// meaningful behavior (atomic display-id allocation, escaped LIKE, published
+// projection, ordered deletes, chunking) without porting builder/bind asserts.
+// ---------------------------------------------------------------------------
+
+const clearCatalog = async () => {
+	await db.batch(
+		[
+			'DELETE FROM scores',
+			'DELETE FROM chart_scores',
+			'DELETE FROM dtx_files',
+			'DELETE FROM simfiles',
+			'DELETE FROM user_profiles'
+		].map((statement) => db.prepare(statement))
+	);
+};
+
+describe('simfile reads and writes (real D1)', () => {
+	beforeEach(async () => {
+		await clearCatalog();
+	});
+
+	it('getSimfile returns a joined row with ascending chart ids and null when missing', async () => {
+		const simfile = await createSimfile(db, {
+			title: 'Joined',
+			artist: 'Artist',
+			bpm: 120,
+			userId: 'user-1',
+			isPublished: true
+		});
+		await createDtxFiles(db, [
+			{ label: 'BSC', level: 5, simfileId: simfile.id },
+			{ label: 'ADV', level: 8, simfileId: simfile.id }
+		]);
+
+		const row = await getSimfile(db, simfile.id);
+		expect(row).toMatchObject({
+			id: simfile.id,
+			title: 'Joined',
+			userId: 'user-1',
+			isPublished: 1,
+			dtxFiles: [
+				{ label: 'BSC', level: 5 },
+				{ label: 'ADV', level: 8 }
+			]
+		});
+		expect(await getSimfile(db, 9999)).toBeNull();
+	});
+
+	it('getSimfileOwner returns the owner flags and null when missing', async () => {
+		const simfile = await createSimfile(db, {
+			bpm: 120,
+			userId: 'user-7',
+			isPublished: false
+		});
+		expect(await getSimfileOwner(db, simfile.id)).toEqual({
+			userId: 'user-7',
+			isPublished: 0
+		});
+		expect(await getSimfileOwner(db, 9999)).toBeNull();
+	});
+
+	it('listSimfiles filters MINE rows and orders published rows by publish date', async () => {
+		const older = await createSimfile(db, {
+			title: 'Older',
+			bpm: 120,
+			userId: 'user-2',
+			isPublished: true,
+			publishDate: '2026-01-01T00:00:00Z'
+		});
+		await createSimfile(db, {
+			title: 'Mine',
+			bpm: 120,
+			userId: 'user-1',
+			isPublished: false
+		});
+		await createSimfile(db, {
+			title: 'Newer',
+			bpm: 120,
+			userId: 'user-2',
+			isPublished: true,
+			publishDate: '2026-02-01T00:00:00Z'
+		});
+		await updateSimfileDriveFile(db, older.id, 'user-2', {
+			googleDriveFileId: 'drive-older',
+			downloadUrl: 'https://drive.google.com/uc?id=drive-older'
+		});
+		await createDtxFiles(db, [
+			{ label: 'BSC', level: 5, simfileId: older.id },
+			{ label: 'ADV', level: 8, simfileId: older.id }
+		]);
+
+		const mine = await listSimfiles(db, { userId: 'user-1' });
+		expect(mine.count).toBe(1);
+		expect(mine.data.map((row) => row.title)).toEqual(['Mine']);
+
+		const published = await listSimfiles(db, { publishedOnly: true });
+		expect(published.count).toBe(2);
+		expect(published.data.map((row) => row.title)).toEqual(['Newer', 'Older']);
+		// Published projection omits owner-only columns.
+		expect(published.data[1]).not.toHaveProperty('userId');
+		expect(published.data[1]).not.toHaveProperty('googleDriveFileId');
+		// Batched chart rows keep ascending id order.
+		expect(published.data[1].dtxFiles.map((file) => file.label)).toEqual(['BSC', 'ADV']);
+
+		const secondPage = await listSimfiles(db, { publishedOnly: true, page: 2, pageSize: 1 });
+		expect(secondPage.data.map((row) => row.title)).toEqual(['Older']);
+	});
+
+	it('listSimfiles treats LIKE metacharacters literally and keeps counts/paging', async () => {
+		await createSimfile(db, {
+			title: '100% Match',
+			bpm: 120,
+			userId: 'u',
+			isPublished: true,
+			publishDate: '2026-01-01T00:00:00Z'
+		});
+		await createSimfile(db, {
+			title: '100x Match',
+			bpm: 120,
+			userId: 'u',
+			isPublished: true,
+			publishDate: '2026-01-02T00:00:00Z'
+		});
+		await createSimfile(db, {
+			title: 'under_score',
+			bpm: 120,
+			userId: 'u',
+			isPublished: true,
+			publishDate: '2026-01-03T00:00:00Z'
+		});
+
+		const percent = await listSimfiles(db, { publishedOnly: true, search: '%' });
+		expect(percent.count).toBe(1);
+		expect(percent.data.map((row) => row.title)).toEqual(['100% Match']);
+
+		const underscore = await listSimfiles(db, { publishedOnly: true, search: '_' });
+		expect(underscore.data.map((row) => row.title)).toEqual(['under_score']);
+
+		// page 0 clamps to page 1 instead of producing a negative offset.
+		const clamped = await listSimfiles(db, { publishedOnly: true, page: 0, pageSize: 2 });
+		expect(clamped.data.map((row) => row.title)).toEqual(['under_score', '100x Match']);
+		expect(clamped.count).toBe(3);
+	});
+
+	it('searchSimfiles applies visibility, literal escaping and excluded-id over-fetch', async () => {
+		expect(await searchSimfiles(db, { query: '   ', userId: 'user-1' })).toEqual([]);
+
+		const ids: number[] = [];
+		for (let i = 0; i < 25; i++) {
+			const row = await createSimfile(db, {
+				title: `Needle ${i}`,
+				artist: 'A',
+				bpm: 120,
+				userId: 'user-2',
+				isPublished: true,
+				publishDate: `2026-01-${String(i + 1).padStart(2, '0')}T00:00:00Z`
+			});
+			ids.push(row.id);
+		}
+		await createSimfile(db, {
+			title: 'Needle Private',
+			bpm: 120,
+			userId: 'user-2',
+			isPublished: false
+		});
+		await createSimfile(db, {
+			title: 'Needle Mine',
+			bpm: 120,
+			userId: 'user-1',
+			isPublished: false
+		});
+		await createSimfile(db, {
+			title: 'Literal 100%',
+			bpm: 120,
+			userId: 'user-2',
+			isPublished: true
+		});
+
+		const visible = await searchSimfiles(db, { query: 'Needle', userId: 'user-1', limit: 50 });
+		expect(visible.map((row) => row.title)).toContain('Needle Mine');
+		expect(visible.map((row) => row.title)).not.toContain('Needle Private');
+		expect(await searchSimfiles(db, { query: 'Needle', userId: 'user-1' })).toHaveLength(8);
+
+		const escaped = await searchSimfiles(db, { query: '100%', userId: 'user-1' });
+		expect(escaped.map((row) => row.title)).toEqual(['Literal 100%']);
+
+		// Over-fetch by excluded ids so valid rows past the excluded prefix survive.
+		const page = await searchSimfiles(db, {
+			query: 'Needle',
+			userId: 'user-1',
+			limit: 5,
+			excludeIds: ids.slice(0, 10)
+		});
+		expect(page.map((row) => row.id)).toEqual(ids.slice(10, 15));
+	});
+
+	it('allocates per-user display ids atomically and honours explicit ids', async () => {
+		expect(await getNextDisplayId(db, 'user-1')).toBe(1);
+
+		const first = await createSimfile(db, { bpm: 120, userId: 'user-1' });
+		const second = await createSimfile(db, { bpm: 120, userId: 'user-1' });
+		const otherUser = await createSimfile(db, { bpm: 120, userId: 'user-2' });
+		const explicit = await createSimfile(db, { bpm: 120, userId: 'user-1', displayId: 12 });
+		const zeroAllocates = await createSimfile(db, {
+			bpm: 120,
+			userId: 'user-1',
+			displayId: 0
+		});
+
+		expect([first.displayId, second.displayId, otherUser.displayId]).toEqual([1, 2, 1]);
+		expect(explicit.displayId).toBe(12);
+		expect(zeroAllocates.displayId).toBe(13);
+		expect(await getNextDisplayId(db, 'user-1')).toBe(14);
+		expect(first).toMatchObject({ title: '', artist: '', isPublished: 0, downloadUrl: null });
+		expect(first.createdAt).toBe(first.publishDate);
+	});
+
+	it('updateSimfile rejects empty payloads and missing rows', async () => {
+		const simfile = await createSimfile(db, { bpm: 120, userId: 'user-1' });
+		await expect(updateSimfile(db, simfile.id, {})).rejects.toThrow('No fields to update');
+		await expect(updateSimfile(db, 9999, { title: 'x' })).rejects.toThrow('Simfile not found');
+
+		const updated = await updateSimfile(db, simfile.id, {
+			title: 'Renamed',
+			isPublished: true,
+			previewUrl: 'https://example/preview.mp3'
+		});
+		expect(updated).toMatchObject({
+			title: 'Renamed',
+			isPublished: 1,
+			previewUrl: 'https://example/preview.mp3'
+		});
+	});
+
+	it('createDtxFiles returns inserted rows in order and handles an empty list', async () => {
+		const simfile = await createSimfile(db, { bpm: 120, userId: 'user-1' });
+		expect(await createDtxFiles(db, [])).toEqual([]);
+		const rows = await createDtxFiles(db, [
+			{ label: 'BSC', level: 5, simfileId: simfile.id },
+			{ label: 'ADV', level: 8, simfileId: simfile.id }
+		]);
+		expect(rows.map((row) => ({ label: row.label, level: row.level }))).toEqual([
+			{ label: 'BSC', level: 5 },
+			{ label: 'ADV', level: 8 }
+		]);
+	});
+
+	it('deleteSimfile removes scores, chart scores, charts and the simfile in order', async () => {
+		const simfile = await createSimfile(db, { bpm: 120, userId: 'user-1', isPublished: true });
+		const [chart] = await createDtxFiles(db, [
+			{ label: 'BSC', level: 5, simfileId: simfile.id }
+		]);
+		await upsertChartScoreAndReplaceScores(db, {
+			chartId: chart.id,
+			userId: 'user-1',
+			playCount: 1,
+			clearCount: 1,
+			...defaultChartScoreFields,
+			scores: [scoreInput({ isBest: true, score: 1 })]
+		});
+
+		await deleteSimfile(db, simfile.id);
+
+		for (const table of ['scores', 'chart_scores', 'dtx_files', 'simfiles']) {
+			const row = await db
+				.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`)
+				.first<{ cnt: number }>();
+			expect({ table, cnt: row!.cnt }).toEqual({ table, cnt: 0 });
+		}
+		await expect(deleteSimfile(db, 9999)).rejects.toThrow('Simfile not found');
+	});
+
+	it('user profiles insert, read and update through upsert', async () => {
+		expect(await getUserProfile(db, 'user-1')).toBeNull();
+		const inserted = await upsertUserProfile(db, { userId: 'user-1', username: 'alice' });
+		expect(inserted).toMatchObject({ userId: 'user-1', username: 'alice' });
+
+		const updated = await upsertUserProfile(db, { userId: 'user-1', username: 'alice2' });
+		expect(updated.id).toBe(inserted.id);
+		expect(updated.username).toBe('alice2');
+		expect(await getUserProfile(db, 'user-1')).toEqual(updated);
+	});
+
+	it('keeps chart scores isolated per user on the same chart', async () => {
+		const simfile = await createSimfile(db, {
+			bpm: 120,
+			userId: 'user-1',
+			isPublished: true
+		});
+		const [chart] = await createDtxFiles(db, [
+			{ label: 'BSC', level: 5, simfileId: simfile.id }
+		]);
+
+		for (const [userId, playCount] of [
+			['user-1', 3],
+			['user-2', 9]
+		] as const) {
+			await upsertChartScoreAndReplaceScores(db, {
+				chartId: chart.id,
+				userId,
+				playCount,
+				clearCount: 0,
+				...defaultChartScoreFields,
+				scores: [scoreInput({ isBest: true, score: playCount * 100 })]
+			});
+		}
+
+		expect((await getUserChartScore(db, 'user-1', chart.id))!.chartScore.playCount).toBe(3);
+		expect((await getUserChartScore(db, 'user-2', chart.id))!.chartScore.playCount).toBe(9);
+	});
+
+	it('chunks more than 100 ids instead of exceeding the D1 bind limit', async () => {
+		const simfile = await createSimfile(db, { bpm: 120, userId: 'user-1' });
+		const [chart] = await createDtxFiles(db, [
+			{ label: 'BSC', level: 5, simfileId: simfile.id }
+		]);
+		await upsertChartScoreAndReplaceScores(db, {
+			chartId: chart.id,
+			userId: 'user-1',
+			playCount: 1,
+			clearCount: 0,
+			...defaultChartScoreFields,
+			scores: [scoreInput({ isBest: true, score: 1 })]
+		});
+
+		const chartIds = [chart.id, ...Array.from({ length: 149 }, (_, i) => 1000 + i)];
+		const scoresByChart = await listUserChartScores(db, 'user-1', chartIds);
+		expect(scoresByChart.size).toBe(1);
+		expect(scoresByChart.get(chart.id)!.chartScore.chartId).toBe(chart.id);
+
+		const deduped = await listUserChartScores(db, 'user-1', [chart.id, chart.id, chart.id]);
+		expect(deduped.size).toBe(1);
+
+		const visibility = await getChartVisibilityBatch(db, chartIds);
+		expect(visibility.get(chart.id)).toEqual({ userId: 'user-1', isPublished: 0 });
 	});
 });

@@ -86,7 +86,7 @@ describe('Query.me', () => {
 	});
 
 	it('returns the profile when authed and profile exists', async () => {
-		mockedGet.mockResolvedValue({ id: 1, user_id: 'u1', username: 'alice' });
+		mockedGet.mockResolvedValue({ id: 1, userId: 'u1', username: 'alice' });
 		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
 			query: '{ me { userId username } }'
 		});
@@ -126,13 +126,13 @@ describe('Mutation.upsertUserProfile', () => {
 	});
 
 	it('trims whitespace and accepts a valid username', async () => {
-		mockedUpsert.mockResolvedValue({ id: 1, user_id: 'u1', username: 'alice' });
+		mockedUpsert.mockResolvedValue({ id: 1, userId: 'u1', username: 'alice' });
 		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
 			query: 'mutation { upsertUserProfile(input: { username: "  alice  " }) { userId username } }'
 		});
 		expect(result.data?.upsertUserProfile).toEqual({ userId: 'u1', username: 'alice' });
 		expect(mockedUpsert).toHaveBeenCalledWith(expect.anything(), {
-			user_id: 'u1',
+			userId: 'u1',
 			username: 'alice'
 		});
 	});

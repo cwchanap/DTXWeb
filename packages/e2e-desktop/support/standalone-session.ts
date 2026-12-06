@@ -29,7 +29,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import {
 	createWriteStream,
 	existsSync,
@@ -70,35 +70,13 @@ type PortLease = {
 	record: OwnershipRecord;
 };
 
-type ChildLike = Pick<
-	ChildProcess,
-	'exitCode' | 'kill' | 'once' | 'pid' | 'removeListener' | 'signalCode'
->;
-
-type Clock = {
-	clearTimeout: (timeout: ReturnType<typeof setTimeout>) => void;
-	now: () => number;
-	setTimeout: (callback: () => void, milliseconds: number) => ReturnType<typeof setTimeout>;
-};
-
-type Remote = (options: Record<string, unknown>) => Promise<WebdriverIO.Browser>;
-type Spawn = (command: string, args: string[], options: SpawnOptions) => ChildProcess;
-type StatusFetch = (
-	url: string,
-	init?: { signal?: AbortSignal }
-) => Promise<{
-	json: () => Promise<unknown>;
-	ok: boolean;
-}>;
-
 type OwnedSession = {
 	browser: WebdriverIO.Browser;
-	child: ChildLike;
+	child: ChildProcess;
 	closeLogs: () => Promise<void>;
 	exitPromise: Promise<boolean>;
 	lease: PortLease;
 	port: number;
-	clock: Clock;
 	ownershipVerified: boolean;
 };
 
@@ -111,12 +89,6 @@ const TAURI_INVOKE_UNAVAILABLE_ERROR = 'Tauri core.invoke is unavailable';
 const leaseDirectory = join(tmpdir(), 'dtx-e2e-embedded-port-leases');
 const ownerFileName = 'owner.json';
 const activeSessions = new WeakMap<WebdriverIO.Browser, OwnedSession>();
-
-const defaultClock: Clock = {
-	now: () => Date.now(),
-	setTimeout: (callback, milliseconds) => setTimeout(callback, milliseconds),
-	clearTimeout: (timeout) => clearTimeout(timeout)
-};
 
 const createNonce = (): string => randomBytes(32).toString('hex');
 
@@ -186,22 +158,18 @@ const isLeaseStale = (record: OwnershipRecord | null, now: number): boolean =>
 const errorCode = (error: unknown): string | null =>
 	error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : null;
 
-const describeChildExit = (child: ChildLike): string => {
+const describeChildExit = (child: ChildProcess): string => {
 	const parts: string[] = [];
 	if (child.exitCode !== null) parts.push(`exit code ${child.exitCode}`);
 	if (child.signalCode !== null) parts.push(`signal ${child.signalCode}`);
 	return parts.length > 0 ? parts.join(', ') : 'no exit status reported';
 };
 
-const isPublicationContention = (
-	error: unknown,
-	path: string,
-	platform: NodeJS.Platform
-): boolean => {
+const isPublicationContention = (error: unknown, path: string): boolean => {
 	const code = errorCode(error);
 	if (code === 'EEXIST' || code === 'ENOTEMPTY') return true;
 	return (
-		platform === 'win32' &&
+		process.platform === 'win32' &&
 		(code === 'EACCES' || code === 'EPERM') &&
 		existsSync(path) &&
 		readOwnershipRecord(path) !== null
@@ -255,32 +223,26 @@ const moveToQuarantine = (
 	return 'moved';
 };
 
-const acquirePortLease = (
-	port: number,
-	nonce: string,
-	clock: Clock,
-	rename: typeof renameSync,
-	platform: NodeJS.Platform
-): PortLease | null => {
+const acquirePortLease = (port: number, nonce: string): PortLease | null => {
 	mkdirSync(leaseDirectory, { recursive: true, mode: 0o700 });
 	const path = join(leaseDirectory, `${port}.lease`);
 	const name = basename(path);
-	const record = { pid: process.pid, nonce, createdAt: clock.now() };
+	const record = { pid: process.pid, nonce, createdAt: Date.now() };
 
 	for (let attempt = 0; attempt < 3; attempt += 1) {
 		const pending = createPrivateOwnershipDirectory(leaseDirectory, name, record);
 		try {
-			rename(pending, path);
+			renameSync(pending, path);
 			return { nonce, path, record };
 		} catch (error) {
 			removeDirectory(pending);
-			if (!isPublicationContention(error, path, platform)) {
+			if (!isPublicationContention(error, path)) {
 				throw error;
 			}
 		}
 
 		const observed = readOwnershipRecord(path);
-		if (!isLeaseStale(observed, clock.now())) return null;
+		if (!isLeaseStale(observed, Date.now())) return null;
 		const reclaimed = moveToQuarantine(path, observed, `${nonce}-reclaim-${attempt}`);
 		if (reclaimed !== 'moved') return null;
 	}
@@ -351,7 +313,7 @@ const addTauriExecute = (browser: WebdriverIO.Browser, port: number): void => {
 	};
 };
 
-const createExitPromise = (child: ChildLike): Promise<boolean> =>
+const createExitPromise = (child: ChildProcess): Promise<boolean> =>
 	new Promise<boolean>((resolve) => {
 		child.once('exit', () => resolve(true));
 		child.once('error', () => resolve(false));
@@ -383,9 +345,8 @@ const captureProcessLogs = (child: ChildProcess, logDir: string): (() => Promise
 };
 
 const waitForChildExit = async (
-	child: ChildLike,
+	child: ChildProcess,
 	exitPromise: Promise<boolean>,
-	clock: Clock,
 	timeoutMilliseconds = CHILD_EXIT_TIMEOUT_MS
 ): Promise<boolean> => {
 	if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null)
@@ -395,23 +356,23 @@ const waitForChildExit = async (
 		const complete = (exited: boolean): void => {
 			if (finished) return;
 			finished = true;
-			clock.clearTimeout(timeout);
+			clearTimeout(timeout);
 			resolve(exited);
 		};
-		const timeout = clock.setTimeout(() => complete(false), timeoutMilliseconds);
+		const timeout = setTimeout(() => complete(false), timeoutMilliseconds);
 		void exitPromise.then((exited) => {
 			if (exited) complete(true);
 		});
 	});
 };
 
-const waitForTimer = async (clock: Clock, milliseconds: number): Promise<void> =>
+const waitForTimer = async (milliseconds: number): Promise<void> =>
 	await new Promise<void>((resolve) => {
-		clock.setTimeout(resolve, milliseconds);
+		setTimeout(resolve, milliseconds);
 	});
 
 const createEarlyExitMonitor = (
-	child: ChildLike,
+	child: ChildProcess,
 	exitPromise: Promise<boolean>,
 	stage: string
 ): {
@@ -449,23 +410,21 @@ const createEarlyExitMonitor = (
 
 const waitForEmbeddedReadiness = async (
 	port: number,
-	child: ChildLike,
-	exitPromise: Promise<boolean>,
-	clock: Clock,
-	fetchStatus: StatusFetch
+	child: ChildProcess,
+	exitPromise: Promise<boolean>
 ): Promise<void> => {
-	const deadline = clock.now() + READINESS_TIMEOUT_MS;
+	const deadline = Date.now() + READINESS_TIMEOUT_MS;
 	const { earlyExit, isEarlyExitError, throwIfExited } = createEarlyExitMonitor(
 		child,
 		exitPromise,
 		'embedded WebDriver server'
 	);
-	while (clock.now() <= deadline) {
+	while (Date.now() <= deadline) {
 		throwIfExited();
 		try {
 			const response = await Promise.race([
-				fetchStatus(`http://127.0.0.1:${port}/status`, {
-					signal: AbortSignal.timeout(Math.max(1, deadline - clock.now()))
+				fetch(`http://127.0.0.1:${port}/status`, {
+					signal: AbortSignal.timeout(Math.max(1, deadline - Date.now()))
 				}),
 				earlyExit
 			]);
@@ -475,9 +434,9 @@ const waitForEmbeddedReadiness = async (
 			if (isEarlyExitError(error)) throw error;
 			// A pre-ready embedded server commonly rejects the first connection.
 		}
-		if (clock.now() >= deadline) break;
+		if (Date.now() >= deadline) break;
 		await Promise.race([
-			waitForTimer(clock, Math.min(READINESS_POLL_MS, deadline - clock.now())),
+			waitForTimer(Math.min(READINESS_POLL_MS, deadline - Date.now())),
 			earlyExit
 		]);
 	}
@@ -486,32 +445,26 @@ const waitForEmbeddedReadiness = async (
 
 const waitForTauriInvokeReadiness = async (
 	readSessionNonce: () => Promise<string>,
-	child: ChildLike,
-	exitPromise: Promise<boolean>,
-	clock: Clock
+	child: ChildProcess,
+	exitPromise: Promise<boolean>
 ): Promise<string> => {
-	const deadline = clock.now() + READINESS_TIMEOUT_MS;
+	const deadline = Date.now() + READINESS_TIMEOUT_MS;
 	const readinessTimeoutError = new Error('Tauri invoke bridge did not become ready');
 	const { earlyExit, isEarlyExitError, throwIfExited } = createEarlyExitMonitor(
 		child,
 		exitPromise,
 		'invoke bridge'
 	);
-	while (clock.now() <= deadline) {
+	while (Date.now() <= deadline) {
 		throwIfExited();
 		const nonceResult = readSessionNonce();
 		let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-		const deadlineReached = (async (): Promise<never> => {
-			// Give an already-settled invoke result priority over the synthetic
-			// deadline clock used by unit tests while still bounding a pending probe.
-			await Promise.resolve();
-			return await new Promise<never>((_, reject) => {
-				deadlineTimer = clock.setTimeout(
-					() => reject(readinessTimeoutError),
-					Math.max(0, deadline - clock.now())
-				);
-			});
-		})();
+		const deadlineReached = new Promise<never>((_, reject) => {
+			deadlineTimer = setTimeout(
+				() => reject(readinessTimeoutError),
+				Math.max(0, deadline - Date.now())
+			);
+		});
 		try {
 			return await Promise.race([nonceResult, earlyExit, deadlineReached]);
 		} catch (error) {
@@ -520,11 +473,11 @@ const waitForTauriInvokeReadiness = async (
 			const message = error instanceof Error ? error.message : String(error);
 			if (message !== TAURI_INVOKE_UNAVAILABLE_ERROR) throw error;
 		} finally {
-			if (deadlineTimer !== undefined) clock.clearTimeout(deadlineTimer);
+			if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
 		}
-		if (clock.now() >= deadline) break;
+		if (Date.now() >= deadline) break;
 		await Promise.race([
-			waitForTimer(clock, Math.min(READINESS_POLL_MS, deadline - clock.now())),
+			waitForTimer(Math.min(READINESS_POLL_MS, deadline - Date.now())),
 			earlyExit
 		]);
 	}
@@ -580,19 +533,19 @@ const closeOwnedSession = async (
 		}
 	}
 
-	let childExited = await waitForChildExit(session.child, session.exitPromise, session.clock);
+	let childExited = await waitForChildExit(session.child, session.exitPromise);
 	if (!childExited) {
 		await collect(errors, () => {
 			if (!session.child.kill('SIGTERM'))
 				throw new Error('Failed to send SIGTERM to standalone Tauri app');
 		});
-		childExited = await waitForChildExit(session.child, session.exitPromise, session.clock);
+		childExited = await waitForChildExit(session.child, session.exitPromise);
 		if (!childExited) {
 			await collect(errors, () => {
 				if (!session.child.kill('SIGKILL'))
 					throw new Error('Failed to send SIGKILL to standalone Tauri app');
 			});
-			childExited = await waitForChildExit(session.child, session.exitPromise, session.clock);
+			childExited = await waitForChildExit(session.child, session.exitPromise);
 			if (!childExited) {
 				errors.push(new Error('Standalone Tauri app did not exit after SIGKILL'));
 			}
@@ -624,25 +577,24 @@ const closeOwnedSession = async (
 };
 
 const cleanupStartupFailure = async (
-	child: ChildLike,
+	child: ChildProcess,
 	exitPromise: Promise<boolean>,
 	lease: PortLease,
-	clock: Clock,
 	closeLogs: () => Promise<void>,
 	primaryError: unknown
 ): Promise<never> => {
 	const errors: unknown[] = [primaryError];
-	if (!(await waitForChildExit(child, exitPromise, clock))) {
+	if (!(await waitForChildExit(child, exitPromise))) {
 		await collect(errors, () => {
 			if (!child.kill('SIGTERM'))
 				throw new Error('Failed to send SIGTERM after standalone startup failure');
 		});
-		if (!(await waitForChildExit(child, exitPromise, clock))) {
+		if (!(await waitForChildExit(child, exitPromise))) {
 			await collect(errors, () => {
 				if (!child.kill('SIGKILL'))
 					throw new Error('Failed to send SIGKILL after standalone startup failure');
 			});
-			if (!(await waitForChildExit(child, exitPromise, clock))) {
+			if (!(await waitForChildExit(child, exitPromise))) {
 				errors.push(new Error('Standalone Tauri app remained alive after startup cleanup'));
 			}
 		}
@@ -667,7 +619,6 @@ export const startStandaloneTauriSession = async ({
 	drumeryUserId,
 	logDir
 }: StandaloneTauriSessionInput): Promise<WebdriverIO.Browser> => {
-	const clock = defaultClock;
 	const sessionNonce = createNonce();
 	let reservation: PortReservation | undefined;
 	let lease: PortLease | null = null;
@@ -675,13 +626,7 @@ export const startStandaloneTauriSession = async ({
 	for (let attempt = 0; attempt < EMBEDDED_PORT_ATTEMPTS && lease === null; attempt += 1) {
 		reservation = await reserveEmbeddedPort();
 		try {
-			lease = acquirePortLease(
-				reservation.port,
-				sessionNonce,
-				clock,
-				renameSync,
-				process.platform
-			);
+			lease = acquirePortLease(reservation.port, sessionNonce);
 		} catch (error) {
 			await reservation.release();
 			throw error;
@@ -700,7 +645,7 @@ export const startStandaloneTauriSession = async ({
 
 	let child: ChildProcess;
 	try {
-		child = (spawn as Spawn)(appBinaryPath, [], {
+		child = spawn(appBinaryPath, [], {
 			env: {
 				...process.env,
 				DTX_E2E_DATA_DIR: dataDir,
@@ -723,17 +668,13 @@ export const startStandaloneTauriSession = async ({
 	let browser: WebdriverIO.Browser | undefined;
 	let ownershipVerified = false;
 	try {
-		await waitForEmbeddedReadiness(
-			reservation.port,
-			child,
-			exitPromise,
-			clock,
-			fetch as StatusFetch
-		);
-		browser = await (remote as unknown as Remote)({
+		await waitForEmbeddedReadiness(reservation.port, child, exitPromise);
+		browser = await remote({
 			hostname: '127.0.0.1',
 			port: reservation.port,
-			capabilities: { 'tauri:options': { application: appBinaryPath } },
+			capabilities: {
+				'tauri:options': { application: appBinaryPath }
+			} as Parameters<typeof remote>[0]['capabilities'],
 			connectionRetryCount: 0,
 			connectionRetryTimeout: 60_000
 		});
@@ -744,8 +685,7 @@ export const startStandaloneTauriSession = async ({
 					({ core }) => core.invoke('read_e2e_session_nonce') as unknown as string
 				),
 			child,
-			exitPromise,
-			clock
+			exitPromise
 		);
 		if (observedNonce !== sessionNonce)
 			throw new Error('Standalone Tauri session nonce mismatch');
@@ -757,7 +697,6 @@ export const startStandaloneTauriSession = async ({
 			exitPromise,
 			lease,
 			port: reservation.port,
-			clock,
 			ownershipVerified
 		});
 		return browser;
@@ -771,7 +710,6 @@ export const startStandaloneTauriSession = async ({
 				exitPromise,
 				lease,
 				port: reservation.port,
-				clock,
 				ownershipVerified
 			};
 			try {
@@ -784,7 +722,7 @@ export const startStandaloneTauriSession = async ({
 			}
 			throw error;
 		}
-		return await cleanupStartupFailure(child, exitPromise, lease, clock, closeLogs, error);
+		return await cleanupStartupFailure(child, exitPromise, lease, closeLogs, error);
 	}
 };
 
@@ -804,14 +742,7 @@ export const waitForStandaloneTauriSessionExit = async (
 ): Promise<void> => {
 	const session = activeSessions.get(browser);
 	if (!session) throw new Error('Standalone Tauri session is not owned by this harness');
-	if (
-		!(await waitForChildExit(
-			session.child,
-			session.exitPromise,
-			session.clock,
-			timeoutMilliseconds
-		))
-	) {
+	if (!(await waitForChildExit(session.child, session.exitPromise, timeoutMilliseconds))) {
 		throw new Error('Standalone Tauri app did not exit at the expected crash boundary');
 	}
 	if (session.child.exitCode !== expectedCode) {

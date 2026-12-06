@@ -93,18 +93,14 @@ const sameRunLease = (left: RunLease | null, right: RunLease | null): boolean =>
 	left.nonce === right.nonce &&
 	left.createdAt === right.createdAt;
 
-const isPrunePublicationContention = (
-	error: unknown,
-	path: string,
-	platform: NodeJS.Platform
-): boolean => {
+const isPrunePublicationContention = (error: unknown, path: string): boolean => {
 	const code =
 		error instanceof Error && 'code' in error && typeof error.code === 'string'
 			? error.code
 			: null;
 	if (code === 'EEXIST' || code === 'ENOTEMPTY') return true;
 	return (
-		platform === 'win32' &&
+		process.platform === 'win32' &&
 		(code === 'EACCES' || code === 'EPERM') &&
 		existsSync(path) &&
 		readPublishedLease(path) !== null
@@ -167,7 +163,7 @@ const removeOwnedActiveMarker = (path: string, nonce: string): void => {
 	}
 };
 
-const acquirePruneLock = (diagnosticsRoot: string): PruneLock | null => {
+const acquirePruneLock = (): PruneLock | null => {
 	const path = join(diagnosticsRoot, PRUNE_LOCK_FILE);
 	for (let attempt = 0; attempt < 3; attempt += 1) {
 		const nonce = randomBytes(16).toString('hex');
@@ -178,7 +174,7 @@ const acquirePruneLock = (diagnosticsRoot: string): PruneLock | null => {
 			return { nonce, path, record };
 		} catch (error) {
 			removeDirectory(pending);
-			if (!isPrunePublicationContention(error, path, process.platform)) {
+			if (!isPrunePublicationContention(error, path)) {
 				return null;
 			}
 			const observed = readPublishedLease(path);
@@ -198,8 +194,8 @@ const releasePruneLock = (lock: PruneLock): void => {
 	}
 };
 
-const pruneRelaunchDiagnostics = (diagnosticsRoot: string): void => {
-	const lock = acquirePruneLock(diagnosticsRoot);
+const pruneRelaunchDiagnostics = (): void => {
+	const lock = acquirePruneLock();
 	if (!lock) return;
 	const cutoff = Date.now() - MAX_RELAUNCH_LOG_AGE_MS;
 	try {
@@ -251,7 +247,7 @@ const runRelaunchSmoke = async (): Promise<void> => {
 
 	const dataDir = mkdtempSync(join(tmpdir(), 'dtx-e2e-relaunch-'));
 	mkdirSync(diagnosticsRoot, { recursive: true });
-	pruneRelaunchDiagnostics(diagnosticsRoot);
+	pruneRelaunchDiagnostics();
 	const logDir = mkdtempSync(join(diagnosticsRoot, 'relaunch-'));
 	const activeMarker = join(logDir, ACTIVE_RUN_MARKER);
 	const activeNonce = randomBytes(16).toString('hex');

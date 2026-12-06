@@ -27,3 +27,40 @@ through `/upload` (or `wrangler r2 object put` for a local fixture), then set
 the matching `simfile_objects` row with the real R2 size/uploaded metadata. If
 the chart row itself is gone, recreate the record instead. There is no public
 repair mutation, admin endpoint or runtime fallback that guesses the key.
+
+## One-time legacy inventory backfill
+
+Existing catalog rows created before the exact-key contract have no
+`dtx_files.r2_key` and no inventory. The operator-only
+`backfill:inventory` script lists each song prefix, records every actual R2
+object (`key`, `size`, `uploaded`) and assigns exact chart keys through the
+legacy matcher. The matcher lives in `src/scripts/` and is never imported by
+the Worker; it exists only until the production cutover succeeds.
+
+```
+# dry run (default; no writes)
+bun run --filter=dtx-api backfill:inventory --env=local
+# apply for specific songs, then verify
+bun run --filter=dtx-api backfill:inventory --env=local --apply --ids=42,43
+bun run --filter=dtx-api backfill:inventory --env=local --check
+```
+
+- `--env=local|pre-prod|production` selects an explicit operator binding config
+  in `operator/` (local has no `remote`; pre-prod/production set
+  `remote: true` and are used with Wrangler `remoteBindings`). Normal Worker
+  config must never gain `remote: true`.
+- Local runs use `DTX_BACKFILL_PERSIST_TO` (the `v3` directory inside a
+  `wrangler --persist-to` root; default
+  `packages/dtx-api/.wrangler/state/v3`) so they read the same persisted state
+  as `wrangler dev` / the Playwright stack.
+- Run only against a frozen catalog: pause uploads, direct R2 writers and BGM
+  jobs. Each song is one bounded D1 batch (inventory replace + chart keys +
+  preview); reruns are idempotent and resume interrupted runs per song.
+- Stored nonnull keys are never reinterpreted. A song with unresolved rows is
+  matched over its complete ordered row list; conflicting or duplicate
+  assignments fail that song and the run exits nonzero.
+- `--check` verifies inventory metadata and pending chart keys against the
+  live listing, and exits nonzero on any mismatch, conflict or incomplete read.
+- Production `--apply` additionally requires
+  `DTX_ALLOW_PRODUCTION_BACKFILL=1` and the explicit authorization in the
+  HPA-1045 rollout plan. CI never runs this script against a live environment.

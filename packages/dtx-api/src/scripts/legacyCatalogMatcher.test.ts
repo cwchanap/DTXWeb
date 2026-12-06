@@ -1,14 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-	enrichFiles,
-	enrichHasUploadedFiles,
-	batchEnrichHasUploadedFiles,
-	batchEnrichFiles,
-	batchDiscoverCatalogFiles,
-	discoverCatalogFiles
-} from './r2Enrichment';
+import { discoverCatalogFiles } from './legacyCatalogMatcher';
 import { parseSetDef } from '@dtx/common/encoding';
 import type { R2Bucket } from '@cloudflare/workers-types';
 import type { WorkerLogger } from '../lib/workerLogger';
@@ -71,252 +64,6 @@ const makeBucket = (
 	} as unknown as R2Bucket;
 };
 
-describe('enrichFiles', () => {
-	it('returns mapped R2File entries with ISO uploaded strings', async () => {
-		const bucket = makeBucket([
-			[
-				{ key: '42/song.dtx', size: 1024, uploaded: new Date('2026-05-19T00:00:00Z') },
-				{ key: '42/cover.png', size: 512, uploaded: new Date('2026-05-19T00:00:00Z') }
-			]
-		]);
-		const files = await enrichFiles(bucket, 42);
-		expect(files).toEqual([
-			{ key: '42/song.dtx', size: 1024, uploaded: '2026-05-19T00:00:00.000Z' },
-			{ key: '42/cover.png', size: 512, uploaded: '2026-05-19T00:00:00.000Z' }
-		]);
-	});
-
-	it('includes preview files in results for asset management', async () => {
-		const bucket = makeBucket([
-			[
-				{ key: '42/song.dtx', size: 1024, uploaded: new Date('2026-05-19T00:00:00Z') },
-				{ key: '42/preview.jpg', size: 256, uploaded: new Date('2026-05-19T00:00:00Z') },
-				{ key: '42/preview.mp3', size: 128, uploaded: new Date('2026-05-19T00:00:00Z') }
-			]
-		]);
-		const files = await enrichFiles(bucket, 42);
-		expect(files).toEqual([
-			{ key: '42/song.dtx', size: 1024, uploaded: '2026-05-19T00:00:00.000Z' },
-			{ key: '42/preview.jpg', size: 256, uploaded: '2026-05-19T00:00:00.000Z' },
-			{ key: '42/preview.mp3', size: 128, uploaded: '2026-05-19T00:00:00.000Z' }
-		]);
-	});
-
-	it('paginates via cursor and concatenates results', async () => {
-		const bucket = makeBucket([
-			[{ key: '42/a.dtx', size: 1, uploaded: new Date('2026-05-19T00:00:00Z') }],
-			[{ key: '42/b.dtx', size: 2, uploaded: new Date('2026-05-19T00:00:00Z') }]
-		]);
-		const files = await enrichFiles(bucket, 42);
-		expect(files.map((f) => f.key)).toEqual(['42/a.dtx', '42/b.dtx']);
-	});
-
-	it('filters out the prefix-only entry whose suffix is empty', async () => {
-		const bucket = makeBucket([
-			[
-				{ key: '42/', size: 0, uploaded: new Date() },
-				{ key: '42/song.dtx', size: 10, uploaded: new Date() }
-			]
-		]);
-		const files = await enrichFiles(bucket, 42);
-		expect(files.map((f) => f.key)).toEqual(['42/song.dtx']);
-	});
-});
-
-describe('enrichHasUploadedFiles', () => {
-	it('returns true when a non-preview object exists', async () => {
-		const bucket = makeBucket([[{ key: '42/song.dtx', size: 100, uploaded: new Date() }]]);
-		expect(await enrichHasUploadedFiles(bucket, 42)).toBe(true);
-	});
-
-	it('returns false when only preview keys exist', async () => {
-		const bucket = makeBucket([
-			[
-				{ key: '42/preview.jpg', size: 1, uploaded: new Date() },
-				{ key: '42/preview.mp3', size: 1, uploaded: new Date() }
-			]
-		]);
-		expect(await enrichHasUploadedFiles(bucket, 42)).toBe(false);
-	});
-
-	it('returns false on empty listing', async () => {
-		const bucket = makeBucket([[]]);
-		expect(await enrichHasUploadedFiles(bucket, 42)).toBe(false);
-	});
-
-	it('paginates and finds non-preview object on later page', async () => {
-		const bucket = makeBucket([
-			[
-				{ key: '42/preview.jpg', size: 1, uploaded: new Date() },
-				{ key: '42/preview.mp3', size: 1, uploaded: new Date() }
-			],
-			[{ key: '42/song.dtx', size: 100, uploaded: new Date() }]
-		]);
-		expect(await enrichHasUploadedFiles(bucket, 42)).toBe(true);
-	});
-
-	it('returns false when all pages contain only preview keys', async () => {
-		const bucket = makeBucket([
-			[{ key: '42/preview.jpg', size: 1, uploaded: new Date() }],
-			[{ key: '42/preview.mp3', size: 1, uploaded: new Date() }]
-		]);
-		expect(await enrichHasUploadedFiles(bucket, 42)).toBe(false);
-	});
-
-	it('throws and warns when R2 returns truncated without a cursor (stall guard)', async () => {
-		const listMock = vi.fn(async () => ({
-			objects: [{ key: '42/preview.jpg', size: 1, uploaded: new Date() }],
-			truncated: true,
-			cursor: undefined
-		}));
-		const bucket = { list: listMock } as unknown as R2Bucket;
-		await expect(enrichHasUploadedFiles(bucket, 42)).rejects.toThrow(
-			'R2 pagination cursor unavailable'
-		);
-		expect(mockedWarn).toHaveBeenCalledWith(
-			'R2 list truncated without valid cursor for prefix "42/"'
-		);
-	});
-
-	it('throws and warns when R2 returns the same cursor twice (stall guard)', async () => {
-		const listMock = vi.fn(async () => ({
-			objects: [{ key: '42/preview.jpg', size: 1, uploaded: new Date() }],
-			truncated: true,
-			cursor: 'same-cursor'
-		}));
-		const bucket = { list: listMock } as unknown as R2Bucket;
-		await expect(enrichHasUploadedFiles(bucket, 42)).rejects.toThrow(
-			'R2 pagination cursor unavailable'
-		);
-		expect(mockedWarn).toHaveBeenCalledWith(
-			'R2 list truncated without valid cursor for prefix "42/"'
-		);
-	});
-});
-
-describe('batchEnrichHasUploadedFiles', () => {
-	it('returns a Map with results for all simfile IDs', async () => {
-		const listMock = vi.fn(async (opts: { prefix: string }) => {
-			if (opts.prefix === '1/') {
-				return {
-					objects: [{ key: '1/song.dtx', size: 100, uploaded: new Date() }],
-					truncated: false
-				};
-			}
-			return { objects: [], truncated: false };
-		});
-		const bucket = { list: listMock } as unknown as R2Bucket;
-
-		const result = await batchEnrichHasUploadedFiles(bucket, [1, 2]);
-		expect(result).toBeInstanceOf(Map);
-		expect(result.get(1)).toBe(true);
-		expect(result.get(2)).toBe(false);
-	});
-
-	it('returns empty Map for empty input', async () => {
-		const bucket = {} as unknown as R2Bucket;
-		const result = await batchEnrichHasUploadedFiles(bucket, []);
-		expect(result.size).toBe(0);
-	});
-
-	it('throws when R2 check fails for any simfile in the batch', async () => {
-		const listMock = vi.fn(async (opts: { prefix: string }) => {
-			if (opts.prefix === '1/') {
-				throw new Error('R2 error');
-			}
-			return {
-				objects: [{ key: '2/song.dtx', size: 100, uploaded: new Date() }],
-				truncated: false
-			};
-		});
-		const bucket = { list: listMock } as unknown as R2Bucket;
-
-		await expect(batchEnrichHasUploadedFiles(bucket, [1, 2])).rejects.toThrow('R2 error');
-	});
-});
-
-describe('batchEnrichFiles', () => {
-	it('returns a Map with file entries for all simfile IDs', async () => {
-		const listMock = vi.fn(async (opts: { prefix: string }) => {
-			if (opts.prefix === '1/') {
-				return {
-					objects: [
-						{ key: '1/song.dtx', size: 100, uploaded: new Date('2026-05-19T00:00:00Z') }
-					],
-					truncated: false
-				};
-			}
-			return { objects: [], truncated: false };
-		});
-		const bucket = { list: listMock } as unknown as R2Bucket;
-
-		const result = await batchEnrichFiles(bucket, [1, 2]);
-		expect(result).toBeInstanceOf(Map);
-		expect(result.get(1)).toEqual([
-			{ key: '1/song.dtx', size: 100, uploaded: '2026-05-19T00:00:00.000Z' }
-		]);
-		expect(result.get(2)).toEqual([]);
-	});
-
-	it('returns empty Map for empty input', async () => {
-		const bucket = {} as unknown as R2Bucket;
-		const result = await batchEnrichFiles(bucket, []);
-		expect(result.size).toBe(0);
-	});
-
-	it('throws when R2 check fails for any simfile in the batch', async () => {
-		const listMock = vi.fn(async (opts: { prefix: string }) => {
-			if (opts.prefix === '1/') {
-				throw new Error('R2 listing failed');
-			}
-			return {
-				objects: [{ key: '2/song.dtx', size: 100, uploaded: new Date() }],
-				truncated: false
-			};
-		});
-		const bucket = { list: listMock } as unknown as R2Bucket;
-
-		await expect(batchEnrichFiles(bucket, [1, 2])).rejects.toThrow('R2 listing failed');
-	});
-});
-
-describe('batchDiscoverCatalogFiles', () => {
-	it('returns a Map with catalog discovery for all simfiles', async () => {
-		const listMock = vi.fn(async (opts: { prefix: string }) => {
-			if (opts.prefix === '1/') {
-				return {
-					objects: [{ key: '1/song.dtx', size: 100, uploaded: new Date() }],
-					truncated: false
-				};
-			}
-			return {
-				objects: [{ key: '2/preview.mp3', size: 50, uploaded: new Date() }],
-				truncated: false
-			};
-		});
-		const bucket = { list: listMock } as unknown as R2Bucket;
-
-		const result = await batchDiscoverCatalogFiles(
-			bucket,
-			[
-				{ simfileId: 1, dtxFiles: [], publicBaseUrl: 'https://bucket.example' },
-				{ simfileId: 2, dtxFiles: [], publicBaseUrl: 'https://bucket.example' }
-			],
-			silentLogger
-		);
-
-		expect(result).toBeInstanceOf(Map);
-		expect(result.get(1)).toBeDefined();
-		expect(result.get(2)).toBeDefined();
-	});
-
-	it('returns empty Map for empty input', async () => {
-		const bucket = {} as unknown as R2Bucket;
-		const result = await batchDiscoverCatalogFiles(bucket, [], silentLogger);
-		expect(result.size).toBe(0);
-	});
-});
-
 describe('discoverCatalogFiles', () => {
 	it('encodes each R2 key path segment against the public bucket URL', async () => {
 		// The nested song dir holds the selected set.def, so its sibling
@@ -357,7 +104,6 @@ describe('discoverCatalogFiles', () => {
 				fileEncoding: 'SHIFT_JIS'
 			}
 		]);
-		expect(discovery.chartsPopulated).toBe(true);
 	});
 
 	it('selects preview.mp3 for previewUrl case-insensitively', async () => {
@@ -379,170 +125,6 @@ describe('discoverCatalogFiles', () => {
 		);
 
 		expect(discovery.previewUrl).toBe('https://cdn.example.test/42/assets/PREVIEW.MP3');
-	});
-
-	it('selects non-preview .ogg before .mp3, .wav, and .flac for downloadUrl', async () => {
-		const bucket = makeBucket([
-			[
-				{ key: '42/song.mp3', size: 200, uploaded: new Date() },
-				{ key: '42/music.ogg', size: 150, uploaded: new Date() },
-				{ key: '42/song.wav', size: 300, uploaded: new Date() },
-				{ key: '42/song.flac', size: 400, uploaded: new Date() }
-			]
-		]);
-
-		const discovery = await discoverCatalogFiles(
-			bucket,
-			{
-				simfileId: 42,
-				dtxFiles: [],
-				publicBaseUrl: 'https://cdn.example.test'
-			},
-			silentLogger
-		);
-
-		expect(discovery.downloadUrl).toBe('https://cdn.example.test/42/music.ogg');
-	});
-
-	it('supports authored m4a while excluding canonical generated bgm.m4a from downloadUrl', async () => {
-		const bucket = makeBucket([
-			[
-				{ key: '42/bgm.m4a', size: 200, uploaded: new Date() },
-				{ key: '42/music.m4a', size: 150, uploaded: new Date() }
-			]
-		]);
-
-		const discovery = await discoverCatalogFiles(
-			bucket,
-			{
-				simfileId: 42,
-				dtxFiles: [],
-				publicBaseUrl: 'https://cdn.example.test'
-			},
-			silentLogger
-		);
-
-		expect(discovery.downloadUrl).toBe('https://cdn.example.test/42/music.m4a');
-	});
-
-	it('ignores preview.mp3 when selecting full audio for downloadUrl', async () => {
-		const bucket = makeBucket([
-			[
-				{ key: '42/preview.mp3', size: 100, uploaded: new Date() },
-				{ key: '42/song.mp3', size: 200, uploaded: new Date() }
-			]
-		]);
-
-		const discovery = await discoverCatalogFiles(
-			bucket,
-			{
-				simfileId: 42,
-				dtxFiles: [],
-				publicBaseUrl: 'https://cdn.example.test'
-			},
-			silentLogger
-		);
-
-		expect(discovery.downloadUrl).toBe('https://cdn.example.test/42/song.mp3');
-	});
-
-	it('prefers top-level full audio over a nested sample with the same extension for downloadUrl', async () => {
-		// DTX simfiles ship individual drum sample chips under assets/
-		// (e.g. 42/assets/kick.ogg). When a top-level full-audio file
-		// (e.g. 42/song.ogg) exists alongside a nested sample, the
-		// downloadUrl must point at the full-audio file — not the sample
-		// chip. Lexicographic sort alone would return the nested asset
-		// first because '42/assets/kick.ogg' sorts before '42/song.ogg'.
-		const bucket = makeBucket([
-			[
-				{ key: '42/assets/kick.ogg', size: 10, uploaded: new Date() },
-				{ key: '42/assets/snare.ogg', size: 10, uploaded: new Date() },
-				{ key: '42/song.ogg', size: 5000, uploaded: new Date() }
-			]
-		]);
-
-		const discovery = await discoverCatalogFiles(
-			bucket,
-			{
-				simfileId: 42,
-				dtxFiles: [],
-				publicBaseUrl: 'https://cdn.example.test'
-			},
-			silentLogger
-		);
-
-		expect(discovery.downloadUrl).toBe('https://cdn.example.test/42/song.ogg');
-	});
-
-	it('prefers a top-level .mp3 backing track over nested .ogg/.wav sample chips for downloadUrl', async () => {
-		// Extension priority (.ogg < .mp3 < .wav) must not override the
-		// top-level preference. A top-level .mp3 is the full backing
-		// track; nested .ogg/.wav files under assets/ are individual drum
-		// sample chips. Checking extension first would return the nested
-		// .ogg chip; the top-level check must win.
-		const bucket = makeBucket([
-			[
-				{ key: '42/assets/kick.ogg', size: 10, uploaded: new Date() },
-				{ key: '42/assets/snare.wav', size: 10, uploaded: new Date() },
-				{ key: '42/song.mp3', size: 5000, uploaded: new Date() }
-			]
-		]);
-
-		const discovery = await discoverCatalogFiles(
-			bucket,
-			{
-				simfileId: 42,
-				dtxFiles: [],
-				publicBaseUrl: 'https://cdn.example.test'
-			},
-			silentLogger
-		);
-
-		expect(discovery.downloadUrl).toBe('https://cdn.example.test/42/song.mp3');
-	});
-
-	it('falls back to a nested sample when no top-level audio exists for downloadUrl', async () => {
-		// Backward compat: legacy uploads that only have nested audio
-		// still resolve to that key rather than null.
-		const bucket = makeBucket([
-			[
-				{ key: '42/assets/kick.ogg', size: 10, uploaded: new Date() },
-				{ key: '42/song.dtx', size: 200, uploaded: new Date() }
-			]
-		]);
-
-		const discovery = await discoverCatalogFiles(
-			bucket,
-			{
-				simfileId: 42,
-				dtxFiles: [],
-				publicBaseUrl: 'https://cdn.example.test'
-			},
-			silentLogger
-		);
-
-		expect(discovery.downloadUrl).toBe('https://cdn.example.test/42/assets/kick.ogg');
-	});
-
-	it('returns null downloadUrl when no suitable audio object exists', async () => {
-		const bucket = makeBucket([
-			[
-				{ key: '42/song.dtx', size: 200, uploaded: new Date() },
-				{ key: '42/preview.mp3', size: 100, uploaded: new Date() }
-			]
-		]);
-
-		const discovery = await discoverCatalogFiles(
-			bucket,
-			{
-				simfileId: 42,
-				dtxFiles: [],
-				publicBaseUrl: 'https://cdn.example.test'
-			},
-			silentLogger
-		);
-
-		expect(discovery.downloadUrl).toBeNull();
 	});
 
 	it('prefers the canonical top-level preview.mp3 over a nested asset with the same basename', async () => {
@@ -648,7 +230,6 @@ describe('discoverCatalogFiles', () => {
 		expect(getMock).not.toHaveBeenCalled();
 		expect(discovery.previewUrl).toBe('https://cdn.example.test/42/preview.mp3');
 		expect(discovery.charts).toEqual([]);
-		expect(discovery.chartsPopulated).toBe(false);
 	});
 
 	it('skips fetching set.def for URL-only discovery even with .dtx files in R2', async () => {
@@ -680,7 +261,6 @@ describe('discoverCatalogFiles', () => {
 		expect(getMock).not.toHaveBeenCalled();
 		expect(discovery.previewUrl).toBe('https://cdn.example.test/42/preview.mp3');
 		expect(discovery.charts).toEqual([]);
-		expect(discovery.chartsPopulated).toBe(false);
 	});
 
 	it('matches dtx rows by sorted fallback when set.def is unavailable', async () => {
@@ -723,7 +303,6 @@ describe('discoverCatalogFiles', () => {
 				fileEncoding: 'SHIFT_JIS'
 			}
 		]);
-		expect(discovery.chartsPopulated).toBe(true);
 	});
 
 	it('parses set.def and matches labels to filenames when available', async () => {
@@ -773,7 +352,6 @@ describe('discoverCatalogFiles', () => {
 				fileEncoding: 'SHIFT_JIS'
 			}
 		]);
-		expect(discovery.chartsPopulated).toBe(true);
 	});
 
 	it('strips ./ and .\\ prefixes from set.def file references before matching R2 keys', async () => {
@@ -1086,7 +664,6 @@ describe('discoverCatalogFiles', () => {
 				fileEncoding: 'SHIFT_JIS'
 			}
 		]);
-		expect(discovery.chartsPopulated).toBe(true);
 	});
 
 	it('falls back to a nested set.def when the canonical top-level key is missing', async () => {
@@ -1319,7 +896,6 @@ describe('discoverCatalogFiles', () => {
 				fileEncoding: 'SHIFT_JIS'
 			}
 		]);
-		expect(discovery.chartsPopulated).toBe(true);
 	});
 
 	it('matches SET.DEF FILE references case-insensitively against R2 keys', async () => {
@@ -1359,7 +935,6 @@ describe('discoverCatalogFiles', () => {
 				fileEncoding: 'SHIFT_JIS'
 			}
 		]);
-		expect(discovery.chartsPopulated).toBe(true);
 	});
 
 	it('parses set.def using colon separator (matches editor loader)', async () => {
@@ -1413,7 +988,6 @@ describe('discoverCatalogFiles', () => {
 				fileEncoding: 'SHIFT_JIS'
 			}
 		]);
-		expect(discovery.chartsPopulated).toBe(true);
 	});
 
 	it('returns an unmatched chart entry when a required dtx object is missing', async () => {
@@ -1448,7 +1022,6 @@ describe('discoverCatalogFiles', () => {
 				fileEncoding: 'SHIFT_JIS'
 			}
 		]);
-		expect(discovery.chartsPopulated).toBe(true);
 	});
 
 	it('does not remap set.def-referenced rows via fallback when the object is missing', async () => {
@@ -1503,7 +1076,6 @@ describe('discoverCatalogFiles', () => {
 				fileEncoding: 'SHIFT_JIS'
 			}
 		]);
-		expect(discovery.chartsPopulated).toBe(true);
 	});
 
 	it('falls back to sorted pairing when set.def read throws a transient R2 error', async () => {
@@ -1564,7 +1136,6 @@ describe('discoverCatalogFiles', () => {
 				fileEncoding: 'SHIFT_JIS'
 			}
 		]);
-		expect(discovery.chartsPopulated).toBe(true);
 	});
 
 	it('falls back to sorted pairing when set.def body read throws', async () => {
@@ -1611,7 +1182,6 @@ describe('discoverCatalogFiles', () => {
 				fileEncoding: 'SHIFT_JIS'
 			}
 		]);
-		expect(discovery.chartsPopulated).toBe(true);
 	});
 
 	it('parses set.def encoded with UTF-8 BOM (strips BOM before regex match)', async () => {
@@ -1663,7 +1233,6 @@ describe('discoverCatalogFiles', () => {
 				fileEncoding: 'SHIFT_JIS'
 			}
 		]);
-		expect(discovery.chartsPopulated).toBe(true);
 	});
 
 	it('parses set.def encoded with UTF-16LE BOM (matches desktop export format)', async () => {
@@ -1719,7 +1288,6 @@ describe('discoverCatalogFiles', () => {
 				fileEncoding: 'SHIFT_JIS'
 			}
 		]);
-		expect(discovery.chartsPopulated).toBe(true);
 	});
 
 	it('preserves duplicate set.def labels matching distinct DB rows to distinct files', async () => {
@@ -1775,7 +1343,6 @@ describe('discoverCatalogFiles', () => {
 				fileEncoding: 'SHIFT_JIS'
 			}
 		]);
-		expect(discovery.chartsPopulated).toBe(true);
 	});
 
 	it('falls extra duplicate-label rows through to sorted-key fallback when SET.def entries are exhausted', async () => {
@@ -3912,7 +3479,6 @@ describe('discoverCatalogFiles', () => {
 					fileEncoding: 'SHIFT_JIS'
 				}
 			]);
-			expect(discovery.chartsPopulated).toBe(true);
 		});
 
 		it('compares duplicate-label rows on normalized level across raw encodings', async () => {

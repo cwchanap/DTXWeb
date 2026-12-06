@@ -1,9 +1,10 @@
 import type { D1Database, KVNamespace, R2Bucket } from '@cloudflare/workers-types';
+import type DataLoader from 'dataloader';
 import { workerLogger, type WorkerLogger } from './lib/workerLogger';
-import type { ChartScoreRow, ScoreRow } from './db/queries';
+import type { SimfileObjectRow } from './db/queries';
+import { createSimfileInventoryLoader } from './services/inventoryLoaders';
 import { resolveAuthSession, type ApiAuthSession, type ApiAuthUser } from './auth/session';
 import type { Env } from './env';
-import type { CatalogFileDiscovery, R2FileEntry } from './services/r2Enrichment';
 
 export type OwnerCacheEntry = {
 	userId: string | null;
@@ -20,13 +21,7 @@ export type Ctx = {
 	request: Request;
 	logger: WorkerLogger;
 	ownerByIdCache: Map<string, OwnerCacheEntry | null>;
-	hasUploadedFilesCache: Map<number, Promise<boolean>>;
-	filesCache: Map<number, Promise<R2FileEntry[]>>;
-	catalogFilesCache?: Map<number, Promise<CatalogFileDiscovery>>;
-	chartScoresCache?: Map<
-		number,
-		Promise<{ chartScore: ChartScoreRow; scores: ScoreRow[] } | null>
-	>;
+	inventoryLoader: DataLoader<number, SimfileObjectRow[]>;
 };
 
 export const createContext = async (request: Request, env: Env): Promise<Ctx> => {
@@ -41,9 +36,6 @@ export const createContext = async (request: Request, env: Env): Promise<Ctx> =>
 		request,
 		logger: workerLogger,
 		ownerByIdCache: new Map(),
-		hasUploadedFilesCache: new Map(),
-		filesCache: new Map(),
-		catalogFilesCache: new Map(),
-		chartScoresCache: new Map()
+		inventoryLoader: createSimfileInventoryLoader(env.DB)
 	};
 };

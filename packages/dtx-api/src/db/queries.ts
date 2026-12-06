@@ -87,7 +87,7 @@ export const getSimfile = async (
 	if (!row) return null;
 
 	// Ascending row id keeps chart order deterministic. Same-label SET.def
-	// pairing sorts by level in r2Enrichment rather than relying on this
+	// pairing sorts by level in the one-time legacy backfill rather than relying on this
 	// insertion order matching slot order.
 	const dtx = await orm
 		.select({
@@ -709,28 +709,45 @@ export const buildPreviewKeyUpdate = (
 		.where(eq(simfiles.id, simfileId));
 
 /**
- * Atomically replaces one song's inventory and recomputes its preview key.
- * Used by the one-time backfill; per-song atomicity is the write bound.
+ * Atomically replaces one song's inventory, applies chart key assignments and
+ * recomputes its preview key. Used by the one-time backfill; per-song
+ * atomicity is the write bound. Inventory inserts are chunked so each
+ * statement stays under D1's 100-bind limit.
  */
 export const replaceSimfileObjects = async (
 	db: D1Database,
 	simfileId: number,
-	objects: SimfileObjectValue[]
+	objects: SimfileObjectValue[],
+	chartAssignments: ChartKeyAssignment[] = []
 ): Promise<void> => {
 	const orm = createDrizzleDb(db);
+	const INSERT_ROWS_PER_STATEMENT = 25;
+	const inserts = [];
+	for (let i = 0; i < objects.length; i += INSERT_ROWS_PER_STATEMENT) {
+		const chunk = objects.slice(i, i + INSERT_ROWS_PER_STATEMENT).map((object) => ({
+			key: object.key,
+			simfileId,
+			size: object.size,
+			uploaded: object.uploaded
+		}));
+		inserts.push(orm.insert(simfileObjects).values(chunk));
+	}
+	const keyUpdates = chartAssignments.map((assignment) =>
+		orm
+			.update(dtxFiles)
+			.set({ r2Key: assignment.r2Key })
+			.where(and(eq(dtxFiles.id, assignment.chartId), eq(dtxFiles.simfileId, simfileId)))
+	);
 	await orm.batch([
 		orm.delete(simfileObjects).where(eq(simfileObjects.simfileId, simfileId)),
-		...objects.map((object) =>
-			orm.insert(simfileObjects).values({
-				key: object.key,
-				simfileId,
-				size: object.size,
-				uploaded: object.uploaded
-			})
-		),
+		...inserts,
+		...keyUpdates,
 		buildPreviewKeyUpdate(orm, simfileId)
 	] as const);
 };
+
+/** Chart row key assignment applied in the same per-song batch as inventory. */
+export type ChartKeyAssignment = { chartId: number; r2Key: string };
 
 export interface ChartObjectRow {
 	chartId: number;

@@ -11,7 +11,6 @@ vi.mock('../db/queries', async () => {
 		getSimfile: vi.fn(),
 		getSimfileOwner: vi.fn(),
 		getChartVisibilityBatch: vi.fn(),
-		getUserChartScore: vi.fn(),
 		upsertChartScoreAndReplaceScores: vi.fn(),
 		listUserScoredSimfiles: vi.fn(),
 		listUserChartScores: vi.fn()
@@ -19,10 +18,9 @@ vi.mock('../db/queries', async () => {
 });
 
 const { schema } = await import('./index');
-const { getSimfile, getSimfileOwner, getUserChartScore } = await import('../db/queries');
+const { getSimfile, getSimfileOwner } = await import('../db/queries');
 const mockedGetSimfile = vi.mocked(getSimfile);
 const mockedGetOwner = vi.mocked(getSimfileOwner);
-const mockedGetUserChartScore = vi.mocked(getUserChartScore);
 
 const { listUserChartScores } = await import('../db/queries');
 const mockedListChartScores = vi.mocked(listUserChartScores);
@@ -65,10 +63,7 @@ const makeCtx = (overrides: Partial<Ctx> = {}): Ctx => ({
 	request: new Request('http://test'),
 	logger: workerLogger,
 	ownerByIdCache: new Map(),
-	hasUploadedFilesCache: new Map(),
-	filesCache: new Map(),
-	catalogFilesCache: new Map(),
-	chartScoresCache: new Map(),
+	inventoryLoader: undefined as unknown as Ctx['inventoryLoader'],
 	...overrides
 });
 
@@ -118,41 +113,48 @@ describe('DtxFile.myChartScore', () => {
 			updatedAt: 't',
 			dtxFiles: [{ id: 10, level: 5, label: 'BASIC' }]
 		} as never);
-		mockedGetUserChartScore.mockResolvedValue({
-			chartScore: {
-				id: 3,
-				chartId: 10,
-				userId: 'user-1',
-				playCount: 10,
-				clearCount: 4,
-				fullCombo: 1,
-				maxCombo: 812,
-				bestAchievementRate: 96.25,
-				bestRankLabel: 'SS',
-				lastPlayedAt: '2026-08-14T13:00:00Z',
-				createdAt: 't',
-				updatedAt: 't'
-			},
-			scores: [
-				{
-					id: 1,
-					chartScoreId: 3,
-					isBest: 1,
-					score: 912380,
-					achievementRate: null,
-					rankLabel: null,
-					cleared: null,
-					perfect: 1300,
-					great: 120,
-					good: 20,
-					poor: 5,
-					miss: 5,
-					performedAt: null,
-					displayOrder: null,
-					createdAt: 't'
-				}
-			]
-		});
+		mockedListChartScores.mockResolvedValue(
+			new Map([
+				[
+					10,
+					{
+						chartScore: {
+							id: 3,
+							chartId: 10,
+							userId: 'user-1',
+							playCount: 10,
+							clearCount: 4,
+							fullCombo: 1,
+							maxCombo: 812,
+							bestAchievementRate: 96.25,
+							bestRankLabel: 'SS',
+							lastPlayedAt: '2026-08-14T13:00:00Z',
+							createdAt: 't',
+							updatedAt: 't'
+						},
+						scores: [
+							{
+								id: 1,
+								chartScoreId: 3,
+								isBest: 1,
+								score: 912380,
+								achievementRate: null,
+								rankLabel: null,
+								cleared: null,
+								perfect: 1300,
+								great: 120,
+								good: 20,
+								poor: 5,
+								miss: 5,
+								performedAt: null,
+								displayOrder: null,
+								createdAt: 't'
+							}
+						]
+					}
+				]
+			]) as never
+		);
 
 		const ctx = makeCtx({ user: { id: 'user-1' } as never });
 		const result = await runQuery(ctx, {
@@ -192,7 +194,7 @@ describe('DtxFile.myChartScore', () => {
 		});
 		// Guards against a file.index-vs-file.id mixup: must resolve using the
 		// chart's id (10), not its position in the dtxFiles array.
-		expect(mockedGetUserChartScore).toHaveBeenCalledWith(ctx.db, 'user-1', 10);
+		expect(mockedListChartScores).toHaveBeenCalledWith(ctx.db, 'user-1', [10]);
 	});
 
 	it('resolves null when unauthenticated', async () => {
@@ -221,7 +223,7 @@ describe('DtxFile.myChartScore', () => {
 			myChartScore: unknown;
 		};
 		expect(dtx.myChartScore).toBeNull();
-		expect(mockedGetUserChartScore).not.toHaveBeenCalled();
+		expect(mockedListChartScores).not.toHaveBeenCalled();
 	});
 });
 
@@ -1872,8 +1874,6 @@ describe('DtxFile.myChartScore batching (N+1)', () => {
 		// One batched call for both charts, with both chart ids — not one per chart.
 		expect(mockedListChartScores).toHaveBeenCalledTimes(1);
 		expect(mockedListChartScores).toHaveBeenCalledWith(ctx.db, 'user-1', [10, 11]);
-		// The per-chart getUserChartScore path must NOT run when batched.
-		expect(mockedGetUserChartScore).not.toHaveBeenCalled();
 		// Chart 10 resolves from the batch map; chart 11 (absent from map) is null.
 		expect(charts[0].myChartScore?.playCount).toBe(10);
 		expect(charts[1].myChartScore).toBeNull();

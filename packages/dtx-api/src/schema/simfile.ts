@@ -1,4 +1,4 @@
-import { GraphQLError, type GraphQLResolveInfo, type SelectionNode } from 'graphql';
+import { GraphQLError } from 'graphql';
 import {
 	getSimfile,
 	getNextDisplayId,
@@ -8,120 +8,16 @@ import {
 	updateSimfile,
 	updateSimfileDriveFile,
 	deleteSimfile,
-	getUserChartScore,
 	listUserChartScores,
+	type SimfileObjectRow,
 	type SimfileUpdate,
 	type SimfileWithDtxFiles
 } from '../db/queries';
 import { builder } from './builder';
 import { ChartScoreRef } from './score';
-import {
-	enrichFiles,
-	enrichHasUploadedFiles,
-	batchEnrichHasUploadedFiles,
-	batchEnrichFiles,
-	batchDiscoverCatalogFiles,
-	discoverCatalogFiles
-} from '../services/r2Enrichment';
-import type {
-	CatalogChartFile,
-	CatalogChartFilePresent,
-	CatalogFileDiscovery
-} from '../services/r2Enrichment';
+import { isPreviewKey, toPublicR2Url } from '../lib/r2Files';
 import { createSimfileWithDtx } from '../services/createSimfile';
 import type { Ctx } from '../context';
-
-/**
- * Checks whether a given field name appears in the selection set of the
- * current field's return type. Used to gate expensive batched R2 lookups
- * so they only fire when the client actually requests the field.
- *
- * Resolves fragment spreads and inline fragments recursively so that fields
- * selected via fragments are detected. Walks all fieldNodes (not just the
- * first) to handle merged fragments correctly. `__typename` fields are
- * skipped to avoid false positives from auto-injected introspection fields.
- */
-const isFieldSelected = (info: GraphQLResolveInfo, fieldName: string): boolean => {
-	const fieldNodes = info.fieldNodes;
-	if (!fieldNodes.length) return false;
-
-	const checkSelections = (selections: readonly SelectionNode[]): boolean =>
-		selections.some((sel) => {
-			switch (sel.kind) {
-				case 'Field':
-					return sel.name.value !== '__typename' && sel.name.value === fieldName;
-				case 'FragmentSpread': {
-					const fragment = info.fragments[sel.name.value];
-					return fragment ? checkSelections(fragment.selectionSet.selections) : false;
-				}
-				case 'InlineFragment':
-					return checkSelections(sel.selectionSet.selections);
-				default:
-					return false;
-			}
-		});
-
-	return fieldNodes.some((node) => {
-		const selectionSet = node.selectionSet;
-		if (!selectionSet) return false;
-		return checkSelections(selectionSet.selections);
-	});
-};
-
-const isNestedFieldSelected = (
-	info: GraphQLResolveInfo,
-	parentFieldName: string,
-	childFieldNames: string[]
-): boolean => {
-	const childFields = new Set(childFieldNames);
-
-	const checkChildSelections = (selections: readonly SelectionNode[]): boolean =>
-		selections.some((sel) => {
-			switch (sel.kind) {
-				case 'Field':
-					return sel.name.value !== '__typename' && childFields.has(sel.name.value);
-				case 'FragmentSpread': {
-					const fragment = info.fragments[sel.name.value];
-					return fragment
-						? checkChildSelections(fragment.selectionSet.selections)
-						: false;
-				}
-				case 'InlineFragment':
-					return checkChildSelections(sel.selectionSet.selections);
-				default:
-					return false;
-			}
-		});
-
-	const checkParentSelections = (selections: readonly SelectionNode[]): boolean =>
-		selections.some((sel) => {
-			switch (sel.kind) {
-				case 'Field':
-					if (sel.name.value === '__typename' || sel.name.value !== parentFieldName) {
-						return false;
-					}
-					return sel.selectionSet
-						? checkChildSelections(sel.selectionSet.selections)
-						: false;
-				case 'FragmentSpread': {
-					const fragment = info.fragments[sel.name.value];
-					return fragment
-						? checkParentSelections(fragment.selectionSet.selections)
-						: false;
-				}
-				case 'InlineFragment':
-					return checkParentSelections(sel.selectionSet.selections);
-				default:
-					return false;
-			}
-		});
-
-	return info.fieldNodes.some((node) => {
-		const selectionSet = node.selectionSet;
-		if (!selectionSet) return false;
-		return checkParentSelections(selectionSet.selections);
-	});
-};
 
 // --- enums ---
 
@@ -141,11 +37,6 @@ type DtxFileParent = {
 	label: string;
 	/** Declared exact key; carried internally for the inventory reader. */
 	r2Key: string | null;
-	/** Row index within simfile.dtxFiles. Carried so the resolver can
-	 * look up the chart by position rather than by (label, level),
-	 * which is not unique — duplicate dtx_files rows with the same
-	 * label+level would otherwise all resolve to the first chart. */
-	index: number;
 	simfile: SimfileWithDtxFiles;
 };
 
@@ -154,7 +45,7 @@ type DtxFileParent = {
  * null. The DB can store `''` for preview_url/download_url because the
  * ChartDetail form submits empty inputs as empty strings, and the update
  * resolver passes those through verbatim. Treat such values the same as
- * NULL so the catalog-fallback path runs and clients don't receive a
+ * NULL so the stored preview key is used and clients don't receive a
  * blank URL.
  */
 const nonBlank = (value: string | null | undefined): string | null =>
@@ -228,108 +119,80 @@ const normalizeGoogleDriveDownloadUrl = (value: string, bucketUrl: string | unde
 	return trimmed;
 };
 
-const getCatalogDiscovery = (
-	ctx: Ctx,
-	simfile: SimfileWithDtxFiles
-): Promise<CatalogFileDiscovery> => {
-	const cache = ctx.catalogFilesCache ?? (ctx.catalogFilesCache = new Map());
-	const cached = cache.get(simfile.id);
-	if (cached) return cached;
-
-	const promise = discoverCatalogFiles(
-		ctx.r2,
-		{
-			simfileId: simfile.id,
-			dtxFiles: simfile.dtxFiles,
-			publicBaseUrl: ctx.env.PUBLIC_SIMFILE_BUCKET_URL
-		},
-		ctx.logger
-	);
-	cache.set(simfile.id, promise);
-	return promise;
+/**
+ * Resolves the chart's actual inventory row through the shared request
+ * inventory loader: same simfile ID (the loader is keyed by it) and exact
+ * declared key. A declared key without an uploaded object stays unmatched, so
+ * fileUrl is null and the size/encoding fields report INTERNAL.
+ */
+const findChartObject = async (
+	file: DtxFileParent,
+	ctx: Ctx
+): Promise<SimfileObjectRow | undefined> => {
+	if (!file.r2Key) return undefined;
+	const objects = await ctx.inventoryLoader.load(file.simfile.id);
+	return objects.find((object) => object.key === file.r2Key);
 };
 
-const findCatalogChart = async (
-	ctx: Ctx,
-	parent: DtxFileParent
-): Promise<CatalogChartFile | undefined> => {
-	const discovery = await getCatalogDiscovery(ctx, parent.simfile);
-	if (!discovery.chartsPopulated) {
-		// The cache entry was populated by a URL-only batch (no chart
-		// fields were selected at batch time). Invalidate and re-discover
-		// with the full dtx_files so chart matching runs. This handles
-		// the aliased-query scenario where a list (URL-only) and a
-		// detail (chart fields) share the same request-scoped cache.
-		ctx.catalogFilesCache?.delete(parent.simfile.id);
-		const fullDiscovery = await getCatalogDiscovery(ctx, parent.simfile);
-		return fullDiscovery.charts[parent.index];
-	}
-	// Resolve by row index, not by (label, level) search. The charts
-	// array is built positionally (dtxFiles.map((file, index) => ...)),
-	// so charts[index] is the exact match for this dtx_files row.
-	// A .find() by label+level would return the first chart for every
-	// duplicate row, exposing the wrong R2 object for the second row.
-	return discovery.charts[parent.index];
-};
+const chartFileUrl = (object: SimfileObjectRow | undefined, ctx: Ctx): string | null =>
+	object ? toPublicR2Url(ctx.env.PUBLIC_SIMFILE_BUCKET_URL, object.key) : null;
 
 /**
- * Returns the catalog chart for the given DTX row, or throws an INTERNAL
- * GraphQLError if the backing R2 object is missing. The discriminated-
- * union return type (CatalogChartFilePresent) guarantees fileUrl and
- * fileSizeBytes are both present, so callers get non-null values without
- * defensive fallbacks.
+ * Returns the chart's inventory row, or throws an INTERNAL GraphQLError if the
+ * declared key has no uploaded object. fileUrl stays nullable so the preview
+ * query can drop one missing level instead of null-propagating the whole
+ * chart; fileSizeBytes/fileEncoding keep the existing missing-chart error.
  */
-const requireCatalogChart = async (
-	ctx: Ctx,
-	parent: DtxFileParent
-): Promise<CatalogChartFilePresent> => {
-	const chart = await findCatalogChart(ctx, parent);
-	if (!chart || chart.fileUrl === null) {
+const requireChartObject = async (file: DtxFileParent, ctx: Ctx): Promise<SimfileObjectRow> => {
+	const object = await findChartObject(file, ctx);
+	if (!object) {
 		ctx.logger.error('DTX chart file missing in R2', {
-			simfileId: parent.simfile.id,
-			label: parent.label,
-			level: parent.level
+			simfileId: file.simfile.id,
+			label: file.label,
+			level: file.level
 		});
 		throw new GraphQLError('DTX chart file not found in R2', {
 			extensions: { code: 'INTERNAL' }
 		});
 	}
-	return chart;
+	return object;
 };
+
+type R2FileEntry = { key: string; size: number; uploaded: string };
+
+const fileEntry = (object: SimfileObjectRow): R2FileEntry => ({
+	key: object.key,
+	size: object.size,
+	uploaded: object.uploaded
+});
 
 const DtxFile = builder.objectRef<DtxFileParent>('DtxFile').implement({
 	fields: (t) => ({
 		id: t.id({ resolve: (file) => String(file.id) }),
-		myChartScore: t.field({
+		myChartScore: t.loadable({
 			type: ChartScoreRef,
 			nullable: true,
-			resolve: async (file, _args, ctx) => {
-				if (!ctx.user) return null;
-				const chartId = file.id;
-				// Prefer the request-scoped batch (populated by the connection
-				// resolver when myChartScore is selected on a list). On a single
-				// simfile(id) query there is no batch, so resolve individually and
-				// memoize under the same cache.
-				const cache = ctx.chartScoresCache ?? (ctx.chartScoresCache = new Map());
-				const cached = cache.get(chartId);
-				if (cached) return cached;
-				const promise = getUserChartScore(ctx.db, ctx.user.id, chartId);
-				cache.set(chartId, promise);
-				return promise;
-			}
+			// One request-scoped loader per field: list and detail queries both
+			// batch the caller's chart scores through listUserChartScores.
+			load: async (chartIds: number[], ctx) => {
+				if (!ctx.user) return chartIds.map(() => null);
+				const scores = await listUserChartScores(ctx.db, ctx.user.id, chartIds);
+				return chartIds.map((chartId) => scores.get(chartId) ?? null);
+			},
+			resolve: (file) => file.id
 		}),
 		level: t.exposeFloat('level'),
 		label: t.exposeString('label'),
-		// Nullable + non-throwing: a missing R2 object for one level returns null
-		// instead of an INTERNAL error, so the /preview query (the only consumer
-		// that selects fileUrl) can filter that level out rather than null-
-		// propagating and killing the entire chart. fileSizeBytes/fileEncoding
-		// still throw (they are not selected by the preview query).
+		// Nullable + non-throwing: a declared key without an uploaded object
+		// returns null instead of an INTERNAL error, so the /preview query (the
+		// only consumer that selects fileUrl) can filter that level out rather
+		// than null-propagating and killing the entire chart. fileSizeBytes/
+		// fileEncoding still throw (they are not selected by the preview query).
 		fileUrl: t.string({
 			nullable: true,
 			resolve: async (file, _args, ctx) => {
-				const chart = await findCatalogChart(ctx, file);
-				if (!chart || chart.fileUrl === null) {
+				const object = await findChartObject(file, ctx);
+				if (!object) {
 					ctx.logger.error('DTX chart file missing in R2', {
 						simfileId: file.simfile.id,
 						label: file.label,
@@ -337,16 +200,21 @@ const DtxFile = builder.objectRef<DtxFileParent>('DtxFile').implement({
 					});
 					return null;
 				}
-				return chart.fileUrl;
+				return chartFileUrl(object, ctx);
 			}
 		}),
 		fileSizeBytes: t.int({
-			resolve: async (file, _args, ctx) =>
-				(await requireCatalogChart(ctx, file)).fileSizeBytes
+			resolve: async (file, _args, ctx) => (await requireChartObject(file, ctx)).size
 		}),
 		fileEncoding: t.field({
 			type: FileEncodingEnum,
-			resolve: async (file, _args, ctx) => (await requireCatalogChart(ctx, file)).fileEncoding
+			resolve: async (file, _args, ctx) => {
+				// Presence check keeps the existing missing-chart INTERNAL error;
+				// encoding is always SHIFT_JIS because the parser treats absence
+				// that way.
+				await requireChartObject(file, ctx);
+				return 'SHIFT_JIS' as const;
+			}
 		})
 	})
 });
@@ -388,8 +256,14 @@ export const SimfileRef = builder.objectRef<SimfileWithDtxFiles>('Simfile').impl
 		}),
 		previewUrl: t.string({
 			nullable: true,
-			resolve: async (s, _args, ctx) =>
-				nonBlank(s.previewUrl) ?? (await getCatalogDiscovery(ctx, s)).previewUrl
+			// Explicit DB override wins; otherwise the stored key discovered by
+			// the inventory writer (or the one-time backfill) is served. No R2
+			// list/header probe at read time.
+			resolve: (s, _args, ctx) =>
+				nonBlank(s.previewUrl) ??
+				(s.r2PreviewKey
+					? toPublicR2Url(ctx.env.PUBLIC_SIMFILE_BUCKET_URL, s.r2PreviewKey)
+					: null)
 		}),
 		videoPreviewUrl: t.string({ nullable: true, resolve: (s) => s.videoPreviewUrl }),
 		publishDate: t.string({ resolve: (s) => s.publishDate }),
@@ -402,7 +276,7 @@ export const SimfileRef = builder.objectRef<SimfileWithDtxFiles>('Simfile').impl
 			type: [DtxFile],
 			resolve: (s, _args, ctx) =>
 				s.dtxFiles
-					.map((file, index) => ({ ...file, index, simfile: s }))
+					.map((file) => ({ ...file, simfile: s }))
 					.filter((file): file is DtxFileParent => {
 						if (file.id == null) {
 							ctx.logger.warn('DTX file row missing id, skipping', {
@@ -415,35 +289,19 @@ export const SimfileRef = builder.objectRef<SimfileWithDtxFiles>('Simfile').impl
 		}),
 		files: t.field({
 			type: [R2File],
-			resolve: async (s, _args, ctx) => {
-				// Check request-scoped cache first (populated by connection-level
-				// batch for list queries, or by a previous per-row call).
-				const cached = ctx.filesCache.get(s.id);
-				if (cached) {
-					return cached;
-				}
-				// Single simfile query or cache miss: resolve individually.
-				const promise = enrichFiles(ctx.r2, s.id);
-				ctx.filesCache.set(s.id, promise);
-				return promise;
-			}
+			resolve: async (s, _args, ctx) => (await ctx.inventoryLoader.load(s.id)).map(fileEntry)
 		}),
 		hasUploadedFiles: t.boolean({
 			resolve: async (s, _args, ctx) => {
-				// Check request-scoped cache first (populated by connection-level
-				// batch for list queries, or by a previous per-row call).
-				const cached = ctx.hasUploadedFilesCache.get(s.id);
-				if (cached) {
-					try {
-						return await cached;
-					} catch {
-						return false;
-					}
+				try {
+					// Existing classifier: preview images/audio alone are not
+					// catalog content, so mere inventory existence is not enough.
+					return (await ctx.inventoryLoader.load(s.id)).some(
+						(object) => !isPreviewKey(object.key)
+					);
+				} catch {
+					return false;
 				}
-				// Single simfile query or cache miss: resolve individually.
-				const promise = enrichHasUploadedFiles(ctx.r2, s.id).catch(() => false);
-				ctx.hasUploadedFilesCache.set(s.id, promise);
-				return promise;
 			}
 		})
 	})
@@ -455,122 +313,9 @@ export const SimfileConnectionRef = builder
 		fields: (t) => ({
 			data: t.field({
 				type: [SimfileRef],
-				resolve: async (c, _args, ctx, info) => {
-					if (c.data.length > 0) {
-						const ids = c.data.map((s) => s.id);
-
-						// Only batch-enrich hasUploadedFiles when the client selected it.
-						if (isFieldSelected(info, 'hasUploadedFiles')) {
-							const batchPromise = batchEnrichHasUploadedFiles(ctx.r2, ids);
-							for (const s of c.data) {
-								ctx.hasUploadedFilesCache.set(
-									s.id,
-									batchPromise.then((map) => map.get(s.id) ?? false)
-								);
-							}
-						}
-
-						// Only batch-enrich files when the client selected it.
-						if (isFieldSelected(info, 'files')) {
-							const filesBatchPromise = batchEnrichFiles(ctx.r2, ids);
-							for (const s of c.data) {
-								ctx.filesCache.set(
-									s.id,
-									filesBatchPromise.then((map) => map.get(s.id) ?? [])
-								);
-							}
-						}
-
-						const previewSelected = isFieldSelected(info, 'previewUrl');
-						const dtxSelected = isNestedFieldSelected(info, 'dtxFiles', [
-							'fileUrl',
-							'fileSizeBytes',
-							'fileEncoding'
-						]);
-
-						// Per-sim filter: only sims that actually need R2 discovery are passed
-						// to the batch. Sims whose selected catalog-backed fields all have
-						// non-blank DB values skip discovery entirely — their resolvers
-						// short-circuit at nonBlank(...) before ever consulting the cache.
-						// downloadUrl is DB-only (no discovery fallback), so it never
-						// triggers discovery here.
-						const simsNeedingDiscovery = c.data.filter((s) => {
-							if (previewSelected && nonBlank(s.previewUrl) == null) return true;
-							if (dtxSelected) return true;
-							return false;
-						});
-
-						if (simsNeedingDiscovery.length > 0) {
-							const catalogBatchPromise = batchDiscoverCatalogFiles(
-								ctx.r2,
-								simsNeedingDiscovery.map((s) => ({
-									simfileId: s.id,
-									// When the client didn't select any dtxFiles fields,
-									// pass an empty array so discoverCatalogFiles skips
-									// the SET.DEF fetch and chart matching. The result is
-									// cached with chartsPopulated: false; chart resolvers
-									// detect this and re-discover on demand.
-									dtxFiles: dtxSelected ? s.dtxFiles : [],
-									publicBaseUrl: ctx.env.PUBLIC_SIMFILE_BUCKET_URL
-								})),
-								ctx.logger
-							);
-							const cache =
-								ctx.catalogFilesCache ?? (ctx.catalogFilesCache = new Map());
-							for (const s of simsNeedingDiscovery) {
-								cache.set(
-									s.id,
-									catalogBatchPromise.then(
-										(map) =>
-											map.get(s.id) ?? {
-												previewUrl: null,
-												downloadUrl: null,
-												charts: [],
-												chartsPopulated: false
-											}
-									)
-								);
-							}
-							// Intentionally do NOT populate cache entries for sims that
-							// skipped discovery. Writing partial entries (DB URLs only,
-							// charts: []) would poison the request-scoped cache: if the
-							// same simfile is reached via another resolver path in this
-							// document that selects a catalog field the list path did not
-							// (e.g. an aliased `simfile(id)` query alongside the list), the
-							// field resolver would short-circuit on the partial entry and
-							// return a stale null/empty value instead of discovering R2.
-							// A cache miss in getCatalogDiscovery correctly falls through
-							// to single-sim discovery, and resolvers for skipped sims
-							// short-circuit at nonBlank(...) before ever consulting the
-							// cache, so leaving them uncached has no cost in normal flow.
-						}
-
-						// Batch-load the caller's chart scores when myChartScore is selected,
-						// so a scored-simfiles page issues 2 D1 queries total instead of 2 per
-						// chart. Mirrors the hasUploadedFiles / files batch pattern above.
-						if (ctx.user && isNestedFieldSelected(info, 'dtxFiles', ['myChartScore'])) {
-							const chartIds = c.data.flatMap((s) =>
-								s.dtxFiles.map((d) => d.id).filter((id): id is number => id != null)
-							);
-							if (chartIds.length > 0) {
-								const cache =
-									ctx.chartScoresCache ?? (ctx.chartScoresCache = new Map());
-								const batchPromise = listUserChartScores(
-									ctx.db,
-									ctx.user.id,
-									chartIds
-								);
-								for (const chartId of chartIds) {
-									cache.set(
-										chartId,
-										batchPromise.then((map) => map.get(chartId) ?? null)
-									);
-								}
-							}
-						}
-					}
-					return c.data;
-				}
+				// Inventory fields batch through the shared request loaders, so
+				// the connection itself has no selection-walking prefetch.
+				resolve: (c) => c.data
 			}),
 			count: t.exposeInt('count')
 		})
@@ -803,6 +548,9 @@ builder.mutationField('createSimfile', (t) =>
 				}))
 			});
 
+			// A mutation can change what a later field in the same request may
+			// read; drop any cached inventory for the affected song.
+			ctx.inventoryLoader.clear(simfile.id);
 			return { ...simfile, dtxFiles };
 		}
 	})
@@ -868,6 +616,7 @@ const resolveUpdateSimfileDriveFile = async (
 			extensions: { code: 'NOT_FOUND' }
 		});
 	}
+	ctx.inventoryLoader.clear(numeric);
 	return full;
 };
 
@@ -1021,6 +770,7 @@ builder.mutationField('updateSimfile', (t) =>
 				// RETURNING row if the simfile is concurrently deleted between
 				// update and read (avoids a false NOT_FOUND on a successful update).
 				const full = await getSimfile(ctx.db, numeric);
+				ctx.inventoryLoader.clear(numeric);
 				return full ?? { ...updatedRow, dtxFiles: [] };
 			} catch (err) {
 				if (err instanceof Error && err.message.includes('not found')) {
@@ -1149,6 +899,7 @@ builder.mutationField('deleteSimfile', (t) =>
 				}
 				throw err;
 			}
+			ctx.inventoryLoader.clear(numeric);
 
 			return {
 				id: String(numeric),

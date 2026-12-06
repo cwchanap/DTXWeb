@@ -1,5 +1,6 @@
 import SchemaBuilder from '@pothos/core';
 import ScopeAuthPlugin from '@pothos/plugin-scope-auth';
+import DataloaderPlugin from '@pothos/plugin-dataloader';
 import ErrorsPlugin from '@pothos/plugin-errors';
 import { GraphQLError } from 'graphql';
 import { getSimfileOwner } from '../db/queries';
@@ -64,7 +65,7 @@ export const builder = new SchemaBuilder<{
 	};
 	DefaultFieldNullability: false;
 }>({
-	plugins: [ScopeAuthPlugin, ErrorsPlugin],
+	plugins: [ScopeAuthPlugin, DataloaderPlugin, ErrorsPlugin],
 	defaultFieldNullability: false,
 	scopeAuth: {
 		treatErrorsAsUnauthorized: true,

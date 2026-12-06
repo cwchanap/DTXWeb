@@ -2099,6 +2099,42 @@ describe('simfile object inventory (real D1)', () => {
 		expect(cleared!.r2_preview_key).toBeNull();
 	});
 
+	it('applies chart key assignments and chunked inventory inserts in the same song batch', async () => {
+		const songId = await seedInventorySong('Backfill song');
+		const chart1 = await seedInventoryChart(songId, null, 'BASIC');
+		const chart2 = await seedInventoryChart(songId, `${songId}/keep.dtx`, 'ADVANCED');
+
+		const objects = Array.from({ length: 30 }, (_, index) => ({
+			key: `${songId}/chart-${String(index).padStart(2, '0')}.dtx`,
+			size: index + 1,
+			uploaded: '2026-02-01T00:00:00.000Z'
+		}));
+		objects.push({
+			key: `${songId}/preview.mp3`,
+			size: 99,
+			uploaded: '2026-02-01T00:00:00.000Z'
+		});
+
+		await replaceSimfileObjects(db, songId, objects, [
+			{ chartId: chart1, r2Key: `${songId}/chart-00.dtx` },
+			{ chartId: chart2, r2Key: `${songId}/keep.dtx` }
+		]);
+
+		const inventory = (await listSimfileObjects(db, [songId])).get(songId)!;
+		expect(inventory).toHaveLength(31);
+		expect(inventory[0].key).toBe(`${songId}/chart-00.dtx`);
+		expect(inventory[30].key).toBe(`${songId}/preview.mp3`);
+		expect((await listChartsWithObjects(db, [songId])).map((row) => row.r2Key)).toEqual([
+			`${songId}/chart-00.dtx`,
+			`${songId}/keep.dtx`
+		]);
+		const stored = await db
+			.prepare('SELECT r2_preview_key FROM simfiles WHERE id = ?')
+			.bind(songId)
+			.first<{ r2_preview_key: string | null }>();
+		expect(stored!.r2_preview_key).toBe(`${songId}/preview.mp3`);
+	});
+
 	it('LEFT JOINs declared chart keys to exact same-song inventory only', async () => {
 		const song1 = await seedInventorySong('Join 1');
 		const song2 = await seedInventorySong('Join 2');

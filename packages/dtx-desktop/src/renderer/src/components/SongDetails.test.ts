@@ -415,7 +415,7 @@ describe('SongDetails', () => {
 						return {
 							bpm: 140,
 							artist: 'Test Artist',
-							levels: [{ label: 'BASIC', level: 30 }]
+							levels: [{ label: 'BASIC', level: 30, fileName: 'BASIC.dtx' }]
 						};
 					}
 					return null;
@@ -443,8 +443,8 @@ describe('SongDetails', () => {
 							bpm: 140,
 							artist: 'Test Artist',
 							levels: [
-								{ label: 'BASIC', level: 5 },
-								{ label: 'EXT', level: 9 }
+								{ label: 'BASIC', level: 5, fileName: 'BASIC.dtx' },
+								{ label: 'EXT', level: 9, fileName: 'EXT.dtx' }
 							]
 						};
 					}
@@ -697,7 +697,11 @@ describe('SongDetails', () => {
 				invokeMock.mockImplementation(async (channel: string) => {
 					if (channel === 'get-next-display-id') return 42;
 					if (channel === 'parse-dtx-files') {
-						return { bpm: 120, artist: 'Artist', levels: [{ label: 'EXT', level: 9 }] };
+						return {
+							bpm: 120,
+							artist: 'Artist',
+							levels: [{ label: 'EXT', level: 9, fileName: 'EXT.dtx' }]
+						};
 					}
 					if (channel === 'create-simfile-record') {
 						return {
@@ -2113,7 +2117,11 @@ describe('SongDetails', () => {
 				invokeMock.mockImplementation(async (channel: string) => {
 					if (channel === 'get-next-display-id') return 42;
 					if (channel === 'parse-dtx-files') {
-						return { bpm: 120, artist: 'Artist', levels: [{ label: 'EXT', level: 9 }] };
+						return {
+							bpm: 120,
+							artist: 'Artist',
+							levels: [{ label: 'EXT', level: 9, fileName: 'EXT.dtx' }]
+						};
 					}
 					if (channel === 'create-simfile-record') {
 						return {
@@ -2175,7 +2183,7 @@ describe('SongDetails', () => {
 				expect(mockHostInvoke).toHaveBeenCalledWith(
 					'create-simfile-record',
 					expect.objectContaining({
-						levels: [{ label: 'EXT', level: 9 }]
+						levels: [{ label: 'EXT', level: 9, fileName: 'EXT.dtx' }]
 					})
 				);
 			});
@@ -2533,7 +2541,11 @@ describe('SongDetails', () => {
 				invokeMock.mockImplementation(async (channel: string) => {
 					if (channel === 'get-next-display-id') return 42;
 					if (channel === 'parse-dtx-files') {
-						return { bpm: 120, artist: 'Artist', levels: [{ label: 'EXT', level: 9 }] };
+						return {
+							bpm: 120,
+							artist: 'Artist',
+							levels: [{ label: 'EXT', level: 9, fileName: 'EXT.dtx' }]
+						};
 					}
 					if (channel === 'create-simfile-record') {
 						return {

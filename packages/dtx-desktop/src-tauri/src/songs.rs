@@ -14,6 +14,7 @@ use std::sync::Arc;
 use tauri::{path::BaseDirectory, AppHandle, Manager, State};
 use tokio::{fs, task};
 use tokio_util::sync::CancellationToken;
+use ts_rs::TS;
 use zip::write::SimpleFileOptions;
 
 const VALID_DTX_FILE_EXTENSIONS: &[&str] = &[
@@ -57,20 +58,32 @@ pub struct ExportSongResult {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Clone, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(
+    export,
+    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
+)]
 pub struct DtxParseResult {
     pub bpm: Option<f64>,
     pub artist: Option<String>,
     pub levels: Vec<DtxLevel>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub parse_failures: Option<usize>,
 }
 
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(
+    export,
+    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
+)]
 pub struct DtxLevel {
     pub label: String,
     pub level: f64,
+    // Exact top-level basename parsed from the song folder.
+    pub file_name: String,
 }
 
 #[tauri::command]
@@ -347,6 +360,7 @@ pub async fn parse_dtx_folder(folder_path: &Path) -> Result<DtxParseResult> {
             levels.push(DtxLevel {
                 label: label_from_set_def.unwrap_or_else(|| fallback_level_label(&file_name)),
                 level,
+                file_name,
             });
         }
     }

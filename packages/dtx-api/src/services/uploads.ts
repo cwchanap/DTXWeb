@@ -1,5 +1,13 @@
 import type { WorkerLogger } from '../lib/workerLogger';
-import { getSimfileOwner } from '../db/queries';
+import { workerLogger } from '../lib/workerLogger';
+import {
+	buildPreviewKeyUpdate,
+	buildSimfileObjectUpsert,
+	classifySimfileObjectUpsert,
+	createDrizzleDb,
+	getSimfileOwner,
+	type SimfileObjectRow
+} from '../db/queries';
 import type { R2Bucket } from '@cloudflare/workers-types';
 import { sanitizeFilename } from '../lib/sanitizeFilename';
 import type { Env } from '../env';
@@ -66,6 +74,26 @@ export const purgeCacheForFile = async (
 	}
 };
 
+/**
+ * Records a successful R2 put in the exact-key inventory, and recomputes the
+ * stored preview key from the inventory in the same D1 batch so preview
+ * selection sees this write. Equal `uploaded` timestamps are last-write-wins;
+ * that rare tie is repaired by uploading the same key again.
+ */
+const recordUploadedObject = async (
+	env: Env,
+	object: Pick<UploadedObject, 'simfileId' | 'key' | 'size' | 'uploaded'>
+): Promise<'written' | 'stale' | 'missing-parent'> => {
+	const orm = createDrizzleDb(env.DB);
+	const [upsertResult] = await orm.batch([
+		buildSimfileObjectUpsert(orm, object),
+		buildPreviewKeyUpdate(orm, object.simfileId)
+	]);
+	const written = (upsertResult as SimfileObjectRow[] | undefined)?.[0];
+	const classified = await classifySimfileObjectUpsert(env.DB, object.simfileId, written);
+	return classified.status;
+};
+
 export const uploadSimfileFile = async (
 	env: Env,
 	user: { id: string } | null,
@@ -128,6 +156,40 @@ export const uploadSimfileFile = async (
 		!Number.isFinite(size)
 	) {
 		return { response: json(500, { error: 'Failed to read uploaded file identity' }) };
+	}
+
+	// Failed puts record nothing; a D1 failure returns non-success without
+	// deleting the object so retrying the same upload repairs the metadata.
+	let inventoryStatus: 'written' | 'stale' | 'missing-parent';
+	try {
+		inventoryStatus = await recordUploadedObject(env, {
+			simfileId,
+			key: result.key,
+			size,
+			uploaded: uploaded.toISOString()
+		});
+	} catch (err) {
+		workerLogger.error('Failed to record uploaded file in inventory', {
+			simfileId,
+			key: result.key,
+			error: String(err)
+		});
+		return { response: json(500, { error: 'Failed to record uploaded file' }) };
+	}
+
+	if (inventoryStatus === 'missing-parent') {
+		// Only a confirmed deleted parent earns cleanup; a stale completion with
+		// a live parent is a success and must not delete the object.
+		try {
+			await bucket.delete(key);
+		} catch (err) {
+			workerLogger.warn('Failed to clean up upload for a deleted simfile', {
+				simfileId,
+				key,
+				error: String(err)
+			});
+		}
+		return { response: json(404, { error: 'Simfile not found' }) };
 	}
 
 	return {

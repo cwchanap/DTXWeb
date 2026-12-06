@@ -19,6 +19,9 @@ vi.mock('@cloudflare/containers', () => ({
 	getContainer: getContainerMock
 }));
 
+const { upsertMock } = vi.hoisted(() => ({ upsertMock: vi.fn() }));
+vi.mock('../db/queries', () => ({ upsertSimfileObject: upsertMock }));
+
 const payload: GenerateBgmM4aPayload = {
 	simfileId: 42,
 	sourceKey: '42/custom.flac',
@@ -43,6 +46,7 @@ const logger: WorkerLogger = {
 
 type ObjectIdentity = BgmSourceIdentity & {
 	key: string;
+	size: number;
 	customMetadata?: Record<string, string>;
 };
 
@@ -65,6 +69,7 @@ type BucketHarness = {
 
 const makeIdentity = (overrides: Partial<ObjectIdentity> = {}): ObjectIdentity => ({
 	key: payload.sourceKey,
+	size: 4,
 	...capturedSource,
 	...overrides
 });
@@ -114,7 +119,7 @@ const makeBucket = ({
 		if (value instanceof ReadableStream) {
 			putBodies.push(new Uint8Array(await new Response(value).arrayBuffer()));
 		}
-		return makeIdentity({ key });
+		return { ...makeIdentity({ key }), uploaded: new Date(capturedSource.uploaded) };
 	});
 	const deleteObject = vi.fn(async () => undefined);
 
@@ -138,6 +143,7 @@ const makeBucket = ({
 
 const makeEnv = (bucket: R2Bucket, overrides: Partial<Env> = {}): Env =>
 	({
+		DB: {} as Env['DB'],
 		DTXFILE_BUCKET: bucket,
 		PUBLIC_SIMFILE_BUCKET_URL: 'https://cdn.example.test/simfiles/',
 		BGM_TRANSCODER: {} as DurableObjectNamespace,
@@ -172,6 +178,8 @@ const makeContainerResponse = (
 };
 
 beforeEach(() => {
+	upsertMock.mockReset();
+	upsertMock.mockResolvedValue({ status: 'written' });
 	getContainerMock.mockReset();
 	vi.mocked(logger.info).mockReset();
 	vi.mocked(logger.warn).mockReset();
@@ -265,7 +273,71 @@ describe('inspectBgmM4aGeneration', () => {
 		await expect(inspectBgmM4aGeneration(makeEnv(harness.bucket), payload)).resolves.toEqual({
 			status: 'cached'
 		});
+		expect(upsertMock).toHaveBeenCalledWith(expect.anything(), {
+			simfileId: 42,
+			key: '42/bgm.m4a',
+			size: 4,
+			uploaded: capturedSource.uploaded
+		});
 		expect(harness.deleteObject).not.toHaveBeenCalled();
+	});
+
+	it('returns superseded from the cached branch when the parent was deleted', async () => {
+		upsertMock.mockResolvedValue({ status: 'missing-parent' });
+		const harness = makeBucket({
+			derivative: makeIdentity({
+				key: '42/bgm.m4a',
+				customMetadata: {
+					'source-etag': capturedSource.etag,
+					'source-version': capturedSource.version,
+					'source-uploaded': capturedSource.uploaded,
+					'transcode-profile': BGM_TRANSCODE_PROFILE
+				}
+			})
+		});
+
+		await expect(inspectBgmM4aGeneration(makeEnv(harness.bucket), payload)).resolves.toEqual({
+			status: 'superseded'
+		});
+		expect(harness.deleteObject).not.toHaveBeenCalled();
+	});
+
+	it('keeps the cached status for a stale completion with a live parent', async () => {
+		upsertMock.mockResolvedValue({ status: 'stale' });
+		const harness = makeBucket({
+			derivative: makeIdentity({
+				key: '42/bgm.m4a',
+				customMetadata: {
+					'source-etag': capturedSource.etag,
+					'source-version': capturedSource.version,
+					'source-uploaded': capturedSource.uploaded,
+					'transcode-profile': BGM_TRANSCODE_PROFILE
+				}
+			})
+		});
+
+		await expect(inspectBgmM4aGeneration(makeEnv(harness.bucket), payload)).resolves.toEqual({
+			status: 'cached'
+		});
+		expect(harness.deleteObject).not.toHaveBeenCalled();
+	});
+
+	it('fails loudly when the cached derivative HEAD has no usable size', async () => {
+		const derivative = makeIdentity({
+			key: '42/bgm.m4a',
+			size: Number.NaN,
+			customMetadata: {
+				'source-etag': capturedSource.etag,
+				'source-version': capturedSource.version,
+				'source-uploaded': capturedSource.uploaded,
+				'transcode-profile': BGM_TRANSCODE_PROFILE
+			}
+		});
+		const harness = makeBucket({ derivative });
+
+		await expect(inspectBgmM4aGeneration(makeEnv(harness.bucket), payload)).rejects.toThrow(
+			'BGM derivative HEAD is missing a valid size'
+		);
 	});
 
 	it.each([
@@ -491,6 +563,78 @@ describe('transcodeAndPublishBgmM4a', () => {
 				'transcode-profile': BGM_TRANSCODE_PROFILE
 			}
 		});
+		expect(upsertMock).toHaveBeenCalledWith(expect.anything(), {
+			simfileId: 42,
+			key: '42/bgm.m4a',
+			size: 4,
+			uploaded: capturedSource.uploaded
+		});
+	});
+
+	it('returns superseded and deletes the orphan derivative when the parent was deleted after the put', async () => {
+		upsertMock.mockResolvedValue({ status: 'missing-parent' });
+		const harness = makeBucket();
+		const output = makeContainerResponse();
+		getContainerMock.mockReturnValue({
+			fetch: vi.fn().mockResolvedValue(output.response)
+		});
+
+		await expect(
+			transcodeAndPublishBgmM4a(makeEnv(harness.bucket), payload, capturedSource, logger)
+		).resolves.toEqual({ status: 'superseded' });
+		expect(harness.deleteObject).toHaveBeenCalledWith('42/bgm.m4a');
+	});
+
+	it('keeps ready without deleting when a newer inventory timestamp wins', async () => {
+		upsertMock.mockResolvedValue({ status: 'stale' });
+		const harness = makeBucket();
+		const output = makeContainerResponse();
+		getContainerMock.mockReturnValue({
+			fetch: vi.fn().mockResolvedValue(output.response)
+		});
+
+		await expect(
+			transcodeAndPublishBgmM4a(makeEnv(harness.bucket), payload, capturedSource, logger)
+		).resolves.toEqual({ status: 'ready' });
+		expect(harness.deleteObject).not.toHaveBeenCalled();
+	});
+
+	it('logs and suppresses a failed orphan cleanup without retrying', async () => {
+		upsertMock.mockResolvedValue({ status: 'missing-parent' });
+		const harness = makeBucket();
+		harness.deleteObject.mockRejectedValue(new Error('R2 delete failed'));
+		const output = makeContainerResponse();
+		getContainerMock.mockReturnValue({
+			fetch: vi.fn().mockResolvedValue(output.response)
+		});
+
+		await expect(
+			transcodeAndPublishBgmM4a(makeEnv(harness.bucket), payload, capturedSource, logger)
+		).resolves.toEqual({ status: 'superseded' });
+		expect(harness.deleteObject).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
+			expect.stringContaining('orphan BGM derivative'),
+			expect.objectContaining({ simfileId: 42, key: '42/bgm.m4a' })
+		);
+	});
+
+	it('propagates a genuine D1 failure as retryable without deleting the derivative', async () => {
+		upsertMock.mockRejectedValue(new Error('D1 unavailable'));
+		const harness = makeBucket();
+		const output = makeContainerResponse();
+		getContainerMock.mockReturnValue({
+			fetch: vi.fn().mockResolvedValue(output.response)
+		});
+
+		const promise = transcodeAndPublishBgmM4a(
+			makeEnv(harness.bucket),
+			payload,
+			capturedSource,
+			logger
+		);
+		await expect(promise).rejects.toThrow('D1 unavailable');
+		expect(classifyBgmTranscodeError(new Error('D1 unavailable'))).toBe('retryable');
+		expect(harness.deleteObject).not.toHaveBeenCalled();
 	});
 
 	it('fails loudly and cancels when the Container response has no Content-Length', async () => {

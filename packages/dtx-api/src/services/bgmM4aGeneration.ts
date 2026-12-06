@@ -9,6 +9,7 @@ import {
 	type GenerateBgmM4aPayload
 } from './bgmM4a';
 import { purgeCacheForFile } from './uploads';
+import { upsertSimfileObject } from '../db/queries';
 
 export type BgmSourceIdentity = {
 	etag: string;
@@ -95,11 +96,25 @@ export const inspectBgmM4aGeneration = async (
 	// `cached` and leave the older bgm.m4a timestamp, which makes backfill
 	// `--check` keep failing and restarting the Workflow repeat the same cache hit.
 	if (
-		derivative?.customMetadata?.['source-etag'] === capturedSource.etag &&
+		derivative &&
+		derivative.customMetadata?.['source-etag'] === capturedSource.etag &&
 		derivative.customMetadata['source-version'] === capturedSource.version &&
 		derivative.customMetadata['source-uploaded'] === capturedSource.uploaded &&
 		derivative.customMetadata['transcode-profile'] === BGM_TRANSCODE_PROFILE
 	) {
+		if (typeof derivative.size !== 'number' || !Number.isFinite(derivative.size)) {
+			throw new Error('BGM derivative HEAD is missing a valid size');
+		}
+		// The Worker returns cached before any Workflow step, so this branch must
+		// record the existing derivative itself or it stays invisible to reads.
+		const inventory = await upsertSimfileObject(env.DB, {
+			simfileId: payload.simfileId,
+			key: outputKey,
+			size: derivative.size,
+			uploaded: derivative.uploaded.toISOString()
+		});
+		// A deleted song is superseded without retrying or deleting the object.
+		if (inventory.status === 'missing-parent') return { status: 'superseded' };
 		return { status: 'cached' };
 	}
 
@@ -168,19 +183,53 @@ export const transcodeAndPublishBgmM4a = async (
 	// FixedLengthStream sized by the Container's Content-Length. pipeThrough
 	// propagates backpressure and cancellation to the upstream response body.
 	const outputBody = response.body.pipeThrough(new FixedLengthStream(contentLength));
-	await bucket.put(outputKey, outputBody as unknown as Parameters<typeof bucket.put>[1], {
-		httpMetadata: {
-			contentType: 'audio/mp4',
-			cacheControl: 'public, max-age=300, must-revalidate'
-		},
-		customMetadata: {
-			'source-key': payload.sourceKey,
-			'source-etag': sourceIdentity.etag,
-			'source-version': sourceIdentity.version,
-			'source-uploaded': sourceIdentity.uploaded,
-			'transcode-profile': BGM_TRANSCODE_PROFILE
+	const output = await bucket.put(
+		outputKey,
+		outputBody as unknown as Parameters<typeof bucket.put>[1],
+		{
+			httpMetadata: {
+				contentType: 'audio/mp4',
+				cacheControl: 'public, max-age=300, must-revalidate'
+			},
+			customMetadata: {
+				'source-key': payload.sourceKey,
+				'source-etag': sourceIdentity.etag,
+				'source-version': sourceIdentity.version,
+				'source-uploaded': sourceIdentity.uploaded,
+				'transcode-profile': BGM_TRANSCODE_PROFILE
+			}
 		}
+	);
+	if (
+		typeof output?.key !== 'string' ||
+		typeof output.size !== 'number' ||
+		!Number.isFinite(output.size) ||
+		!(output.uploaded instanceof Date)
+	) {
+		throw new Error('BGM derivative put returned incomplete identity');
+	}
+
+	const inventory = await upsertSimfileObject(env.DB, {
+		simfileId: payload.simfileId,
+		key: output.key,
+		size: output.size,
+		uploaded: output.uploaded.toISOString()
 	});
+	if (inventory.status === 'missing-parent') {
+		// The song was deleted while the transcode ran. Delete only this orphan
+		// output; a stale completion with a live parent keeps the newer object.
+		try {
+			await bucket.delete(outputKey);
+		} catch (error) {
+			logger.warn('Failed to delete orphan BGM derivative for a deleted simfile', {
+				simfileId: payload.simfileId,
+				key: outputKey,
+				error: String(error)
+			});
+		}
+		return { status: 'superseded' };
+	}
+
 	await purgeCacheForFile(env, derivativeUrl(env, outputKey), logger);
 
 	return { status: 'ready' };

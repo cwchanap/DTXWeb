@@ -1,6 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
-import { DTX_API_LOCAL_PORT, isAuthConfigured } from './test-config';
+import { DTX_API_LOCAL_PORT, E2E_SIMFILE_BUCKET_URL, isAuthConfigured } from './test-config';
 
 // CI guard: fail loudly when auth secrets are not provisioned. Without this,
 // Playwright exits 0 with zero auth-test coverage — the gate is then
@@ -23,7 +23,7 @@ const packageRoot = fileURLToPath(new URL('.', import.meta.url));
 // e2e API must return fileUrls under this host for the intercept to fire. Pin
 // it here explicitly instead of relying on dtx-api's wrangler.jsonc top-level
 // default, which is the local-dev config and may diverge from the e2e stack.
-const e2eSimfileBucketUrl = 'https://chart.hapadona.com';
+const e2eSimfileBucketUrl = E2E_SIMFILE_BUCKET_URL;
 
 // Playwright's TestConfigWebServer.env requires Record<string, string>, but
 // process.env types values as string | undefined. Strip undefined entries.

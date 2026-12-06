@@ -33,3 +33,6 @@ export const CHART_B_TITLE: string = 'E2E Download Chart';
 
 /** dtx-api local port for the flag-ON leg. */
 export const DTX_API_LOCAL_PORT: number = 8787;
+
+/** Public bucket base the e2e API builds chart URLs from. */
+export const E2E_SIMFILE_BUCKET_URL = 'https://chart.hapadona.com';

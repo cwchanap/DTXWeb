@@ -42,7 +42,7 @@ const publishedSimfile = {
 	publishDate: '2026-05-19T00:00:00Z',
 	createdAt: '2026-05-19T00:00:00Z',
 	updatedAt: '2026-05-19T00:00:00Z',
-	dtxFiles: [{ id: 1, level: 7.5, label: 'BSC' }]
+	dtxFiles: [{ id: 1, level: 7.5, label: 'BSC', r2Key: null }]
 };
 
 beforeEach(() => {
@@ -431,14 +431,14 @@ describe('Mutation.createSimfile', () => {
 				createdAt: '2026-05-19T00:00:00Z',
 				updatedAt: '2026-05-19T00:00:00Z'
 			},
-			dtxFiles: [{ id: 1, label: 'BSC', level: 5.5 }]
+			dtxFiles: [{ id: 1, label: 'BSC', level: 5.5, r2Key: '99/BSC.dtx' }]
 		});
 		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
 			query: `mutation {
 					createSimfile(input: {
 						title: "T", artist: "A", bpm: 120, isPublished: true,
 						displayId: 7, downloadUrl: "https://ext", videoPreviewUrl: "https://yt",
-						dtxFiles: [{ label: "BSC", level: 5.5 }]
+						dtxFiles: [{ label: "BSC", level: 5.5, fileName: "BSC.dtx" }]
 					}) { id title isPublished dtxFiles { label level } }
 				}`
 		});
@@ -453,7 +453,7 @@ describe('Mutation.createSimfile', () => {
 				displayId: 7,
 				downloadUrl: 'https://ext',
 				videoPreviewUrl: 'https://yt',
-				dtxFiles: [{ label: 'BSC', level: 5.5 }]
+				dtxFiles: [{ label: 'BSC', level: 5.5, fileName: 'BSC.dtx' }]
 			})
 		);
 		expect(result.data?.createSimfile).toEqual({
@@ -462,6 +462,16 @@ describe('Mutation.createSimfile', () => {
 			isPublished: true,
 			dtxFiles: [{ label: 'BSC', level: 5.5 }]
 		});
+	});
+
+	it('rejects an old payload whose dtxFiles omit fileName without calling the service', async () => {
+		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
+			query: `mutation {
+					createSimfile(input: { bpm: 120, dtxFiles: [{ label: "BSC", level: 5.5 }] }) { id }
+				}`
+		});
+		expect(result.errors?.[0]?.message).toContain('fileName');
+		expect(mockedCreateService).not.toHaveBeenCalled();
 	});
 
 	it('rejects invalid publishDate with BAD_USER_INPUT', async () => {
@@ -568,8 +578,8 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
 			dtxFiles: [
-				{ id: 100, label: 'ADV', level: 5.25 },
-				{ id: 101, label: 'EXT', level: 8.75 }
+				{ id: 100, label: 'ADV', level: 5.25, r2Key: null },
+				{ id: 101, label: 'EXT', level: 8.75, r2Key: null }
 			]
 		});
 		mockedDiscoverCatalogFiles.mockResolvedValue({
@@ -627,8 +637,8 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 			{
 				simfileId: 42,
 				dtxFiles: [
-					{ id: 100, label: 'ADV', level: 5.25 },
-					{ id: 101, label: 'EXT', level: 8.75 }
+					{ id: 100, label: 'ADV', level: 5.25, r2Key: null },
+					{ id: 101, label: 'EXT', level: 8.75, r2Key: null }
 				],
 				publicBaseUrl: 'https://cdn.example'
 			},
@@ -647,8 +657,8 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
 			dtxFiles: [
-				{ id: 200, label: 'BSC', level: 3 },
-				{ id: 201, label: 'BSC', level: 3 }
+				{ id: 200, label: 'BSC', level: 3, r2Key: null },
+				{ id: 201, label: 'BSC', level: 3, r2Key: null }
 			]
 		});
 		mockedDiscoverCatalogFiles.mockResolvedValue({
@@ -1118,12 +1128,12 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		const sim1 = {
 			...publishedSimfile,
 			id: 1,
-			dtxFiles: [{ id: 10, label: 'BSC', level: 3 }]
+			dtxFiles: [{ id: 10, label: 'BSC', level: 3, r2Key: null }]
 		};
 		const sim2 = {
 			...publishedSimfile,
 			id: 2,
-			dtxFiles: [{ id: 20, label: 'EXT', level: 8 }]
+			dtxFiles: [{ id: 20, label: 'EXT', level: 8, r2Key: null }]
 		};
 		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
 		mockedBatchCatalog.mockResolvedValue(
@@ -1193,12 +1203,12 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 			[
 				{
 					simfileId: 1,
-					dtxFiles: [{ id: 10, label: 'BSC', level: 3 }],
+					dtxFiles: [{ id: 10, label: 'BSC', level: 3, r2Key: null }],
 					publicBaseUrl: 'https://bucket.example'
 				},
 				{
 					simfileId: 2,
-					dtxFiles: [{ id: 20, label: 'EXT', level: 8 }],
+					dtxFiles: [{ id: 20, label: 'EXT', level: 8, r2Key: null }],
 					publicBaseUrl: 'https://bucket.example'
 				}
 			],
@@ -1511,7 +1521,7 @@ describe('Simfile.files / Simfile.hasUploadedFiles (lazy)', () => {
 		const sim1 = {
 			...publishedSimfile,
 			id: 1,
-			dtxFiles: [{ id: 10, label: 'BSC', level: 3 }]
+			dtxFiles: [{ id: 10, label: 'BSC', level: 3, r2Key: null }]
 		};
 		mockedList.mockResolvedValue({ data: [sim1], count: 1 });
 		mockedBatchCatalog.mockResolvedValue(

@@ -108,6 +108,9 @@ describe('Desktop native filesystem boundary', () => {
 	it('parses and exports an in-root fixture through real IPC', async () => {
 		const parsed = await parseDtxFiles(fixture.songFolder);
 		expect(parsed).toMatchObject({ bpm: 120, artist: 'Integration Test' });
+		// Generated DtxParseResult/DtxLevel carry the exact top-level basename
+		// from the real Rust IPC response instead of a handwritten shape.
+		expect(parsed.levels).toEqual([{ label: 'BASIC', level: 50, fileName: 'basic.dtx' }]);
 
 		const exported = await exportSongToZip({
 			songPath: fixture.songFolder,

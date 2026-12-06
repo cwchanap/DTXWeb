@@ -53,6 +53,7 @@ type DtxFile {
 }
 
 input DtxFileInput {
+  fileName: String!
   label: String!
   level: Float!
 }

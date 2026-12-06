@@ -1,6 +1,8 @@
 import type { D1Database } from '@cloudflare/workers-types';
+import { GraphQLError } from 'graphql';
 import { createSimfile, createDtxFiles, deleteSimfile } from '../db/queries';
 import type { SimfileRow } from '../db/queries';
+import { sanitizeFilename } from '../lib/sanitizeFilename';
 
 export type CreateSimfileArgs = {
 	userId: string;
@@ -13,18 +15,68 @@ export type CreateSimfileArgs = {
 	previewUrl: string | null;
 	videoPreviewUrl: string | null;
 	publishDate?: string;
-	dtxFiles: { label: string; level: number }[];
+	/** `fileName` is the exact parsed top-level basename, not a label. */
+	dtxFiles: { label: string; level: number; fileName: string }[];
 };
 
 export type CreateSimfileResult = {
 	simfile: SimfileRow;
-	dtxFiles: { id: number; label: string; level: number }[];
+	dtxFiles: { id: number; label: string; level: number; r2Key: string | null }[];
+};
+
+const invalidDtxFileName = (fileName: string, reason: string): never => {
+	throw new GraphQLError(`Invalid DTX file name: ${reason}`, {
+		extensions: { code: 'BAD_USER_INPUT', fileName }
+	});
+};
+
+/**
+ * Validates the raw parsed basename and returns the sanitized key suffix.
+ * Runs before `sanitizeFilename` so its time-based fallback can never mask an
+ * unusable name, and before any simfile row is inserted. The same sanitizer
+ * derives the stored key that `uploadSimfileFile` uses for the uploaded object.
+ */
+export const sanitizeDtxFileName = (fileName: string): string => {
+	if (fileName.trim() === '') invalidDtxFileName(fileName, 'name must not be blank');
+	if (fileName.includes('/') || fileName.includes('\\')) {
+		invalidDtxFileName(fileName, 'name must be a top-level basename');
+	}
+	// eslint-disable-next-line no-control-regex
+	if (/[\x00-\x1f\x7f]/.test(fileName)) {
+		invalidDtxFileName(fileName, 'name must not contain control characters');
+	}
+	if (!/\.dtx$/i.test(fileName)) {
+		invalidDtxFileName(fileName, 'name must have a .dtx extension');
+	}
+	const stem = fileName.slice(0, -4);
+	if (stem === '' || /^\.+$/.test(stem)) {
+		invalidDtxFileName(fileName, 'name must have a nonempty, non-dot-only stem');
+	}
+
+	const sanitized = sanitizeFilename(fileName);
+	const sanitizedStem = sanitized.slice(0, -4);
+	if (!/\.dtx$/i.test(sanitized) || sanitizedStem === '' || /^\.+$/.test(sanitizedStem)) {
+		invalidDtxFileName(fileName, 'sanitized name is not a usable .dtx file');
+	}
+	return sanitized;
 };
 
 export const createSimfileWithDtx = async (
 	db: D1Database,
 	args: CreateSimfileArgs
 ): Promise<CreateSimfileResult> => {
+	// Validate every chart name before inserting the simfile row so a rejected
+	// payload cannot leave an orphan record behind.
+	const sanitizedSuffixes = new Set<string>();
+	const validatedDtxFiles = args.dtxFiles.map((file) => {
+		const suffix = sanitizeDtxFileName(file.fileName);
+		if (sanitizedSuffixes.has(suffix)) {
+			invalidDtxFileName(file.fileName, 'duplicate chart file name after sanitization');
+		}
+		sanitizedSuffixes.add(suffix);
+		return { ...file, suffix };
+	});
+
 	const simfile = await createSimfile(db, {
 		title: args.title,
 		artist: args.artist,
@@ -38,22 +90,28 @@ export const createSimfileWithDtx = async (
 		publishDate: args.publishDate
 	});
 
-	if (args.dtxFiles.length === 0) {
+	if (validatedDtxFiles.length === 0) {
 		return { simfile, dtxFiles: [] };
 	}
 
 	try {
 		const created = await createDtxFiles(
 			db,
-			args.dtxFiles.map((f) => ({
+			validatedDtxFiles.map((f) => ({
 				label: f.label,
 				level: f.level,
-				simfileId: simfile.id
+				simfileId: simfile.id,
+				r2Key: `${simfile.id}/${f.suffix}`
 			}))
 		);
 		return {
 			simfile,
-			dtxFiles: created.map((d) => ({ id: d.id, label: d.label, level: d.level }))
+			dtxFiles: created.map((d) => ({
+				id: d.id,
+				label: d.label,
+				level: d.level,
+				r2Key: d.r2Key
+			}))
 		};
 	} catch (err) {
 		try {

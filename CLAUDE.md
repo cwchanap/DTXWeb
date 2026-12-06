@@ -127,7 +127,7 @@ The core of the application is DTX file parsing and gameplay:
 `@dtx/common` is consumed directly from source; there is no shared-package build step or `dist` output to produce before tests, checks, dev servers or application builds. The package declares explicit source exports:
 
 - `.` — root barrel (types, parsing, utilities)
-- `./components` — `Button`, `Modal` and their exports
+- `./components` — `Button`, `Modal`, `UploadedAssetFiles`, `ChartDetail`, `MainTab`, `SoundTab` and `PreviewTab`
 - `./game` — Phaser scenes and game helpers
 - `./audio` — audio engine entry points
 - `./encoding` — text/encoding helpers
@@ -212,7 +212,7 @@ Check `__mocks__/` folder before creating new mocks:
 
 - `__mocks__/phaser.ts` - Complete Phaser.js mock with Scene, GameObjects, Sound, etc.
 - `__mocks__/svelte-i18n.ts` - Internationalization mock
-- `__mocks__/svelte/store.ts` - Svelte store helpers used by the i18n mock
+- `__mocks__/svelte/store.ts` - Global mock for Svelte store APIs (`get`, `writable`, `readable`, `derived`)
 - `__mocks__/@dtx/common.ts` - Shared package mock for consumer tests
 - `__mocks__/@skeletonlabs/skeleton-svelte.ts` - Skeleton UI component mock; desktop tests must
   activate it explicitly with `vi.mock('@skeletonlabs/skeleton-svelte')`

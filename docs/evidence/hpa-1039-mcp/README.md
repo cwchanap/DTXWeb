@@ -43,10 +43,10 @@ The preview page builds `fileUrl` from the API's `PUBLIC_SIMFILE_BUCKET_URL`
 
 ## Visual check
 
-- Sidebar: `Music`/`CircleCheck`/`SquarePen` icons align with My Charts, Scores and Editor;
+- Sidebar: `EighthNotes`/`CircleCheck`/`SquarePen` icons align with My Charts, Scores and Editor;
   Profile/Logout icons align in the header; no "Play Game" link in the expanded sidebar or in
   the collapsed state asserted by `auth-lifecycle.spec.ts`.
-- Chart list: `User`, `Music` and `Image` fallback icons align with artist/BPM/preview text;
+- Chart list: `User`, `EighthNotes` and `Image` fallback icons align with artist/BPM/preview text;
   cards are not clipped at 1440 px.
 - Delete modal: `TriangleAlert` sits inside the red badge; title, copy and buttons render (body
   copy contrast is low in this capture).

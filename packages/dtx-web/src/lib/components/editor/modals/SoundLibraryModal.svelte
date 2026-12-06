@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { X, Music, Trash2 } from '@lucide/svelte/icons';
+	import { X, EighthNotes, Trash } from '@lucide/svelte/icons';
 	import { SoundLibrary } from '$lib/services/soundLibrary';
 	import { Modal } from '@dtx/common/components';
 
@@ -163,7 +163,7 @@
 			<div class="flex-1 overflow-y-auto">
 				{#if soundLibraryFiles.length === 0}
 					<div class="py-8 text-center text-gray-500">
-						<Music class="mx-auto mb-4 h-12 w-12 text-gray-400" />
+						<EighthNotes class="mx-auto mb-4 h-12 w-12 text-gray-400" />
 						<p class="text-lg font-medium">No sound files in library</p>
 						<p class="text-sm">Click "Add Files" to import audio files</p>
 					</div>
@@ -175,7 +175,7 @@
 							>
 								<div class="min-w-0 flex-1">
 									<div class="flex items-center space-x-3">
-										<Music class="h-5 w-5 flex-shrink-0 text-blue-500" />
+										<EighthNotes class="h-5 w-5 flex-shrink-0 text-blue-500" />
 										<div class="min-w-0 flex-1">
 											<p class="truncate text-sm font-medium text-gray-900">
 												{file.fileName}
@@ -193,7 +193,7 @@
 									title="Remove file"
 									aria-label="Remove file"
 								>
-									<Trash2 class="h-4 w-4" />
+									<Trash class="h-4 w-4" />
 								</button>
 							</div>
 						{/each}

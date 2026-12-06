@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { SimfileModel } from '@dtx/common';
 	import { Popover } from '@skeletonlabs/skeleton-svelte';
-	import { EllipsisVertical, ExternalLink, Eye, Music } from '@lucide/svelte/icons';
+	import { EllipsisVertical, ExternalLink, Eye, EighthNotes } from '@lucide/svelte/icons';
 	import DownloadDropdown from '$lib/components/DownloadDropdown.svelte';
 	import { Button, Modal } from '@dtx/common/components';
 	import { goto } from '$app/navigation';
@@ -124,7 +124,7 @@
 				aria-label={$_('chart_list.open_in_editor')}
 				title={$_('chart_list.open_in_editor')}
 			>
-				<Music size="16" />
+				<EighthNotes size="16" />
 			</button>
 		{/if}
 		{#if previewable}

@@ -18,11 +18,11 @@ test.describe('authenticated chart lifecycle (dual-path)', () => {
 	test.describe.configure({ retries: 0 });
 	//
 	// NOTE: the Actions menu uses Skeleton's <Popover>, which renders its content in a body
-	// portal and only while open. All seeded charts are owned by the test user,
-	// so /app/chart shows three cards — but only the OPEN card's menu items exist in the DOM.
-	// That is why the Edit/Delete menu items are selected page-level (NOT scoped to the card):
-	// scoping to the card would miss the portaled content, and page-level still matches exactly
-	// one element because closed popovers render nothing.
+	// portal. Content exists only while open, plus a brief close transition. All seeded
+	// charts are owned by the test user, so /app/chart shows three cards. That is why the
+	// Edit/Delete menu items are selected page-level (NOT scoped to the card): scoping to
+	// the card would miss the portaled content. The test opens one popover at a time, so the
+	// page-level selectors stay unambiguous.
 
 	test('downloads an owner-only unpublished chart only while authenticated', async ({
 		page,
@@ -52,10 +52,9 @@ test.describe('authenticated chart lifecycle (dual-path)', () => {
 		// listSimfiles(MINE)
 		await page.goto('/app/chart');
 		await page.waitForSelector('html[data-e2e-hydrated="true"]');
-		// ChartList.svelte:484-510 — card view renders each chart in a ChartListItem; the
-		// ChartListItem root element (ChartListItem.svelte:58) has class "music-card".
-		// The filter bar also uses "music-card" (ChartList.svelte:241) but lacks the chart
-		// title text, so hasText scopes correctly to the chart card.
+		// Card view renders each chart in a ChartListItem whose root has class "music-card".
+		// The filter bar also uses "music-card" but lacks the chart title text, so hasText
+		// scopes correctly to the chart card.
 		const card = page.locator('.music-card', { hasText: CHART_A_TITLE });
 		await expect(card).toBeVisible();
 
@@ -69,37 +68,33 @@ test.describe('authenticated chart lifecycle (dual-path)', () => {
 		await expect(sidebarToggle).toHaveAttribute('aria-expanded', 'true');
 
 		// getSimfile — open the detail page via the card Actions → Edit menu item.
-		// ChartListItem.svelte:88-96: Popover triggerAriaLabel="Actions" (EllipsisVertical icon)
+		// ChartListItem's Popover trigger has aria-label "Actions" (EllipsisVertical icon).
 		await card.getByRole('button', { name: 'Actions' }).click();
-		// ChartListItem.svelte:131-150: <a href="/app/chart/${item.id}" role="menuitem">Edit</a>
+		// The edit link points at /app/chart/${item.id} and has role "menuitem".
 		await page.getByRole('menuitem', { name: 'Edit' }).click();
 		await expect(page).toHaveURL(new RegExp(`/app/chart/${CHART_A_ID}$`));
-		// ChartDetail.svelte:96: <h1 ...>{simfile?.title}</h1>
+		// ChartDetail renders the simfile title as the level-one heading.
 		await expect(page.getByRole('heading', { level: 1, name: CHART_A_TITLE })).toBeVisible();
 
 		// updateSimfile — fill the download link field and save.
-		// ChartDetail.svelte:200-206: <input id="download_link" ...>
+		// ChartDetail renders the download link input with id "download_link".
 		await page.locator('#download_link').fill('https://example.com/e2e-edit');
-		// ChartDetail.svelte:235-247: <button ...>{saveButtonText}</button>
-		// saveButtonText defaults to 'Update' (ChartDetail.svelte:44).
+		// ChartDetail's save button text defaults to "Update".
 		await page.getByRole('button', { name: 'Update' }).click();
-		// routes/(app)/app/chart/[id]/+page.svelte:64-67:
-		// toastStore.success({ title: 'Simfile updated successfully', ... })
+		// The chart detail page shows a "Simfile updated successfully" toast after saving.
 		await expect(page.getByText('Simfile updated successfully')).toBeVisible();
 
 		// deleteSimfile — back to the list, delete chart A via Actions → Delete → confirm.
 		await page.goto('/app/chart');
 		await page.waitForSelector('html[data-e2e-hydrated="true"]');
 		const cardAgain = page.locator('.music-card', { hasText: CHART_A_TITLE });
-		// ChartListItem.svelte:88-96: Popover triggerAriaLabel="Actions"
+		// Reopen the same card's Actions popover.
 		await cardAgain.getByRole('button', { name: 'Actions' }).click();
-		// ChartListItem.svelte:185-209: <Button variant="menuItem" ...>Delete</Button>
-		// variant="menuItem" renders as a plain <button>; text is "Delete".
+		// The destructive menu item renders as a plain button with text "Delete".
 		await page.getByRole('button', { name: 'Delete' }).click();
-		// ChartListItem.svelte:323-364 + Modal.svelte:73-83:
-		// <div role="dialog" aria-modal="true" ...> wraps the confirmation UI.
-		// Scope by title: the closed Actions popover can stay mounted as an inert
-		// unnamed role=dialog while the modal is open.
+		// The shared Modal wraps the confirmation UI in role="dialog" aria-modal="true".
+		// Scope by title: the closing Actions popover can still be in the DOM briefly as
+		// an unnamed role=dialog while the modal opens.
 		const dialog = page.getByRole('dialog', { name: 'Delete Chart' });
 		await expect(dialog).toBeVisible();
 
@@ -113,11 +108,10 @@ test.describe('authenticated chart lifecycle (dual-path)', () => {
 		await cardAgain.getByRole('button', { name: 'Actions' }).click();
 		await page.getByRole('button', { name: 'Delete' }).click();
 		await expect(dialog).toBeVisible();
-		// Modal.svelte:119-125: <button type="button">{confirmText}</button>
-		// ChartListItem.svelte:328: confirmText="Delete"
+		// The shared Modal renders confirmText="Delete" as its confirm button.
 		await dialog.getByRole('button', { name: 'Delete' }).first().click();
 
-		// ChartList.svelte:162-165: toastStore.success({ title: 'Chart deleted', ... })
+		// ChartList shows a "Chart deleted" toast after successful deletion.
 		await expect(page.getByText('Chart deleted')).toBeVisible();
 		await expect(page.locator('.music-card', { hasText: CHART_A_TITLE })).toHaveCount(0);
 	});

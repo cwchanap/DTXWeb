@@ -7,7 +7,7 @@
 		ChevronRight,
 		CircleCheck,
 		LogOut,
-		Music,
+		EighthNotes,
 		SquarePen,
 		User
 	} from '@lucide/svelte';
@@ -108,7 +108,9 @@
 						href={resolve('/app/chart')}
 						class="group flex items-center rounded-lg px-4 py-3 text-slate-300 transition-all duration-200 hover:bg-purple-600/20 hover:text-purple-300"
 					>
-						<Music class="mr-3 h-5 w-5 transition-transform group-hover:scale-110" />
+						<EighthNotes
+							class="mr-3 h-5 w-5 transition-transform group-hover:scale-110"
+						/>
 						My Charts
 					</a>
 					<a
@@ -138,7 +140,7 @@
 						title="My Charts"
 						aria-label="My Charts"
 					>
-						<Music class="h-5 w-5" />
+						<EighthNotes class="h-5 w-5" />
 					</a>
 					<a
 						href={resolve('/app/score')}

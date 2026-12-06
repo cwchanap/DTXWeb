@@ -2,7 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { locale, locales } from 'svelte-i18n';
-	import { BadgeCheck, Music } from '@lucide/svelte/icons';
+	import { BadgeCheck, EighthNotes } from '@lucide/svelte/icons';
 	import toastStore from '$lib/toaster';
 	import { parseMidi, type ParsedMidi } from '@dtx/common';
 
@@ -227,7 +227,7 @@
 							<div
 								class="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-purple-500/20"
 							>
-								<Music class="h-6 w-6 text-purple-400" />
+								<EighthNotes class="h-6 w-6 text-purple-400" />
 							</div>
 							<div>
 								<h3 class="text-lg font-medium text-slate-200">Upload MIDI File</h3>

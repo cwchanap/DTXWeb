@@ -30,6 +30,7 @@ export const Calendar = vi.fn();
 export const Search = vi.fn();
 export const Plus = vi.fn();
 export const Edit2 = vi.fn();
+export const EighthNotes = vi.fn();
 export const Trash2 = vi.fn();
 export const X = vi.fn();
 export const Star = vi.fn();

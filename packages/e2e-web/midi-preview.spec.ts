@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { PAGES } from './constants';
-import { CHART_D_ID, DTX_API_LOCAL_PORT } from './test-config';
+import { CHART_D_ID, DTX_API_LOCAL_PORT, E2E_SIMFILE_BUCKET_URL } from './test-config';
 import { parseMidi, type ParsedMidi } from '@dtx/common';
 import { readFileSync } from 'node:fs';
 import path from 'path';
@@ -158,16 +158,16 @@ test.describe('MIDI Preview Tool', () => {
 	});
 });
 
-test.describe('SET.def catalog pairing (chart 1004)', () => {
+test.describe('exact persisted chart keys (chart 1004)', () => {
 	const API_URL = `http://localhost:${DTX_API_LOCAL_PORT}/graphql`;
 
-	test('worker pairs mixed-form SET.def files to dtx rows, duplicates and L6 included', async ({
+	test('serves declared exact keys, duplicate labels and a null missing-inventory key', async ({
 		page
 	}) => {
-		// Chart 1004 is seeded with a SET.def mixing colon/whitespace directive
-		// forms, two "Basic Multi" labels, an L6 slot and a subdirectory file
-		// reference. The Worker's R2 enrichment must pair each dtx_files row
-		// FIFO by label — not collapse duplicates or fall back to song.dtx.
+		// Chart 1004 is seeded with duplicate "Basic Multi" labels, a nested
+		// chart key and one declared key that was never uploaded. fileUrl must
+		// come from the persisted exact key matched to inventory — never from
+		// read-time object matching.
 		const res = await page.request.post(API_URL, {
 			headers: {
 				'content-type': 'application/json',
@@ -186,19 +186,24 @@ test.describe('SET.def catalog pairing (chart 1004)', () => {
 		};
 		expect(body.errors ?? []).toEqual([]);
 		const rows = body.data?.simfile?.dtxFiles ?? [];
-		expect(rows).toHaveLength(4);
+		expect(rows).toHaveLength(5);
 
-		const bucket = 'https://chart.hapadona.com';
 		const fileFor = (label: string, level: number): string | null =>
 			rows.find((r) => r.label === label && r.level === level)?.fileUrl ?? null;
 
-		// Single-label row resolves its namesake chart.
-		expect(fileFor('Basic Easy', 40)).toBe(`${bucket}/${CHART_D_ID}/basic.dtx`);
-		// Duplicate labels pair FIFO with the SET.def slot order — two distinct
-		// fileUrls, not the same object twice.
-		expect(fileFor('Basic Multi', 50)).toBe(`${bucket}/${CHART_D_ID}/extra.dtx`);
-		expect(fileFor('Basic Multi', 60)).toBe(`${bucket}/${CHART_D_ID}/maniac.dtx`);
-		// L6 slot with a subdirectory reference resolves relative to set.def.
-		expect(fileFor('Extreme L6', 85)).toBe(`${bucket}/${CHART_D_ID}/sub/lead.dtx`);
+		expect(fileFor('Basic Easy', 40)).toBe(`${E2E_SIMFILE_BUCKET_URL}/${CHART_D_ID}/basic.dtx`);
+		// Two distinct IDs/keys with the same label must not collapse.
+		expect(fileFor('Basic Multi', 50)).toBe(
+			`${E2E_SIMFILE_BUCKET_URL}/${CHART_D_ID}/extra.dtx`
+		);
+		expect(fileFor('Basic Multi', 60)).toBe(
+			`${E2E_SIMFILE_BUCKET_URL}/${CHART_D_ID}/maniac.dtx`
+		);
+		// Nested persisted key.
+		expect(fileFor('Extreme L6', 85)).toBe(
+			`${E2E_SIMFILE_BUCKET_URL}/${CHART_D_ID}/sub/lead.dtx`
+		);
+		// Declared key without an inventory row stays null.
+		expect(fileFor('Missing Key', 55)).toBeNull();
 	});
 });

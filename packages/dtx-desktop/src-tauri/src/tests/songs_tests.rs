@@ -442,7 +442,26 @@ async fn parse_dtx_files_returns_metadata_and_set_def_labels() {
     assert_eq!(result.levels.len(), 1);
     assert_eq!(result.levels[0].label, "BASIC");
     assert_eq!(result.levels[0].level, 7.0);
+    assert_eq!(result.levels[0].file_name, "main.dtx");
     assert_eq!(result.parse_failures, None);
+}
+
+#[tokio::test]
+async fn parse_dtx_files_serializes_exact_file_name_camel_case() {
+    let root = tempdir().expect("tempdir");
+    fs::write(
+        root.path().join("曲名.DTX"),
+        "#TITLE: Song\n#ARTIST: Test Artist\n#BPM: 142.5\n#DLEVEL: 7\n",
+    )
+    .await
+    .expect("dtx");
+
+    let result = parse_dtx_folder(root.path()).await.expect("parse result");
+    let value = serde_json::to_value(&result).expect("serializes");
+
+    assert_eq!(value["levels"][0]["fileName"], "曲名.DTX");
+    assert_eq!(value["levels"][0]["label"], "曲名");
+    assert!(value.get("parseFailures").is_none());
 }
 
 #[tokio::test]

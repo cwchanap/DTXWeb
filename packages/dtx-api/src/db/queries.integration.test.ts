@@ -1320,7 +1320,7 @@ describe('read-path SQL (real D1)', () => {
 				pageSize: 20
 			});
 			const sim1 = data.find((s) => s.id === 1);
-			expect(sim1?.dtxFiles).toEqual([{ id: 10, level: 5, label: 'BASIC' }]);
+			expect(sim1?.dtxFiles).toEqual([{ id: 10, level: 5, label: 'BASIC', r2Key: null }]);
 		});
 
 		it('returns empty data with count 0 for a user with no scores', async () => {

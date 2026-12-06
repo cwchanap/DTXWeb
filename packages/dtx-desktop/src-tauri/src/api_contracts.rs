@@ -205,6 +205,8 @@ pub struct NativeSimfile {
 pub struct CreateSimfileLevelInput {
     pub label: String,
     pub level: f64,
+    // Exact parsed top-level basename sent as `DtxFileInput.fileName`.
+    pub file_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

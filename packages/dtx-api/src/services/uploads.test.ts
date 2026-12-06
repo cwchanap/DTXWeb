@@ -13,12 +13,30 @@ vi.mock('../lib/workerLogger', () => ({
 	}
 }));
 
-vi.mock('../db/queries', () => ({
-	getSimfileOwner: vi.fn()
-}));
+const { batchMock } = vi.hoisted(() => ({ batchMock: vi.fn() }));
 
-const { getSimfileOwner } = await import('../db/queries');
+vi.mock('../db/queries', async () => {
+	const actual = await vi.importActual<typeof import('../db/queries')>('../db/queries');
+	return {
+		...actual,
+		getSimfileOwner: vi.fn(),
+		createDrizzleDb: vi.fn(() => ({ batch: batchMock })),
+		buildSimfileObjectUpsert: vi.fn(() => ({ kind: 'inventory-upsert' })),
+		buildPreviewKeyUpdate: vi.fn(() => ({ kind: 'preview-update' })),
+		classifySimfileObjectUpsert: vi.fn()
+	};
+});
+
+const {
+	getSimfileOwner,
+	buildSimfileObjectUpsert,
+	buildPreviewKeyUpdate,
+	classifySimfileObjectUpsert
+} = await import('../db/queries');
 const mockedGetOwner = getSimfileOwner as ReturnType<typeof vi.fn>;
+const mockedBuildUpsert = buildSimfileObjectUpsert as ReturnType<typeof vi.fn>;
+const mockedBuildPreview = buildPreviewKeyUpdate as ReturnType<typeof vi.fn>;
+const mockedClassify = classifySimfileObjectUpsert as ReturnType<typeof vi.fn>;
 
 const makeEnv = (overrides: Partial<Env> = {}): Env => ({
 	DB: {} as Env['DB'],
@@ -46,17 +64,41 @@ const successfulR2Object = {
 	uploaded: uploadedAt,
 	size: 2048
 };
-const makeBucket = (putResult: Record<string, unknown> | null = successfulR2Object): R2Bucket =>
-	({ put: vi.fn(async () => putResult) }) as unknown as R2Bucket;
+type BucketHarness = {
+	bucket: R2Bucket;
+	put: ReturnType<typeof vi.fn>;
+	deleteObject: ReturnType<typeof vi.fn>;
+};
+const makeBucket = (
+	putResult: Record<string, unknown> | null = successfulR2Object
+): BucketHarness => {
+	const put = vi.fn(async () => putResult);
+	const deleteObject = vi.fn(async () => undefined);
+	return { bucket: { put, delete: deleteObject } as unknown as R2Bucket, put, deleteObject };
+};
 
 const makeFile = (size = 1024, name = 'song.dtx'): File =>
 	new File([new Uint8Array(size)], name, { type: 'application/octet-stream' });
 
-beforeEach(() => mockedGetOwner.mockReset());
+beforeEach(() => {
+	mockedGetOwner.mockReset();
+	mockedBuildUpsert.mockClear();
+	mockedBuildPreview.mockClear();
+	batchMock.mockReset();
+	batchMock.mockResolvedValue([[{ key: '42/song.dtx', simfileId: 42 }], []]);
+	mockedClassify.mockReset();
+	mockedClassify.mockResolvedValue({ status: 'written' });
+});
 
 describe('uploadSimfileFile', () => {
 	it('returns 401 when no user', async () => {
-		const result = await uploadSimfileFile(makeEnv(), null, '42', makeFile(), makeBucket());
+		const result = await uploadSimfileFile(
+			makeEnv(),
+			null,
+			'42',
+			makeFile(),
+			makeBucket().bucket
+		);
 		expect(result.response.status).toBe(401);
 	});
 
@@ -66,7 +108,7 @@ describe('uploadSimfileFile', () => {
 			{ id: 'u1' } as { id: string },
 			'abc',
 			makeFile(),
-			makeBucket()
+			makeBucket().bucket
 		);
 		expect(result.response.status).toBe(400);
 	});
@@ -78,7 +120,7 @@ describe('uploadSimfileFile', () => {
 			{ id: 'u1' } as { id: string },
 			'42',
 			big,
-			makeBucket()
+			makeBucket().bucket
 		);
 		expect(result.response.status).toBe(400);
 	});
@@ -90,7 +132,7 @@ describe('uploadSimfileFile', () => {
 			{ id: 'u1' } as { id: string },
 			'42',
 			makeFile(),
-			makeBucket()
+			makeBucket().bucket
 		);
 		expect(result.response.status).toBe(404);
 	});
@@ -102,14 +144,14 @@ describe('uploadSimfileFile', () => {
 			{ id: 'u1' } as { id: string },
 			'42',
 			makeFile(),
-			makeBucket()
+			makeBucket().bucket
 		);
 		expect(result.response.status).toBe(403);
 	});
 
 	it('puts the file with sanitized key and returns upload identity separately', async () => {
 		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
-		const bucket = makeBucket({ ...successfulR2Object, key: '42/escape/song.dtx' });
+		const { bucket } = makeBucket({ ...successfulR2Object, key: '42/escape/song.dtx' });
 		const file = makeFile(2048, '../escape/song.dtx');
 		const result = await uploadSimfileFile(
 			makeEnv(),
@@ -149,11 +191,87 @@ describe('uploadSimfileFile', () => {
 		});
 	});
 
+	it('records the actual put metadata and recomputes preview in one D1 batch', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		const { bucket } = makeBucket();
+		const result = await uploadSimfileFile(
+			makeEnv(),
+			{ id: 'u1' },
+			'42',
+			makeFile(2048, 'preview.mp3'),
+			bucket
+		);
+
+		expect(result.response.status).toBe(200);
+		expect(mockedBuildUpsert).toHaveBeenCalledWith(expect.anything(), {
+			simfileId: 42,
+			key: '42/song.dtx',
+			size: 2048,
+			uploaded: '2026-08-27T05:00:00.123Z'
+		});
+		expect(mockedBuildPreview).toHaveBeenCalledWith(expect.anything(), 42);
+		expect(batchMock).toHaveBeenCalledWith([
+			{ kind: 'inventory-upsert' },
+			{ kind: 'preview-update' }
+		]);
+		expect(mockedClassify).toHaveBeenCalledWith(expect.anything(), 42, {
+			key: '42/song.dtx',
+			simfileId: 42
+		});
+	});
+
+	it('returns 500 without deleting the object when the D1 write fails', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		batchMock.mockRejectedValue(new Error('D1 unavailable'));
+		const { bucket, deleteObject } = makeBucket();
+
+		const result = await uploadSimfileFile(makeEnv(), { id: 'u1' }, '42', makeFile(), bucket);
+
+		expect(result.response.status).toBe(500);
+		expect(result.uploadedObject).toBeUndefined();
+		expect(deleteObject).not.toHaveBeenCalled();
+	});
+
+	it('treats a stale completion with a live parent as success without deleting the object', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedClassify.mockResolvedValue({ status: 'stale' });
+		const { bucket, deleteObject } = makeBucket();
+
+		const result = await uploadSimfileFile(makeEnv(), { id: 'u1' }, '42', makeFile(), bucket);
+
+		expect(result.response.status).toBe(200);
+		expect(result.uploadedObject?.key).toBe('42/song.dtx');
+		expect(deleteObject).not.toHaveBeenCalled();
+	});
+
+	it('returns 404 and cleans up only when the parent is confirmed missing', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedClassify.mockResolvedValue({ status: 'missing-parent' });
+		const { bucket, deleteObject } = makeBucket();
+
+		const result = await uploadSimfileFile(makeEnv(), { id: 'u1' }, '42', makeFile(), bucket);
+
+		expect(result.response.status).toBe(404);
+		expect(result.uploadedObject).toBeUndefined();
+		expect(deleteObject).toHaveBeenCalledWith('42/song.dtx');
+	});
+
+	it('keeps the 404 when orphan cleanup fails after a deleted parent', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedClassify.mockResolvedValue({ status: 'missing-parent' });
+		const { bucket, deleteObject } = makeBucket();
+		deleteObject.mockRejectedValue(new Error('R2 delete failed'));
+
+		const result = await uploadSimfileFile(makeEnv(), { id: 'u1' }, '42', makeFile(), bucket);
+
+		expect(result.response.status).toBe(404);
+	});
+
 	it.each(['bgm.m4a', 'BGM.M4A', './bgm.m4a'])(
 		'returns 409 for reserved canonical derivative upload %s',
 		async (fileName) => {
 			mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
-			const bucket = makeBucket();
+			const { bucket } = makeBucket();
 
 			const result = await uploadSimfileFile(
 				makeEnv(),
@@ -172,7 +290,7 @@ describe('uploadSimfileFile', () => {
 		'allows non-canonical authored upload %s when generation is off',
 		async (fileName) => {
 			mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
-			const bucket = makeBucket({
+			const { bucket } = makeBucket({
 				...successfulR2Object,
 				key: `42/${fileName}`,
 				size: 1024
@@ -203,7 +321,7 @@ describe('uploadSimfileFile', () => {
 				{ id: 'u1' },
 				'42',
 				makeFile(2048),
-				makeBucket(incomplete)
+				makeBucket(incomplete).bucket
 			);
 
 			expect(result.response.status).toBe(500);
@@ -219,7 +337,7 @@ describe('uploadSimfileFile', () => {
 			{ id: 'u1' },
 			'42',
 			makeFile(),
-			makeBucket(null)
+			makeBucket(null).bucket
 		);
 
 		expect(result.response.status).toBe(500);

@@ -45,6 +45,7 @@ fn create_input_fixture_with_display_id(display_id: Option<i64>) -> CreateSimfil
         levels: vec![CreateSimfileLevelInput {
             label: "EXT".to_string(),
             level: 9.2,
+            file_name: "EXT.dtx".to_string(),
         }],
         song_path: String::new(),
     }
@@ -566,7 +567,7 @@ async fn create_simfile_record_impl_creates_without_previews_when_no_song_path()
             "publishDate": "2024-01-01",
             "downloadUrl": "https://files/song.zip",
             "videoPreviewUrl": "https://video",
-            "dtxFiles": [{ "label": "EXT", "level": 9.2 }]
+            "dtxFiles": [{ "label": "EXT", "level": 9.2, "fileName": "EXT.dtx" }]
         }
     });
     Mock::given(method("POST"))

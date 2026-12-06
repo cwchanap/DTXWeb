@@ -38,7 +38,7 @@ export type ChartScoreRow = typeof chartScores.$inferSelect;
 export type ScoreRow = typeof scores.$inferSelect;
 export type SimfileObjectRow = typeof simfileObjects.$inferSelect;
 
-type DtxFileSummary = Pick<DtxFileRow, 'id' | 'level' | 'label'>;
+type DtxFileSummary = Pick<DtxFileRow, 'id' | 'level' | 'label' | 'r2Key'>;
 
 /** Simfile with its chart rows. Published projections intentionally omit the
  * owner-only columns (userId/googleDriveFileId). */
@@ -93,7 +93,8 @@ export const getSimfile = async (
 		.select({
 			id: dtxFiles.id,
 			level: dtxFiles.level,
-			label: dtxFiles.label
+			label: dtxFiles.label,
+			r2Key: dtxFiles.r2Key
 		})
 		.from(dtxFiles)
 		.where(eq(dtxFiles.simfileId, id))
@@ -238,7 +239,8 @@ export const listSimfiles = async (
 			simfileId: dtxFiles.simfileId,
 			id: dtxFiles.id,
 			level: dtxFiles.level,
-			label: dtxFiles.label
+			label: dtxFiles.label,
+			r2Key: dtxFiles.r2Key
 		})
 		.from(dtxFiles)
 		.where(inArray(dtxFiles.simfileId, ids))
@@ -247,7 +249,7 @@ export const listSimfiles = async (
 	const dtxMap = new Map<number, DtxFileSummary[]>();
 	for (const d of dtxRows) {
 		const arr = dtxMap.get(d.simfileId) ?? [];
-		arr.push({ id: d.id, level: d.level, label: d.label });
+		arr.push({ id: d.id, level: d.level, label: d.label, r2Key: d.r2Key });
 		dtxMap.set(d.simfileId, arr);
 	}
 
@@ -570,7 +572,9 @@ const previewMp3Predicate = (): SQL => sql`(
 
 /** Top-level `${simfileId}/preview.mp3` (any case) sorts before nested previews. */
 const previewTopLevelRank = (simfileId: number): SQL =>
-	sql`CASE WHEN lower(${simfileObjects.key}) = lower(${simfileId} || '/preview.mp3') THEN 0 ELSE 1 END`;
+	// Bind the id as text: D1 serializes a numeric parameter as REAL, so a
+	// numeric bind would concatenate as '42.0/...' and never match.
+	sql`CASE WHEN lower(${simfileObjects.key}) = lower(${String(simfileId)} || '/preview.mp3') THEN 0 ELSE 1 END`;
 
 /**
  * Statement form of the guarded inventory write. Use it in a caller batch
@@ -1053,6 +1057,7 @@ export const listUserScoredSimfiles = async (
 			id: dtxFiles.id,
 			label: dtxFiles.label,
 			level: dtxFiles.level,
+			r2Key: dtxFiles.r2Key,
 			simfileId: dtxFiles.simfileId
 		})
 		.from(dtxFiles)
@@ -1069,7 +1074,7 @@ export const listUserScoredSimfiles = async (
 			...row,
 			dtxFiles: dtxRows
 				.filter((d) => d.simfileId === row.id)
-				.map((d) => ({ id: d.id, level: d.level, label: d.label }))
+				.map((d) => ({ id: d.id, level: d.level, label: d.label, r2Key: d.r2Key }))
 		}));
 
 	return { data, count };

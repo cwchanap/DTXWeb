@@ -14,6 +14,7 @@
 	import { desktopHost } from '$lib/services/desktopHost';
 	import type {
 		CreateSimfileRecordInput,
+		DtxParseResult,
 		UpdateSimfileRecordInput
 	} from '$lib/lib/generated/native-api-contracts';
 	import { googleDriveService, type SongSaveOutcome } from '$lib/services/googleDriveService';
@@ -219,12 +220,8 @@
 		}
 	});
 
-	// State for parsed local DTX data
-	let parsedLocalData = $state<{
-		bpm?: number;
-		artist?: string;
-		levels?: { label: string; level: number }[];
-	}>({});
+	// State for parsed local DTX data (generated native contract)
+	let parsedLocalData = $state<Partial<DtxParseResult>>({});
 
 	// State for upload process
 	let uploadErrorsBySong = $state<Map<string, TimedPrimaryError>>(new Map());
@@ -460,7 +457,8 @@
 				levels: Array.isArray(parsedLocalData.levels)
 					? parsedLocalData.levels.map((level) => ({
 							label: String(level.label || ''),
-							level: Number(level.level || 0)
+							level: Number(level.level || 0),
+							fileName: String(level.fileName || '')
 						}))
 					: [],
 				songPath: String(song.path || '')
@@ -929,11 +927,7 @@
 			// Use async function inside effect
 			(async () => {
 				try {
-					const result = await desktopHost.parseDtxFiles<{
-						bpm?: number;
-						artist?: string;
-						levels?: { label: string; level: number }[];
-					} | null>(song.path);
+					const result = await desktopHost.parseDtxFiles(song.path);
 
 					if (result) {
 						parsedLocalData = {

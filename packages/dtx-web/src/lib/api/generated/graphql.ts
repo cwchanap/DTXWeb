@@ -69,6 +69,7 @@ export type SchemaDtxFile = {
 };
 
 export type SchemaDtxFileInput = {
+  fileName: Scalars['String']['input'];
   label: Scalars['String']['input'];
   level: Scalars['Float']['input'];
 };

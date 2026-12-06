@@ -7,6 +7,7 @@ import type {
 	DesktopAuthSession,
 	DeviceAuthorizationAttempt,
 	DeviceAuthorizationPoll,
+	DtxParseResult,
 	FetchCloudSongResult,
 	FetchUserSimfilesResult,
 	UpdateSimfileRecordInput,
@@ -344,8 +345,8 @@ export const desktopHost = {
 	getSkinAsset: async <T = unknown>(assetPath: string): Promise<T> =>
 		await invokeHost<T>('get_skin_asset', { assetPath }),
 
-	parseDtxFiles: async <T = unknown>(folderPath: string): Promise<T> =>
-		await invokeHost<T>('parse_dtx_files', { folderPath }),
+	parseDtxFiles: async (folderPath: string): Promise<DtxParseResult> =>
+		await invokeHost<DtxParseResult>('parse_dtx_files', { folderPath }),
 
 	beginDeviceAuthorization: async (): Promise<DeviceAuthorizationAttempt> =>
 		await invokeHost<DeviceAuthorizationAttempt>('begin_device_authorization'),

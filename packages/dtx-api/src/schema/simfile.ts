@@ -139,6 +139,8 @@ type DtxFileParent = {
 	id: number;
 	level: number;
 	label: string;
+	/** Declared exact key; carried internally for the inventory reader. */
+	r2Key: string | null;
 	/** Row index within simfile.dtxFiles. Carried so the resolver can
 	 * look up the chart by position rather than by (label, level),
 	 * which is not unique — duplicate dtx_files rows with the same
@@ -613,7 +615,10 @@ export const DeleteResultRef = builder
 export const DtxFileInput = builder.inputType('DtxFileInput', {
 	fields: (t) => ({
 		label: t.string({ required: true }),
-		level: t.float({ required: true })
+		level: t.float({ required: true }),
+		// Exact top-level parsed basename; required so a chart is stored with
+		// the key its upload will produce instead of being matched later.
+		fileName: t.string({ required: true })
 	})
 });
 
@@ -791,7 +796,11 @@ builder.mutationField('createSimfile', (t) =>
 				previewUrl: input.previewUrl ?? null,
 				videoPreviewUrl: input.videoPreviewUrl ?? null,
 				publishDate: input.publishDate ?? undefined,
-				dtxFiles: (input.dtxFiles ?? []).map((f) => ({ label: f.label, level: f.level }))
+				dtxFiles: (input.dtxFiles ?? []).map((f) => ({
+					label: f.label,
+					level: f.level,
+					fileName: f.fileName
+				}))
 			});
 
 			return { ...simfile, dtxFiles };

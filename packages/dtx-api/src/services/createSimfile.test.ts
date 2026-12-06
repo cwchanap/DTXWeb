@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createSimfileWithDtx } from './createSimfile';
+import { createSimfileWithDtx, sanitizeDtxFileName } from './createSimfile';
 
 vi.mock('../db/queries', async () => {
 	const actual = await vi.importActual<typeof import('../db/queries')>('../db/queries');
@@ -32,7 +32,7 @@ const baseArgs = {
 	downloadUrl: null,
 	previewUrl: null,
 	videoPreviewUrl: null,
-	dtxFiles: [] as { label: string; level: number }[]
+	dtxFiles: [] as { label: string; level: number; fileName: string }[]
 };
 
 const baseRow = {
@@ -62,27 +62,102 @@ describe('createSimfileWithDtx', () => {
 		expect(mockedCreateDtx).not.toHaveBeenCalled();
 	});
 
-	it('creates a simfile and its dtxFiles', async () => {
+	it('stores each chart with the exact key its upload will produce', async () => {
 		mockedCreate.mockResolvedValue(baseRow);
 		mockedCreateDtx.mockResolvedValue([
-			{ id: 1, label: 'BSC', level: 5.5, simfileId: 7, r2Key: null },
-			{ id: 2, label: 'ADV', level: 7.5, simfileId: 7, r2Key: null }
+			{ id: 1, label: 'BSC', level: 5.5, simfileId: 7, r2Key: '7/basic.dtx' },
+			{ id: 2, label: 'ADV', level: 7.5, simfileId: 7, r2Key: '7/advanced.dtx' }
 		]);
 		const result = await createSimfileWithDtx({} as never, {
 			...baseArgs,
 			dtxFiles: [
-				{ label: 'BSC', level: 5.5 },
-				{ label: 'ADV', level: 7.5 }
+				{ label: 'BSC', level: 5.5, fileName: 'basic.dtx' },
+				{ label: 'ADV', level: 7.5, fileName: 'advanced.dtx' }
 			]
 		});
 		expect(result.dtxFiles).toEqual([
-			{ id: 1, label: 'BSC', level: 5.5 },
-			{ id: 2, label: 'ADV', level: 7.5 }
+			{ id: 1, label: 'BSC', level: 5.5, r2Key: '7/basic.dtx' },
+			{ id: 2, label: 'ADV', level: 7.5, r2Key: '7/advanced.dtx' }
 		]);
 		expect(mockedCreateDtx).toHaveBeenCalledWith(expect.anything(), [
-			{ label: 'BSC', level: 5.5, simfileId: 7 },
-			{ label: 'ADV', level: 7.5, simfileId: 7 }
+			{ label: 'BSC', level: 5.5, simfileId: 7, r2Key: '7/basic.dtx' },
+			{ label: 'ADV', level: 7.5, simfileId: 7, r2Key: '7/advanced.dtx' }
 		]);
+	});
+
+	it('keeps distinct keys for charts with the same label and level', async () => {
+		mockedCreate.mockResolvedValue(baseRow);
+		mockedCreateDtx.mockResolvedValue([
+			{ id: 1, label: 'EXT', level: 9, simfileId: 7, r2Key: '7/basic.dtx' },
+			{ id: 2, label: 'EXT', level: 9, simfileId: 7, r2Key: '7/extra.dtx' }
+		]);
+		await createSimfileWithDtx({} as never, {
+			...baseArgs,
+			dtxFiles: [
+				{ label: 'EXT', level: 9, fileName: 'basic.dtx' },
+				{ label: 'EXT', level: 9, fileName: 'extra.dtx' }
+			]
+		});
+		expect(mockedCreateDtx).toHaveBeenCalledWith(expect.anything(), [
+			{ label: 'EXT', level: 9, simfileId: 7, r2Key: '7/basic.dtx' },
+			{ label: 'EXT', level: 9, simfileId: 7, r2Key: '7/extra.dtx' }
+		]);
+	});
+
+	it('preserves Unicode and extension case in the stored key', async () => {
+		mockedCreate.mockResolvedValue(baseRow);
+		mockedCreateDtx.mockResolvedValue([
+			{ id: 1, label: '曲', level: 5, simfileId: 7, r2Key: '7/曲名.DTX' }
+		]);
+		await createSimfileWithDtx({} as never, {
+			...baseArgs,
+			dtxFiles: [{ label: '曲', level: 5, fileName: '曲名.DTX' }]
+		});
+		expect(mockedCreateDtx).toHaveBeenCalledWith(expect.anything(), [
+			{ label: '曲', level: 5, simfileId: 7, r2Key: '7/曲名.DTX' }
+		]);
+	});
+
+	it.each([
+		['blank', '   '],
+		['path separator', 'folder/song.dtx'],
+		['backslash separator', 'folder\\song.dtx'],
+		['control character', 'song\u0007.dtx'],
+		['non-DTX extension', 'song.txt'],
+		['directory-only name', '.dtx'],
+		['dot-only stem', '...dtx'],
+		['missing extension', 'song']
+	])('rejects a %s chart file name before creating the simfile', async (_case, fileName) => {
+		await expect(
+			createSimfileWithDtx({} as never, {
+				...baseArgs,
+				dtxFiles: [{ label: 'EXT', level: 9, fileName }]
+			})
+		).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+		expect(mockedCreate).not.toHaveBeenCalled();
+		expect(mockedCreateDtx).not.toHaveBeenCalled();
+	});
+
+	it('rejects duplicate file names after sanitization', async () => {
+		// Two names longer than the 1024-char sanitizer limit collapse onto the
+		// same truncated key.
+		const longStem = 'a'.repeat(1100);
+		await expect(
+			createSimfileWithDtx({} as never, {
+				...baseArgs,
+				dtxFiles: [
+					{ label: 'ONE', level: 9, fileName: `${longStem}.dtx` },
+					{ label: 'TWO', level: 9, fileName: `${longStem}b.dtx` }
+				]
+			})
+		).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+		expect(mockedCreate).not.toHaveBeenCalled();
+	});
+
+	it('sanitizes a valid basename without using the time-based fallback', () => {
+		expect(sanitizeDtxFileName('song.dtx')).toBe('song.dtx');
+		expect(sanitizeDtxFileName('..song.dtx')).toBe('..song.dtx');
+		expect(sanitizeDtxFileName('曲名.DTX')).toBe('曲名.DTX');
 	});
 
 	it('rolls back the simfile row when createDtxFiles throws', async () => {
@@ -92,7 +167,7 @@ describe('createSimfileWithDtx', () => {
 		await expect(
 			createSimfileWithDtx({} as never, {
 				...baseArgs,
-				dtxFiles: [{ label: 'BSC', level: 5.5 }]
+				dtxFiles: [{ label: 'BSC', level: 5.5, fileName: 'basic.dtx' }]
 			})
 		).rejects.toThrow('dtx insert failed');
 		expect(mockedDelete).toHaveBeenCalledWith(expect.anything(), 7);
@@ -105,7 +180,7 @@ describe('createSimfileWithDtx', () => {
 		await expect(
 			createSimfileWithDtx({} as never, {
 				...baseArgs,
-				dtxFiles: [{ label: 'BSC', level: 5.5 }]
+				dtxFiles: [{ label: 'BSC', level: 5.5, fileName: 'basic.dtx' }]
 			})
 		).rejects.toThrow('dtx insert failed');
 		expect(mockedDelete).toHaveBeenCalledWith(expect.anything(), 7);
@@ -119,45 +194,45 @@ describe('createSimfileWithDtx', () => {
 		// API boundary.
 		mockedCreate.mockResolvedValue(baseRow);
 		mockedCreateDtx.mockResolvedValue([
-			{ id: 1, label: 'BSC', level: 5, simfileId: 7, r2Key: null },
-			{ id: 2, label: 'ADV', level: 9, simfileId: 7, r2Key: null }
+			{ id: 1, label: 'BSC', level: 5, simfileId: 7, r2Key: '7/basic.dtx' },
+			{ id: 2, label: 'ADV', level: 9, simfileId: 7, r2Key: '7/advanced.dtx' }
 		]);
 		const result = await createSimfileWithDtx({} as never, {
 			...baseArgs,
 			dtxFiles: [
-				{ label: 'BSC', level: 5 },
-				{ label: 'ADV', level: 9 }
+				{ label: 'BSC', level: 5, fileName: 'basic.dtx' },
+				{ label: 'ADV', level: 9, fileName: 'advanced.dtx' }
 			]
 		});
 		expect(mockedCreateDtx).toHaveBeenCalledWith(expect.anything(), [
-			{ label: 'BSC', level: 5, simfileId: 7 },
-			{ label: 'ADV', level: 9, simfileId: 7 }
+			{ label: 'BSC', level: 5, simfileId: 7, r2Key: '7/basic.dtx' },
+			{ label: 'ADV', level: 9, simfileId: 7, r2Key: '7/advanced.dtx' }
 		]);
 		expect(result.dtxFiles).toEqual([
-			{ id: 1, label: 'BSC', level: 5 },
-			{ id: 2, label: 'ADV', level: 9 }
+			{ id: 1, label: 'BSC', level: 5, r2Key: '7/basic.dtx' },
+			{ id: 2, label: 'ADV', level: 9, r2Key: '7/advanced.dtx' }
 		]);
 	});
 
 	it('passes all level values through unchanged', async () => {
 		mockedCreate.mockResolvedValue(baseRow);
 		mockedCreateDtx.mockResolvedValue([
-			{ id: 1, label: 'BSC', level: 55, simfileId: 7, r2Key: null },
-			{ id: 2, label: 'ADV', level: 0, simfileId: 7, r2Key: null },
-			{ id: 3, label: 'EXT', level: 5.5, simfileId: 7, r2Key: null }
+			{ id: 1, label: 'BSC', level: 55, simfileId: 7, r2Key: '7/a.dtx' },
+			{ id: 2, label: 'ADV', level: 0, simfileId: 7, r2Key: '7/b.dtx' },
+			{ id: 3, label: 'EXT', level: 5.5, simfileId: 7, r2Key: '7/c.dtx' }
 		]);
 		await createSimfileWithDtx({} as never, {
 			...baseArgs,
 			dtxFiles: [
-				{ label: 'BSC', level: 55 },
-				{ label: 'ADV', level: 0 },
-				{ label: 'EXT', level: 5.5 }
+				{ label: 'BSC', level: 55, fileName: 'a.dtx' },
+				{ label: 'ADV', level: 0, fileName: 'b.dtx' },
+				{ label: 'EXT', level: 5.5, fileName: 'c.dtx' }
 			]
 		});
 		expect(mockedCreateDtx).toHaveBeenCalledWith(expect.anything(), [
-			{ label: 'BSC', level: 55, simfileId: 7 },
-			{ label: 'ADV', level: 0, simfileId: 7 },
-			{ label: 'EXT', level: 5.5, simfileId: 7 }
+			{ label: 'BSC', level: 55, simfileId: 7, r2Key: '7/a.dtx' },
+			{ label: 'ADV', level: 0, simfileId: 7, r2Key: '7/b.dtx' },
+			{ label: 'EXT', level: 5.5, simfileId: 7, r2Key: '7/c.dtx' }
 		]);
 	});
 });

@@ -21,6 +21,8 @@
 		"cf-typegen": "wrangler types --env-interface CloudflareBindings",
 		"cf-typegen:preprod": "wrangler types --env pre-prod --env-interface CloudflareBindings",
 		"gen-schema": "bun run src/scripts/gen-schema.ts",
+		"migrations:generate": "drizzle-kit generate --config drizzle.app.config.ts",
+		"migrations:check": "bun run src/scripts/check-migrations.ts",
 		"backfill:bgm-m4a": "bun run src/scripts/backfill-bgm-m4a.ts",
 		"auth:schema:generate": "auth generate --config src/auth/auth.cli.ts --output src/auth/schema.ts --adapter drizzle --dialect sqlite --yes",
 		"auth:schema:export": "drizzle-kit export --config drizzle.auth.config.ts --sql=true",

@@ -16,14 +16,15 @@ import {
 	sql
 } from 'drizzle-orm';
 import { escapeLikePattern } from '../lib/escapeLikePattern';
-import { chartScores, dtxFiles, scores, simfiles, userProfiles } from './schema';
+import { chartScores, dtxFiles, scores, simfileObjects, simfiles, userProfiles } from './schema';
 
 const drizzleSchema = {
 	simfiles,
 	dtxFiles,
 	userProfiles,
 	chartScores,
-	scores
+	scores,
+	simfileObjects
 };
 
 export const createDrizzleDb = (db: D1Database): DrizzleD1Database<typeof drizzleSchema> =>
@@ -35,6 +36,7 @@ export type DtxFileRow = typeof dtxFiles.$inferSelect;
 export type UserProfileRow = typeof userProfiles.$inferSelect;
 export type ChartScoreRow = typeof chartScores.$inferSelect;
 export type ScoreRow = typeof scores.$inferSelect;
+export type SimfileObjectRow = typeof simfileObjects.$inferSelect;
 
 type DtxFileSummary = Pick<DtxFileRow, 'id' | 'level' | 'label'>;
 
@@ -60,7 +62,10 @@ export type SimfileUpdate = Partial<
 	>
 > & { isPublished?: boolean };
 
-export type DtxFileInsert = Pick<typeof dtxFiles.$inferInsert, 'label' | 'level' | 'simfileId'>;
+export type DtxFileInsert = Pick<
+	typeof dtxFiles.$inferInsert,
+	'label' | 'level' | 'simfileId' | 'r2Key'
+>;
 
 export type UserProfileInsert = Pick<typeof userProfiles.$inferInsert, 'userId' | 'username'>;
 
@@ -200,6 +205,7 @@ export const listSimfiles = async (
 		displayId: simfiles.displayId,
 		downloadUrl: simfiles.downloadUrl,
 		previewUrl: simfiles.previewUrl,
+		r2PreviewKey: simfiles.r2PreviewKey,
 		videoPreviewUrl: simfiles.videoPreviewUrl,
 		publishDate: simfiles.publishDate,
 		createdAt: simfiles.createdAt,
@@ -493,6 +499,7 @@ export const deleteSimfile = async (db: D1Database, id: number): Promise<void> =
 				)
 			),
 		orm.delete(dtxFiles).where(eq(dtxFiles.simfileId, id)),
+		orm.delete(simfileObjects).where(eq(simfileObjects.simfileId, id)),
 		orm.delete(simfiles).where(eq(simfiles.id, id))
 	] as const);
 	const simfileResult = results[results.length - 1];
@@ -517,7 +524,8 @@ export const createDtxFiles = async (
 			.values({
 				label: f.label ?? '',
 				level: f.level ?? 0,
-				simfileId: f.simfileId
+				simfileId: f.simfileId,
+				r2Key: f.r2Key ?? null
 			})
 			.returning()
 	);
@@ -533,6 +541,245 @@ export const createDtxFiles = async (
 		results.push(row);
 	}
 	return results;
+};
+
+// ---------------------------------------------------------------------------
+// Simfile R2 object inventory
+// ---------------------------------------------------------------------------
+
+export type SimfileObjectInsert = Pick<
+	typeof simfileObjects.$inferInsert,
+	'key' | 'simfileId' | 'size' | 'uploaded'
+>;
+
+/** Inventory replacement input; the simfile ID is a separate argument. */
+export type SimfileObjectValue = Omit<SimfileObjectInsert, 'simfileId'>;
+
+export type SimfileObjectUpsertResult =
+	| { status: 'written'; object: SimfileObjectRow }
+	/** The parent still exists but a newer upload already owns the key. */
+	| { status: 'stale' }
+	/** The parent simfile is gone, so the completion was superseded. */
+	| { status: 'missing-parent' };
+
+/** Mirrors r2Files.isPreviewMp3Key: basename is preview.mp3 case-insensitively. */
+const previewMp3Predicate = (): SQL => sql`(
+	lower(substr(${simfileObjects.key}, -11)) = 'preview.mp3'
+	AND (length(${simfileObjects.key}) = 11 OR substr(${simfileObjects.key}, -12, 1) = '/')
+)`;
+
+/** Top-level `${simfileId}/preview.mp3` (any case) sorts before nested previews. */
+const previewTopLevelRank = (simfileId: number): SQL =>
+	sql`CASE WHEN lower(${simfileObjects.key}) = lower(${simfileId} || '/preview.mp3') THEN 0 ELSE 1 END`;
+
+/**
+ * Statement form of the guarded inventory write. Use it in a caller batch
+ * (for example with buildPreviewKeyUpdate); rows in the batch result are empty
+ * for a stale completion or a missing parent.
+ */
+export const buildSimfileObjectUpsert = (
+	orm: DrizzleD1Database<typeof drizzleSchema>,
+	data: SimfileObjectInsert
+) =>
+	orm
+		.insert(simfileObjects)
+		.select((qb) =>
+			qb
+				.select({
+					key: sql`${data.key}`.as('key'),
+					simfileId: simfiles.id,
+					size: sql`${data.size}`.as('size'),
+					uploaded: sql`${data.uploaded}`.as('uploaded')
+				})
+				.from(simfiles)
+				.where(eq(simfiles.id, data.simfileId))
+		)
+		.onConflictDoUpdate({
+			target: simfileObjects.key,
+			set: {
+				size: sql`excluded.size`,
+				uploaded: sql`excluded.uploaded`
+			},
+			setWhere: sql`excluded.uploaded >= ${simfileObjects.uploaded}`
+		})
+		.returning();
+
+/**
+ * Resolves a batch upsert's zero-row ambiguity by re-reading the parent: a
+ * live parent means a newer stored timestamp won (stale completion), while an
+ * absent parent means the song was deleted (superseded).
+ */
+export const classifySimfileObjectUpsert = async (
+	db: D1Database,
+	simfileId: number,
+	written: SimfileObjectRow | undefined
+): Promise<SimfileObjectUpsertResult> => {
+	if (written) return { status: 'written', object: written };
+	const [parent] = await createDrizzleDb(db)
+		.select({ id: simfiles.id })
+		.from(simfiles)
+		.where(eq(simfiles.id, simfileId))
+		.limit(1);
+	return parent ? { status: 'stale' } : { status: 'missing-parent' };
+};
+
+/**
+ * Records a successful R2 put. The INSERT ... SELECT reads the parent simfile
+ * at execution time, so a deleted parent writes no inventory row even though
+ * the FK is the only other protection.
+ */
+export const upsertSimfileObject = async (
+	db: D1Database,
+	data: SimfileObjectInsert
+): Promise<SimfileObjectUpsertResult> => {
+	const orm = createDrizzleDb(db);
+	const [written] = await buildSimfileObjectUpsert(orm, data);
+	return classifySimfileObjectUpsert(db, data.simfileId, written);
+};
+
+/**
+ * Inventory rows for many simfiles, grouped by simfile ID in input order and
+ * ordered by full key using SQLite's default BINARY collation (R2 byte order).
+ * D1 allows 100 bound parameters per statement, so IDs are chunked.
+ */
+export const listSimfileObjects = async (
+	db: D1Database,
+	simfileIds: number[]
+): Promise<Map<number, SimfileObjectRow[]>> => {
+	const result = new Map<number, SimfileObjectRow[]>();
+	const uniqueIds = [...new Set(simfileIds)];
+	for (const id of uniqueIds) result.set(id, []);
+	if (uniqueIds.length === 0) return result;
+
+	const orm = createDrizzleDb(db);
+	const CHUNK_SIZE = 100;
+	for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+		const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+		const rows = await orm
+			.select()
+			.from(simfileObjects)
+			.where(inArray(simfileObjects.simfileId, chunk))
+			.orderBy(asc(simfileObjects.simfileId), asc(simfileObjects.key));
+		for (const row of rows) result.get(row.simfileId)?.push(row);
+	}
+	return result;
+};
+
+/** Deterministic preview candidate: top-level first, then BINARY full key. */
+export const getInventoryPreviewKey = async (
+	db: D1Database,
+	simfileId: number
+): Promise<string | null> => {
+	const orm = createDrizzleDb(db);
+	const [row] = await orm
+		.select({ key: simfileObjects.key })
+		.from(simfileObjects)
+		.where(and(eq(simfileObjects.simfileId, simfileId), previewMp3Predicate()))
+		.orderBy(previewTopLevelRank(simfileId), asc(simfileObjects.key))
+		.limit(1);
+	return row?.key ?? null;
+};
+
+/**
+ * D1 statement that recomputes simfiles.r2_preview_key from inventory. Put it
+ * in the same batch as an inventory write so selection sees that write; an
+ * empty candidate set stores NULL and leaves the explicit preview_url override
+ * untouched at read time.
+ */
+export const buildPreviewKeyUpdate = (
+	orm: DrizzleD1Database<typeof drizzleSchema>,
+	simfileId: number
+) =>
+	orm
+		.update(simfiles)
+		.set({
+			r2PreviewKey: sql`(
+				SELECT ${simfileObjects.key}
+				FROM ${simfileObjects}
+				WHERE ${simfileObjects.simfileId} = ${simfileId}
+					AND ${previewMp3Predicate()}
+				ORDER BY ${previewTopLevelRank(simfileId)}, ${simfileObjects.key}
+				LIMIT 1
+			)`
+		})
+		.where(eq(simfiles.id, simfileId));
+
+/**
+ * Atomically replaces one song's inventory and recomputes its preview key.
+ * Used by the one-time backfill; per-song atomicity is the write bound.
+ */
+export const replaceSimfileObjects = async (
+	db: D1Database,
+	simfileId: number,
+	objects: SimfileObjectValue[]
+): Promise<void> => {
+	const orm = createDrizzleDb(db);
+	await orm.batch([
+		orm.delete(simfileObjects).where(eq(simfileObjects.simfileId, simfileId)),
+		...objects.map((object) =>
+			orm.insert(simfileObjects).values({
+				key: object.key,
+				simfileId,
+				size: object.size,
+				uploaded: object.uploaded
+			})
+		),
+		buildPreviewKeyUpdate(orm, simfileId)
+	] as const);
+};
+
+export interface ChartObjectRow {
+	chartId: number;
+	simfileId: number;
+	label: string;
+	level: number;
+	/** Declared exact key; present even when no inventory row exists. */
+	r2Key: string | null;
+	/** Inventory metadata; null unless an exact (simfileId, key) row exists. */
+	size: number | null;
+	uploaded: string | null;
+}
+
+/**
+ * Charts for many simfiles with a LEFT JOIN on exact inventory identity.
+ * The declared r2_key is returned independently of inventory existence;
+ * size/uploaded stay null until the exact key has been uploaded.
+ */
+export const listChartsWithObjects = async (
+	db: D1Database,
+	simfileIds: number[]
+): Promise<ChartObjectRow[]> => {
+	const uniqueIds = [...new Set(simfileIds)];
+	if (uniqueIds.length === 0) return [];
+
+	const orm = createDrizzleDb(db);
+	const rows: ChartObjectRow[] = [];
+	const CHUNK_SIZE = 100;
+	for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+		const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+		const chunkRows = await orm
+			.select({
+				chartId: dtxFiles.id,
+				simfileId: dtxFiles.simfileId,
+				label: dtxFiles.label,
+				level: dtxFiles.level,
+				r2Key: dtxFiles.r2Key,
+				size: simfileObjects.size,
+				uploaded: simfileObjects.uploaded
+			})
+			.from(dtxFiles)
+			.leftJoin(
+				simfileObjects,
+				and(
+					eq(simfileObjects.simfileId, dtxFiles.simfileId),
+					eq(simfileObjects.key, dtxFiles.r2Key)
+				)
+			)
+			.where(inArray(dtxFiles.simfileId, chunk))
+			.orderBy(asc(dtxFiles.id));
+		rows.push(...chunkRows);
+	}
+	return rows.sort((a, b) => a.chartId - b.chartId);
 };
 
 // ---------------------------------------------------------------------------

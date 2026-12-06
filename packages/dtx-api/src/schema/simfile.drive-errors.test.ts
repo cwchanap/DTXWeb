@@ -28,6 +28,7 @@ const ownedSimfile = {
 	downloadUrl: 'https://drive.google.com/old',
 	googleDriveFileId: 'old-drive-file',
 	previewUrl: null,
+	r2PreviewKey: null,
 	videoPreviewUrl: null,
 	publishDate: '2026-05-19T00:00:00Z',
 	createdAt: '2026-05-19T00:00:00Z',

@@ -61,6 +61,10 @@ jobs:
           git ls-files --error-unmatch -- packages/dtx-api/dist/schema.graphql
           git diff --exit-code -- packages/dtx-api/dist/schema.graphql
 
+      - name: Verify generated migrations
+        if: steps.scope.outputs.run_expensive == 'true'
+        run: bun run --filter=dtx-api migrations:check
+
       - name: Verify generated GraphQL client
         if: steps.scope.outputs.run_expensive == 'true'
         run: bun run --filter=dtx-web lint:codegen

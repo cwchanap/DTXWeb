@@ -33,7 +33,7 @@ export const resolveAccessibleSimfiles = async (
 				missing.push(id);
 				return;
 			}
-			if (owner.is_published === 1 || (user && owner.user_id === user.id)) {
+			if (owner.isPublished === 1 || (user && owner.userId === user.id)) {
 				accessible.push(id);
 				return;
 			}

@@ -67,15 +67,9 @@ export const userProfiles = sqliteTable(
 	})
 );
 
-// NOTE: `chartScores` and `scores` below are Drizzle table definitions used
-// for type inference and test setup (queries.test.ts, score.test.ts). Production
-// queries in queries.ts use raw SQL strings against the `chart_scores` / `scores`
-// tables rather than these Drizzle builders, so these exports are not imported
-// by the service layer — only by tests. They are kept here so the schema
-// definition lives in one place and test fixtures can use the typed builders.
 // CHECK constraints and partial unique indexes mirror the raw SQL migrations
-// (0002_scores.sql + 0007_score_semantics.sql) so tests inserting via Drizzle
-// builders are subject to the same integrity rules as production raw-SQL writes.
+// (0002_scores.sql + 0007_score_semantics.sql) so every Drizzle write is
+// subject to the same integrity rules as the migrated D1 schema.
 export const chartScores = sqliteTable(
 	'chart_scores',
 	{
@@ -104,6 +98,7 @@ export const chartScores = sqliteTable(
 			table.chartId
 		),
 		chartIdx: index('idx_chart_scores_chart').on(table.chartId),
+		userUpdatedIdx: index('idx_chart_scores_user_updated').on(table.userId, table.updatedAt),
 		playCountCheck: check('chart_scores_play_count_check', sql`${table.playCount} >= 0`),
 		clearCountCheck: check(
 			'chart_scores_clear_count_check',

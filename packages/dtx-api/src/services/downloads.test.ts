@@ -39,9 +39,9 @@ beforeEach(() => {
 describe('resolveAccessibleSimfiles', () => {
 	it('classifies all four statuses correctly', async () => {
 		mockedGetOwner.mockImplementation(async (_db, id) => {
-			if (id === 1) return { user_id: 'u1', is_published: 1 };
-			if (id === 2) return { user_id: 'u1', is_published: 0 };
-			if (id === 3) return { user_id: 'someone', is_published: 0 };
+			if (id === 1) return { userId: 'u1', isPublished: 1 };
+			if (id === 2) return { userId: 'u1', isPublished: 0 };
+			if (id === 3) return { userId: 'someone', isPublished: 0 };
 			return null;
 		});
 
@@ -55,14 +55,14 @@ describe('resolveAccessibleSimfiles', () => {
 	});
 
 	it('marks unpublished + non-owner as unauthorized when no user is provided', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'someone', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'someone', isPublished: 0 });
 		const result = await resolveAccessibleSimfiles({} as D1Database, [5], null);
 		expect(result.unauthorized).toEqual([5]);
 		expect(result.forbidden).toEqual([]);
 	});
 
 	it('treats published as accessible regardless of user', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'someone', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'someone', isPublished: 1 });
 		const result = await resolveAccessibleSimfiles({} as D1Database, [6], null);
 		expect(result.accessible).toEqual([6]);
 	});

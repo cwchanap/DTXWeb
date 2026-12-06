@@ -1,6 +1,6 @@
 import type { D1Database, KVNamespace, R2Bucket } from '@cloudflare/workers-types';
 import { workerLogger, type WorkerLogger } from './lib/workerLogger';
-import type { ChartScoreRow, ScoreRow } from './db/types';
+import type { ChartScoreRow, ScoreRow } from './db/queries';
 import { resolveAuthSession, type ApiAuthSession, type ApiAuthUser } from './auth/session';
 import type { Env } from './env';
 import type { CatalogFileDiscovery, R2FileEntry } from './services/r2Enrichment';

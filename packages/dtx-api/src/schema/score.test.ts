@@ -32,8 +32,8 @@ const mockedVisibility = vi.mocked(getChartVisibilityBatch);
 const mockedUpsertReplace = vi.mocked(upsertChartScoreAndReplaceScores);
 
 /** Helper: build a visibility Map that marks all given chart IDs as published. */
-const visibleMap = (ids: number[]): Map<number, { user_id: string; is_published: 0 | 1 }> =>
-	new Map(ids.map((id) => [id, { user_id: 'owner-1', is_published: 1 as 0 | 1 }]));
+const visibleMap = (ids: number[]): Map<number, { userId: string; isPublished: 0 | 1 }> =>
+	new Map(ids.map((id) => [id, { userId: 'owner-1', isPublished: 1 as 0 | 1 }]));
 
 const makeEnv = (): Env => ({
 	DB: {} as Env['DB'],
@@ -101,55 +101,55 @@ beforeEach(() => {
 
 describe('DtxFile.myChartScore', () => {
 	it("resolves the signed-in user's chart score for a chart", async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'owner-1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'owner-1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue({
 			id: 42,
 			title: 'Song',
 			artist: 'Artist',
 			bpm: 150,
-			is_published: true,
-			user_id: 'owner-1',
-			display_id: null,
-			download_url: null,
-			preview_url: null,
-			video_preview_url: null,
-			publish_date: 't',
-			created_at: 't',
-			updated_at: 't',
-			dtx_files: [{ id: 10, level: 5, label: 'BASIC' }]
+			isPublished: 1,
+			userId: 'owner-1',
+			displayId: null,
+			downloadUrl: null,
+			previewUrl: null,
+			videoPreviewUrl: null,
+			publishDate: 't',
+			createdAt: 't',
+			updatedAt: 't',
+			dtxFiles: [{ id: 10, level: 5, label: 'BASIC' }]
 		} as never);
 		mockedGetUserChartScore.mockResolvedValue({
 			chartScore: {
 				id: 3,
-				chart_id: 10,
-				user_id: 'user-1',
-				play_count: 10,
-				clear_count: 4,
-				full_combo: 1,
-				max_combo: 812,
-				best_achievement_rate: 96.25,
-				best_rank_label: 'SS',
-				last_played_at: '2026-08-14T13:00:00Z',
-				created_at: 't',
-				updated_at: 't'
+				chartId: 10,
+				userId: 'user-1',
+				playCount: 10,
+				clearCount: 4,
+				fullCombo: 1,
+				maxCombo: 812,
+				bestAchievementRate: 96.25,
+				bestRankLabel: 'SS',
+				lastPlayedAt: '2026-08-14T13:00:00Z',
+				createdAt: 't',
+				updatedAt: 't'
 			},
 			scores: [
 				{
 					id: 1,
-					chart_score_id: 3,
-					is_best: 1,
+					chartScoreId: 3,
+					isBest: 1,
 					score: 912380,
-					achievement_rate: null,
-					rank_label: null,
+					achievementRate: null,
+					rankLabel: null,
 					cleared: null,
 					perfect: 1300,
 					great: 120,
 					good: 20,
 					poor: 5,
 					miss: 5,
-					performed_at: null,
-					display_order: null,
-					created_at: 't'
+					performedAt: null,
+					displayOrder: null,
+					createdAt: 't'
 				}
 			]
 		});
@@ -196,22 +196,22 @@ describe('DtxFile.myChartScore', () => {
 	});
 
 	it('resolves null when unauthenticated', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'owner-1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'owner-1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue({
 			id: 42,
 			title: 'Song',
 			artist: 'Artist',
 			bpm: 150,
-			is_published: true,
-			user_id: 'owner-1',
-			display_id: null,
-			download_url: null,
-			preview_url: null,
-			video_preview_url: null,
-			publish_date: 't',
-			created_at: 't',
-			updated_at: 't',
-			dtx_files: [{ id: 10, level: 5, label: 'BASIC' }]
+			isPublished: 1,
+			userId: 'owner-1',
+			displayId: null,
+			downloadUrl: null,
+			previewUrl: null,
+			videoPreviewUrl: null,
+			publishDate: 't',
+			createdAt: 't',
+			updatedAt: 't',
+			dtxFiles: [{ id: 10, level: 5, label: 'BASIC' }]
 		} as never);
 
 		const result = await runQuery(makeCtx(), {
@@ -236,17 +236,17 @@ const uploadMutation = `
 
 const chartScoreRow = {
 	id: 3,
-	chart_id: 10,
-	user_id: 'user-1',
-	play_count: 10,
-	clear_count: 4,
-	full_combo: 1 as const,
-	max_combo: 812,
-	best_achievement_rate: 96.25,
-	best_rank_label: 'SS',
-	last_played_at: '2026-08-14T13:00:00Z',
-	created_at: 't',
-	updated_at: 't'
+	chartId: 10,
+	userId: 'user-1',
+	playCount: 10,
+	clearCount: 4,
+	fullCombo: 1 as const,
+	maxCombo: 812,
+	bestAchievementRate: 96.25,
+	bestRankLabel: 'SS',
+	lastPlayedAt: '2026-08-14T13:00:00Z',
+	createdAt: 't',
+	updatedAt: 't'
 };
 
 describe('uploadScores', () => {
@@ -384,15 +384,15 @@ describe('uploadScores', () => {
 				lastPlayedAt: null,
 				scores: expect.arrayContaining([
 					expect.objectContaining({
-						is_best: true,
+						isBest: true,
 						score: 912380,
-						achievement_rate: null,
-						rank_label: null,
+						achievementRate: null,
+						rankLabel: null,
 						cleared: null,
-						performed_at: null,
-						display_order: null
+						performedAt: null,
+						displayOrder: null
 					}),
-					expect.objectContaining({ is_best: false, display_order: 1 })
+					expect.objectContaining({ isBest: false, displayOrder: 1 })
 				])
 			})
 		);
@@ -466,32 +466,32 @@ describe('uploadScores', () => {
 			lastPlayedAt: '2026-08-14T13:00:00Z',
 			scores: [
 				{
-					is_best: true,
+					isBest: true,
 					score: 987654,
-					achievement_rate: null,
-					rank_label: null,
+					achievementRate: null,
+					rankLabel: null,
 					cleared: null,
 					perfect: 700,
 					great: 80,
 					good: 20,
 					poor: 8,
 					miss: 4,
-					performed_at: null,
-					display_order: null
+					performedAt: null,
+					displayOrder: null
 				},
 				{
-					is_best: false,
+					isBest: false,
 					score: null,
-					achievement_rate: 81.5,
-					rank_label: 'S',
+					achievementRate: 81.5,
+					rankLabel: 'S',
 					cleared: null,
 					perfect: null,
 					great: null,
 					good: null,
 					poor: null,
 					miss: null,
-					performed_at: '2026-08-14T13:00:00Z',
-					display_order: 1
+					performedAt: '2026-08-14T13:00:00Z',
+					displayOrder: 1
 				}
 			]
 		});
@@ -666,7 +666,7 @@ describe('uploadScores', () => {
 			{},
 			expect.objectContaining({
 				scores: expect.arrayContaining([
-					expect.objectContaining({ is_best: true, display_order: null })
+					expect.objectContaining({ isBest: true, displayOrder: null })
 				])
 			})
 		);
@@ -819,7 +819,7 @@ describe('uploadScores', () => {
 		expect(mockedUpsertReplace).toHaveBeenCalledWith(
 			ctx.db,
 			expect.objectContaining({
-				scores: [expect.objectContaining({ rank_label: null, score: 900 })]
+				scores: [expect.objectContaining({ rankLabel: null, score: 900 })]
 			})
 		);
 	});
@@ -1483,11 +1483,11 @@ describe('uploadScores', () => {
 		expect(mockedUpsertReplace).toHaveBeenCalledTimes(1);
 		// The clamped performedAt should be <= now (within test slack).
 		const call = mockedUpsertReplace.mock.calls[0][1] as {
-			scores: { is_best: boolean; performed_at: string | null }[];
+			scores: { isBest: boolean; performedAt: string | null }[];
 		};
-		const recent = call.scores.find((score) => !score.is_best)!;
-		expect(recent.performed_at).not.toBe(future);
-		expect(Date.parse(recent.performed_at!)).toBeLessThanOrEqual(Date.now());
+		const recent = call.scores.find((score) => !score.isBest)!;
+		expect(recent.performedAt).not.toBe(future);
+		expect(Date.parse(recent.performedAt!)).toBeLessThanOrEqual(Date.now());
 	});
 
 	it('skips a duplicate chartId within one payload (defense-in-depth)', async () => {
@@ -1590,8 +1590,8 @@ describe('uploadScores', () => {
 			{},
 			expect.objectContaining({
 				scores: expect.arrayContaining([
-					expect.objectContaining({ is_best: true, score: 983400 }),
-					expect.objectContaining({ is_best: false, display_order: 1 })
+					expect.objectContaining({ isBest: true, score: 983400 }),
+					expect.objectContaining({ isBest: false, displayOrder: 1 })
 				])
 			})
 		);
@@ -1698,16 +1698,16 @@ describe('myScoredSimfiles', () => {
 					title: 'Song',
 					artist: 'Artist',
 					bpm: 150,
-					is_published: true,
-					user_id: 'user-1',
-					display_id: null,
-					download_url: null,
-					preview_url: null,
-					video_preview_url: null,
-					publish_date: 't',
-					created_at: 't',
-					updated_at: 't',
-					dtx_files: [{ id: 10, level: 5, label: 'BASIC' }]
+					isPublished: 1,
+					userId: 'user-1',
+					displayId: null,
+					downloadUrl: null,
+					previewUrl: null,
+					videoPreviewUrl: null,
+					publishDate: 't',
+					createdAt: 't',
+					updatedAt: 't',
+					dtxFiles: [{ id: 10, level: 5, label: 'BASIC' }]
 				}
 			]
 		} as never);
@@ -1737,16 +1737,16 @@ describe('myScoredSimfiles', () => {
 							title: 'Song',
 							artist: 'Artist',
 							bpm: 150,
-							is_published: true,
-							user_id: 'user-1',
-							display_id: null,
-							download_url: null,
-							preview_url: null,
-							video_preview_url: null,
-							publish_date: 't',
-							created_at: 't',
-							updated_at: 't',
-							dtx_files: [{ id: 10, level: 5, label: 'BASIC' }]
+							isPublished: 1,
+							userId: 'user-1',
+							displayId: null,
+							downloadUrl: null,
+							previewUrl: null,
+							videoPreviewUrl: null,
+							publishDate: 't',
+							createdAt: 't',
+							updatedAt: 't',
+							dtxFiles: [{ id: 10, level: 5, label: 'BASIC' }]
 						}
 					]
 				} as never;
@@ -1792,16 +1792,16 @@ describe('DtxFile.myChartScore batching (N+1)', () => {
 					title: 'Song',
 					artist: 'Artist',
 					bpm: 150,
-					is_published: true,
-					user_id: 'user-1',
-					display_id: null,
-					download_url: null,
-					preview_url: null,
-					video_preview_url: null,
-					publish_date: 't',
-					created_at: 't',
-					updated_at: 't',
-					dtx_files: [
+					isPublished: 1,
+					userId: 'user-1',
+					displayId: null,
+					downloadUrl: null,
+					previewUrl: null,
+					videoPreviewUrl: null,
+					publishDate: 't',
+					createdAt: 't',
+					updatedAt: 't',
+					dtxFiles: [
 						{ id: 10, level: 5, label: 'BASIC' },
 						{ id: 11, level: 8, label: 'EXTREME' }
 					]
@@ -1816,35 +1816,35 @@ describe('DtxFile.myChartScore batching (N+1)', () => {
 					{
 						chartScore: {
 							id: 3,
-							chart_id: 10,
-							user_id: 'user-1',
-							play_count: 10,
-							clear_count: 4,
-							full_combo: 1,
-							max_combo: 812,
-							best_achievement_rate: 96.25,
-							best_rank_label: 'SS',
-							last_played_at: '2026-08-14T13:00:00Z',
-							created_at: 't',
-							updated_at: 't'
+							chartId: 10,
+							userId: 'user-1',
+							playCount: 10,
+							clearCount: 4,
+							fullCombo: 1,
+							maxCombo: 812,
+							bestAchievementRate: 96.25,
+							bestRankLabel: 'SS',
+							lastPlayedAt: '2026-08-14T13:00:00Z',
+							createdAt: 't',
+							updatedAt: 't'
 						},
 						scores: [
 							{
 								id: 1,
-								chart_score_id: 3,
-								is_best: 1,
+								chartScoreId: 3,
+								isBest: 1,
 								score: 900000,
-								achievement_rate: null,
-								rank_label: null,
+								achievementRate: null,
+								rankLabel: null,
 								cleared: null,
 								perfect: 1,
 								great: 1,
 								good: 1,
 								poor: 1,
 								miss: 1,
-								performed_at: null,
-								display_order: null,
-								created_at: 't'
+								performedAt: null,
+								displayOrder: null,
+								createdAt: 't'
 							}
 						]
 					}

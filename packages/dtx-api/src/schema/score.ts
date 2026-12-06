@@ -1,5 +1,5 @@
 import { getChartVisibilityBatch, upsertChartScoreAndReplaceScores } from '../db/queries';
-import type { ScoreRow, ChartScoreRow, ScoreInsert } from '../db/types';
+import type { ScoreRow, ChartScoreRow, ScoreInsert } from '../db/queries';
 import type { KVNamespace } from '@cloudflare/workers-types';
 import { GraphQLError } from 'graphql';
 import { builder } from './builder';
@@ -7,10 +7,10 @@ import { builder } from './builder';
 export const ScoreRef = builder.objectRef<ScoreRow>('Score').implement({
 	fields: (t) => ({
 		id: t.id({ resolve: (s) => String(s.id) }),
-		isBest: t.boolean({ resolve: (s) => s.is_best === 1 }),
+		isBest: t.boolean({ resolve: (s) => s.isBest === 1 }),
 		score: t.int({ nullable: true, resolve: (s) => s.score }),
-		achievementRate: t.float({ nullable: true, resolve: (s) => s.achievement_rate }),
-		rankLabel: t.string({ nullable: true, resolve: (s) => s.rank_label }),
+		achievementRate: t.float({ nullable: true, resolve: (s) => s.achievementRate }),
+		rankLabel: t.string({ nullable: true, resolve: (s) => s.rankLabel }),
 		cleared: t.boolean({
 			nullable: true,
 			resolve: (s) => (s.cleared == null ? null : s.cleared === 1)
@@ -20,8 +20,8 @@ export const ScoreRef = builder.objectRef<ScoreRow>('Score').implement({
 		good: t.int({ nullable: true, resolve: (s) => s.good }),
 		poor: t.int({ nullable: true, resolve: (s) => s.poor }),
 		miss: t.int({ nullable: true, resolve: (s) => s.miss }),
-		performedAt: t.string({ nullable: true, resolve: (s) => s.performed_at }),
-		displayOrder: t.int({ nullable: true, resolve: (s) => s.display_order })
+		performedAt: t.string({ nullable: true, resolve: (s) => s.performedAt }),
+		displayOrder: t.int({ nullable: true, resolve: (s) => s.displayOrder })
 	})
 });
 
@@ -30,16 +30,16 @@ export type ChartScoreParent = { chartScore: ChartScoreRow; scores: ScoreRow[] }
 export const ChartScoreRef = builder.objectRef<ChartScoreParent>('ChartScore').implement({
 	fields: (t) => ({
 		id: t.id({ resolve: (c) => String(c.chartScore.id) }),
-		playCount: t.int({ resolve: (c) => c.chartScore.play_count }),
-		clearCount: t.int({ resolve: (c) => c.chartScore.clear_count }),
-		fullCombo: t.boolean({ resolve: (c) => c.chartScore.full_combo === 1 }),
-		maxCombo: t.int({ resolve: (c) => c.chartScore.max_combo }),
+		playCount: t.int({ resolve: (c) => c.chartScore.playCount }),
+		clearCount: t.int({ resolve: (c) => c.chartScore.clearCount }),
+		fullCombo: t.boolean({ resolve: (c) => c.chartScore.fullCombo === 1 }),
+		maxCombo: t.int({ resolve: (c) => c.chartScore.maxCombo }),
 		bestAchievementRate: t.float({
 			nullable: true,
-			resolve: (c) => c.chartScore.best_achievement_rate
+			resolve: (c) => c.chartScore.bestAchievementRate
 		}),
-		bestRankLabel: t.string({ nullable: true, resolve: (c) => c.chartScore.best_rank_label }),
-		lastPlayedAt: t.string({ nullable: true, resolve: (c) => c.chartScore.last_played_at }),
+		bestRankLabel: t.string({ nullable: true, resolve: (c) => c.chartScore.bestRankLabel }),
+		lastPlayedAt: t.string({ nullable: true, resolve: (c) => c.chartScore.lastPlayedAt }),
 		scores: t.field({ type: [ScoreRef], resolve: (c) => c.scores })
 	})
 });
@@ -507,7 +507,7 @@ builder.mutationField('uploadScores', (t) =>
 				const visibility = visibilityMap.get(numericId);
 				const visible =
 					visibility != null &&
-					(visibility.is_published === 1 || visibility.user_id === ctx.user!.id);
+					(visibility.isPublished === 1 || visibility.userId === ctx.user!.id);
 				if (!visible) {
 					skipped.push({ chartId: String(chart.chartId), reason: 'chart not found' });
 					continue;
@@ -517,18 +517,18 @@ builder.mutationField('uploadScores', (t) =>
 				// not raw input. The actual D1 batch (upsert + delete + insert) is
 				// atomic per chart — see upsertChartScoreAndReplaceScores.
 				const inserts: ScoreInsert[] = result.scores.map((s) => ({
-					is_best: s.isBest,
+					isBest: s.isBest,
 					score: s.score ?? null,
-					achievement_rate: s.achievementRate ?? null,
-					rank_label: s.rankLabel ?? null,
+					achievementRate: s.achievementRate ?? null,
+					rankLabel: s.rankLabel ?? null,
 					cleared: s.cleared ?? null,
 					perfect: s.perfect ?? null,
 					great: s.great ?? null,
 					good: s.good ?? null,
 					poor: s.poor ?? null,
 					miss: s.miss ?? null,
-					performed_at: s.performedAt ?? null,
-					display_order: s.displayOrder ?? null
+					performedAt: s.performedAt ?? null,
+					displayOrder: s.displayOrder ?? null
 				}));
 				writable.push({
 					chartId: String(chart.chartId),

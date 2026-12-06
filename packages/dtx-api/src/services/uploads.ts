@@ -89,7 +89,7 @@ export const uploadSimfileFile = async (
 
 	const owner = await getSimfileOwner(env.DB, simfileId);
 	if (!owner) return { response: json(404, { error: 'Simfile not found' }) };
-	if (owner.user_id !== user.id) return { response: json(403, { error: 'Forbidden' }) };
+	if (owner.userId !== user.id) return { response: json(403, { error: 'Forbidden' }) };
 
 	const sanitized = sanitizeFilename(file.name);
 	const key = `${simfileId}/${sanitized}`;

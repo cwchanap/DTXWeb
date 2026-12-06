@@ -70,7 +70,7 @@ vi.mock('./lib/rateLimiter', () => ({
 }));
 
 vi.mock('./db/queries', () => ({
-	getSimfileOwner: vi.fn(async () => ({ user_id: 'u1', is_published: 1 as const })),
+	getSimfileOwner: vi.fn(async () => ({ userId: 'u1', isPublished: 1 as const })),
 	createSimfile: vi.fn(),
 	createDtxFiles: vi.fn(),
 	deleteSimfile: vi.fn(),

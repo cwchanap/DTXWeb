@@ -113,7 +113,7 @@ describe('GET /downloads/:id', () => {
 	});
 
 	it('401 when anonymous + unpublished', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		const response = await routeDownloadSimfile(
 			req(),
 			makeEnv({ PUBLIC_ENABLE_BLOG_DOWNLOAD: 'true' }),
@@ -124,7 +124,7 @@ describe('GET /downloads/:id', () => {
 	});
 
 	it('accepts a valid Better Auth cookie session', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		mockedResolveAuthSession.mockResolvedValue(validAuthSession());
 		const request = req({ Cookie: 'dtx-local-session=session' });
 
@@ -135,7 +135,7 @@ describe('GET /downloads/:id', () => {
 	});
 
 	it('accepts a valid desktop Bearer session without Origin', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		mockedResolveAuthSession.mockResolvedValue(validAuthSession());
 		const request = req({ Authorization: 'Bearer opaque-session-token' });
 
@@ -146,7 +146,7 @@ describe('GET /downloads/:id', () => {
 	});
 
 	it('403 when authed but non-owner of unpublished', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'someone', is_published: 0 });
+		mockedGetOwner.mockResolvedValue({ userId: 'someone', isPublished: 0 });
 		mockedResolveAuthSession.mockResolvedValue(validAuthSession());
 		const request = req({ Authorization: 'Bearer opaque-session-token' });
 		const response = await routeDownloadSimfile(request, makeEnv(), makeCtx(), '42');
@@ -155,7 +155,7 @@ describe('GET /downloads/:id', () => {
 	});
 
 	it('401 when anonymous and PUBLIC_ENABLE_BLOG_DOWNLOAD is false', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		const response = await routeDownloadSimfile(
 			req(),
 			makeEnv({ PUBLIC_ENABLE_BLOG_DOWNLOAD: 'false' }),
@@ -166,7 +166,7 @@ describe('GET /downloads/:id', () => {
 	});
 
 	it('200 ZIP stream when published, anon, and blog download enabled', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		const response = await routeDownloadSimfile(
 			req(),
 			makeEnv({ PUBLIC_ENABLE_BLOG_DOWNLOAD: 'true' }),
@@ -184,7 +184,7 @@ describe('GET /downloads/:id', () => {
 	});
 
 	it('404 when accessible simfile has no downloadable files', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedCreateZipSources.mockReturnValueOnce([]);
 		const response = await routeDownloadSimfile(
 			req(),
@@ -200,7 +200,7 @@ describe('GET /downloads/:id', () => {
 	});
 
 	it('429 on rate limit hit', async () => {
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedRate.mockResolvedValue({ allowed: false });
 		const response = await routeDownloadSimfile(
 			req(),
@@ -216,7 +216,7 @@ describe('GET /downloads/:id', () => {
 	it('400 when client IP is unavailable', async () => {
 		const { getClientIp } = await import('../lib/rateLimiter');
 		vi.mocked(getClientIp).mockReturnValueOnce(null);
-		mockedGetOwner.mockResolvedValue({ user_id: 'u1', is_published: 1 });
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		const response = await routeDownloadSimfile(
 			req(),
 			makeEnv({ PUBLIC_ENABLE_BLOG_DOWNLOAD: 'true' }),

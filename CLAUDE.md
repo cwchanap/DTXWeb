@@ -214,13 +214,15 @@ Check `__mocks__/` folder before creating new mocks:
 - `__mocks__/svelte-i18n.ts` - Internationalization mock
 - `__mocks__/svelte/store.ts` - Svelte store helpers used by the i18n mock
 - `__mocks__/@dtx/common.ts` - Shared package mock for consumer tests
-- `__mocks__/@skeletonlabs/skeleton-svelte.ts` - Skeleton UI component mock
+- `__mocks__/@skeletonlabs/skeleton-svelte.ts` - Skeleton UI component mock; desktop tests must
+  activate it explicitly with `vi.mock('@skeletonlabs/skeleton-svelte')`
 
 ### Testing Commands
 
 - Use workspace-specific: `bun run --filter=dtx-web test -- TestFile.test.ts`
 - Vitest with jsdom environment
-- Global mocks auto-loaded
+- Package test setups auto-load their configured global mocks; other manual mocks require
+  `vi.mock(...)`
 
 ### Affected CI matrix
 

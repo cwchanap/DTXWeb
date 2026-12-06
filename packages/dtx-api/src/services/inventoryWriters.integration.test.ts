@@ -10,6 +10,7 @@ import { Miniflare } from 'miniflare';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
+import type { Ctx } from '../context';
 import type { Env } from '../env';
 import type { WorkerLogger } from '../lib/workerLogger';
 import { uploadSimfileFile } from './uploads';
@@ -377,6 +378,45 @@ describe('uploadSimfileFile inventory writer (real D1)', () => {
 			{ label: 'BASIC', level: 40, r2_key: `${simfileId}/basic.dtx` },
 			{ label: 'EXT', level: 60, r2_key: `${simfileId}/extra.dtx` }
 		]);
+	});
+
+	it('persists declared chart keys through the real GraphQL create mutation before upload', async () => {
+		const { runQuery, makeCtx } = await import('../schema/simfileTestHarness');
+		const ctx = makeCtx({
+			user: { id: 'u1' } as Ctx['user'],
+			db,
+			env: makeEnv(),
+			r2: {} as Ctx['r2']
+		});
+
+		const result = await runQuery(ctx, {
+			query: `mutation {
+				createSimfile(input: {
+					title: "T", artist: "A", bpm: 120,
+					dtxFiles: [
+						{ label: "BSC", level: 5.5, fileName: "basic.dtx" },
+						{ label: "EXT", level: 9, fileName: "曲名.DTX" }
+					]
+				}) { id dtxFiles { id label level } }
+			}`
+		});
+
+		expect(result.errors).toBeUndefined();
+		const created = result.data?.createSimfile as {
+			id: string;
+			dtxFiles: { id: string; label: string; level: number }[];
+		};
+		const simfileId = Number(created.id);
+		// Declared exact keys are durable before any object is uploaded.
+		const { results: charts } = await db
+			.prepare('SELECT label, r2_key FROM dtx_files WHERE simfile_id = ? ORDER BY id')
+			.bind(simfileId)
+			.all<{ label: string; r2_key: string }>();
+		expect(charts).toEqual([
+			{ label: 'BSC', r2_key: `${simfileId}/basic.dtx` },
+			{ label: 'EXT', r2_key: `${simfileId}/曲名.DTX` }
+		]);
+		expect(await inventoryRows(simfileId)).toEqual([]);
 	});
 
 	it('exposes a chart only once its exact declared key was uploaded', async () => {

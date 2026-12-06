@@ -495,6 +495,158 @@ describe('SongDetails', () => {
 			});
 			expect(() => render(SongDetails, { props: { song } })).not.toThrow();
 		});
+
+		const createdSimfileResponse = (title: string) => ({
+			success: true,
+			simfileId: '99',
+			data: {
+				id: 99,
+				title,
+				artist: 'Artist',
+				bpm: 120,
+				displayId: 42,
+				isPublished: false,
+				publishDate: '2024-01-01',
+				downloadUrl: '',
+				previewUrl: '',
+				videoPreviewUrl: '',
+				dtxFiles: []
+			}
+		});
+
+		const saveDetail = {
+			displayId: 42,
+			publishDate: '2024-01-01',
+			isPublished: false,
+			downloadUrl: '',
+			videoPreviewUrl: ''
+		};
+
+		it('waits for the current song parse and ignores a late parse from the previous song', async () => {
+			authState = { ...authState, isAuthenticated: true };
+			type Parsed = {
+				bpm: number;
+				artist: string;
+				levels: Array<{ label: string; level: number; fileName: string }>;
+			};
+			const parseA = deferred<Parsed>();
+			const parseB = deferred<Parsed>();
+			mockHostInvoke.mockImplementation(async (channel: string, argument?: unknown) => {
+				if (channel === 'parse-dtx-files') {
+					return argument === '/test/A' ? parseA.promise : parseB.promise;
+				}
+				if (channel === 'get-next-display-id') return 42;
+				if (channel === 'create-simfile-record') return createdSimfileResponse('B');
+				return { files: [] };
+			});
+
+			const songA = makeNode('A', '/test/A', { containsDtxFiles: true });
+			const songB = makeNode('B', '/test/B', { containsDtxFiles: true });
+			const { rerender } = render(SongDetails, { props: { song: songA } });
+			await waitFor(() => {
+				expect(mockHostInvoke).toHaveBeenCalledWith('parse-dtx-files', '/test/A');
+			});
+			await rerender({ props: { song: songB } });
+			await waitFor(() => {
+				expect(mockHostInvoke).toHaveBeenCalledWith('parse-dtx-files', '/test/B');
+			});
+
+			const chartDetailProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+			const savePromise = chartDetailProps?.$$events?.onSave?.({ detail: saveDetail });
+
+			// The stale A parse resolves first; create must still wait for B.
+			parseA.resolve({
+				bpm: 111,
+				artist: 'A',
+				levels: [{ label: 'A-EXT', level: 7, fileName: 'a.dtx' }]
+			});
+			await tick();
+			expect(mockHostInvoke).not.toHaveBeenCalledWith(
+				'create-simfile-record',
+				expect.anything()
+			);
+
+			parseB.resolve({
+				bpm: 222,
+				artist: 'B',
+				levels: [{ label: 'B-EXT', level: 9, fileName: 'b.dtx' }]
+			});
+			await savePromise;
+
+			await waitFor(() => {
+				expect(mockHostInvoke).toHaveBeenCalledWith(
+					'create-simfile-record',
+					expect.objectContaining({
+						levels: [{ label: 'B-EXT', level: 9, fileName: 'b.dtx' }]
+					})
+				);
+			});
+			expect(mockHostInvoke).not.toHaveBeenCalledWith(
+				'create-simfile-record',
+				expect.objectContaining({
+					levels: [expect.objectContaining({ fileName: 'a.dtx' })]
+				})
+			);
+		});
+
+		it('saves the current song when the stale parse resolves after it', async () => {
+			authState = { ...authState, isAuthenticated: true };
+			const parseA = deferred<{
+				bpm: number;
+				artist: string;
+				levels: Array<{ label: string; level: number; fileName: string }>;
+			}>();
+			const parseB = deferred<{
+				bpm: number;
+				artist: string;
+				levels: Array<{ label: string; level: number; fileName: string }>;
+			}>();
+			mockHostInvoke.mockImplementation(async (channel: string, argument?: unknown) => {
+				if (channel === 'parse-dtx-files') {
+					return argument === '/test/A' ? parseA.promise : parseB.promise;
+				}
+				if (channel === 'get-next-display-id') return 42;
+				if (channel === 'create-simfile-record') return createdSimfileResponse('B');
+				return { files: [] };
+			});
+
+			const songA = makeNode('A', '/test/A', { containsDtxFiles: true });
+			const songB = makeNode('B', '/test/B', { containsDtxFiles: true });
+			const { rerender } = render(SongDetails, { props: { song: songA } });
+			await waitFor(() => {
+				expect(mockHostInvoke).toHaveBeenCalledWith('parse-dtx-files', '/test/A');
+			});
+			await rerender({ props: { song: songB } });
+			await waitFor(() => {
+				expect(mockHostInvoke).toHaveBeenCalledWith('parse-dtx-files', '/test/B');
+			});
+
+			// Resolve the current parse first, then the stale one late.
+			parseB.resolve({
+				bpm: 222,
+				artist: 'B',
+				levels: [{ label: 'B-EXT', level: 9, fileName: 'b.dtx' }]
+			});
+			await tick();
+			parseA.resolve({
+				bpm: 111,
+				artist: 'A',
+				levels: [{ label: 'A-EXT', level: 7, fileName: 'a.dtx' }]
+			});
+			await tick();
+
+			const chartDetailProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+			await chartDetailProps?.$$events?.onSave?.({ detail: saveDetail });
+
+			await waitFor(() => {
+				expect(mockHostInvoke).toHaveBeenCalledWith(
+					'create-simfile-record',
+					expect.objectContaining({
+						levels: [{ label: 'B-EXT', level: 9, fileName: 'b.dtx' }]
+					})
+				);
+			});
+		});
 	});
 
 	describe('list-files file loading', () => {

@@ -174,36 +174,48 @@ test.describe('exact persisted chart keys (chart 1004)', () => {
 				Origin: 'http://localhost:5173'
 			},
 			data: {
-				query: `query { simfile(id: "${CHART_D_ID}") { dtxFiles { label level fileUrl } } }`
+				query: `query { simfile(id: "${CHART_D_ID}") { dtxFiles { id label level fileUrl } } }`
 			}
 		});
 		expect(res.ok(), `GraphQL request failed: ${res.status()}`).toBe(true);
 		const body = (await res.json()) as {
 			data?: {
-				simfile?: { dtxFiles: { label: string; level: number; fileUrl: string | null }[] };
+				simfile?: {
+					dtxFiles: {
+						id: string;
+						label: string;
+						level: number;
+						fileUrl: string | null;
+					}[];
+				};
 			};
 			errors?: { message: string }[];
 		};
 		expect(body.errors ?? []).toEqual([]);
 		const rows = body.data?.simfile?.dtxFiles ?? [];
 		expect(rows).toHaveLength(5);
+		// Distinct persisted rows, not one collapsed row.
+		expect(new Set(rows.map((row) => row.id)).size).toBe(rows.length);
 
+		const rowFor = (label: string, level: number) => {
+			const row = rows.find((r) => r.label === label && r.level === level);
+			expect(row, `missing chart row ${label} ${level}`).toBeDefined();
+			return row!;
+		};
 		const fileFor = (label: string, level: number): string | null =>
-			rows.find((r) => r.label === label && r.level === level)?.fileUrl ?? null;
+			rowFor(label, level).fileUrl as string | null;
 
 		expect(fileFor('Basic Easy', 40)).toBe(`${E2E_SIMFILE_BUCKET_URL}/${CHART_D_ID}/basic.dtx`);
 		// Two distinct IDs/keys with the same label must not collapse.
-		expect(fileFor('Basic Multi', 50)).toBe(
-			`${E2E_SIMFILE_BUCKET_URL}/${CHART_D_ID}/extra.dtx`
-		);
-		expect(fileFor('Basic Multi', 60)).toBe(
-			`${E2E_SIMFILE_BUCKET_URL}/${CHART_D_ID}/maniac.dtx`
-		);
+		const duplicateRows = [rowFor('Basic Multi', 50), rowFor('Basic Multi', 60)];
+		expect(duplicateRows[0].id).not.toBe(duplicateRows[1].id);
+		expect(duplicateRows[0].fileUrl).toBe(`${E2E_SIMFILE_BUCKET_URL}/${CHART_D_ID}/extra.dtx`);
+		expect(duplicateRows[1].fileUrl).toBe(`${E2E_SIMFILE_BUCKET_URL}/${CHART_D_ID}/maniac.dtx`);
 		// Nested persisted key.
-		expect(fileFor('Extreme L6', 85)).toBe(
+		expect(rowFor('Extreme L6', 85).fileUrl).toBe(
 			`${E2E_SIMFILE_BUCKET_URL}/${CHART_D_ID}/sub/lead.dtx`
 		);
-		// Declared key without an inventory row stays null.
-		expect(fileFor('Missing Key', 55)).toBeNull();
+		// Declared key without an inventory row is explicitly present and null.
+		expect(rowFor('Missing Key', 55).fileUrl).toBeNull();
 	});
 });

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { R2ObjectMeta } from '../lib/r2Files';
+import { selectCatalogPreviewKey } from './legacyCatalogMatcher';
 import {
 	parseBackfillArgs,
 	planSongBackfill,
@@ -24,6 +25,8 @@ type Fixture = {
 	setDefs: Record<string, string>;
 	headerLevels: Record<string, number | null>;
 	inventory: Record<number, InventoryObject[]>;
+	previewKeys: Record<number, string | null>;
+	listCharts: ReturnType<typeof vi.fn<BackfillIo['listCharts']>>;
 	replaceSong: ReturnType<typeof vi.fn<BackfillIo['replaceSong']>>;
 	readText: ReturnType<typeof vi.fn<BackfillIo['readText']>>;
 	readHeaderLevel: ReturnType<typeof vi.fn<BackfillIo['readHeaderLevel']>>;
@@ -32,9 +35,9 @@ type Fixture = {
 const makeIo = (fixture: Fixture): BackfillIo => ({
 	listSongs: async (ids) =>
 		ids?.length ? fixture.songs.filter((song) => ids.includes(song.id)) : fixture.songs,
-	listCharts: async (ids) =>
-		ids.flatMap((id) => fixture.charts[id] ?? []).map((chart) => ({ ...chart })),
+	listCharts: fixture.listCharts,
 	listInventory: async (id) => fixture.inventory[id] ?? [],
+	readPreviewKey: async (id) => fixture.previewKeys[id] ?? null,
 	listObjects: async (id) =>
 		[...(fixture.objects[id] ?? [])].sort((a, b) =>
 			a.key < b.key ? -1 : a.key > b.key ? 1 : 0
@@ -52,18 +55,30 @@ const makeFixture = (overrides: Partial<Fixture> = {}): Fixture => {
 		setDefs: {},
 		headerLevels: {},
 		inventory: {},
+		previewKeys: {},
+		listCharts: vi.fn(async (ids: number[]) =>
+			ids.flatMap((id) => fixture.charts[id] ?? []).map((chart) => ({ ...chart }))
+		),
 		replaceSong: vi.fn(async () => undefined),
-		readText: vi.fn(async () => null),
-		readHeaderLevel: vi.fn(async () => undefined),
+		readText: vi.fn(async () => ({ status: 'missing' as const })),
+		readHeaderLevel: vi.fn(async () => ({ status: 'unprobed' as const })),
 		...overrides
 	};
-	fixture.readText.mockImplementation(async (key: string) => fixture.setDefs[key] ?? null);
-	fixture.readHeaderLevel.mockImplementation(
-		async (key: string) => fixture.headerLevels[key] ?? undefined
-	);
+	fixture.readText.mockImplementation(async (key: string) => {
+		const text = fixture.setDefs[key];
+		return text == null ? { status: 'missing' as const } : { status: 'ok' as const, text };
+	});
+	fixture.readHeaderLevel.mockImplementation(async (key: string) => {
+		if (!(key in fixture.headerLevels)) return { status: 'unprobed' as const };
+		return { status: 'level' as const, level: fixture.headerLevels[key] };
+	});
 	fixture.replaceSong.mockImplementation(
 		async (simfileId: number, objects: InventoryObject[], assignments) => {
 			fixture.inventory[simfileId] = objects;
+			fixture.previewKeys[simfileId] = selectCatalogPreviewKey(
+				objects.map((entry) => ({ ...entry, uploaded: new Date(entry.uploaded) })),
+				simfileId
+			);
 			fixture.charts[simfileId] = fixture.charts[simfileId].map((chart) => {
 				const assignment = assignments.find(
 					(candidate: { chartId: number }) => candidate.chartId === chart.id
@@ -264,6 +279,9 @@ describe('runBackfill', () => {
 
 		const interrupted = await runBackfill({ mode: 'apply', env: 'local', io });
 		expect(interrupted.exitCode).toBe(1);
+		// One SQL-predicated chart scan for the whole run, not one per song.
+		expect(fixture.listCharts).toHaveBeenCalledTimes(1);
+		expect(fixture.listCharts).toHaveBeenCalledWith([1, 2]);
 		expect(fixture.charts[1][0].r2Key).toBe('1/basic.dtx');
 		expect(fixture.charts[2][0].r2Key).toBeNull();
 
@@ -318,17 +336,74 @@ describe('runBackfill', () => {
 		expect(fixture.replaceSong).not.toHaveBeenCalled();
 	});
 
+	it('writes nothing when a listed set.def read fails', async () => {
+		const fixture = multiChartFixture();
+		fixture.readText.mockResolvedValue({ status: 'failed', error: 'R2 read timeout' });
+		const result = await runBackfill({ mode: 'apply', env: 'local', io: makeIo(fixture) });
+
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr).toContain('set.def read failed (10/set.def): R2 read timeout');
+		// Filename-order fallback is never persisted from a failed read.
+		expect(fixture.replaceSong).not.toHaveBeenCalled();
+		expect(fixture.charts[10].every((chart) => chart.r2Key === null)).toBe(true);
+	});
+
+	it('writes nothing when a listed set.def disappears between list and read', async () => {
+		const fixture = multiChartFixture();
+		fixture.readText.mockResolvedValue({ status: 'missing' });
+		const result = await runBackfill({ mode: 'apply', env: 'local', io: makeIo(fixture) });
+
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr).toContain('set.def disappeared after listing (10/set.def)');
+		expect(fixture.replaceSong).not.toHaveBeenCalled();
+	});
+
+	it('writes nothing when a chart head read fails', async () => {
+		const fixture = multiChartFixture();
+		fixture.readText.mockResolvedValue({
+			status: 'ok',
+			text: '#L1LABEL Basic Multi\n#L1FILE extra.dtx\n#L2LABEL Basic Multi\n#L2FILE maniac.dtx\n'
+		});
+		fixture.readHeaderLevel.mockResolvedValue({
+			status: 'failed',
+			error: 'etag changed between listing and read'
+		});
+		const result = await runBackfill({ mode: 'apply', env: 'local', io: makeIo(fixture) });
+
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr).toContain('catalog read failed for simfile 10');
+		expect(fixture.replaceSong).not.toHaveBeenCalled();
+	});
+
+	it('fails check when the stored preview key is stale even with correct inventory', async () => {
+		const fixture = multiChartFixture();
+		const io = makeIo(fixture);
+		expect((await runBackfill({ mode: 'apply', env: 'local', io })).exitCode).toBe(0);
+		expect(fixture.previewKeys[10]).toBe('10/preview.mp3');
+
+		fixture.previewKeys[10] = '10/assets/stale.mp3';
+		const checked = await runBackfill({ mode: 'check', env: 'local', io });
+
+		expect(checked.exitCode).toBe(1);
+		expect(checked.stdout).toContain(
+			'mismatch: simfile 10: preview key is 10/assets/stale.mp3, expected 10/preview.mp3'
+		);
+	});
+
 	it('excludes only the prefix placeholder from inventory, keeping nested marker keys', async () => {
 		const fixture = makeFixture({
 			songs: [{ id: 8, title: 'Placeholders' }],
 			charts: { 8: [{ id: 81, simfileId: 8, label: 'BSC', level: 4, r2Key: null }] },
-			objects: { 8: [object('8/'), object('8/basic.dtx'), object('8/sub/c.dtx')] }
+			objects: {
+				8: [object('8/'), object('8/basic.dtx'), object('8/sub/'), object('8/sub/c.dtx')]
+			}
 		});
 		const applied = await runBackfill({ mode: 'apply', env: 'local', io: makeIo(fixture) });
 
 		expect(applied.exitCode).toBe(0);
 		expect(fixture.inventory[8].map((entry) => entry.key)).toEqual([
 			'8/basic.dtx',
+			'8/sub/',
 			'8/sub/c.dtx'
 		]);
 	});

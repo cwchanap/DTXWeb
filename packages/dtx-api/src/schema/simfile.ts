@@ -119,23 +119,23 @@ const normalizeGoogleDriveDownloadUrl = (value: string, bucketUrl: string | unde
 	return trimmed;
 };
 
+type ChartObject = { r2Key: string; size: number };
+
 /**
- * Resolves the chart's actual inventory row through the shared request
- * inventory loader: same simfile ID (the loader is keyed by it) and exact
- * declared key. A declared key without an uploaded object stays unmatched, so
- * fileUrl is null and the size/encoding fields report INTERNAL.
+ * Hydrates the chart through the shared request chart loader, which uses the
+ * existing exact-key/same-song LEFT JOIN. A declared key without an inventory
+ * match (or a legacy row without a key) stays unmatched, so fileUrl is null
+ * and the size/encoding fields report INTERNAL.
  */
-const findChartObject = async (
-	file: DtxFileParent,
-	ctx: Ctx
-): Promise<SimfileObjectRow | undefined> => {
-	if (!file.r2Key) return undefined;
-	const objects = await ctx.inventoryLoader.load(file.simfile.id);
-	return objects.find((object) => object.key === file.r2Key);
+const findChartObject = async (file: DtxFileParent, ctx: Ctx): Promise<ChartObject | undefined> => {
+	const rows = await ctx.chartLoader.load(file.simfile.id);
+	const row = rows.find((candidate) => candidate.chartId === file.id);
+	if (!row || row.r2Key == null || row.size == null) return undefined;
+	return { r2Key: row.r2Key, size: row.size };
 };
 
-const chartFileUrl = (object: SimfileObjectRow | undefined, ctx: Ctx): string | null =>
-	object ? toPublicR2Url(ctx.env.PUBLIC_SIMFILE_BUCKET_URL, object.key) : null;
+const chartFileUrl = (object: ChartObject | undefined, ctx: Ctx): string | null =>
+	object ? toPublicR2Url(ctx.env.PUBLIC_SIMFILE_BUCKET_URL, object.r2Key) : null;
 
 /**
  * Returns the chart's inventory row, or throws an INTERNAL GraphQLError if the
@@ -143,7 +143,7 @@ const chartFileUrl = (object: SimfileObjectRow | undefined, ctx: Ctx): string | 
  * query can drop one missing level instead of null-propagating the whole
  * chart; fileSizeBytes/fileEncoding keep the existing missing-chart error.
  */
-const requireChartObject = async (file: DtxFileParent, ctx: Ctx): Promise<SimfileObjectRow> => {
+const requireChartObject = async (file: DtxFileParent, ctx: Ctx): Promise<ChartObject> => {
 	const object = await findChartObject(file, ctx);
 	if (!object) {
 		ctx.logger.error('DTX chart file missing in R2', {
@@ -549,8 +549,9 @@ builder.mutationField('createSimfile', (t) =>
 			});
 
 			// A mutation can change what a later field in the same request may
-			// read; drop any cached inventory for the affected song.
+			// read; drop any cached inventory/join rows for the affected song.
 			ctx.inventoryLoader.clear(simfile.id);
+			ctx.chartLoader.clear(simfile.id);
 			return { ...simfile, dtxFiles };
 		}
 	})
@@ -617,6 +618,7 @@ const resolveUpdateSimfileDriveFile = async (
 		});
 	}
 	ctx.inventoryLoader.clear(numeric);
+	ctx.chartLoader.clear(numeric);
 	return full;
 };
 
@@ -771,6 +773,7 @@ builder.mutationField('updateSimfile', (t) =>
 				// update and read (avoids a false NOT_FOUND on a successful update).
 				const full = await getSimfile(ctx.db, numeric);
 				ctx.inventoryLoader.clear(numeric);
+				ctx.chartLoader.clear(numeric);
 				return full ?? { ...updatedRow, dtxFiles: [] };
 			} catch (err) {
 				if (err instanceof Error && err.message.includes('not found')) {
@@ -900,6 +903,7 @@ builder.mutationField('deleteSimfile', (t) =>
 				throw err;
 			}
 			ctx.inventoryLoader.clear(numeric);
+			ctx.chartLoader.clear(numeric);
 
 			return {
 				id: String(numeric),

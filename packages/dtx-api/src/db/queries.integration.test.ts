@@ -2003,6 +2003,30 @@ describe('simfile object inventory (real D1)', () => {
 		expect(listed.get(101)!.map((row) => row.key)).toEqual(['101/chart.dtx']);
 	});
 
+	it('chunks chart-join reads over 100 simfile IDs and keeps chart ID order', async () => {
+		const songs = Array.from({ length: 101 }, (_, index) => index + 1);
+		await db.exec(
+			`INSERT INTO simfiles (id, title, artist, bpm, user_id) VALUES ${songs
+				.map((id) => `(${id}, 'Song ${id}', 'A', 120, 'user-1')`)
+				.join(',')}`
+		);
+		await db.exec(
+			`INSERT INTO dtx_files (id, simfile_id, label, level, r2_key) VALUES ${songs
+				.map((id) => `(${id * 10}, ${id}, 'BASIC', 5, '${id}/chart.dtx')`)
+				.join(',')}`
+		);
+		await db.exec(
+			`INSERT INTO simfile_objects (key, simfile_id, size, uploaded) VALUES ${songs
+				.map((id) => `('${id}/chart.dtx', ${id}, ${id}, '2026-01-01T00:00:00.000Z')`)
+				.join(',')}`
+		);
+
+		const rows = await listChartsWithObjects(db, [...songs].reverse());
+		expect(rows).toHaveLength(101);
+		expect(rows[0]).toMatchObject({ chartId: 10, simfileId: 1, size: 1 });
+		expect(rows[100]).toMatchObject({ chartId: 1010, simfileId: 101, size: 101 });
+	});
+
 	it('selects previews top-level first, then BINARY key, ignoring non-preview files', async () => {
 		const songId = await seedInventorySong();
 		for (const key of [

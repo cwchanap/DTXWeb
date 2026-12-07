@@ -1,8 +1,11 @@
 import type { D1Database, KVNamespace, R2Bucket } from '@cloudflare/workers-types';
 import type DataLoader from 'dataloader';
 import { workerLogger, type WorkerLogger } from './lib/workerLogger';
-import type { SimfileObjectRow } from './db/queries';
-import { createSimfileInventoryLoader } from './services/inventoryLoaders';
+import type { ChartObjectRow, SimfileObjectRow } from './db/queries';
+import {
+	createSimfileChartLoader,
+	createSimfileInventoryLoader
+} from './services/inventoryLoaders';
 import { resolveAuthSession, type ApiAuthSession, type ApiAuthUser } from './auth/session';
 import type { Env } from './env';
 
@@ -22,6 +25,7 @@ export type Ctx = {
 	logger: WorkerLogger;
 	ownerByIdCache: Map<string, OwnerCacheEntry | null>;
 	inventoryLoader: DataLoader<number, SimfileObjectRow[]>;
+	chartLoader: DataLoader<number, ChartObjectRow[]>;
 };
 
 export const createContext = async (request: Request, env: Env): Promise<Ctx> => {
@@ -36,6 +40,7 @@ export const createContext = async (request: Request, env: Env): Promise<Ctx> =>
 		request,
 		logger: workerLogger,
 		ownerByIdCache: new Map(),
-		inventoryLoader: createSimfileInventoryLoader(env.DB)
+		inventoryLoader: createSimfileInventoryLoader(env.DB),
+		chartLoader: createSimfileChartLoader(env.DB)
 	};
 };

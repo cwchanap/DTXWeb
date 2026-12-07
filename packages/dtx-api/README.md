@@ -37,6 +37,11 @@ object (`key`, `size`, `uploaded`) and assigns exact chart keys through the
 legacy matcher. The matcher lives in `src/scripts/` and is never imported by
 the Worker; it exists only until the production cutover succeeds.
 
+The package script runs the Node entry point
+(`src/scripts/backfill-simfile-inventory.node.mjs`, Node >=22.15 with
+`--experimental-strip-types` on 22.15-22.17 and the resolve hook for the repo's
+extensionless TypeScript imports; Node >=22.18 strips types by default).
+
 ```
 # dry run (default; no writes)
 bun run --filter=dtx-api backfill:inventory --env=local

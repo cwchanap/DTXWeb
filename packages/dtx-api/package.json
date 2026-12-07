@@ -24,7 +24,7 @@
 		"migrations:generate": "drizzle-kit generate --config drizzle.app.config.ts",
 		"migrations:check": "bun run src/scripts/check-migrations.ts",
 		"backfill:bgm-m4a": "bun run src/scripts/backfill-bgm-m4a.ts",
-		"backfill:inventory": "bun run src/scripts/backfill-simfile-inventory.ts",
+		"backfill:inventory": "node src/scripts/backfill-simfile-inventory.node.mjs",
 		"auth:schema:generate": "auth generate --config src/auth/auth.cli.ts --output src/auth/schema.ts --adapter drizzle --dialect sqlite --yes",
 		"auth:schema:export": "drizzle-kit export --config drizzle.auth.config.ts --sql=true",
 		"auth:schema:check": "bun run auth:schema:generate && prettier --write src/auth/schema.ts && git diff --exit-code -- src/auth/schema.ts"

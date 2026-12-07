@@ -150,14 +150,25 @@ const insertChartScore = async (
 		.run();
 };
 
-type CountingDb = { db: D1Database; inventoryQueries: string[] };
+type CountingDb = {
+	db: D1Database;
+	inventoryQueries: string[];
+	chartJoinQueries: string[];
+};
 const countInventoryQueries = (): CountingDb => {
 	const inventoryQueries: string[] = [];
+	const chartJoinQueries: string[] = [];
 	const proxy = new Proxy(db, {
 		get(target, property) {
 			if (property === 'prepare') {
 				return (sql: string) => {
-					if (sql.includes('simfile_objects')) inventoryQueries.push(sql);
+					// Chart hydration and inventory hydration are counted
+					// separately so a per-song fan-out in either path fails.
+					if (sql.includes('left join "simfile_objects"')) {
+						chartJoinQueries.push(sql);
+					} else if (sql.includes('from "simfile_objects"')) {
+						inventoryQueries.push(sql);
+					}
 					return target.prepare(sql);
 				};
 			}
@@ -165,7 +176,7 @@ const countInventoryQueries = (): CountingDb => {
 			return typeof value === 'function' ? value.bind(target) : value;
 		}
 	}) as D1Database;
-	return { db: proxy, inventoryQueries };
+	return { db: proxy, inventoryQueries, chartJoinQueries };
 };
 
 const makeReadCtx = (options: { userId?: string; db: D1Database; bucket: R2Bucket }) =>
@@ -202,7 +213,7 @@ const FULL_LIST_QUERY = `
 			data {
 				id previewUrl hasUploadedFiles
 				files { key size uploaded }
-				dtxFiles { id fileUrl fileSizeBytes myChartScore { playCount } }
+				dtxFiles { id fileUrl fileSizeBytes fileEncoding myChartScore { playCount } }
 			}
 		}
 	}
@@ -256,8 +267,9 @@ describe('D1 GraphQL reader (real D1, instrumented R2)', () => {
 			fileEncoding: 'SHIFT_JIS',
 			myChartScore: { playCount: 3 }
 		});
-		// Every inventory-backed field used the same request batch.
+		// One inventory batch plus one indexed chart join for the request.
 		expect(counted.inventoryQueries).toHaveLength(1);
+		expect(counted.chartJoinQueries).toHaveLength(1);
 		expect(instrumented.calls).toEqual([]);
 	});
 
@@ -287,9 +299,16 @@ describe('D1 GraphQL reader (real D1, instrumented R2)', () => {
 		] as never);
 		expect(rowFor('2').hasUploadedFiles).toBe(true);
 		expect(rowFor('4').hasUploadedFiles).toBe(false);
-		// 4 simfiles => still one inventory query, not one per row.
+		// 4 simfiles => still one query per loader, not one per row.
 		expect(counted.inventoryQueries).toHaveLength(1);
+		expect(counted.chartJoinQueries).toHaveLength(1);
 		expect(instrumented.calls).toEqual([]);
+		const firstChart = (
+			connection.data.find((row) => row.id === '1') as unknown as {
+				dtxFiles: { fileEncoding: string; fileSizeBytes: number }[];
+			}
+		).dtxFiles[0];
+		expect(firstChart).toMatchObject({ fileEncoding: 'SHIFT_JIS', fileSizeBytes: 1 });
 	});
 
 	it('dedupes aliased and fragmented inventory selections into the same batch', async () => {
@@ -321,6 +340,7 @@ describe('D1 GraphQL reader (real D1, instrumented R2)', () => {
 		});
 		expect(result.data?.b).toEqual(result.data?.a);
 		expect(counted.inventoryQueries).toHaveLength(1);
+		expect(counted.chartJoinQueries).toHaveLength(1);
 	});
 
 	it('prefers the explicit preview override and preserves BINARY key order', async () => {
@@ -350,12 +370,16 @@ describe('D1 GraphQL reader (real D1, instrumented R2)', () => {
 		await insertObject('11/adv.dtx', 11, 12);
 		await insertChartScore(111, 'user-a', 5);
 
+		const sizeCounted = countInventoryQueries();
 		const sizeResult = await runQuery(
-			makeReadCtx({ db: countInventoryQueries().db, bucket: instrumentR2Bucket(bucket) }),
+			makeReadCtx({ db: sizeCounted.db, bucket: instrumentR2Bucket(bucket) }),
 			{ query: '{ simfile(id: "11") { dtxFiles { fileSizeBytes } } }' }
 		);
 		expect(sizeResult.errors?.[0]?.message).toBe('DTX chart file not found in R2');
 		expect(sizeResult.errors?.[0]?.extensions?.code).toBe('INTERNAL');
+		// Chart-only hydration uses the indexed join, not the inventory loader.
+		expect(sizeCounted.chartJoinQueries).toHaveLength(1);
+		expect(sizeCounted.inventoryQueries).toHaveLength(0);
 
 		const query = '{ simfile(id: "11") { dtxFiles { id myChartScore { playCount } } } }';
 		const a = await runQuery(

@@ -4107,13 +4107,19 @@ export const createR2CatalogObjectReader = (bucket: R2Bucket): CatalogObjectRead
 			if (expectedEtag && object.etag !== expectedEtag) {
 				return { status: 'failed', error: 'object changed between listing and read' };
 			}
-			// Fatal decoding: a malformed BOM-marked file must fail the
-			// operator read, not decode to replacement characters and let the
-			// matcher persist filename-order assignments.
-			const text = decodeArrayBufferWithBomDetection(
-				await (object as R2ObjectBody).arrayBuffer(),
-				{ fatal: true }
-			);
+			// Fatal only for BOM-marked files: a malformed declared encoding
+			// must fail the operator read, not decode to replacement characters
+			// and let the matcher persist filename-order assignments. BOM-less
+			// files keep the baseline Worker's non-fatal UTF-8 fallback, so a
+			// valid Shift_JIS comment (invalid UTF-8 bytes) still parses its
+			// ASCII directives instead of failing the whole song.
+			const buffer = await (object as R2ObjectBody).arrayBuffer();
+			const bytes = new Uint8Array(buffer);
+			const hasBom =
+				(bytes[0] === 0xff && bytes[1] === 0xfe) ||
+				(bytes[0] === 0xfe && bytes[1] === 0xff) ||
+				(bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf);
+			const text = decodeArrayBufferWithBomDetection(buffer, { fatal: hasBom });
 			// A NUL means the decoder could not place the bytes. Treat it as a
 			// failed read instead of an empty set.def that falls back to
 			// filename pairing.

@@ -189,7 +189,8 @@ describe('runBackfill', () => {
 
 		expect(result.exitCode).toBe(0);
 		expect(result.stdout).toContain('mode: dry-run');
-		expect(result.stdout).toContain('assigned chart keys: 4');
+		expect(result.stdout).toContain('proposed chart keys (dry run, not written): 4');
+		expect(result.stdout).toContain('chart 1 -> 10/BASIC.DTX');
 		expect(result.stdout).toContain('missing charts (no legacy candidate): 1');
 		expect(fixture.replaceSong).not.toHaveBeenCalled();
 	});
@@ -199,6 +200,8 @@ describe('runBackfill', () => {
 		const io = makeIo(fixture);
 		const applied = await runBackfill({ mode: 'apply', env: 'local', io });
 		expect(applied.exitCode).toBe(0);
+		expect(applied.stdout).toContain('assigned chart keys: 4');
+		expect(applied.stdout).toContain('representative chart keys: 4');
 
 		expect(fixture.charts[10]).toEqual([
 			{ id: 1, simfileId: 10, label: 'Basic Easy', level: 40, r2Key: '10/BASIC.DTX' },

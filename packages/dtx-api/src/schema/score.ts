@@ -1,6 +1,7 @@
 import { getChartVisibilityBatch, upsertChartScoreAndReplaceScores } from '../db/queries';
 import type { ScoreRow, ChartScoreRow, ScoreInsert } from '../db/queries';
 import type { KVNamespace } from '@cloudflare/workers-types';
+import { clearAllDataLoaders } from '@pothos/plugin-dataloader';
 import { GraphQLError } from 'graphql';
 import { builder } from './builder';
 
@@ -601,6 +602,12 @@ builder.mutationField('uploadScores', (t) =>
 					}
 				}
 			}
+
+			// A same-request GraphQL document can read DtxFile.myChartScore
+			// before this mutation writes (mutation root fields run serially).
+			// Drop the request-scoped score loader cache so later fields read
+			// the committed rows instead of a stale/null cached value.
+			if (updatedCharts > 0) clearAllDataLoaders(ctx);
 
 			// If every write failed (e.g. D1 outage), refund the hourly token so
 			// the user isn't locked out for an hour with zero scores landed.

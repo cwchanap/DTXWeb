@@ -11,10 +11,11 @@ import {
 export const INVENTORY_BATCH_SIZE = 100;
 
 /**
- * One request-scoped inventory loader. `files`, `hasUploadedFiles` and chart
- * fileUrl/fileSizeBytes all read inventory through this instance, so a query
- * selecting several inventory-backed fields for the same songs issues one
- * batch per 100 simfile IDs instead of one query per field.
+ * One request-scoped inventory loader. `files` and `hasUploadedFiles` read
+ * inventory through this instance, so a query selecting both for the same
+ * songs issues one batch per 100 simfile IDs instead of one query per field.
+ * Chart fileUrl/fileSizeBytes hydrate through the chart loader below, which
+ * joins the declared key to inventory.
  */
 export const createSimfileInventoryLoader = (
 	db: D1Database

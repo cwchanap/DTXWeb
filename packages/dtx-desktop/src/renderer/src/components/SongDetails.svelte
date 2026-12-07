@@ -982,7 +982,8 @@
 				parsedPath = null;
 				parseFailure = {
 					path,
-					message: 'Could not parse local DTX files. Fix the chart files and try again.'
+					message:
+						'Could not parse local DTX files. Reselect the song to retry the parse.'
 				};
 			} finally {
 				if (!cancelled && generation === parseGeneration) pendingParse = null;

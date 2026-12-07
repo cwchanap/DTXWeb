@@ -133,6 +133,8 @@ export type BackfillProgress = {
 	objects: number;
 	assignedCharts: number;
 	missingCharts: number;
+	/** First few chart id -> exact key pairs, for operator spot-checking. */
+	chartKeySamples: string[];
 	conflicts: string[];
 	errors: string[];
 	inventoryMismatches: string[];
@@ -152,13 +154,21 @@ const inventoryMatches = (actual: InventoryObject[], expected: InventoryObject[]
 	return actual.every((object) => expectedKeys.has(objectKey(object)));
 };
 
-const formatReport = (progress: BackfillProgress, mode: BackfillMode, env: BackfillEnv): string =>
-	[
+const formatReport = (progress: BackfillProgress, mode: BackfillMode, env: BackfillEnv): string => {
+	const chartKeyLabel =
+		mode === 'dry-run'
+			? 'proposed chart keys (dry run, not written)'
+			: mode === 'apply'
+				? 'assigned chart keys'
+				: 'chart keys pending assignment';
+	return [
 		`environment: ${env}`,
 		`mode: ${mode}`,
 		`songs: ${progress.songs}`,
 		`inventory objects: ${progress.objects}`,
-		`assigned chart keys: ${progress.assignedCharts}`,
+		`${chartKeyLabel}: ${progress.assignedCharts}`,
+		`representative chart keys: ${progress.chartKeySamples.length}`,
+		...progress.chartKeySamples.map((sample) => `  ${sample}`),
 		`missing charts (no legacy candidate): ${progress.missingCharts}`,
 		`conflicts: ${progress.conflicts.length}`,
 		...progress.conflicts.map((conflict) => `  conflict: ${conflict}`),
@@ -167,6 +177,7 @@ const formatReport = (progress: BackfillProgress, mode: BackfillMode, env: Backf
 		`errors: ${progress.errors.length}`,
 		...progress.errors.map((error) => `  error: ${error}`)
 	].join('\n');
+};
 
 export const runBackfill = async ({
 	mode,
@@ -184,6 +195,7 @@ export const runBackfill = async ({
 		objects: 0,
 		assignedCharts: 0,
 		missingCharts: 0,
+		chartKeySamples: [],
 		conflicts: [],
 		errors: [],
 		inventoryMismatches: []
@@ -233,6 +245,14 @@ export const runBackfill = async ({
 				progress.objects += objects.length;
 				progress.assignedCharts += plan.assignments.length;
 				progress.missingCharts += plan.missingChartIds.length;
+				for (const assignment of plan.assignments.slice(
+					0,
+					Math.max(0, 5 - progress.chartKeySamples.length)
+				)) {
+					progress.chartKeySamples.push(
+						`chart ${assignment.chartId} -> ${assignment.r2Key}`
+					);
+				}
 				progress.conflicts.push(
 					...plan.conflicts.map((conflict) => `simfile ${song.id}: ${conflict}`)
 				);

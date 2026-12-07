@@ -12,6 +12,7 @@ vi.mock('../db/queries', async () => {
 		getSimfileOwner: vi.fn(),
 		getChartVisibilityBatch: vi.fn(),
 		upsertChartScoreAndReplaceScores: vi.fn(),
+		updateSimfile: vi.fn(),
 		listUserScoredSimfiles: vi.fn(),
 		listUserChartScores: vi.fn()
 	};
@@ -28,6 +29,9 @@ const mockedListChartScores = vi.mocked(listUserChartScores);
 const { getChartVisibilityBatch, upsertChartScoreAndReplaceScores } = await import('../db/queries');
 const mockedVisibility = vi.mocked(getChartVisibilityBatch);
 const mockedUpsertReplace = vi.mocked(upsertChartScoreAndReplaceScores);
+
+const { updateSimfile } = await import('../db/queries');
+const mockedUpdateSimfile = vi.mocked(updateSimfile);
 
 /** Helper: build a visibility Map that marks all given chart IDs as published. */
 const visibleMap = (ids: number[]): Map<number, { userId: string; isPublished: 0 | 1 }> =>
@@ -399,6 +403,83 @@ describe('uploadScores', () => {
 				])
 			})
 		);
+	});
+
+	it('refreshes myChartScore read earlier in the same operation after uploadScores writes', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'user-1', isPublished: 1 });
+		const simfileRow = {
+			id: 42,
+			title: 'Song',
+			artist: 'Artist',
+			bpm: 150,
+			isPublished: 1,
+			userId: 'user-1',
+			displayId: null,
+			downloadUrl: null,
+			previewUrl: null,
+			videoPreviewUrl: null,
+			publishDate: 't',
+			createdAt: 't',
+			updatedAt: 't',
+			dtxFiles: [{ id: 10, level: 5, label: 'BASIC' }]
+		};
+		mockedGetSimfile.mockResolvedValue(simfileRow as never);
+		mockedUpdateSimfile.mockResolvedValue(simfileRow as never);
+		mockedVisibility.mockResolvedValue(visibleMap([10]));
+		mockedUpsertReplace.mockResolvedValue(chartScoreRow);
+		mockedListChartScores
+			.mockResolvedValueOnce(
+				new Map([[10, { chartScore: chartScoreRow, scores: [] }]]) as never
+			)
+			.mockResolvedValueOnce(
+				new Map([
+					[10, { chartScore: { ...chartScoreRow, playCount: 20 }, scores: [] }]
+				]) as never
+			);
+
+		const result = await runQuery(
+			makeCtx({
+				user: { id: 'user-1' } as never,
+				inventoryLoader: { clear: vi.fn() } as never,
+				chartLoader: { clear: vi.fn() } as never
+			}),
+			{
+				query: `mutation ($input: UploadScoresInput!) {
+				before: updateSimfile(id: "42", input: { title: "Song" }) {
+					dtxFiles { id myChartScore { playCount } }
+				}
+				uploadScores(input: $input) { updatedCharts }
+				after: updateSimfile(id: "42", input: { title: "Song" }) {
+					dtxFiles { id myChartScore { playCount } }
+				}
+			}`,
+				variables: {
+					input: {
+						charts: [
+							{
+								chartId: '10',
+								playCount: 20,
+								clearCount: 4,
+								fullCombo: false,
+								maxCombo: 903,
+								scores: [{ isBest: true, score: 900 }]
+							}
+						]
+					}
+				}
+			}
+		);
+
+		const playCount = (field: string): number | null => {
+			const data = result.data?.[field] as {
+				dtxFiles: Array<{ myChartScore: { playCount: number } | null }>;
+			};
+			return data.dtxFiles[0].myChartScore?.playCount ?? null;
+		};
+		expect(playCount('before')).toBe(10);
+		expect(playCount('after')).toBe(20);
+		expect(mockedListChartScores).toHaveBeenCalledTimes(2);
+		expect(mockedListChartScores).toHaveBeenLastCalledWith({}, 'user-1', [10]);
 	});
 
 	it('canonicalizes best-row metadata and passes chart score records to D1', async () => {

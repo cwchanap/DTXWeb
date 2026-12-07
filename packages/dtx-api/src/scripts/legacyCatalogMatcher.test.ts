@@ -401,6 +401,57 @@ describe('discoverCatalogFiles', () => {
 		);
 	});
 
+	it('maps a BOM-less set.def with Shift_JIS comment bytes to the exact key', async () => {
+		// Baseline Worker decoding is non-fatal UTF-8, so valid Shift_JIS
+		// bytes in a comment decode to replacement characters while the ASCII
+		// directives stay readable. Fatal decoding of every BOM-less file
+		// rejected this supported legacy input and skipped the song. The
+		// mapping is deliberately opposite to sorted-key order, so a fallback
+		// after a rejected read cannot pass this test by coincidence.
+		const setDef = new Uint8Array([
+			...new TextEncoder().encode('#L1LABEL Basic\n#L1FILE bbb.dtx\n#COMMENT: '),
+			0x8b,
+			0xfa, // Shift_JIS 曲, invalid as UTF-8
+			...new TextEncoder().encode('\n')
+		]);
+		const bucket = {
+			...makeBucket([
+				[
+					{ key: '42/set.def', size: setDef.byteLength, uploaded: new Date() },
+					{ key: '42/aaa.dtx', size: 100, uploaded: new Date() },
+					{ key: '42/bbb.dtx', size: 300, uploaded: new Date() }
+				]
+			]),
+			get: vi.fn(async (key: string) => ({
+				arrayBuffer: async () =>
+					key === '42/set.def'
+						? setDef.buffer
+						: encodeToBuffer('#TITLE: Song\n#DLEVEL: 1\n')
+			}))
+		} as unknown as R2Bucket;
+
+		const discovery = await discoverCatalogFiles(
+			bucket,
+			{
+				simfileId: 42,
+				dtxFiles: [{ label: 'Basic', level: 1 }],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			silentLogger
+		);
+
+		expect(discovery.charts[0]).toMatchObject({
+			label: 'Basic',
+			level: 1,
+			fileUrl: 'https://cdn.example.test/42/bbb.dtx',
+			fileSizeBytes: 300
+		});
+		expect(silentLogger.warn).not.toHaveBeenCalledWith(
+			'set.def read failed; falling back to sorted-key matching',
+			expect.anything()
+		);
+	});
+
 	it('strips ./ and .\\ prefixes from set.def file references before matching R2 keys', async () => {
 		// Windows-authored SET.def references like `.\basic.dtx` normalize
 		// to `./basic.dtx` after backslash conversion; without stripping the

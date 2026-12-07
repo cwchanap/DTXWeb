@@ -191,9 +191,10 @@ describe('uploadSimfileFile', () => {
 		});
 	});
 
-	it('records the actual put metadata and recomputes preview in one D1 batch', async () => {
+	it('records the actual put metadata and recomputes preview in one D1 batch for a preview', async () => {
 		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
-		const { bucket } = makeBucket();
+		batchMock.mockResolvedValue([[{ key: '42/preview.mp3', simfileId: 42 }], []]);
+		const { bucket } = makeBucket({ ...successfulR2Object, key: '42/preview.mp3' });
 		const result = await uploadSimfileFile(
 			makeEnv(),
 			{ id: 'u1' },
@@ -205,7 +206,7 @@ describe('uploadSimfileFile', () => {
 		expect(result.response.status).toBe(200);
 		expect(mockedBuildUpsert).toHaveBeenCalledWith(expect.anything(), {
 			simfileId: 42,
-			key: '42/song.dtx',
+			key: '42/preview.mp3',
 			size: 2048,
 			uploaded: '2026-08-27T05:00:00.123Z'
 		});
@@ -215,9 +216,19 @@ describe('uploadSimfileFile', () => {
 			{ kind: 'preview-update' }
 		]);
 		expect(mockedClassify).toHaveBeenCalledWith(expect.anything(), 42, {
-			key: '42/song.dtx',
+			key: '42/preview.mp3',
 			simfileId: 42
 		});
+	});
+
+	it('records a non-preview upload with the guarded upsert alone', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		const { bucket } = makeBucket();
+		const result = await uploadSimfileFile(makeEnv(), { id: 'u1' }, '42', makeFile(), bucket);
+
+		expect(result.response.status).toBe(200);
+		expect(mockedBuildPreview).not.toHaveBeenCalled();
+		expect(batchMock).toHaveBeenCalledWith([{ kind: 'inventory-upsert' }]);
 	});
 
 	it('returns 500 without deleting the object when the D1 write fails', async () => {

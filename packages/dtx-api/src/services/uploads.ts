@@ -9,6 +9,7 @@ import {
 	type SimfileObjectRow
 } from '../db/queries';
 import type { R2Bucket } from '@cloudflare/workers-types';
+import { isPreviewMp3Key } from '../lib/r2Files';
 import { sanitizeFilename } from '../lib/sanitizeFilename';
 import type { Env } from '../env';
 import { BGM_DERIVATIVE_FILENAME, isCanonicalBgmDerivativeKey } from './bgmM4a';
@@ -75,20 +76,22 @@ export const purgeCacheForFile = async (
 };
 
 /**
- * Records a successful R2 put in the exact-key inventory, and recomputes the
- * stored preview key from the inventory in the same D1 batch so preview
- * selection sees this write. Equal `uploaded` timestamps are last-write-wins;
- * that rare tie is repaired by uploading the same key again.
+ * Records a successful R2 put in the exact-key inventory. Only a preview.mp3
+ * can change the stored preview key, so that case also recomputes it from the
+ * inventory in the same D1 batch; chart/sample/SET.DEF uploads run the guarded
+ * upsert alone instead of rescanning the song's objects. Equal `uploaded`
+ * timestamps are last-write-wins; that rare tie is repaired by uploading the
+ * same key again.
  */
 const recordUploadedObject = async (
 	env: Env,
 	object: Pick<UploadedObject, 'simfileId' | 'key' | 'size' | 'uploaded'>
 ): Promise<'written' | 'stale' | 'missing-parent'> => {
 	const orm = createDrizzleDb(env.DB);
-	const [upsertResult] = await orm.batch([
-		buildSimfileObjectUpsert(orm, object),
-		buildPreviewKeyUpdate(orm, object.simfileId)
-	]);
+	const upsert = buildSimfileObjectUpsert(orm, object);
+	const [upsertResult] = isPreviewMp3Key(object.key)
+		? await orm.batch([upsert, buildPreviewKeyUpdate(orm, object.simfileId)])
+		: await orm.batch([upsert]);
 	const written = (upsertResult as SimfileObjectRow[] | undefined)?.[0];
 	const classified = await classifySimfileObjectUpsert(env.DB, object.simfileId, written);
 	return classified.status;

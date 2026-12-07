@@ -38,9 +38,11 @@ legacy matcher. The matcher lives in `src/scripts/` and is never imported by
 the Worker; it exists only until the production cutover succeeds.
 
 The package script runs the Node entry point
-(`src/scripts/backfill-simfile-inventory.node.mjs`, Node >=22.15 with
-`--experimental-strip-types` on 22.15-22.17 and the resolve hook for the repo's
-extensionless TypeScript imports; Node >=22.18 strips types by default).
+(`src/scripts/backfill-simfile-inventory.node.mjs`). It requires Node 22.18+ or
+Node 23.6+ (TypeScript type stripping is enabled by default there; verified on
+Node 26.13). The package script cannot forward `--experimental-strip-types`, so
+the wrapper exits with a version error on older runtimes. The resolve hook
+handles the repo's extensionless TypeScript imports.
 
 ```
 # dry run (default; no writes)
@@ -64,8 +66,43 @@ bun run --filter=dtx-api backfill:inventory --env=local --check
 - Stored nonnull keys are never reinterpreted. A song with unresolved rows is
   matched over its complete ordered row list; conflicting or duplicate
   assignments fail that song and the run exits nonzero.
+- The report shows a small sample of chart ID -> exact key pairs and labels
+  dry-run proposals as `proposed ... (dry run, not written)`, so a proposal is
+  never mistaken for a committed assignment.
 - `--check` verifies inventory metadata and pending chart keys against the
   live listing, and exits nonzero on any mismatch, conflict or incomplete read.
 - Production `--apply` additionally requires
   `DTX_ALLOW_PRODUCTION_BACKFILL=1` and the explicit authorization in the
   HPA-1045 rollout plan. CI never runs this script against a live environment.
+- The final matcher-deletion commit also removes
+  `packages/e2e-web/fixtures/mixed-set.def`, which only the temporary legacy
+  matcher test reads; independent SET.DEF parser coverage stays.
+
+## Read-only full-corpus parity
+
+`parity:inventory` executes the same GraphQL reads against the actual old
+schema and this branch's schema over the real D1/R2 corpus and requires a zero
+semantic JSON diff. It enumerates every D1 simfile ID/owner, compares paginated
+PUBLISHED/MINE lists and per-simfile details (including nullable chart `fileUrl`
+and the separate `fileSizeBytes`/`fileEncoding` selection), and uses a fresh
+synthetic owner context per request (no sessions). It never writes: the R2
+wrapper rejects `put`/`delete`, and the branch read path must issue zero R2
+calls.
+
+```
+# old root = worktree/archive of the actual pre-change revision
+git worktree add /tmp/hpa1045-base <baseline-sha>
+(cd /tmp/hpa1045-base && bun install --frozen-lockfile)
+bun run --filter=dtx-api parity:inventory --env=local \
+  --base-root=/tmp/hpa1045-base --out=/tmp/hpa1045-parity.json
+```
+
+- `--env` selects the same operator configs as the backfill; local reads
+  `DTX_BACKFILL_PERSIST_TO`, remote modes need `CLOUDFLARE_API_TOKEN`.
+- `--out=<path>` writes sanitized evidence (counts, hashed owner IDs,
+  per-scenario pass/fail and first-diff paths only); without it the JSON goes
+  to stdout.
+- Exit code 1 on any semantic diff, branch R2 call, or SDL change beyond the
+  intentional `DtxFileInput.fileName` input field.
+- Run only against a frozen catalog. The comparison is the gate before
+  deploying the new reader/writer; it is not a reconciliation tool.

@@ -18,10 +18,10 @@ const packageRoot = fileURLToPath(new URL('.', import.meta.url));
 
 // The preview spec (preview.spec.ts) intercepts this host with page.route and
 // fulfills chart fetches from a local fixture, because Miniflare R2 is not
-// served over HTTP. The API builds each chart's fileUrl from its
-// PUBLIC_SIMFILE_BUCKET_URL (services/r2Enrichment.ts -> toPublicR2Url), so the
-// e2e API must return fileUrls under this host for the intercept to fire. Pin
-// it here explicitly instead of relying on dtx-api's wrangler.jsonc top-level
+// served over HTTP. The API builds each chart's fileUrl from its D1 inventory
+// key and PUBLIC_SIMFILE_BUCKET_URL (lib/r2Files.ts toPublicR2Url), so the e2e
+// API must return fileUrls under this host for the intercept to fire. Pin it
+// here explicitly instead of relying on dtx-api's wrangler.jsonc top-level
 // default, which is the local-dev config and may diverge from the e2e stack.
 const e2eSimfileBucketUrl = E2E_SIMFILE_BUCKET_URL;
 

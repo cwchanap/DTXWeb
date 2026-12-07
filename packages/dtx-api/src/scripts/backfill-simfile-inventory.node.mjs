@@ -1,10 +1,22 @@
 // Node operator entry point for the inventory backfill. Bun is not used here:
-// the plan requires the installed Node runtime (>=22.15; 22.15-22.17 need
-// --experimental-strip-types, >=22.18 strips by default). This hook resolves
+// the plan requires the installed Node runtime with TypeScript type stripping
+// enabled by default (>=22.18, or >=23.6 on the 23.x line). This hook resolves
 // the repo's extensionless TypeScript imports before the CLI is loaded.
 import { registerHooks } from 'node:module';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+
+const [major, minor] = process.versions.node.split('.').map(Number);
+const typescriptByDefault =
+	major > 23 || (major === 23 && minor >= 6) || (major === 22 && minor >= 18);
+if (!typescriptByDefault) {
+	console.error(
+		`backfill:inventory requires Node >=22.18 or >=23.6 (TypeScript type stripping ` +
+			`is enabled by default); running ${process.versions.node}. The package script ` +
+			`cannot forward --experimental-strip-types.`
+	);
+	process.exit(1);
+}
 
 registerHooks({
 	resolve(specifier, context, nextResolve) {

@@ -618,7 +618,13 @@ describe('SongDetails', () => {
 
 			await waitFor(() => {
 				expect(statusContainer.textContent).toContain('Could not parse local DTX files');
+				expect(statusContainer.textContent).toContain('Reselect the song to retry');
 			});
+			// Save reuses the cached failure instead of silently retrying the
+			// parse; the message tells the user the action that does retry.
+			expect(
+				mockHostInvoke.mock.calls.filter(([channel]) => channel === 'parse-dtx-files')
+			).toHaveLength(1);
 			expect(mockHostInvoke).not.toHaveBeenCalledWith(
 				'create-simfile-record',
 				expect.anything()

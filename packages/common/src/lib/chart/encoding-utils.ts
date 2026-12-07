@@ -97,22 +97,29 @@ export async function decodeFileWithSpecificEncoding(
  * (see `write_utf16le_with_bom` in `packages/dtx-desktop/src-tauri/src/songs.rs`).
  *
  * @param buffer - Raw bytes (typically from `R2Object.arrayBuffer()`)
+ * @param options.fatal - Reject malformed bytes instead of substituting
+ *   U+FFFD. Operator tools that must not reinterpret a broken file (for
+ *   example the one-time set.def backfill) pass `fatal: true`.
  * @returns Decoded string with BOM character stripped if present
  */
-export function decodeArrayBufferWithBomDetection(buffer: ArrayBuffer): string {
+export function decodeArrayBufferWithBomDetection(
+	buffer: ArrayBuffer,
+	options: { fatal?: boolean } = {}
+): string {
 	const uint8 = new Uint8Array(buffer);
 	if (uint8.length === 0) return '';
+	const decoderOptions = options.fatal ? { fatal: true } : undefined;
 	let text: string;
 	if (uint8[0] === 0xff && uint8[1] === 0xfe) {
 		// UTF-16LE BOM
-		text = new TextDecoder('utf-16le').decode(buffer);
+		text = new TextDecoder('utf-16le', decoderOptions).decode(buffer);
 	} else if (uint8[0] === 0xfe && uint8[1] === 0xff) {
 		// UTF-16BE BOM — the desktop uploader's decode_bom recognizes it
 		// too, so a BOM'd UTF-16BE chart can be a cataloged row's source.
-		text = new TextDecoder('utf-16be').decode(buffer);
+		text = new TextDecoder('utf-16be', decoderOptions).decode(buffer);
 	} else if (uint8[0] === 0xef && uint8[1] === 0xbb && uint8[2] === 0xbf) {
 		// UTF-8 BOM
-		text = new TextDecoder('utf-8').decode(buffer);
+		text = new TextDecoder('utf-8', decoderOptions).decode(buffer);
 	} else {
 		// No BOM — but the desktop decoder also tries UTF-16LE/BE without
 		// a byte-order mark (DTX_DECODING_PRIORITY in
@@ -184,7 +191,7 @@ export function decodeArrayBufferWithBomDetection(buffer: ArrayBuffer): string {
 			// UTF-16 byte orders before falling back to UTF-8.
 			encoding = chooseUtf16('utf-16le', 'utf-16be') ?? 'utf-8';
 		}
-		text = new TextDecoder(encoding).decode(buffer);
+		text = new TextDecoder(encoding, decoderOptions).decode(buffer);
 	}
 	// Strip BOM character if it survived decoding
 	if (text.charCodeAt(0) === 0xfeff) {

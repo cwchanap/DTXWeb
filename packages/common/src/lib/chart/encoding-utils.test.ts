@@ -509,6 +509,22 @@ describe('encoding-utils', () => {
 			expect(decoded.charCodeAt(0)).not.toBe(0xfeff);
 		});
 
+		it('rejects malformed UTF-8 bytes only when fatal decoding is requested', () => {
+			// BOM + '#' + a continuation byte with no lead byte. The default
+			// decode silently substitutes U+FFFD; the operator backfill must
+			// not treat that as a readable set.def.
+			const buffer = new Uint8Array([0xef, 0xbb, 0xbf, 0x23, 0x80]).buffer;
+			expect(decodeArrayBufferWithBomDetection(buffer)).toContain('\uFFFD');
+			expect(() => decodeArrayBufferWithBomDetection(buffer, { fatal: true })).toThrow();
+		});
+
+		it('rejects malformed BOM-marked UTF-16 only when fatal decoding is requested', () => {
+			// BOM + a lone high surrogate with no low surrogate.
+			const buffer = new Uint8Array([0xff, 0xfe, 0x00, 0xd8]).buffer;
+			expect(decodeArrayBufferWithBomDetection(buffer)).not.toBe('');
+			expect(() => decodeArrayBufferWithBomDetection(buffer, { fatal: true })).toThrow();
+		});
+
 		it('decodes UTF-16LE BOM and strips the BOM character', () => {
 			const text = '#TITLE UTF16LE BOM\n#L1LABEL BASIC\n#L1FILE bas.dtx\n';
 			const utf16Bytes = new Uint8Array(text.length * 2);

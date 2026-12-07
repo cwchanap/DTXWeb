@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
+import type { R2Bucket } from '@cloudflare/workers-types';
 import type { R2ObjectMeta } from '../lib/r2Files';
-import { selectCatalogPreviewKey } from './legacyCatalogMatcher';
+import { createR2CatalogObjectReader, selectCatalogPreviewKey } from './legacyCatalogMatcher';
 import {
 	parseBackfillArgs,
 	planSongBackfill,
@@ -344,6 +345,35 @@ describe('runBackfill', () => {
 		expect(result.exitCode).toBe(1);
 		expect(result.stderr).toContain('set.def read failed (10/set.def): R2 read timeout');
 		// Filename-order fallback is never persisted from a failed read.
+		expect(fixture.replaceSong).not.toHaveBeenCalled();
+		expect(fixture.charts[10].every((chart) => chart.r2Key === null)).toBe(true);
+	});
+
+	it('writes nothing when the actual reader rejects malformed set.def bytes', async () => {
+		const fixture = multiChartFixture();
+		// BOM + partial directive + an invalid UTF-8 continuation byte. A
+		// non-fatal decoder returns replacement characters and no NUL, which
+		// used to leave the matcher free to pair by filename.
+		const malformed = new Uint8Array([0xef, 0xbb, 0xbf, 0x23, 0x4c, 0x31, 0x80]);
+		const bucket = {
+			get: vi.fn(async (key: string) => ({
+				key,
+				etag: 'listed-etag',
+				arrayBuffer: async () => malformed.buffer
+			}))
+		} as unknown as R2Bucket;
+		const reader = createR2CatalogObjectReader(bucket);
+		const io: BackfillIo = {
+			...makeIo(fixture),
+			readText: reader.readText,
+			readHeaderLevel: reader.readHeaderLevel
+		};
+
+		const result = await runBackfill({ mode: 'apply', env: 'local', io });
+
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr).toContain('set.def read failed (10/set.def)');
+		expect(result.stderr).toContain('not valid');
 		expect(fixture.replaceSong).not.toHaveBeenCalled();
 		expect(fixture.charts[10].every((chart) => chart.r2Key === null)).toBe(true);
 	});

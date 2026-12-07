@@ -354,6 +354,53 @@ describe('discoverCatalogFiles', () => {
 		]);
 	});
 
+	it('falls back to filename matching when fatal decoding rejects a malformed set.def', async () => {
+		// The test wrapper is non-strict: a decode failure logs and falls back
+		// to filename order, while the operator backfill (strictReads=true)
+		// fails the song instead.
+		const bucket = {
+			...makeBucket([
+				[
+					{ key: '42/set.def', size: 90, uploaded: new Date() },
+					{ key: '42/basic.dtx', size: 300, uploaded: new Date() }
+				]
+			]),
+			get: vi.fn(async (key: string) => ({
+				arrayBuffer: async () =>
+					key === '42/set.def'
+						? new Uint8Array([0xef, 0xbb, 0xbf, 0x23, 0x4c, 0x31, 0x80]).buffer
+						: encodeToBuffer('#TITLE: Song\n#DLEVEL: 1\n')
+			}))
+		} as unknown as R2Bucket;
+		const logger: WorkerLogger = {
+			info: vi.fn(),
+			warn: vi.fn(),
+			error: vi.fn(),
+			debug: vi.fn()
+		};
+
+		const discovery = await discoverCatalogFiles(
+			bucket,
+			{
+				simfileId: 42,
+				dtxFiles: [{ label: 'Basic', level: 1 }],
+				publicBaseUrl: 'https://cdn.example.test'
+			},
+			logger
+		);
+
+		expect(discovery.charts[0]).toMatchObject({
+			label: 'Basic',
+			level: 1,
+			fileUrl: 'https://cdn.example.test/42/basic.dtx',
+			fileSizeBytes: 300
+		});
+		expect(logger.warn).toHaveBeenCalledWith(
+			'set.def read failed; falling back to sorted-key matching',
+			expect.objectContaining({ setDefKey: '42/set.def' })
+		);
+	});
+
 	it('strips ./ and .\\ prefixes from set.def file references before matching R2 keys', async () => {
 		// Windows-authored SET.def references like `.\basic.dtx` normalize
 		// to `./basic.dtx` after backslash conversion; without stripping the

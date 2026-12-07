@@ -4107,8 +4107,12 @@ export const createR2CatalogObjectReader = (bucket: R2Bucket): CatalogObjectRead
 			if (expectedEtag && object.etag !== expectedEtag) {
 				return { status: 'failed', error: 'object changed between listing and read' };
 			}
+			// Fatal decoding: a malformed BOM-marked file must fail the
+			// operator read, not decode to replacement characters and let the
+			// matcher persist filename-order assignments.
 			const text = decodeArrayBufferWithBomDetection(
-				await (object as R2ObjectBody).arrayBuffer()
+				await (object as R2ObjectBody).arrayBuffer(),
+				{ fatal: true }
 			);
 			// A NUL means the decoder could not place the bytes. Treat it as a
 			// failed read instead of an empty set.def that falls back to

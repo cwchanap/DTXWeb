@@ -286,6 +286,10 @@ describe('runBackfill', () => {
 		// One SQL-predicated chart scan for the whole run, not one per song.
 		expect(fixture.listCharts).toHaveBeenCalledTimes(1);
 		expect(fixture.listCharts).toHaveBeenCalledWith([1, 2]);
+		// The failed song contributes no committed assignments or samples.
+		expect(interrupted.stdout).toContain('assigned chart keys: 1');
+		expect(interrupted.stdout).toContain('chart 11 -> 1/basic.dtx');
+		expect(interrupted.stdout).not.toContain('chart 21 ->');
 		expect(fixture.charts[1][0].r2Key).toBe('1/basic.dtx');
 		expect(fixture.charts[2][0].r2Key).toBeNull();
 
@@ -331,12 +335,25 @@ describe('runBackfill', () => {
 					{ id: 72, simfileId: 7, label: 'ADV', level: 8, r2Key: null }
 				]
 			},
-			objects: { 7: [object('7/aaa.dtx'), object('7/declared.dtx')] }
+			objects: {
+				7: [object('7/set.def'), object('7/basic.dtx'), object('7/adv.dtx')]
+			},
+			setDefs: {
+				'7/set.def': [
+					'#L1LABEL BSC',
+					'#L1FILE basic.dtx',
+					'#L2LABEL ADV',
+					'#L2FILE adv.dtx'
+				].join('\n')
+			}
 		});
 		const result = await runBackfill({ mode: 'apply', env: 'local', io: makeIo(fixture) });
 
 		expect(result.exitCode).toBe(1);
 		expect(result.stderr).toContain('keeps 7/declared.dtx but the legacy matcher maps');
+		// A conflict-skipped song commits nothing, so it reports no assignment.
+		expect(result.stdout).toContain('assigned chart keys: 0');
+		expect(result.stdout).not.toContain('chart 72 ->');
 		expect(fixture.replaceSong).not.toHaveBeenCalled();
 	});
 

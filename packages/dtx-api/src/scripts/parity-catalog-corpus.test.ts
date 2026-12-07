@@ -1,0 +1,207 @@
+import { describe, expect, it } from 'vitest';
+import {
+	buildScenarios,
+	hashOwner,
+	validateResponses,
+	type CorpusRow,
+	type ParityScenario,
+	type SchemaResponse
+} from './parity-catalog-corpus';
+
+const corpus: CorpusRow[] = [
+	{ id: 1001, userId: 'owner-a', isPublished: 1, chartIds: [1, 2] },
+	{ id: 1002, userId: 'owner-a', isPublished: 1, chartIds: [3] }
+];
+const scoredIds = [1001, 1002];
+
+type FakeOptions = {
+	/** Both schemas omit this simfile from every list, while keeping the count. */
+	dropSimfileId?: number;
+	/** Both schemas return the same GraphQL error for every list query. */
+	listErrors?: boolean;
+	/** Both schemas return the same nullable chart metadata error. */
+	chartMetaErrors?: boolean;
+	/** Both schemas omit this chart ID from every returned simfile. */
+	dropChartId?: number;
+};
+
+const simfileJson = (row: CorpusRow, options: FakeOptions) => ({
+	id: String(row.id),
+	dtxFiles: row.chartIds
+		.filter((chartId) => chartId !== options.dropChartId)
+		.map((chartId) => ({ id: String(chartId) }))
+});
+
+/** Builds the responses both sides would return for the fake corpus. */
+const makeResponses = (
+	scenarios: ParityScenario[],
+	options: FakeOptions = {}
+): SchemaResponse[] => {
+	const byId = new Map(corpus.map((row) => [row.id, row]));
+	return scenarios.map((scenario) => {
+		const expectation = scenario.expectation;
+		if (expectation.kind === 'list') {
+			if (options.listErrors) {
+				return {
+					status: 200,
+					body: {
+						errors: [{ message: 'INTERNAL: list unavailable' }],
+						data: { [expectation.field]: null }
+					}
+				};
+			}
+			return {
+				status: 200,
+				body: {
+					data: {
+						[expectation.field]: {
+							count: expectation.expectedCount,
+							data: expectation.expectedIds
+								.filter((id) => id !== options.dropSimfileId)
+								.map((id) => simfileJson(byId.get(id)!, options))
+						}
+					}
+				}
+			};
+		}
+		if (expectation.kind === 'detail') {
+			if (expectation.expectNull) return { status: 200, body: { data: { simfile: null } } };
+			if (expectation.allowErrors && options.chartMetaErrors) {
+				// Missing inventory null-propagates through the non-null
+				// fileSizeBytes/fileEncoding fields.
+				return {
+					status: 200,
+					body: {
+						data: { simfile: null },
+						errors: [
+							{
+								message: 'DTX chart file not found in R2',
+								extensions: { code: 'INTERNAL' },
+								path: ['simfile', 'dtxFiles', 0, 'fileSizeBytes']
+							}
+						]
+					}
+				};
+			}
+			return {
+				status: 200,
+				body: { data: { simfile: simfileJson(byId.get(expectation.simfileId)!, options) } }
+			};
+		}
+		return { status: 200, body: { data: { nextDisplayId: 1 } } };
+	});
+};
+
+// The same response array stands for both sides in every case below: the
+// old-schema JSON diff is empty, so only these reconciliation checks fail them.
+const run = (options: FakeOptions = {}) => {
+	const scenarios = buildScenarios(corpus, 100, { 'owner-a': scoredIds });
+	return {
+		scenarios,
+		failures: validateResponses(scenarios, makeResponses(scenarios, options), corpus)
+	};
+};
+
+describe('parity response trust', () => {
+	it('accepts complete successful lists and details', () => {
+		const { scenarios, failures } = run();
+
+		expect(scenarios).toHaveLength(10);
+		expect(failures).toEqual([]);
+	});
+
+	it('keeps the separately-probed chart metadata errors expected', () => {
+		expect(run({ chartMetaErrors: true }).failures).toEqual([]);
+	});
+
+	it('rejects an unrelated error on the chart metadata probe', () => {
+		const { scenarios } = run();
+		const responses = makeResponses(scenarios);
+		const index = scenarios.findIndex(
+			(scenario) => scenario.name === 'detail 1001 owner chart meta'
+		);
+		responses[index] = {
+			status: 200,
+			body: {
+				data: { simfile: null },
+				errors: [{ message: 'D1 unavailable', extensions: { code: 'INTERNAL' } }]
+			}
+		};
+		const failures = validateResponses(scenarios, responses, corpus);
+
+		expect(
+			failures.some(
+				(failure) =>
+					failure.scenario === 'detail 1001 owner chart meta' &&
+					failure.firstDiff.includes('unexpected chart metadata error')
+			)
+		).toBe(true);
+	});
+
+	it('fails an identical list error on both schemas instead of passing it', () => {
+		const { failures } = run({ listErrors: true });
+		const failed = failures.map((failure) => failure.scenario);
+
+		expect(failed).toContain('PUBLISHED list page 1');
+		expect(failed).toContain(`MINE ${hashOwner('owner-a')} page 1`);
+		expect(failed).toContain(`myScoredSimfiles ${hashOwner('owner-a')} page 1`);
+		expect(
+			failures.some(
+				(failure) =>
+					failure.scenario === 'PUBLISHED list page 1' &&
+					failure.firstDiff.includes('GraphQL errors')
+			)
+		).toBe(true);
+	});
+
+	it('fails when both schemas drop the same enumerated row', () => {
+		const { failures } = run({ dropSimfileId: 1002 });
+
+		expect(failures).toContainEqual({
+			scenario: 'PUBLISHED list',
+			status: 'incomplete',
+			firstDiff: '1 expected id(s) missing'
+		});
+	});
+
+	it('fails when both schemas drop the same enumerated chart', () => {
+		const { failures } = run({ dropChartId: 2 });
+
+		expect(
+			failures.some(
+				(failure) =>
+					failure.scenario === 'PUBLISHED list page 1' &&
+					failure.firstDiff.includes('id 1001: chart ids differ')
+			)
+		).toBe(true);
+	});
+
+	it('accepts a FORBIDDEN other-owner denial but rejects a leaked row', () => {
+		const privateRow: CorpusRow = { id: 9, userId: 'owner-a', isPublished: 0, chartIds: [] };
+		const scenario: ParityScenario = {
+			name: 'detail 9 other-owner inventory',
+			ownerId: 'owner-b',
+			query: '{ simfile(id: "9") { id } }',
+			expectation: { kind: 'detail', simfileId: 9, expectNull: true, allowErrors: false }
+		};
+		const denial: SchemaResponse = {
+			status: 200,
+			body: {
+				data: { simfile: null },
+				errors: [{ message: 'Forbidden', extensions: { code: 'FORBIDDEN' } }]
+			}
+		};
+		expect(validateResponses([scenario], [denial], [privateRow])).toEqual([]);
+		expect(
+			validateResponses(
+				[scenario],
+				[{ status: 200, body: { data: { simfile: { id: '9', dtxFiles: [] } } } }],
+				[privateRow]
+			)
+		).toContainEqual({
+			scenario: 'detail 9 other-owner inventory',
+			status: 'validation',
+			firstDiff: 'expected denied null simfile'
+		});
+	});
+});

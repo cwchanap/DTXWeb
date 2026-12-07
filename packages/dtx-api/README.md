@@ -68,7 +68,9 @@ bun run --filter=dtx-api backfill:inventory --env=local --check
   assignments fail that song and the run exits nonzero.
 - The report shows a small sample of chart ID -> exact key pairs and labels
   dry-run proposals as `proposed ... (dry run, not written)`, so a proposal is
-  never mistaken for a committed assignment.
+  never mistaken for a committed assignment. Counts and samples include only
+  songs whose per-song write succeeded; a failed or conflict-skipped song
+  contributes none.
 - `--check` verifies inventory metadata and pending chart keys against the
   live listing, and exits nonzero on any mismatch, conflict or incomplete read.
 - Production `--apply` additionally requires
@@ -82,10 +84,11 @@ bun run --filter=dtx-api backfill:inventory --env=local --check
 
 `parity:inventory` executes the same GraphQL reads against the actual old
 schema and this branch's schema over the real D1/R2 corpus and requires a zero
-semantic JSON diff. It enumerates every D1 simfile ID/owner, compares paginated
-PUBLISHED/MINE lists and per-simfile details (including nullable chart `fileUrl`
-and the separate `fileSizeBytes`/`fileEncoding` selection), and uses a fresh
-synthetic owner context per request (no sessions). It never writes: the R2
+semantic JSON diff. It enumerates every D1 simfile ID/owner and chart row,
+compares paginated PUBLISHED/MINE/myScoredSimfiles lists and per-simfile details
+(including nullable chart `fileUrl` and the separate `fileSizeBytes`/
+`fileEncoding` selection), and uses a fresh synthetic owner context per request
+(no sessions). It never writes: the R2
 wrapper rejects `put`/`delete`, and the branch read path must issue zero R2
 calls.
 
@@ -99,10 +102,19 @@ bun run --filter=dtx-api parity:inventory --env=local \
 
 - `--env` selects the same operator configs as the backfill; local reads
   `DTX_BACKFILL_PERSIST_TO`, remote modes need `CLOUDFLARE_API_TOKEN`.
+- The baseline checkout needs its own installed dependencies (the `bun install`
+  above); the runner routes that checkout's `graphql` imports to this
+  checkout's copy, so both schemas share one GraphQL module instance instead of
+  failing across duplicated installs.
+- Every PUBLISHED, MINE and myScoredSimfiles list must return without errors,
+  and its count/IDs/charts are reconciled against the enumerated D1 simfiles
+  and chart rows. The separate chart-metadata read keeps its expected
+  `DTX chart file not found in R2` errors. An error or omitted row on both
+  schemas therefore fails instead of producing a false PASS.
 - `--out=<path>` writes sanitized evidence (counts, hashed owner IDs,
   per-scenario pass/fail and first-diff paths only); without it the JSON goes
   to stdout.
-- Exit code 1 on any semantic diff, branch R2 call, or SDL change beyond the
-  intentional `DtxFileInput.fileName` input field.
+- Exit code 1 on any semantic diff, unreconciled list, branch R2 call, or SDL
+  change beyond the intentional `DtxFileInput.fileName` input field.
 - Run only against a frozen catalog. The comparison is the gate before
   deploying the new reader/writer; it is not a reconciliation tool.

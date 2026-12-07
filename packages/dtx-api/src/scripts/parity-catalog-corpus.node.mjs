@@ -1,7 +1,6 @@
 // Node operator entry point for the read-only corpus parity runner. Bun is
 // not used here: the plan requires the installed Node runtime with TypeScript
 // type stripping enabled by default (>=22.18, or >=23.6 on the 23.x line).
-import { registerHooks } from 'node:module';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -17,6 +16,8 @@ if (!typescriptByDefault) {
 	process.exit(1);
 }
 
+// Imported after the guard: registerHooks does not exist on older runtimes.
+const { registerHooks } = await import('node:module');
 registerHooks({
 	resolve(specifier, context, nextResolve) {
 		try {

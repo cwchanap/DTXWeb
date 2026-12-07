@@ -243,16 +243,7 @@ export const runBackfill = async ({
 					: null;
 				const plan = planSongBackfill(charts, match);
 				progress.objects += objects.length;
-				progress.assignedCharts += plan.assignments.length;
 				progress.missingCharts += plan.missingChartIds.length;
-				for (const assignment of plan.assignments.slice(
-					0,
-					Math.max(0, 5 - progress.chartKeySamples.length)
-				)) {
-					progress.chartKeySamples.push(
-						`chart ${assignment.chartId} -> ${assignment.r2Key}`
-					);
-				}
 				progress.conflicts.push(
 					...plan.conflicts.map((conflict) => `simfile ${song.id}: ${conflict}`)
 				);
@@ -261,6 +252,20 @@ export const runBackfill = async ({
 					log(`simfile ${song.id}: conflict, skipped`);
 					continue;
 				}
+
+				// Count and sample only assignments this song will actually commit
+				// (or, in dry-run/check, that are not blocked by a conflict).
+				const recordAssignments = () => {
+					progress.assignedCharts += plan.assignments.length;
+					for (const assignment of plan.assignments.slice(
+						0,
+						Math.max(0, 5 - progress.chartKeySamples.length)
+					)) {
+						progress.chartKeySamples.push(
+							`chart ${assignment.chartId} -> ${assignment.r2Key}`
+						);
+					}
+				};
 
 				const inventory: InventoryObject[] = objects.map((object) => ({
 					key: object.key,
@@ -290,14 +295,17 @@ export const runBackfill = async ({
 							`simfile ${song.id}: ${plan.assignments.length} chart key(s) not assigned`
 						);
 					}
+					recordAssignments();
 					log(`simfile ${song.id}: checked`);
 					continue;
 				}
 
 				if (mode === 'apply') {
 					await io.replaceSong(song.id, inventory, plan.assignments);
+					recordAssignments();
 					log(`simfile ${song.id}: applied ${inventory.length} objects`);
 				} else {
+					recordAssignments();
 					log(`simfile ${song.id}: dry-run, would write ${inventory.length} objects`);
 				}
 			} catch (error) {

@@ -18,6 +18,7 @@ vi.mock('../db/queries', async () => {
 		updateSimfileDriveFile: vi.fn(),
 		deleteSimfile: vi.fn(),
 		listSimfileObjects: vi.fn(),
+		listChartsWithObjects: vi.fn(),
 		listUserChartScores: vi.fn()
 	};
 });
@@ -30,8 +31,10 @@ const mockedNextDisplayId = vi.mocked(getNextDisplayId);
 const mockedUpdate = vi.mocked(updateSimfile);
 const mockedUpdateDriveFile = vi.mocked(updateSimfileDriveFile);
 
-const { listSimfileObjects, listUserChartScores } = await import('../db/queries');
+const { listSimfileObjects, listChartsWithObjects, listUserChartScores } =
+	await import('../db/queries');
 const mockedListObjects = vi.mocked(listSimfileObjects);
+const mockedListCharts = vi.mocked(listChartsWithObjects);
 const mockedListChartScores = vi.mocked(listUserChartScores);
 
 const publishedSimfile = {
@@ -550,6 +553,7 @@ const inventoryMap = (entries: Record<number, InventoryFixture[]>) =>
 describe('D1 inventory reader (files, chart metadata, preview)', () => {
 	beforeEach(() => {
 		mockedListObjects.mockReset().mockResolvedValue(new Map());
+		mockedListCharts.mockReset().mockResolvedValue([]);
 	});
 
 	it('resolves chart fileUrl and size from persisted exact keys, keeping duplicate labels distinct', async () => {
@@ -561,14 +565,26 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 				{ id: 101, label: 'BSC', level: 3, r2Key: '42/chart-b.dtx' }
 			]
 		});
-		mockedListObjects.mockResolvedValue(
-			inventoryMap({
-				42: [
-					{ key: '42/chart-a.dtx', size: 100, uploaded: '2026-05-19T00:00:00.000Z' },
-					{ key: '42/chart-b.dtx', size: 200, uploaded: '2026-05-19T00:00:00.000Z' }
-				]
-			})
-		);
+		mockedListCharts.mockResolvedValue([
+			{
+				chartId: 100,
+				simfileId: 42,
+				label: 'BSC',
+				level: 3,
+				r2Key: '42/chart-a.dtx',
+				size: 100,
+				uploaded: '2026-05-19T00:00:00.000Z'
+			},
+			{
+				chartId: 101,
+				simfileId: 42,
+				label: 'BSC',
+				level: 3,
+				r2Key: '42/chart-b.dtx',
+				size: 200,
+				uploaded: '2026-05-19T00:00:00.000Z'
+			}
+		]);
 
 		const result = await runQuery(
 			makeCtx({ env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://cdn.example' } }),
@@ -596,9 +612,10 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 				}
 			]
 		});
-		// Both chart rows resolve from the same shared simfile batch.
-		expect(mockedListObjects).toHaveBeenCalledTimes(1);
-		expect(mockedListObjects).toHaveBeenCalledWith(expect.anything(), [42]);
+		// Both chart rows resolve from one indexed exact-key join batch.
+		expect(mockedListCharts).toHaveBeenCalledTimes(1);
+		expect(mockedListCharts).toHaveBeenCalledWith(expect.anything(), [42]);
+		expect(mockedListObjects).not.toHaveBeenCalled();
 	});
 
 	it('returns null fileUrl and INTERNAL size/encoding when the declared key has no inventory row', async () => {
@@ -607,11 +624,17 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 			...publishedSimfile,
 			dtxFiles: [{ id: 100, label: 'MISS', level: 5, r2Key: '42/missing.dtx' }]
 		});
-		mockedListObjects.mockResolvedValue(
-			inventoryMap({
-				42: [{ key: '42/present.dtx', size: 10, uploaded: '2026-05-19T00:00:00.000Z' }]
-			})
-		);
+		mockedListCharts.mockResolvedValue([
+			{
+				chartId: 100,
+				simfileId: 42,
+				label: 'MISS',
+				level: 5,
+				r2Key: '42/missing.dtx',
+				size: null,
+				uploaded: null
+			}
+		]);
 
 		const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
 		const urlResult = await runQuery(makeCtx({ logger }), {
@@ -646,11 +669,17 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 			...publishedSimfile,
 			dtxFiles: [{ id: 100, label: 'BSC', level: 3, r2Key: null }]
 		});
-		mockedListObjects.mockResolvedValue(
-			inventoryMap({
-				42: [{ key: '42/basic.dtx', size: 10, uploaded: '2026-05-19T00:00:00.000Z' }]
-			})
-		);
+		mockedListCharts.mockResolvedValue([
+			{
+				chartId: 100,
+				simfileId: 42,
+				label: 'BSC',
+				level: 3,
+				r2Key: null,
+				size: null,
+				uploaded: null
+			}
+		]);
 
 		const result = await runQuery(makeCtx(), {
 			query: '{ simfile(id: "42") { dtxFiles { fileUrl } } }'
@@ -791,6 +820,77 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 		expect(mockedListObjects).toHaveBeenCalledWith(expect.anything(), [1, 2]);
 	});
 
+	it('issues one inventory query and one indexed join for a combined list read', async () => {
+		const sim1 = {
+			...publishedSimfile,
+			id: 1,
+			dtxFiles: [{ id: 10, label: 'BSC', level: 3, r2Key: '1/basic.dtx' }]
+		};
+		const sim2 = {
+			...publishedSimfile,
+			id: 2,
+			dtxFiles: [{ id: 20, label: 'ADV', level: 8, r2Key: '2/adv.dtx' }]
+		};
+		const mockedList = vi.mocked((await import('../db/queries')).listSimfiles);
+		mockedList.mockResolvedValue({ data: [sim1, sim2], count: 2 });
+		mockedListObjects.mockResolvedValue(
+			inventoryMap({
+				1: [{ key: '1/basic.dtx', size: 10, uploaded: '2026-05-19T00:00:00.000Z' }],
+				2: [{ key: '2/adv.dtx', size: 20, uploaded: '2026-05-19T00:00:00.000Z' }]
+			})
+		);
+		mockedListCharts.mockResolvedValue([
+			{
+				chartId: 10,
+				simfileId: 1,
+				label: 'BSC',
+				level: 3,
+				r2Key: '1/basic.dtx',
+				size: 10,
+				uploaded: '2026-05-19T00:00:00.000Z'
+			},
+			{
+				chartId: 20,
+				simfileId: 2,
+				label: 'ADV',
+				level: 8,
+				r2Key: '2/adv.dtx',
+				size: 20,
+				uploaded: '2026-05-19T00:00:00.000Z'
+			}
+		]);
+
+		const result = await runQuery(
+			makeCtx({ env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://cdn.example' } }),
+			{
+				query: `{
+					simfiles(scope: PUBLISHED, pageSize: 2) {
+						data { files { key } dtxFiles { fileUrl fileSizeBytes } }
+					}
+				}`
+			}
+		);
+
+		expect(result.errors).toBeUndefined();
+		expect(result.data?.simfiles).toEqual({
+			data: [
+				{
+					files: [{ key: '1/basic.dtx' }],
+					dtxFiles: [{ fileUrl: 'https://cdn.example/1/basic.dtx', fileSizeBytes: 10 }]
+				},
+				{
+					files: [{ key: '2/adv.dtx' }],
+					dtxFiles: [{ fileUrl: 'https://cdn.example/2/adv.dtx', fileSizeBytes: 20 }]
+				}
+			]
+		});
+		// Separate loaders, each one batch for 2 simfiles — never per song.
+		expect(mockedListObjects).toHaveBeenCalledTimes(1);
+		expect(mockedListObjects).toHaveBeenCalledWith(expect.anything(), [1, 2]);
+		expect(mockedListCharts).toHaveBeenCalledTimes(1);
+		expect(mockedListCharts).toHaveBeenCalledWith(expect.anything(), [1, 2]);
+	});
+
 	it('chunks a 101-ID inventory batch into 100-ID queries in input order', async () => {
 		const ctx = makeCtx();
 		mockedListObjects.mockResolvedValue(new Map());
@@ -853,6 +953,26 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 				]
 			})
 		);
+		mockedListCharts.mockResolvedValue([
+			{
+				chartId: 70,
+				simfileId: 7,
+				label: 'ADV',
+				level: 5.25,
+				r2Key: '7/adv.dtx',
+				size: 11,
+				uploaded: '2026-05-19T00:00:00.000Z'
+			},
+			{
+				chartId: 71,
+				simfileId: 7,
+				label: 'EXT',
+				level: 8.75,
+				r2Key: '7/sub/ext.dtx',
+				size: 13,
+				uploaded: '2026-05-19T00:00:00.000Z'
+			}
+		]);
 
 		const result = await runQuery(
 			makeCtx({ env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://cdn.example' } }),

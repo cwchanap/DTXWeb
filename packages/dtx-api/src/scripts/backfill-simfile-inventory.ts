@@ -14,7 +14,7 @@
  */
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, inArray } from 'drizzle-orm';
 import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
 import { createDrizzleDb, replaceSimfileObjects, type SimfileObjectValue } from '../db/queries';
 import { dtxFiles, simfileObjects, simfiles } from '../db/schema';
@@ -23,7 +23,11 @@ import { workerLogger } from '../lib/workerLogger';
 import {
 	createR2CatalogObjectReader,
 	matchCatalogFiles,
-	type CatalogMatch
+	selectCatalogPreviewKey,
+	type CatalogHeaderRead,
+	type CatalogMatch,
+	type CatalogObjectReader,
+	type CatalogTextRead
 } from './legacyCatalogMatcher';
 
 export type BackfillMode = 'dry-run' | 'apply' | 'check';
@@ -108,13 +112,14 @@ export type BackfillIo = {
 	listSongs: (simfileIds?: number[]) => Promise<BackfillSong[]>;
 	listCharts: (simfileIds: number[]) => Promise<BackfillChart[]>;
 	listInventory: (simfileId: number) => Promise<InventoryObject[]>;
+	readPreviewKey: (simfileId: number) => Promise<string | null>;
 	listObjects: (simfileId: number) => Promise<R2ObjectMeta[]>;
-	readText: (key: string) => Promise<string | null>;
+	readText: (key: string, expectedEtag?: string) => Promise<CatalogTextRead>;
 	readHeaderLevel: (
 		key: string,
 		maxBytes: number,
 		expectedEtag?: string
-	) => Promise<number | null | undefined>;
+	) => Promise<CatalogHeaderRead>;
 	replaceSong: (
 		simfileId: number,
 		objects: InventoryObject[],
@@ -184,7 +189,7 @@ export const runBackfill = async ({
 		inventoryMismatches: []
 	};
 	const log = io.log ?? (() => {});
-	const reader = {
+	const reader: CatalogObjectReader = {
 		readText: io.readText,
 		readHeaderLevel: io.readHeaderLevel
 	};
@@ -192,6 +197,12 @@ export const runBackfill = async ({
 	try {
 		const songs = await io.listSongs(simfileIds);
 		progress.songs = songs.length;
+		const chartsBySong = new Map<number, BackfillChart[]>();
+		for (const chart of await io.listCharts(songs.map((song) => song.id))) {
+			const list = chartsBySong.get(chart.simfileId);
+			if (list) list.push(chart);
+			else chartsBySong.set(chart.simfileId, [chart]);
+		}
 		for (const song of songs) {
 			log(`simfile ${song.id}: reading`);
 			try {
@@ -201,7 +212,7 @@ export const runBackfill = async ({
 					// Nested marker keys are kept.
 					(object) => object.key.length > prefix.length
 				);
-				const charts = (await io.listCharts([song.id])).sort((a, b) => a.id - b.id);
+				const charts = (chartsBySong.get(song.id) ?? []).sort((a, b) => a.id - b.id);
 				const hasUnresolved = charts.some((chart) => chart.r2Key == null);
 				const match = hasUnresolved
 					? await matchCatalogFiles(
@@ -214,7 +225,8 @@ export const runBackfill = async ({
 								}))
 							},
 							reader,
-							workerLogger
+							workerLogger,
+							true
 						)
 					: null;
 				const plan = planSongBackfill(charts, match);
@@ -244,6 +256,13 @@ export const runBackfill = async ({
 					if (!inventoryMatches(actual, inventory)) {
 						progress.inventoryMismatches.push(
 							`simfile ${song.id}: inventory has ${actual.length} rows, expected ${inventory.length}`
+						);
+					}
+					const expectedPreviewKey = selectCatalogPreviewKey(objects, song.id);
+					const storedPreviewKey = await io.readPreviewKey(song.id);
+					if (storedPreviewKey !== expectedPreviewKey) {
+						progress.inventoryMismatches.push(
+							`simfile ${song.id}: preview key is ${storedPreviewKey ?? 'null'}, expected ${expectedPreviewKey ?? 'null'}`
 						);
 					}
 					if (plan.assignments.length > 0) {
@@ -330,7 +349,7 @@ const packageRoot = new URL('../../', import.meta.url);
 /** Wires Wrangler's getPlatformProxy bindings into the backfill IO. */
 const createProxyIo = async (db: D1Database, bucket: R2Bucket): Promise<BackfillIo> => {
 	const orm = createDrizzleDb(db);
-	const reader = createR2CatalogObjectReader(bucket, workerLogger);
+	const reader = createR2CatalogObjectReader(bucket);
 	return {
 		listSongs: async (simfileIds) => {
 			const rows = await orm
@@ -347,17 +366,26 @@ const createProxyIo = async (db: D1Database, bucket: R2Bucket): Promise<Backfill
 			return filtered;
 		},
 		listCharts: async (simfileIds) => {
-			const rows = await orm
-				.select({
-					id: dtxFiles.id,
-					simfileId: dtxFiles.simfileId,
-					label: dtxFiles.label,
-					level: dtxFiles.level,
-					r2Key: dtxFiles.r2Key
-				})
-				.from(dtxFiles)
-				.orderBy(asc(dtxFiles.simfileId), asc(dtxFiles.id));
-			return rows.filter((row) => simfileIds.includes(row.simfileId));
+			const uniqueIds = [...new Set(simfileIds)];
+			const rows: BackfillChart[] = [];
+			const CHUNK_SIZE = 100;
+			for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+				const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+				rows.push(
+					...(await orm
+						.select({
+							id: dtxFiles.id,
+							simfileId: dtxFiles.simfileId,
+							label: dtxFiles.label,
+							level: dtxFiles.level,
+							r2Key: dtxFiles.r2Key
+						})
+						.from(dtxFiles)
+						.where(inArray(dtxFiles.simfileId, chunk))
+						.orderBy(asc(dtxFiles.simfileId), asc(dtxFiles.id)))
+				);
+			}
+			return rows;
 		},
 		listInventory: async (simfileId) => {
 			const rows = await orm
@@ -370,6 +398,14 @@ const createProxyIo = async (db: D1Database, bucket: R2Bucket): Promise<Backfill
 				size: row.size,
 				uploaded: row.uploaded
 			}));
+		},
+		readPreviewKey: async (simfileId) => {
+			const [row] = await orm
+				.select({ previewKey: simfiles.r2PreviewKey })
+				.from(simfiles)
+				.where(eq(simfiles.id, simfileId))
+				.limit(1);
+			return row?.previewKey ?? null;
 		},
 		listObjects: async (simfileId) => {
 			const prefix = `${simfileId}/`;
@@ -435,9 +471,14 @@ export const runCli = async (
 	}
 };
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-	const result = await runCli(process.argv.slice(2));
+/** Shared entry point for the Node operator wrapper and direct Bun runs. */
+export const main = async (args: string[]): Promise<void> => {
+	const result = await runCli(args);
 	if (result.stdout) console.log(result.stdout);
 	if (result.stderr) console.error(result.stderr);
 	process.exit(result.exitCode);
+};
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	await main(process.argv.slice(2));
 }

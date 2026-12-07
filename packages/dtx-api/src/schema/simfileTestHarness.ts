@@ -3,7 +3,10 @@ import type { R2Bucket } from '@cloudflare/workers-types';
 import { workerLogger } from '../lib/workerLogger';
 import type { Ctx } from '../context';
 import type { Env } from '../env';
-import { createSimfileInventoryLoader } from '../services/inventoryLoaders';
+import {
+	createSimfileChartLoader,
+	createSimfileInventoryLoader
+} from '../services/inventoryLoaders';
 
 // Imported lazily so vi.mock registrations in consuming test files are
 // honoured before the schema (which imports the mocked modules) loads.
@@ -38,10 +41,12 @@ export const makeCtx = (overrides: Partial<Ctx> = {}): Ctx => {
 		logger: workerLogger,
 		ownerByIdCache: new Map(),
 		inventoryLoader: undefined as unknown as Ctx['inventoryLoader'],
+		chartLoader: undefined as unknown as Ctx['chartLoader'],
 		...overrides
 	};
 	ctx.inventoryLoader =
 		overrides.inventoryLoader ?? createSimfileInventoryLoader(ctx.db as Ctx['db']);
+	ctx.chartLoader = overrides.chartLoader ?? createSimfileChartLoader(ctx.db as Ctx['db']);
 	return ctx;
 };
 

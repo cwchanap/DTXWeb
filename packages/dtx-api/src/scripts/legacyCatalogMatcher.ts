@@ -5,7 +5,7 @@ import {
 	normalizeLevel
 } from '@dtx/common/encoding';
 import type { WorkerLogger } from '../lib/workerLogger';
-import type { R2Bucket } from '@cloudflare/workers-types';
+import type { R2Bucket, R2ObjectBody } from '@cloudflare/workers-types';
 import {
 	isPreviewMp3Key,
 	isTopLevelNamedR2Key,
@@ -58,23 +58,36 @@ export type CatalogMatchOptions = {
 };
 
 /**
+ * Result of a known-key text read. `missing` is a real absence (the listing
+ * raced a delete, or set.def was never uploaded); `failed` is a transient or
+ * identity failure that must not be reinterpreted as absence by the operator
+ * backfill.
+ */
+export type CatalogTextRead =
+	{ status: 'ok'; text: string } | { status: 'missing' } | { status: 'failed'; error: string };
+
+/**
+ * Result of a chart head probe. `level: null` is a complete read with no
+ * #DLEVEL (valid unrated); `unprobed` is a legitimate bounded-probe miss
+ * (truncated window, undecodable head); `failed` is a read/identity failure.
+ */
+export type CatalogHeaderRead =
+	| { status: 'level'; level: number | null }
+	| { status: 'unprobed' }
+	| { status: 'failed'; error: string };
+
+/**
  * Exact-key reads the matcher needs. Production callers pass a narrow
  * bucket-backed reader; tests may pass a plain object map so the matcher can
  * run over prelisted metadata without an R2 binding.
  */
 export type CatalogObjectReader = {
-	/** Decoded text of an object, or null when it does not exist. */
-	readText: (key: string) => Promise<string | null>;
-	/**
-	 * Normalized #DLEVEL from the object's head window: number when read,
-	 * null when complete and unrated, undefined when the read was incomplete
-	 * or failed.
-	 */
+	readText: (key: string, expectedEtag?: string) => Promise<CatalogTextRead>;
 	readHeaderLevel: (
 		key: string,
 		maxBytes: number,
 		expectedEtag?: string
-	) => Promise<number | null | undefined>;
+	) => Promise<CatalogHeaderRead>;
 };
 
 /**
@@ -200,10 +213,9 @@ const extractChartRawLevel = (text: string): number | undefined => {
 const probeChartHeaderLevel = async (
 	bucket: R2Bucket,
 	key: string,
-	logger: WorkerLogger,
 	maxBytes: number = CHART_LEVEL_PROBE_BYTES,
 	expectedEtag?: string
-): Promise<number | null | undefined> => {
+): Promise<CatalogHeaderRead> => {
 	try {
 		// Request one byte past the window: a short reply means EOF was
 		// reached and the scan was complete, while a full reply proves
@@ -215,10 +227,15 @@ const probeChartHeaderLevel = async (
 			range: { offset: 0, length: maxBytes + 1 },
 			...(expectedEtag ? { onlyIf: { etagMatches: expectedEtag } } : {})
 		});
-		if (!body) return undefined;
-		// A failed R2 precondition returns metadata without a body. Comparing
-		// the etag as well keeps nonstandard test adapters honest.
-		if (expectedEtag && (!('body' in body) || body.etag !== expectedEtag)) return undefined;
+		if (!body) {
+			return { status: 'failed', error: 'object missing after listing' };
+		}
+		// A failed R2 precondition returns metadata without a body; the
+		// returned etag is the stored object's current version. Never inspect
+		// `.body` here: Wrangler's local proxy consumes it on access.
+		if (expectedEtag && body.etag !== expectedEtag) {
+			return { status: 'failed', error: 'object changed between listing and read' };
+		}
 		const buffer = await body.arrayBuffer();
 		const truncated =
 			typeof body.size === 'number'
@@ -230,7 +247,7 @@ const probeChartHeaderLevel = async (
 		// Reporting unprobed keeps the caller from reserving the object as
 		// a proven rating-less chart (or pairing it positionally off a
 		// rating nobody read).
-		if (head.includes('\u0000')) return undefined;
+		if (head.includes('\u0000')) return { status: 'unprobed' };
 		if (truncated) {
 			// A full window means the file may continue past it —
 			// the last line can be cut mid-value (`#DLEVEL: 45` of a
@@ -239,42 +256,78 @@ const probeChartHeaderLevel = async (
 			head = head.slice(0, head.lastIndexOf('\n') + 1);
 		}
 		const rawLevel = extractChartRawLevel(head);
-		if (rawLevel === undefined) return truncated ? undefined : null;
-		return normalizeLevel(rawLevel);
+		if (rawLevel === undefined) {
+			return truncated ? { status: 'unprobed' } : { status: 'level', level: null };
+		}
+		return { status: 'level', level: normalizeLevel(rawLevel) };
 	} catch (err) {
-		logger.warn('chart header level probe failed; treating chart as unprobed', {
-			key,
+		return {
+			status: 'failed',
 			error: err instanceof Error ? err.message : String(err)
-		});
-		return undefined;
+		};
 	}
 };
 
 const readSetDefFilesByLabel = async (
 	reader: CatalogObjectReader,
 	setDefKey: string | undefined,
+	expectedEtag: string | undefined,
+	strictReads: boolean,
 	logger: WorkerLogger
 ): Promise<Map<string, SetDefFileRef[]>> => {
 	if (!setDefKey) return new Map();
 
-	try {
-		// BOM-detected decode: set.def files in this app are routinely written
-		// as UTF-16LE with BOM (see write_utf16le_with_bom in
-		// packages/dtx-desktop/src-tauri/src/songs.rs) or UTF-8 with BOM.
-		const setDefText = await reader.readText(setDefKey);
-		if (setDefText == null) return new Map();
-		return parseSetDefFilesByLabel(setDefText);
-	} catch (err) {
-		// Transient R2 errors or unexpected body issues: fall through
-		// to the deterministic sorted-key fallback instead of failing
-		// the entire catalog discovery. Logged (not rethrown) because
-		// the fallback is the intended graceful-degradation path.
+	const result = await reader.readText(setDefKey, expectedEtag);
+	if (result.status === 'missing') {
+		// The key came from the listing, so a missing read raced a delete; the
+		// operator must not treat it as "never uploaded" and fall back.
+		if (strictReads) {
+			throw new Error(`set.def disappeared after listing (${setDefKey})`);
+		}
+		return new Map();
+	}
+	if (result.status === 'failed') {
+		const message = `set.def read failed (${setDefKey}): ${result.error}`;
+		// The operator backfill must never reinterpret a failed read as "no
+		// set.def": that would silently pair rows by filename and persist
+		// wrong exact keys. The legacy test wrapper keeps the fallback.
+		if (strictReads) throw new Error(message);
 		logger.warn('set.def read failed; falling back to sorted-key matching', {
 			setDefKey,
-			error: err instanceof Error ? err.message : String(err)
+			error: result.error
 		});
 		return new Map();
 	}
+	try {
+		return parseSetDefFilesByLabel(result.text);
+	} catch (err) {
+		const message = err instanceof Error ? err.message : String(err);
+		if (strictReads) {
+			throw new Error(`set.def parse failed (${setDefKey}): ${message}`);
+		}
+		logger.warn('set.def parse failed; falling back to sorted-key matching', {
+			setDefKey,
+			error: message
+		});
+		return new Map();
+	}
+};
+
+/**
+ * Deterministic legacy preview candidate: canonical top-level
+ * `{simfileId}/preview.mp3` (case-insensitive) first, then any nested
+ * `preview.mp3` by BINARY full key. Shared by the matcher and the backfill's
+ * stored-preview verification.
+ */
+export const selectCatalogPreviewKey = (
+	objects: R2ObjectMeta[],
+	simfileId: number
+): string | null => {
+	const prefix = `${simfileId}/`;
+	const previewObject =
+		objects.find((obj: R2ObjectMeta) => isTopLevelNamedR2Key(obj.key, prefix, 'preview.mp3')) ??
+		objects.find((obj: R2ObjectMeta) => isPreviewMp3Key(obj.key));
+	return previewObject?.key ?? null;
 };
 
 /**
@@ -286,8 +339,12 @@ export const matchCatalogFiles = async (
 	objects: R2ObjectMeta[],
 	{ simfileId, dtxFiles }: CatalogMatchOptions,
 	reader: CatalogObjectReader,
-	logger: WorkerLogger
+	logger: WorkerLogger,
+	strictReads = false
 ): Promise<CatalogMatch> => {
+	// Operator mode records any failed known-key read and refuses to return a
+	// result. The legacy test wrapper keeps treating failures as unprobed.
+	const readFailures: string[] = [];
 	const prefix = `${simfileId}/`;
 	const objectsByKey = new Map(objects.map((obj: R2ObjectMeta) => [obj.key, obj]));
 	// Case-insensitive fallback map: SET.DEF file references may use a
@@ -301,17 +358,7 @@ export const matchCatalogFiles = async (
 		objects.map((obj: R2ObjectMeta) => [obj.key.toLowerCase(), obj])
 	);
 
-	// Preview selection: prefer the canonical top-level key
-	// `{simfileId}/preview.mp3` (case-insensitive) over any nested
-	// `preview.mp3` (e.g. `42/assets/preview.mp3`). DTX simfiles routinely
-	// ship packaged sample chips under `assets/` and the public preview
-	// contract is the top-level path — selecting by basename alone plus
-	// alphabetic sort would return the nested asset first because
-	// `42/assets/preview.mp3` sorts before `42/preview.mp3`.
-	const previewObject =
-		objects.find((obj: R2ObjectMeta) => isTopLevelNamedR2Key(obj.key, prefix, 'preview.mp3')) ??
-		objects.find((obj: R2ObjectMeta) => isPreviewMp3Key(obj.key));
-	const previewKey = previewObject?.key ?? null;
+	const previewKey = selectCatalogPreviewKey(objects, simfileId);
 
 	// Sort chart keys in the uploader's filename order: read_top_level_files
 	// uses Rust's case-sensitive path sort (songs.rs), which is what
@@ -349,7 +396,23 @@ export const matchCatalogFiles = async (
 		const cacheKey = `${maxBytes}:${key}`;
 		let probe = probeCache.get(cacheKey);
 		if (!probe) {
-			probe = reader.readHeaderLevel(key, maxBytes, objectsByKey.get(key)?.etag);
+			probe = (async () => {
+				const result = await reader.readHeaderLevel(
+					key,
+					maxBytes,
+					objectsByKey.get(key)?.etag
+				);
+				if (result.status === 'failed') {
+					readFailures.push(`${key}: ${result.error}`);
+					logger.warn('chart header level probe failed; treating chart as unprobed', {
+						key,
+						error: result.error
+					});
+					return undefined;
+				}
+				if (result.status === 'unprobed') return undefined;
+				return result.level;
+			})();
 			probeCache.set(cacheKey, probe);
 		}
 		return probe;
@@ -371,7 +434,13 @@ export const matchCatalogFiles = async (
 	// requests never read filesByLabel, so we avoid an unnecessary R2 GET.
 	const filesByLabel =
 		dtxFiles.length > 0
-			? await readSetDefFilesByLabel(reader, setDefKey, logger)
+			? await readSetDefFilesByLabel(
+					reader,
+					setDefKey,
+					setDefKey ? objectsByKey.get(setDefKey)?.etag : undefined,
+					strictReads,
+					logger
+				)
 			: new Map<string, SetDefFileRef[]>();
 	// Derive the directory that contains the selected set.def so relative
 	// #LxFILE references resolve against it (e.g. 42/song/basic.dtx when
@@ -4010,6 +4079,12 @@ export const matchCatalogFiles = async (
 		}
 	}
 
+	// Operator runs fail closed: a transient read failure must never become a
+	// persisted filename-order assignment.
+	if (strictReads && readFailures.length > 0) {
+		throw new Error(`catalog read failed for simfile ${simfileId}: ${readFailures[0]}`);
+	}
+
 	// Complete ordered row mapping: one key per input row, including null for
 	// rows the legacy matcher could not bind.
 	const chartKeys = dtxFiles.map((_, index) => matchedKeysByRowIndex.get(index) ?? null);
@@ -4022,17 +4097,35 @@ export const matchCatalogFiles = async (
  * Wrangler `getPlatformProxy` objects (whose body is consumed on access) are
  * read correctly.
  */
-export const createR2CatalogObjectReader = (
-	bucket: R2Bucket,
-	logger: WorkerLogger
-): CatalogObjectReader => ({
-	readText: async (key) => {
-		const object = await bucket.get(key);
-		if (!object) return null;
-		return decodeArrayBufferWithBomDetection(await object.arrayBuffer());
+export const createR2CatalogObjectReader = (bucket: R2Bucket): CatalogObjectReader => ({
+	readText: async (key, expectedEtag) => {
+		try {
+			const object = expectedEtag
+				? await bucket.get(key, { onlyIf: { etagMatches: expectedEtag } })
+				: await bucket.get(key);
+			if (!object) return { status: 'missing' };
+			if (expectedEtag && object.etag !== expectedEtag) {
+				return { status: 'failed', error: 'object changed between listing and read' };
+			}
+			const text = decodeArrayBufferWithBomDetection(
+				await (object as R2ObjectBody).arrayBuffer()
+			);
+			// A NUL means the decoder could not place the bytes. Treat it as a
+			// failed read instead of an empty set.def that falls back to
+			// filename pairing.
+			if (text.includes('\u0000')) {
+				return { status: 'failed', error: 'decoded text contains NUL' };
+			}
+			return { status: 'ok', text };
+		} catch (err) {
+			return {
+				status: 'failed',
+				error: err instanceof Error ? err.message : String(err)
+			};
+		}
 	},
 	readHeaderLevel: (key, maxBytes, expectedEtag) =>
-		probeChartHeaderLevel(bucket, key, logger, maxBytes, expectedEtag)
+		probeChartHeaderLevel(bucket, key, maxBytes, expectedEtag)
 });
 
 /**
@@ -4053,7 +4146,7 @@ export const discoverCatalogFiles = async (
 	const match = await matchCatalogFiles(
 		objects,
 		{ simfileId, dtxFiles },
-		createR2CatalogObjectReader(bucket, logger),
+		createR2CatalogObjectReader(bucket),
 		logger
 	);
 

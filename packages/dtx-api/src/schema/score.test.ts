@@ -64,6 +64,7 @@ const makeCtx = (overrides: Partial<Ctx> = {}): Ctx => ({
 	logger: workerLogger,
 	ownerByIdCache: new Map(),
 	inventoryLoader: undefined as unknown as Ctx['inventoryLoader'],
+	chartLoader: undefined as unknown as Ctx['chartLoader'],
 	...overrides
 });
 

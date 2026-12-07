@@ -78,7 +78,14 @@ export type ParityEvidence = {
 		published: number;
 		owners: Array<{ owner: string; simfiles: number; published: number }>;
 	};
-	scenarios: { total: number; passed: number; failed: number };
+	scenarios: {
+		total: number;
+		passed: number;
+		/** Distinct scenario names with at least one failure. */
+		failed: number;
+		/** All failure entries, including non-scenario gates (SDL, R2, coverage). */
+		gateFailures: number;
+	};
 	failures: ParityFailure[];
 	branchR2Calls: Record<string, number>;
 	sdlOnlyFileNameDiff: boolean;
@@ -179,6 +186,13 @@ export const buildScenarios = (
 			query: '{ nextDisplayId }',
 			expectation: { kind: 'scalar' }
 		});
+	}
+
+	// Scored users need not own a simfile: scoring another owner's published
+	// simfile is enough, so the scored-list set is owners ∪ enumerated scorers.
+	const scoredOwnerIds = [...new Set([...ownerIds, ...Object.keys(scoredIdsByOwner)])].sort();
+	for (const ownerId of scoredOwnerIds) {
+		const label = hashOwner(ownerId);
 		const scored = scoredIdsByOwner[ownerId] ?? [];
 		for (let page = 1; page <= pagesFor(scored.length, pageSize); page++) {
 			scenarios.push({
@@ -568,6 +582,26 @@ export const validateResponses = (
 	return failures;
 };
 
+/**
+ * Scenario pass/fail counts distinct scenario names (a single scenario can
+ * fail both the diff and validation) and keeps all gate failures separate.
+ */
+export const summarizeScenarios = (
+	scenarios: ParityScenario[],
+	failures: ParityFailure[]
+): ParityEvidence['scenarios'] => {
+	const names = new Set(scenarios.map((scenario) => scenario.name));
+	const failed = new Set(
+		failures.filter((failure) => names.has(failure.scenario)).map((failure) => failure.scenario)
+	);
+	return {
+		total: scenarios.length,
+		passed: scenarios.length - failed.size,
+		failed: failed.size,
+		gateFailures: failures.length
+	};
+};
+
 export const runCorpusParity = async ({
 	environment,
 	baseRoot,
@@ -644,9 +678,6 @@ export const runCorpusParity = async ({
 	}
 
 	const ownerIds = [...new Set(corpus.map((row) => row.userId))].sort();
-	const scenarioFailures = failures.filter((failure) =>
-		scenarios.some((scenario) => scenario.name === failure.scenario)
-	);
 	return {
 		result: failures.length === 0 ? 'PASS' : 'FAIL',
 		environment,
@@ -664,11 +695,7 @@ export const runCorpusParity = async ({
 				};
 			})
 		},
-		scenarios: {
-			total: scenarios.length,
-			passed: scenarios.length - scenarioFailures.length,
-			failed: failures.length
-		},
+		scenarios: summarizeScenarios(scenarios, failures),
 		failures,
 		branchR2Calls,
 		sdlOnlyFileNameDiff

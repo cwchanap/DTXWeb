@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
 	buildScenarios,
 	hashOwner,
+	summarizeScenarios,
 	validateResponses,
 	type CorpusRow,
+	type ParityFailure,
 	type ParityScenario,
 	type SchemaResponse
 } from './parity-catalog-corpus';
@@ -174,6 +176,56 @@ describe('parity response trust', () => {
 					failure.firstDiff.includes('id 1001: chart ids differ')
 			)
 		).toBe(true);
+	});
+
+	it('requests scored lists for scorers who own no simfile', () => {
+		const scenarios = buildScenarios(corpus, 100, {
+			'owner-a': [1001],
+			'viewer-b': [1002]
+		});
+		const scorerScenario = scenarios.find(
+			(scenario) => scenario.name === `myScoredSimfiles ${hashOwner('viewer-b')} page 1`
+		);
+
+		expect(scorerScenario?.ownerId).toBe('viewer-b');
+		expect(scorerScenario?.expectation).toMatchObject({
+			kind: 'list',
+			field: 'myScoredSimfiles',
+			expectedIds: [1002],
+			expectedCount: 1
+		});
+		expect(validateResponses(scenarios, makeResponses(scenarios), corpus)).toEqual([]);
+	});
+
+	it('counts distinct failed scenarios separately from gate failures', () => {
+		const scenario: ParityScenario = {
+			name: 'scenario one',
+			ownerId: null,
+			query: '{ nextDisplayId }',
+			expectation: { kind: 'scalar' }
+		};
+		const passing: ParityScenario = {
+			name: 'scenario two',
+			ownerId: null,
+			query: '{ nextDisplayId }',
+			expectation: { kind: 'scalar' }
+		};
+		const failures: ParityFailure[] = [
+			{ scenario: 'scenario one', status: '200/500', firstDiff: '$.data' },
+			{ scenario: 'scenario one', status: 'validation', firstDiff: 'GraphQL errors' },
+			{
+				scenario: 'PUBLISHED list',
+				status: 'incomplete',
+				firstDiff: '1 expected id(s) missing'
+			}
+		];
+
+		expect(summarizeScenarios([scenario, passing], failures)).toEqual({
+			total: 2,
+			passed: 1,
+			failed: 1,
+			gateFailures: 3
+		});
 	});
 
 	it('accepts a FORBIDDEN other-owner denial but rejects a leaked row', () => {

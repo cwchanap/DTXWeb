@@ -68,9 +68,11 @@ bun run --filter=dtx-api backfill:inventory --env=local --check
   assignments fail that song and the run exits nonzero.
 - The report shows a small sample of chart ID -> exact key pairs and labels
   dry-run proposals as `proposed ... (dry run, not written)`, so a proposal is
-  never mistaken for a committed assignment. Counts and samples include only
-  songs whose per-song write succeeded; a failed or conflict-skipped song
-  contributes none.
+  never mistaken for a committed assignment. Only apply-mode assigned-chart
+  counts and samples are limited to songs whose per-song write succeeded; a
+  failed or conflict-skipped song contributes none. Dry-run/check counts
+  describe unwritten proposals or pending assignments, and `inventory objects`
+  is an enumeration count that can include songs later skipped.
 - `--check` verifies inventory metadata and pending chart keys against the
   live listing, and exits nonzero on any mismatch, conflict or incomplete read.
 - Production `--apply` additionally requires

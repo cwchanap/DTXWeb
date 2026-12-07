@@ -136,6 +136,23 @@ export const hashOwner = (ownerId: string): string =>
 const pagesFor = (rows: number, pageSize: number): number =>
 	Math.max(1, Math.ceil(rows / pageSize));
 
+/**
+ * Every scoring user gets a scored-list context; expected IDs exist only for
+ * scores on simfiles visible to that user. A scorer whose only scores are on
+ * another owner's unpublished simfiles therefore keeps an empty expectation.
+ */
+export const buildScoredIdsByOwner = (
+	scoringUsers: Array<{ user_id: string }>,
+	visibleScores: Array<{ user_id: string; simfile_id: number }>
+): Record<string, number[]> => {
+	const scoredIdsByOwner: Record<string, number[]> = {};
+	for (const row of scoringUsers) scoredIdsByOwner[row.user_id] = [];
+	for (const row of visibleScores) {
+		(scoredIdsByOwner[row.user_id] ??= []).push(row.simfile_id);
+	}
+	return scoredIdsByOwner;
+};
+
 /** Builds the corpus-wide read set: paginated lists plus per-simfile details. */
 export const buildScenarios = (
 	corpus: CorpusRow[],
@@ -807,7 +824,10 @@ export const runCli = async (
 			corpusById.set(row.id, entry);
 		}
 		const corpus = [...corpusById.values()];
-		const scored = await db
+		const scoringUsers = await db
+			.prepare('SELECT DISTINCT user_id FROM chart_scores ORDER BY user_id')
+			.all<{ user_id: string }>();
+		const visibleScores = await db
 			.prepare(
 				`SELECT cs.user_id AS user_id, d.simfile_id AS simfile_id
 				 FROM chart_scores cs
@@ -818,10 +838,7 @@ export const runCli = async (
 				 ORDER BY cs.user_id, d.simfile_id`
 			)
 			.all<{ user_id: string; simfile_id: number }>();
-		const scoredIdsByOwner: Record<string, number[]> = {};
-		for (const row of scored.results) {
-			(scoredIdsByOwner[row.user_id] ??= []).push(row.simfile_id);
-		}
+		const scoredIdsByOwner = buildScoredIdsByOwner(scoringUsers.results, visibleScores.results);
 		const { schema: branchSchema } = await import(
 			join(fileURLToPath(packageRoot), 'src/schema/index.ts')
 		);

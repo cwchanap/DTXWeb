@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
 	buildScenarios,
+	buildScoredIdsByOwner,
 	hashOwner,
 	summarizeScenarios,
 	validateResponses,
@@ -193,6 +194,28 @@ describe('parity response trust', () => {
 			field: 'myScoredSimfiles',
 			expectedIds: [1002],
 			expectedCount: 1
+		});
+		expect(validateResponses(scenarios, makeResponses(scenarios), corpus)).toEqual([]);
+	});
+
+	it('covers a scorer whose only scored simfile is unpublished', () => {
+		// viewer-c has a score row, but it is on another owner's unpublished
+		// simfile, so the visible-ID query returns nothing for them.
+		const scored = buildScoredIdsByOwner(
+			[{ user_id: 'owner-a' }, { user_id: 'viewer-c' }],
+			[{ user_id: 'owner-a', simfile_id: 1001 }]
+		);
+		expect(scored['viewer-c']).toEqual([]);
+
+		const scenarios = buildScenarios(corpus, 100, scored);
+		const scorerScenario = scenarios.find(
+			(scenario) => scenario.name === `myScoredSimfiles ${hashOwner('viewer-c')} page 1`
+		);
+		expect(scorerScenario?.expectation).toMatchObject({
+			kind: 'list',
+			field: 'myScoredSimfiles',
+			expectedIds: [],
+			expectedCount: 0
 		});
 		expect(validateResponses(scenarios, makeResponses(scenarios), corpus)).toEqual([]);
 	});

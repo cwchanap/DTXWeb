@@ -110,9 +110,12 @@ bun run --filter=dtx-api parity:inventory --env=local \
   failing across duplicated installs.
 - Every PUBLISHED, MINE and myScoredSimfiles list must return without errors,
   and its count/IDs/charts are reconciled against the enumerated D1 simfiles
-  and chart rows. The separate chart-metadata read keeps its expected
-  `DTX chart file not found in R2` errors. An error or omitted row on both
-  schemas therefore fails instead of producing a false PASS.
+  and chart rows. Every scoring user gets a myScoredSimfiles scenario, including
+  one whose only scores are on another owner's unpublished simfile; only
+  visible scored simfiles contribute expected IDs, so that user's empty list is
+  asserted instead of being skipped. The separate chart-metadata read keeps its
+  expected `DTX chart file not found in R2` errors. An error or omitted row on
+  both schemas therefore fails instead of producing a false PASS.
 - `--out=<path>` writes sanitized evidence (counts, hashed owner IDs,
   per-scenario pass/fail and first-diff paths only); without it the JSON goes
   to stdout.

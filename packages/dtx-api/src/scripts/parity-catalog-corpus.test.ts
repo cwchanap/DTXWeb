@@ -1,4 +1,12 @@
-import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
+import {
+	graphql,
+	GraphQLInt,
+	GraphQLList,
+	GraphQLNonNull,
+	GraphQLObjectType,
+	GraphQLSchema,
+	GraphQLString
+} from 'graphql';
 import { describe, expect, it } from 'vitest';
 import { schema as apiSchema } from '../schema';
 import {
@@ -331,23 +339,78 @@ describe('parity scenario coverage and SDL exception', () => {
 		expect(filtered.getQueryType()?.getFields().simfile).toBeDefined();
 	});
 
-	it('filters only Query.simfile chart rows in the isolated metadata schema', async () => {
-		const schema = new GraphQLSchema({
-			query: new GraphQLObjectType({
-				name: 'Query',
+	it('isolates a present chart from a missing sibling so divergent sizes remain comparable', async () => {
+		const builtIndexes: number[] = [];
+		const makeSchema = (presentSize: number) => {
+			const DtxFileType = new GraphQLObjectType({
+				name: 'DtxFile',
 				fields: {
-					simfile: {
-						type: GraphQLString,
-						resolve: () => ({ dtxFiles: [{ id: 1 }, { id: 2 }] })
+					id: { type: GraphQLString },
+					fileSizeBytes: {
+						type: new GraphQLNonNull(GraphQLInt),
+						resolve: (file: { missing?: boolean; size?: number }) => {
+							if (file.missing) throw new Error('DTX chart file not found in R2');
+							return file.size;
+						}
 					}
 				}
-			})
-		});
-		const filtered = schemaWithSimfileChartFilter(schema, 2);
-		const resolve = filtered.getQueryType()?.getFields().simfile.resolve;
-		const result = await resolve?.(null, {}, {}, {} as never);
+			});
+			const SimfileType = new GraphQLObjectType({
+				name: 'Simfile',
+				fields: {
+					id: { type: GraphQLString },
+					dtxFiles: {
+						type: new GraphQLList(DtxFileType),
+						resolve: (row: {
+							dtx_files: { id: number; missing?: boolean; size?: number }[];
+						}) =>
+							row.dtx_files.map((file, index) => {
+								builtIndexes.push(index);
+								return { ...file, index };
+							})
+					}
+				}
+			});
+			return new GraphQLSchema({
+				query: new GraphQLObjectType({
+					name: 'Query',
+					fields: {
+						simfile: {
+							type: SimfileType,
+							resolve: () => ({
+								id: '9',
+								dtx_files: [
+									{ id: 1, missing: true },
+									{ id: 2, size: presentSize }
+								]
+							})
+						}
+					}
+				})
+			});
+		};
+		const query = '{ simfile { id dtxFiles { id fileSizeBytes } } }';
 
-		expect(result).toEqual({ dtxFiles: [{ id: 2 }] });
+		const branch = await graphql({
+			schema: schemaWithSimfileChartFilter(makeSchema(200), 2),
+			source: query
+		});
+		const base = await graphql({
+			schema: schemaWithSimfileChartFilter(makeSchema(201), 2),
+			source: query
+		});
+
+		expect(branch.errors).toBeUndefined();
+		expect(base.errors).toBeUndefined();
+		expect(branch.data?.simfile).toEqual({
+			id: '9',
+			dtxFiles: [{ id: '2', fileSizeBytes: 200 }]
+		});
+		expect(base.data?.simfile).toEqual({
+			id: '9',
+			dtxFiles: [{ id: '2', fileSizeBytes: 201 }]
+		});
+		expect(builtIndexes).toEqual([0, 1, 0, 1]);
 	});
 
 	it('removes fileName only from DtxFileInput and requires that exact addition', () => {

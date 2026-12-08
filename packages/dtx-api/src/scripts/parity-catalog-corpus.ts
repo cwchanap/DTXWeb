@@ -20,7 +20,16 @@ import { createRequire, registerHooks } from 'node:module';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { printSchema, type GraphQLObjectType, type GraphQLSchema } from 'graphql';
+import {
+	GraphQLList,
+	GraphQLNonNull,
+	GraphQLObjectType,
+	printSchema,
+	type GraphQLField,
+	type GraphQLNullableOutputType,
+	type GraphQLOutputType,
+	type GraphQLSchema
+} from 'graphql';
 import { createYoga } from 'graphql-yoga';
 import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
 import { workerLogger } from '../lib/workerLogger';
@@ -420,10 +429,14 @@ const makeContext = (
 });
 
 /**
- * Returns a schema whose Query.simfile resolver exposes only one chart row.
- * The child object types and their resolvers are unchanged, so fileSizeBytes and
- * fileEncoding still execute through the real schema; only sibling rows that
- * could null-propagate the whole response are removed.
+ * Returns a schema whose Simfile.dtxFiles resolver emits only one chart parent.
+ * Filtering at the child-field boundary (rather than in Query.simfile) keeps
+ * the baseline resolver's full row set and positional indexes intact while it
+ * builds those parents; legacy chart matching is positional.
+ *
+ * The filtered schema intentionally contains only Query.simfile. It exists for
+ * the isolated metadata probes, and omitting the other root fields avoids
+ * carrying a second Simfile type into the type map.
  */
 export const schemaWithSimfileChartFilter = (
 	schema: GraphQLSchema,
@@ -431,10 +444,11 @@ export const schemaWithSimfileChartFilter = (
 ): GraphQLSchema => {
 	const queryType = schema.getQueryType();
 	if (!queryType) return schema;
-	const queryFields = queryType.getFields();
-	const simfileField = queryFields.simfile;
-	if (!simfileField) return schema;
-	const copyField = (field: (typeof queryFields)[string]) => ({
+	const simfileField = queryType.getFields().simfile;
+	const simfileType = schema.getType('Simfile');
+	if (!simfileField || !(simfileType instanceof GraphQLObjectType)) return schema;
+
+	const copyField = (field: GraphQLField<unknown, unknown>) => ({
 		description: field.description,
 		type: field.type,
 		args: Object.fromEntries(field.args.map((arg) => [arg.name, arg])),
@@ -444,24 +458,41 @@ export const schemaWithSimfileChartFilter = (
 		extensions: field.extensions,
 		astNode: field.astNode
 	});
+	const replaceOutputType = (
+		type: GraphQLOutputType,
+		original: GraphQLObjectType,
+		replacement: GraphQLObjectType
+	): GraphQLOutputType => {
+		if (type === original) return replacement;
+		if (type instanceof GraphQLNonNull) {
+			return new GraphQLNonNull(
+				replaceOutputType(type.ofType, original, replacement) as GraphQLNullableOutputType
+			);
+		}
+		if (type instanceof GraphQLList) {
+			return new GraphQLList(replaceOutputType(type.ofType, original, replacement));
+		}
+		return type;
+	};
+
 	// Use the schema's own constructors. Besides avoiding a duplicate-graphql
 	// realm in tests, this is required when the baseline checkout's imports are
 	// hooked onto this checkout's GraphQL module.
 	const ObjectTypeConstructor = queryType.constructor as typeof GraphQLObjectType;
 	const SchemaConstructor = schema.constructor as typeof GraphQLSchema;
-	const filteredQuery = new ObjectTypeConstructor({
-		name: queryType.name,
-		description: queryType.description,
-		interfaces: queryType.getInterfaces(),
-		isTypeOf: queryType.isTypeOf,
-		extensions: queryType.extensions,
-		astNode: queryType.astNode,
-		extensionASTNodes: queryType.extensionASTNodes,
+	const filteredSimfileType = new ObjectTypeConstructor({
+		name: simfileType.name,
+		description: simfileType.description,
+		interfaces: simfileType.getInterfaces(),
+		isTypeOf: simfileType.isTypeOf,
+		extensions: simfileType.extensions,
+		astNode: simfileType.astNode,
+		extensionASTNodes: simfileType.extensionASTNodes,
 		fields: () =>
 			Object.fromEntries(
-				Object.entries(queryFields).map(([name, field]) => {
+				Object.entries(simfileType.getFields()).map(([name, field]) => {
 					const copied = copyField(field);
-					if (name !== 'simfile') return [name, copied];
+					if (name !== 'dtxFiles') return [name, copied];
 					return [
 						name,
 						{
@@ -473,32 +504,38 @@ export const schemaWithSimfileChartFilter = (
 								info: never
 							) => {
 								const result = await field.resolve?.(source, args, context, info);
-								if (
-									typeof result === 'object' &&
-									result !== null &&
-									Array.isArray((result as { dtxFiles?: unknown }).dtxFiles)
-								) {
-									return {
-										...(result as Record<string, unknown>),
-										dtxFiles: (
-											result as { dtxFiles: Array<{ id?: unknown }> }
-										).dtxFiles.filter(
-											(file) => String(file.id) === String(chartId)
-										)
-									};
-								}
-								return result;
+								if (!Array.isArray(result)) return result;
+								return result.filter(
+									(file) =>
+										String((file as { id?: unknown })?.id) === String(chartId)
+								);
 							}
 						}
 					];
 				})
 			)
 	});
-	const config = schema.toConfig();
+	const filteredQuery = new ObjectTypeConstructor({
+		name: queryType.name,
+		description: queryType.description,
+		interfaces: queryType.getInterfaces(),
+		isTypeOf: queryType.isTypeOf,
+		extensions: queryType.extensions,
+		astNode: queryType.astNode,
+		extensionASTNodes: queryType.extensionASTNodes,
+		fields: () => ({
+			simfile: {
+				...copyField(simfileField),
+				type: replaceOutputType(simfileField.type, simfileType, filteredSimfileType)
+			}
+		})
+	});
 	return new SchemaConstructor({
-		...config,
+		...schema.toConfig(),
 		query: filteredQuery,
-		types: config.types?.filter((type) => type !== queryType)
+		mutation: undefined,
+		subscription: undefined,
+		types: undefined
 	});
 };
 

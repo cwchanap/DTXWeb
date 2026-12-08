@@ -943,7 +943,10 @@ describe('SongDetails', () => {
 			await waitFor(() => {
 				expect(mockHostInvoke).toHaveBeenCalledWith(
 					'create-simfile-record',
-					expect.objectContaining({ displayId: null })
+					expect.objectContaining({
+						displayId: null,
+						levels: [expect.objectContaining({ fileName: 'EXT.dtx' })]
+					})
 				);
 			});
 		});

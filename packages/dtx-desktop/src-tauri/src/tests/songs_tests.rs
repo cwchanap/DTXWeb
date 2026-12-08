@@ -464,6 +464,26 @@ async fn parse_dtx_files_serializes_exact_file_name_camel_case() {
     assert!(value.get("parseFailures").is_none());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn parse_dtx_files_rejects_non_utf8_chart_basename_before_identity_use() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let root = tempdir().expect("tempdir");
+    let name = OsString::from_vec(vec![b'b', b'a', b'd', 0xff, b'.', b'd', b't', b'x']);
+    fs::write(root.path().join(name), "#BPM: 142.5\n#DLEVEL: 7\n")
+        .await
+        .expect("non-utf8 dtx");
+
+    let error = parse_dtx_folder(root.path())
+        .await
+        .expect_err("non-UTF-8 chart name must fail before create");
+
+    assert!(error.to_string().contains("not valid UTF-8"));
+    assert!(error.to_string().contains("Rename it to a UTF-8 .dtx file"));
+}
+
 #[tokio::test]
 async fn parse_dtx_files_does_not_emit_set_def_label_without_dlevel() {
     let root = tempdir().expect("tempdir");

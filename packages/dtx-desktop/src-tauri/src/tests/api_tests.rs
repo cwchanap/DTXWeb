@@ -453,7 +453,7 @@ async fn upload_file_to_api_posts_multipart_with_desktop_headers_and_strips_firs
     let song_folder = temp.path().join("song");
     fs::create_dir(&song_folder).expect("song dir");
     fs::create_dir(song_folder.join("dir")).expect("nested dir");
-    fs::write(song_folder.join("dir").join("kick.wav"), b"audio").expect("audio file");
+    fs::write(song_folder.join("dir").join("EXT.DTX"), b"audio").expect("audio file");
 
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -464,8 +464,8 @@ async fn upload_file_to_api_posts_multipart_with_desktop_headers_and_strips_firs
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "message": "File uploaded successfully",
             "file": {
-                "fileName": "kick.wav",
-                "key": "42/kick.wav",
+                "fileName": "EXT.DTX",
+                "key": "42/EXT.DTX",
                 "size": 5,
                 "contentType": "application/octet-stream",
                 "status": "Uploaded"
@@ -478,7 +478,7 @@ async fn upload_file_to_api_posts_multipart_with_desktop_headers_and_strips_firs
     let result = upload_file_with_workspace_state(
         &server.uri(),
         "token-1",
-        "dir/kick.wav".to_string(),
+        "dir/EXT.DTX".to_string(),
         song_folder.to_str().expect("utf8 path").to_string(),
         "42".to_string(),
         &state,
@@ -487,7 +487,7 @@ async fn upload_file_to_api_posts_multipart_with_desktop_headers_and_strips_firs
     .expect("managed workspace upload");
 
     assert_eq!(result["success"], true);
-    assert_eq!(result["data"]["file"]["fileName"], "kick.wav");
+    assert_eq!(result["data"]["file"]["fileName"], "EXT.DTX");
 }
 
 #[tokio::test]
@@ -524,6 +524,7 @@ async fn upload_file_to_api_rejects_paths_outside_song_folder() {
 #[test]
 fn upload_name_from_file_name_strips_only_the_leading_segment() {
     assert_eq!(upload_name_from_file_name("kick.wav"), "kick.wav");
+    assert_eq!(upload_name_from_file_name("EXT.DTX"), "EXT.DTX");
     assert_eq!(upload_name_from_file_name("drums/kick.wav"), "kick.wav");
     assert_eq!(upload_name_from_file_name("a/b/c.wav"), "b/c.wav");
     assert_eq!(upload_name_from_file_name("/foo.wav"), "foo.wav");

@@ -1,8 +1,12 @@
+import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
 import { describe, expect, it } from 'vitest';
+import { schema as apiSchema } from '../schema';
 import {
 	buildScenarios,
 	buildScoredIdsByOwner,
 	hashOwner,
+	normalizeBranchSdl,
+	schemaWithSimfileChartFilter,
 	summarizeScenarios,
 	validateResponses,
 	type CorpusRow,
@@ -278,5 +282,88 @@ describe('parity response trust', () => {
 			status: 'validation',
 			firstDiff: 'expected denied null simfile'
 		});
+	});
+});
+
+describe('parity scenario coverage and SDL exception', () => {
+	it('adds an anonymous denial probe for every unpublished detail, even with one owner', () => {
+		const privateRow: CorpusRow = { id: 9, userId: 'owner-a', isPublished: 0, chartIds: [] };
+		const scenarios = buildScenarios([privateRow], 100);
+		const anonymous = scenarios.find(
+			(scenario) => scenario.name === 'detail 9 anonymous denial'
+		);
+
+		expect(anonymous?.ownerId).toBeNull();
+		expect(anonymous?.expectation).toMatchObject({
+			kind: 'detail',
+			simfileId: 9,
+			expectNull: true
+		});
+	});
+
+	it('adds isolated metadata probes only for charts with present inventory objects', () => {
+		const row: CorpusRow = {
+			id: 9,
+			userId: 'owner-a',
+			isPublished: 1,
+			chartIds: [1, 2],
+			presentChartIds: [2]
+		};
+		const scenarios = buildScenarios([row], 100);
+		const isolated = scenarios.find(
+			(scenario) => scenario.name === 'detail 9 chart 2 metadata'
+		);
+
+		expect(isolated?.expectation).toMatchObject({
+			kind: 'detail',
+			simfileId: 9,
+			chartId: 2,
+			allowErrors: false
+		});
+		expect(scenarios.some((scenario) => scenario.name === 'detail 9 chart 1 metadata')).toBe(
+			false
+		);
+	});
+
+	it('builds the isolated metadata schema from the real API schema', () => {
+		const filtered = schemaWithSimfileChartFilter(apiSchema, 2);
+
+		expect(filtered.getQueryType()?.getFields().simfile).toBeDefined();
+	});
+
+	it('filters only Query.simfile chart rows in the isolated metadata schema', async () => {
+		const schema = new GraphQLSchema({
+			query: new GraphQLObjectType({
+				name: 'Query',
+				fields: {
+					simfile: {
+						type: GraphQLString,
+						resolve: () => ({ dtxFiles: [{ id: 1 }, { id: 2 }] })
+					}
+				}
+			})
+		});
+		const filtered = schemaWithSimfileChartFilter(schema, 2);
+		const resolve = filtered.getQueryType()?.getFields().simfile.resolve;
+		const result = await resolve?.(null, {}, {}, {} as never);
+
+		expect(result).toEqual({ dtxFiles: [{ id: 2 }] });
+	});
+
+	it('removes fileName only from DtxFileInput and requires that exact addition', () => {
+		const base = 'type DtxFile {\n  id: ID!\n}\n\ninput DtxFileInput {\n  label: String!\n}\n';
+		const branch = base.replace(
+			'input DtxFileInput {\n',
+			'input DtxFileInput {\n  fileName: String!\n'
+		);
+
+		expect(normalizeBranchSdl(branch)).toBe(base);
+		expect(normalizeBranchSdl(base)).toBeNull();
+
+		const wrongOutputType = branch.replace(
+			'type DtxFile {\n',
+			'type DtxFile {\n  fileName: String!\n'
+		);
+		expect(normalizeBranchSdl(wrongOutputType)).not.toBe(base);
 	});
 });

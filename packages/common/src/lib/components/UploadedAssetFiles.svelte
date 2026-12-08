@@ -32,11 +32,7 @@
 
 	// Ensure userFiles is always an array of File objects with valid extensions
 	const safeUserFiles = $derived<File[]>(
-		Array.isArray(userFiles)
-			? userFiles
-					.filter((f: File) => isValidDtxFile(f.name))
-					.map((f: File) => new File([f], f.name.toLowerCase(), f))
-			: []
+		Array.isArray(userFiles) ? userFiles.filter((f: File) => isValidDtxFile(f.name)) : []
 	);
 
 	let assetFiles = $state<

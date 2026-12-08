@@ -1594,6 +1594,12 @@ describe('simfile reads and writes (real D1)', () => {
 			userId: 'user-2',
 			isPublished: true
 		});
+		await createSimfile(db, {
+			title: 'Literal 100x',
+			bpm: 120,
+			userId: 'user-2',
+			isPublished: true
+		});
 
 		const visible = await searchSimfiles(db, { query: 'Needle', userId: 'user-1', limit: 50 });
 		expect(visible.map((row) => row.title)).toContain('Needle Mine');

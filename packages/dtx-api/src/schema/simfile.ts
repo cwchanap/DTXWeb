@@ -129,7 +129,7 @@ type ChartObject = { r2Key: string; size: number };
  */
 const findChartObject = async (file: DtxFileParent, ctx: Ctx): Promise<ChartObject | undefined> => {
 	const rows = await ctx.chartLoader.load(file.simfile.id);
-	const row = rows.find((candidate) => candidate.chartId === file.id);
+	const row = rows.get(file.id);
 	if (!row || row.r2Key == null || row.size == null) return undefined;
 	return { r2Key: row.r2Key, size: row.size };
 };

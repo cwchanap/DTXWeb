@@ -49,6 +49,8 @@ handles the repo's extensionless TypeScript imports.
 bun run --filter=dtx-api backfill:inventory --env=local
 # apply for specific songs, then verify
 bun run --filter=dtx-api backfill:inventory --env=local --apply --ids=42,43
+bun run --filter=dtx-api backfill:inventory --env=local --check --ids=42,43
+# after a full catalog backfill, verify without --ids
 bun run --filter=dtx-api backfill:inventory --env=local --check
 ```
 

@@ -328,10 +328,15 @@ pub async fn parse_dtx_folder(folder_path: &Path) -> Result<DtxParseResult> {
     let mut parse_failures = 0;
 
     for file_path in dtx_files {
-        let file_name = file_path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let file_name = match file_path.file_name().and_then(|name| name.to_str()) {
+            Some(name) => name.to_owned(),
+            None => {
+                return Err(DesktopError::Message(format!(
+                    "Chart file name is not valid UTF-8: {}. Rename it to a UTF-8 .dtx file before uploading.",
+                    file_path.display()
+                )));
+            }
+        };
         let label_from_set_def = set_def_labels.get(&file_name.to_lowercase()).cloned();
 
         let bytes = match fs::read(&file_path).await {

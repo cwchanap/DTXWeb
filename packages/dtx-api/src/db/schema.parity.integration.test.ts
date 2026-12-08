@@ -212,10 +212,10 @@ describe('migrated schema parity: simfiles, dtx_files and user_profiles indexes'
 		// autoindex rather than a named index; compare uniqueness semantically.
 		const { results } = await db
 			.prepare('PRAGMA index_list(user_profiles)')
-			.all<{ name: string; unique: number }>();
+			.all<{ name: string; unique: number; partial: number }>();
 		const uniqueIndexes: string[][] = [];
 		for (const index of results ?? []) {
-			if (index.unique !== 1) continue;
+			if (index.unique !== 1 || index.partial !== 0) continue;
 			const columns = await db
 				.prepare('SELECT name FROM pragma_index_info(?)')
 				.bind(index.name)
@@ -225,7 +225,7 @@ describe('migrated schema parity: simfiles, dtx_files and user_profiles indexes'
 		expect(uniqueIndexes).toContainEqual(['user_id']);
 
 		const schemaUniqueIndexes = getTableConfig(userProfiles)
-			.indexes.filter((index) => index.config.unique)
+			.indexes.filter((index) => index.config.unique && !index.config.where)
 			.map((index) =>
 				index.config.columns.map((column) => ('name' in column ? column.name : ''))
 			);
@@ -320,19 +320,23 @@ interface ForeignKeyShape {
 	table: string;
 	to: string;
 	onDelete: string;
+	onUpdate: string;
 }
 
 const liveForeignKeys = async (table: string): Promise<ForeignKeyShape[]> => {
 	const { results } = await db
-		.prepare('SELECT "from", "table", "to", on_delete FROM pragma_foreign_key_list(?)')
+		.prepare(
+			'SELECT "from", "table", "to", on_delete, on_update FROM pragma_foreign_key_list(?)'
+		)
 		.bind(table)
-		.all<{ from: string; table: string; to: string; on_delete: string }>();
+		.all<{ from: string; table: string; to: string; on_delete: string; on_update: string }>();
 	return (results ?? [])
 		.map((row) => ({
 			from: row.from,
 			table: row.table,
 			to: row.to,
-			onDelete: row.on_delete.toUpperCase()
+			onDelete: row.on_delete.toUpperCase(),
+			onUpdate: row.on_update.toUpperCase()
 		}))
 		.sort((a, b) => a.from.localeCompare(b.from));
 };
@@ -345,7 +349,8 @@ const schemaForeignKeys = (table: AppTable): ForeignKeyShape[] =>
 				from: reference.columns[0].name,
 				table: getTableConfig(reference.foreignTable).name,
 				to: reference.foreignColumns[0].name,
-				onDelete: (foreignKey.onDelete ?? 'no action').toUpperCase()
+				onDelete: (foreignKey.onDelete ?? 'no action').toUpperCase(),
+				onUpdate: (foreignKey.onUpdate ?? 'no action').toUpperCase()
 			};
 		})
 		.sort((a, b) => a.from.localeCompare(b.from));
@@ -355,6 +360,20 @@ describe('migrated schema parity: columns, defaults and foreign keys', () => {
 		'%s columns, types, nullability, defaults and primary keys match the Drizzle schema',
 		async (_name, table) => {
 			expect(await liveColumns(getTableConfig(table).name)).toEqual(schemaColumns(table));
+		}
+	);
+
+	it.each(Object.entries(APP_TABLES))(
+		'%s integer primary-key allocation matches the Drizzle schema',
+		async (_name, table) => {
+			const liveUsesAutoincrement = /\bAUTOINCREMENT\b/i.test(
+				await liveTableSql(getTableConfig(table).name)
+			);
+			const schemaUsesAutoincrement = getTableConfig(table).columns.some(
+				(column) =>
+					column.primary && 'autoIncrement' in column && column.autoIncrement === true
+			);
+			expect(liveUsesAutoincrement).toBe(schemaUsesAutoincrement);
 		}
 	);
 

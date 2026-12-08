@@ -20,7 +20,7 @@ import { createRequire, registerHooks } from 'node:module';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { printSchema, type GraphQLSchema } from 'graphql';
+import { printSchema, type GraphQLObjectType, type GraphQLSchema } from 'graphql';
 import { createYoga } from 'graphql-yoga';
 import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
 import { workerLogger } from '../lib/workerLogger';
@@ -37,6 +37,8 @@ export type CorpusRow = {
 	isPublished: number;
 	/** Enumerated D1 chart rows for this simfile, ascending id. */
 	chartIds: number[];
+	/** Chart rows with both a declared key and a matching inventory object. */
+	presentChartIds?: number[];
 };
 
 /** What the response must contain, independent of the old-schema response. */
@@ -56,6 +58,8 @@ export type ScenarioExpectation =
 			expectNull: boolean;
 			/** The separately-probed chart metadata read may carry expected INTERNAL errors. */
 			allowErrors: boolean;
+			/** When set, execute against a schema view filtered to this one chart. */
+			chartId?: number;
 	  }
 	| { kind: 'scalar' };
 
@@ -248,6 +252,23 @@ export const buildScenarios = (
 			query: `{ simfile(id: "${row.id}") { ${CHART_META_FIELDS} } }`,
 			expectation: { kind: 'detail', simfileId: row.id, expectNull: false, allowErrors: true }
 		});
+		// A missing sibling can null-propagate the unfiltered metadata probe before
+		// present charts are compared. Re-probe each present chart through a schema
+		// view whose simfile row contains only that chart.
+		for (const chartId of row.presentChartIds ?? []) {
+			scenarios.push({
+				name: `detail ${row.id} chart ${chartId} metadata`,
+				ownerId: row.userId,
+				query: `{ simfile(id: "${row.id}") { ${CHART_META_FIELDS} } }`,
+				expectation: {
+					kind: 'detail',
+					simfileId: row.id,
+					expectNull: false,
+					allowErrors: false,
+					chartId
+				}
+			});
+		}
 		if (row.isPublished === 1) {
 			scenarios.push({
 				name: `detail ${row.id} anonymous inventory`,
@@ -261,6 +282,17 @@ export const buildScenarios = (
 				}
 			});
 		} else {
+			scenarios.push({
+				name: `detail ${row.id} anonymous denial`,
+				ownerId: null,
+				query: `{ simfile(id: "${row.id}") { ${DETAIL_FIELDS} } }`,
+				expectation: {
+					kind: 'detail',
+					simfileId: row.id,
+					expectNull: true,
+					allowErrors: false
+				}
+			});
 			const other = otherOwnerFor(row.userId);
 			if (other) {
 				scenarios.push({
@@ -331,6 +363,7 @@ export const wrapReadOnlyBucket = (
 			const name = String(property);
 			if (name === 'put' || name === 'delete') {
 				return () => {
+					counters[active()][name] = (counters[active()][name] ?? 0) + 1;
 					throw new Error(`parity runner is read-only: R2 ${name} called`);
 				};
 			}
@@ -352,6 +385,15 @@ export const wrapReadOnlyBucket = (
 			};
 		}
 	}) as R2Bucket;
+
+export const normalizeBranchSdl = (branchSdl: string): string | null => {
+	const inputBlockMatch = /input DtxFileInput \{\n(?: {2}[^\n]+\n)+\}/.exec(branchSdl);
+	if (!inputBlockMatch) return null;
+	const inputBlock = inputBlockMatch[0];
+	const fileNameLine = '  fileName: String!\n';
+	if (!inputBlock.includes(fileNameLine)) return null;
+	return branchSdl.replace(inputBlock, inputBlock.replace(fileNameLine, ''));
+};
 
 const makeContext = (
 	userId: string | null,
@@ -376,6 +418,89 @@ const makeContext = (
 	catalogFilesCache: new Map(),
 	chartScoresCache: new Map()
 });
+
+/**
+ * Returns a schema whose Query.simfile resolver exposes only one chart row.
+ * The child object types and their resolvers are unchanged, so fileSizeBytes and
+ * fileEncoding still execute through the real schema; only sibling rows that
+ * could null-propagate the whole response are removed.
+ */
+export const schemaWithSimfileChartFilter = (
+	schema: GraphQLSchema,
+	chartId: number
+): GraphQLSchema => {
+	const queryType = schema.getQueryType();
+	if (!queryType) return schema;
+	const queryFields = queryType.getFields();
+	const simfileField = queryFields.simfile;
+	if (!simfileField) return schema;
+	const copyField = (field: (typeof queryFields)[string]) => ({
+		description: field.description,
+		type: field.type,
+		args: Object.fromEntries(field.args.map((arg) => [arg.name, arg])),
+		resolve: field.resolve,
+		subscribe: field.subscribe,
+		deprecationReason: field.deprecationReason,
+		extensions: field.extensions,
+		astNode: field.astNode
+	});
+	// Use the schema's own constructors. Besides avoiding a duplicate-graphql
+	// realm in tests, this is required when the baseline checkout's imports are
+	// hooked onto this checkout's GraphQL module.
+	const ObjectTypeConstructor = queryType.constructor as typeof GraphQLObjectType;
+	const SchemaConstructor = schema.constructor as typeof GraphQLSchema;
+	const filteredQuery = new ObjectTypeConstructor({
+		name: queryType.name,
+		description: queryType.description,
+		interfaces: queryType.getInterfaces(),
+		isTypeOf: queryType.isTypeOf,
+		extensions: queryType.extensions,
+		astNode: queryType.astNode,
+		extensionASTNodes: queryType.extensionASTNodes,
+		fields: () =>
+			Object.fromEntries(
+				Object.entries(queryFields).map(([name, field]) => {
+					const copied = copyField(field);
+					if (name !== 'simfile') return [name, copied];
+					return [
+						name,
+						{
+							...copied,
+							resolve: async (
+								source: unknown,
+								args: never,
+								context: unknown,
+								info: never
+							) => {
+								const result = await field.resolve?.(source, args, context, info);
+								if (
+									typeof result === 'object' &&
+									result !== null &&
+									Array.isArray((result as { dtxFiles?: unknown }).dtxFiles)
+								) {
+									return {
+										...(result as Record<string, unknown>),
+										dtxFiles: (
+											result as { dtxFiles: Array<{ id?: unknown }> }
+										).dtxFiles.filter(
+											(file) => String(file.id) === String(chartId)
+										)
+									};
+								}
+								return result;
+							}
+						}
+					];
+				})
+			)
+	});
+	const config = schema.toConfig();
+	return new SchemaConstructor({
+		...config,
+		query: filteredQuery,
+		types: config.types?.filter((type) => type !== queryType)
+	});
+};
 
 const makeRunner = (schema: GraphQLSchema) => {
 	const yoga = createYoga<{ ctx: Record<string, unknown> }>({
@@ -542,7 +667,10 @@ const validateResponse = (
 			problems.push(`simfile id ${idText(simfile.id) ?? 'null'} != ${expectation.simfileId}`);
 		}
 		const returnedCharts = chartIdsOf(simfile);
-		const expectedCharts = chartsById.get(expectation.simfileId) ?? new Set<string>();
+		const expectedCharts =
+			expectation.chartId == null
+				? (chartsById.get(expectation.simfileId) ?? new Set<string>())
+				: new Set([String(expectation.chartId)]);
 		if (!returnedCharts || !chartsMatch(returnedCharts, expectedCharts)) {
 			problems.push('chart ids differ');
 		}
@@ -656,14 +784,44 @@ export const runCorpusParity = async ({
 
 	const runBranch = makeRunner(branchSchema);
 	const runBase = makeRunner(baseSchema);
+	const branchChartRunners = new Map<number, ReturnType<typeof makeRunner>>();
+	const baseChartRunners = new Map<number, ReturnType<typeof makeRunner>>();
+	const chartRunner = (
+		schema: GraphQLSchema,
+		chartId: number | undefined,
+		cache: Map<number, ReturnType<typeof makeRunner>>,
+		unfiltered: ReturnType<typeof makeRunner>
+	) => {
+		if (chartId == null) return unfiltered;
+		let runner = cache.get(chartId);
+		if (!runner) {
+			runner = makeRunner(schemaWithSimfileChartFilter(schema, chartId));
+			cache.set(chartId, runner);
+		}
+		return runner;
+	};
 	const failures: ParityFailure[] = [];
 	const branchResponses: SchemaResponse[] = [];
 
 	for (const scenario of scenarios) {
+		const chartId =
+			scenario.expectation.kind === 'detail' ? scenario.expectation.chartId : undefined;
 		activeSchema = 'branch';
-		const branch = await runBranch(scenario.ownerId, scenario.query, env, db, wrappedBucket);
+		const branch = await chartRunner(branchSchema, chartId, branchChartRunners, runBranch)(
+			scenario.ownerId,
+			scenario.query,
+			env,
+			db,
+			wrappedBucket
+		);
 		activeSchema = 'base';
-		const base = await runBase(scenario.ownerId, scenario.query, env, db, wrappedBucket);
+		const base = await chartRunner(baseSchema, chartId, baseChartRunners, runBase)(
+			scenario.ownerId,
+			scenario.query,
+			env,
+			db,
+			wrappedBucket
+		);
 		branchResponses.push(branch);
 		if (branch.status !== base.status || !isDeepStrictEqual(branch.body, base.body)) {
 			failures.push({
@@ -689,7 +847,8 @@ export const runCorpusParity = async ({
 
 	const branchSdl = printSchema(branchSchema);
 	const baseSdl = printSchema(baseSchema);
-	const sdlOnlyFileNameDiff = branchSdl.replace('  fileName: String!\n', '') === baseSdl;
+	const normalizedBranchSdl = normalizeBranchSdl(branchSdl);
+	const sdlOnlyFileNameDiff = normalizedBranchSdl !== null && normalizedBranchSdl === baseSdl;
 	if (!sdlOnlyFileNameDiff) {
 		failures.push({ scenario: 'SDL', status: 'diff', firstDiff: '$.sdl' });
 	}
@@ -802,8 +961,11 @@ export const runCli = async (
 		const bucket = platformProxy.env.DTXFILE_BUCKET as R2Bucket;
 		const { results } = await db
 			.prepare(
-				`SELECT s.id, s.user_id, s.is_published, d.id AS chart_id
-				 FROM simfiles s LEFT JOIN dtx_files d ON d.simfile_id = s.id
+				`SELECT s.id, s.user_id, s.is_published, d.id AS chart_id,
+					CASE WHEN d.r2_key IS NOT NULL AND o.key IS NOT NULL THEN 1 ELSE 0 END AS chart_present
+				 FROM simfiles s
+				 LEFT JOIN dtx_files d ON d.simfile_id = s.id
+				 LEFT JOIN simfile_objects o ON o.simfile_id = s.id AND o.key = d.r2_key
 				 ORDER BY s.id, d.id`
 			)
 			.all<{
@@ -811,6 +973,7 @@ export const runCli = async (
 				user_id: string;
 				is_published: number;
 				chart_id: number | null;
+				chart_present: number;
 			}>();
 		const corpusById = new Map<number, CorpusRow>();
 		for (const row of results) {
@@ -818,9 +981,12 @@ export const runCli = async (
 				id: row.id,
 				userId: row.user_id,
 				isPublished: row.is_published,
-				chartIds: []
+				chartIds: [],
+				presentChartIds: []
 			};
 			if (row.chart_id != null) entry.chartIds.push(row.chart_id);
+			if (row.chart_id != null && row.chart_present === 1)
+				entry.presentChartIds?.push(row.chart_id);
 			corpusById.set(row.id, entry);
 		}
 		const corpus = [...corpusById.values()];
@@ -915,7 +1081,7 @@ export const main = async (args: string[]): Promise<void> => {
 	const result = await runCli(args);
 	if (result.stdout) console.log(result.stdout);
 	if (result.stderr) console.error(result.stderr);
-	process.exit(result.exitCode);
+	process.exitCode = result.exitCode;
 };
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

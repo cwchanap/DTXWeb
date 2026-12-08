@@ -378,10 +378,10 @@ describe('desktopHost', () => {
 		);
 		await expectTauriInvoke(
 			{ success: true },
-			() => desktopHost.uploadFile('main.dtx', '/songs/A', '42'),
+			() => desktopHost.uploadFile('EXT.DTX', '/songs/A', '42'),
 			'upload_file',
 			{
-				fileName: 'main.dtx',
+				fileName: 'EXT.DTX',
 				songFolderPath: '/songs/A',
 				simfileId: '42'
 			}

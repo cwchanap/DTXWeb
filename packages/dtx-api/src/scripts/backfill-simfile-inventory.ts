@@ -145,13 +145,43 @@ export type BackfillResult = { exitCode: number; stdout: string; stderr: string 
 const errorMessage = (error: unknown): string =>
 	error instanceof Error ? error.message : String(error);
 
-const objectKey = (object: { key: string; size: number; uploaded: string }): string =>
-	`${object.key}|${object.size}|${object.uploaded}`;
-
-const inventoryMatches = (actual: InventoryObject[], expected: InventoryObject[]): boolean => {
-	if (actual.length !== expected.length) return false;
-	const expectedKeys = new Set(expected.map(objectKey));
-	return actual.every((object) => expectedKeys.has(objectKey(object)));
+const inventoryDifferences = (
+	actual: InventoryObject[],
+	expected: InventoryObject[],
+	limit = 5
+): string[] => {
+	const actualByKey = new Map(actual.map((object) => [object.key, object]));
+	const expectedByKey = new Map(expected.map((object) => [object.key, object]));
+	const differences: string[] = [];
+	for (const expectedObject of expected) {
+		const actualObject = actualByKey.get(expectedObject.key);
+		if (!actualObject) {
+			differences.push(`missing key ${expectedObject.key}`);
+			continue;
+		}
+		const changed = [
+			['size', String(actualObject.size), String(expectedObject.size)],
+			['uploaded', actualObject.uploaded, expectedObject.uploaded]
+		].filter(([, actualValue, expectedValue]) => actualValue !== expectedValue);
+		if (changed.length > 0) {
+			differences.push(
+				`changed key ${expectedObject.key}: ${changed
+					.map(
+						([field, actualValue, expectedValue]) =>
+							`${field} is ${actualValue}, expected ${expectedValue}`
+					)
+					.join('; ')}`
+			);
+		}
+	}
+	for (const actualObject of actual) {
+		if (!expectedByKey.has(actualObject.key)) differences.push(`extra key ${actualObject.key}`);
+	}
+	if (differences.length <= limit) return differences;
+	return [
+		...differences.slice(0, limit),
+		`and ${differences.length - limit} more inventory difference(s)`
+	];
 };
 
 const formatReport = (progress: BackfillProgress, mode: BackfillMode, env: BackfillEnv): string => {
@@ -278,9 +308,10 @@ export const runBackfill = async ({
 
 				if (mode === 'check') {
 					const actual = await io.listInventory(song.id);
-					if (!inventoryMatches(actual, inventory)) {
+					const differences = inventoryDifferences(actual, inventory);
+					if (differences.length > 0) {
 						progress.inventoryMismatches.push(
-							`simfile ${song.id}: inventory has ${actual.length} rows, expected ${inventory.length}`
+							`simfile ${song.id}: inventory has ${actual.length} rows, expected ${inventory.length}; ${differences.join('; ')}`
 						);
 					}
 					const expectedPreviewKey = selectCatalogPreviewKey(objects, song.id);
@@ -504,7 +535,7 @@ export const main = async (args: string[]): Promise<void> => {
 	const result = await runCli(args);
 	if (result.stdout) console.log(result.stdout);
 	if (result.stderr) console.error(result.stderr);
-	process.exit(result.exitCode);
+	process.exitCode = result.exitCode;
 };
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

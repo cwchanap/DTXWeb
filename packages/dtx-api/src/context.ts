@@ -25,7 +25,7 @@ export type Ctx = {
 	logger: WorkerLogger;
 	ownerByIdCache: Map<string, OwnerCacheEntry | null>;
 	inventoryLoader: DataLoader<number, SimfileObjectRow[]>;
-	chartLoader: DataLoader<number, ChartObjectRow[]>;
+	chartLoader: DataLoader<number, Map<number, ChartObjectRow>>;
 };
 
 export const createContext = async (request: Request, env: Env): Promise<Ctx> => {

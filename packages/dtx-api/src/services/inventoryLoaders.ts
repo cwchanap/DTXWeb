@@ -35,13 +35,17 @@ export const createSimfileInventoryLoader = (
  * per 100 simfiles instead of matching inventory rows per chart. `files` and
  * `hasUploadedFiles` stay on the inventory loader above.
  */
-export const createSimfileChartLoader = (db: D1Database): DataLoader<number, ChartObjectRow[]> =>
+export const createSimfileChartLoader = (
+	db: D1Database
+): DataLoader<number, Map<number, ChartObjectRow>> =>
 	new DataLoader(
 		async (simfileIds) => {
 			const rows = await listChartsWithObjects(db, [...simfileIds]);
-			const bySimfileId = new Map<number, ChartObjectRow[]>(simfileIds.map((id) => [id, []]));
-			for (const row of rows) bySimfileId.get(row.simfileId)?.push(row);
-			return simfileIds.map((id) => bySimfileId.get(id) ?? []);
+			const bySimfileId = new Map<number, Map<number, ChartObjectRow>>(
+				simfileIds.map((id) => [id, new Map()])
+			);
+			for (const row of rows) bySimfileId.get(row.simfileId)?.set(row.chartId, row);
+			return simfileIds.map((id) => bySimfileId.get(id) ?? new Map());
 		},
 		{ maxBatchSize: INVENTORY_BATCH_SIZE }
 	);

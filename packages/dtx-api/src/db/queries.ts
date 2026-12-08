@@ -52,13 +52,19 @@ export type SimfileWithDtxFiles = Omit<SimfileRow, 'userId' | 'googleDriveFileId
  * updateSimfileDriveFile. */
 export type SimfileInsert = Omit<
 	typeof simfiles.$inferInsert,
-	'id' | 'googleDriveFileId' | 'isPublished' | 'createdAt' | 'updatedAt'
+	'id' | 'googleDriveFileId' | 'isPublished' | 'createdAt' | 'updatedAt' | 'r2PreviewKey'
 > & { isPublished?: boolean };
 
 export type SimfileUpdate = Partial<
 	Omit<
 		typeof simfiles.$inferInsert,
-		'id' | 'userId' | 'googleDriveFileId' | 'isPublished' | 'createdAt' | 'updatedAt'
+		| 'id'
+		| 'userId'
+		| 'googleDriveFileId'
+		| 'isPublished'
+		| 'createdAt'
+		| 'updatedAt'
+		| 'r2PreviewKey'
 	>
 > & { isPublished?: boolean };
 

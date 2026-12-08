@@ -195,6 +195,21 @@ describe('runBackfill', () => {
 		expect(fixture.replaceSong).not.toHaveBeenCalled();
 	});
 
+	it('identifies changed inventory metadata when row counts match', async () => {
+		const fixture = multiChartFixture();
+		const io = makeIo(fixture);
+		const applied = await runBackfill({ mode: 'apply', env: 'local', io });
+		expect(applied.exitCode).toBe(0);
+		fixture.inventory[10] = fixture.inventory[10].map((entry) =>
+			entry.key === '10/BASIC.DTX' ? { ...entry, size: 999 } : entry
+		);
+
+		const checked = await runBackfill({ mode: 'check', env: 'local', io });
+
+		expect(checked.exitCode).toBe(1);
+		expect(checked.stdout).toContain('changed key 10/BASIC.DTX: size is 999, expected 40');
+	});
+
 	it('applies exact keys, inventory and preview per song, then check passes', async () => {
 		const fixture = multiChartFixture();
 		const io = makeIo(fixture);

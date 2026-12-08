@@ -469,6 +469,55 @@ describe('uploadSimfileFile inventory writer (real D1)', () => {
 			}
 		]);
 	});
+	it('maps a mixed-case chart from GraphQL create through exact-key upload to its catalog URL', async () => {
+		const { runQuery, makeCtx } = await import('../schema/simfileTestHarness');
+		const makeWriteCtx = () =>
+			makeCtx({
+				user: { id: 'u1' } as Ctx['user'],
+				db,
+				env: makeEnv(),
+				r2: {} as Ctx['r2']
+			});
+		const createdResult = await runQuery(makeWriteCtx(), {
+			query: `mutation {
+				createSimfile(input: {
+					title: "T", artist: "A", bpm: 120,
+					dtxFiles: [{ label: "EXT", level: 9, fileName: "EXT.DTX" }]
+				}) { id }
+			}`
+		});
+		expect(createdResult.errors).toBeUndefined();
+		const simfileId = String((createdResult.data?.createSimfile as { id: string }).id);
+
+		const { bucket, put } = makeUploadBucket({ size: 123 });
+		const upload = await uploadSimfileFile(
+			makeEnv(),
+			{ id: 'u1' },
+			simfileId,
+			makeFile('EXT.DTX', 123),
+			bucket
+		);
+		expect(upload.response.status).toBe(200);
+		expect(put).toHaveBeenCalledWith(
+			`${simfileId}/EXT.DTX`,
+			expect.anything(),
+			expect.anything()
+		);
+
+		const read = await runQuery(makeWriteCtx(), {
+			query: `{ simfile(id: "${simfileId}") { dtxFiles { fileUrl fileSizeBytes fileEncoding } } }`
+		});
+		expect(read.errors).toBeUndefined();
+		expect(read.data?.simfile).toEqual({
+			dtxFiles: [
+				{
+					fileUrl: `https://cdn.example.test/simfiles/${simfileId}/EXT.DTX`,
+					fileSizeBytes: 123,
+					fileEncoding: 'SHIFT_JIS'
+				}
+			]
+		});
+	});
 });
 
 // ---------------------------------------------------------------------------

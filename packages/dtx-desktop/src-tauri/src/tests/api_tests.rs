@@ -488,6 +488,12 @@ async fn upload_file_to_api_posts_multipart_with_desktop_headers_and_strips_firs
 
     assert_eq!(result["success"], true);
     assert_eq!(result["data"]["file"]["fileName"], "EXT.DTX");
+    let requests = server.received_requests().await.expect("received requests");
+    let body = String::from_utf8_lossy(&requests[0].body);
+    assert!(
+        body.contains("filename=\"EXT.DTX\""),
+        "multipart body must preserve the mixed-case filename: {body}"
+    );
 }
 
 #[tokio::test]

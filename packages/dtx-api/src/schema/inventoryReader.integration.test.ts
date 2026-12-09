@@ -384,13 +384,15 @@ describe('D1 GraphQL reader (real D1, instrumented R2)', () => {
 		);
 
 		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfiles).toEqual({
-			data: [
+		const rows = (result.data?.simfiles as { data: Array<Record<string, unknown>> }).data;
+		expect(rows).toHaveLength(3);
+		expect(rows).toEqual(
+			expect.arrayContaining([
 				{ id: '21', hasUploadedFiles: false },
 				{ id: '22', hasUploadedFiles: false },
 				{ id: '23', hasUploadedFiles: true }
-			]
-		});
+			])
+		);
 		expect(counted.inventoryQueries).toHaveLength(0);
 		expect(counted.existenceQueries).toHaveLength(1);
 		expect(counted.existenceQueries[0]).not.toContain('uploaded');

@@ -15,7 +15,7 @@ import {
 } from '../db/queries';
 import { builder } from './builder';
 import { ChartScoreRef } from './score';
-import { isPreviewKey, toPublicR2Url } from '../lib/r2Files';
+import { toPublicR2Url } from '../lib/r2Files';
 import { createSimfileWithDtx } from '../services/createSimfile';
 import type { Ctx } from '../context';
 
@@ -294,11 +294,8 @@ export const SimfileRef = builder.objectRef<SimfileWithDtxFiles>('Simfile').impl
 		hasUploadedFiles: t.boolean({
 			resolve: async (s, _args, ctx) => {
 				try {
-					// Existing classifier: preview images/audio alone are not
-					// catalog content, so mere inventory existence is not enough.
-					return (await ctx.inventoryLoader.load(s.id)).some(
-						(object) => !isPreviewKey(object.key)
-					);
+					// Preview images/audio alone are not catalog content.
+					return await ctx.inventoryExistenceLoader.load(s.id);
 				} catch {
 					return false;
 				}
@@ -551,6 +548,7 @@ builder.mutationField('createSimfile', (t) =>
 			// A mutation can change what a later field in the same request may
 			// read; drop any cached inventory/join rows for the affected song.
 			ctx.inventoryLoader.clear(simfile.id);
+			ctx.inventoryExistenceLoader.clear(simfile.id);
 			ctx.chartLoader.clear(simfile.id);
 			return { ...simfile, dtxFiles };
 		}
@@ -618,6 +616,7 @@ const resolveUpdateSimfileDriveFile = async (
 		});
 	}
 	ctx.inventoryLoader.clear(numeric);
+	ctx.inventoryExistenceLoader.clear(numeric);
 	ctx.chartLoader.clear(numeric);
 	return full;
 };
@@ -773,6 +772,7 @@ builder.mutationField('updateSimfile', (t) =>
 				// update and read (avoids a false NOT_FOUND on a successful update).
 				const full = await getSimfile(ctx.db, numeric);
 				ctx.inventoryLoader.clear(numeric);
+				ctx.inventoryExistenceLoader.clear(numeric);
 				ctx.chartLoader.clear(numeric);
 				return full ?? { ...updatedRow, dtxFiles: [] };
 			} catch (err) {
@@ -903,6 +903,7 @@ builder.mutationField('deleteSimfile', (t) =>
 				throw err;
 			}
 			ctx.inventoryLoader.clear(numeric);
+			ctx.inventoryExistenceLoader.clear(numeric);
 			ctx.chartLoader.clear(numeric);
 
 			return {

@@ -50,5 +50,8 @@
 		"vite": "^6.3.2",
 		"vite-plugin-wasm": "^3.6.0",
 		"vitest": "^5.1.2"
+	},
+	"exports": {
+		"./generated/native-api-contracts": "./src/renderer/src/lib/generated/native-api-contracts.ts"
 	}
 }

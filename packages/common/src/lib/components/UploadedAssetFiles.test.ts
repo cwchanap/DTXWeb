@@ -391,6 +391,38 @@ describe('UploadedAssetFiles', () => {
 		});
 	});
 
+	it('uploads a case-insensitive replacement under the existing cloud file name', async () => {
+		const uploadFile = vi.fn().mockResolvedValue({ success: true });
+		const localFile = new File(['content'], 'EXT.DTX', { type: 'text/plain' });
+		const loadAssetFiles = vi.fn().mockResolvedValue([
+			{
+				fileName: 'ext.dtx',
+				size: 100,
+				lastModified: '2024-01-01T00:00:00Z',
+				key: '42/ext.dtx'
+			}
+		]);
+		render(UploadedAssetFiles, {
+			props: makeProps({
+				simfileId: '42',
+				isDesktop: true,
+				songFolderPath: '/songs/song',
+				userFiles: [localFile],
+				loadAssetFiles,
+				uploadFile
+			})
+		});
+
+		await waitFor(() => {
+			expect(screen.getByText('Replacing')).toBeInTheDocument();
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /Bulk Upload/i }));
+
+		await waitFor(() => {
+			expect(uploadFile).toHaveBeenCalledWith('EXT.DTX', '/songs/song', '42', 'ext.dtx');
+		});
+	});
+
 	it('shows "Failed" status when the uploadFile handler returns an error', async () => {
 		const uploadFile = vi.fn().mockResolvedValue({ success: false, error: 'Upload failed' });
 

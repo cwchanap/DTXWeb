@@ -934,8 +934,10 @@
 	const ensureParsedForCurrentSong = async (path: string): Promise<void> => {
 		if (!path) return;
 		if (parsedPath === path) return;
-		const pending = pendingParse;
-		if (pending?.path === path) await pending.promise;
+		while (pendingParse?.path === path) {
+			const pending = pendingParse;
+			await pending.promise;
+		}
 		if (parsedPath === path) return;
 		if (parseFailure?.path === path) throw new Error(parseFailure.message);
 		throw new Error('Local DTX files are still being parsed. Try again.');
@@ -1293,8 +1295,13 @@
 					simfileId={song.linkedSimFileId?.toString() || ''}
 					userFiles={localFiles}
 					loadAssetFiles={loadAssetFilesForDesktop}
-					uploadFile={(fileName, songFolderPath, simfileId) =>
-						desktopHost.uploadFile(fileName, songFolderPath, simfileId)}
+					uploadFile={(fileName, songFolderPath, simfileId, targetFileName) =>
+						desktopHost.uploadFile<{ success: boolean; error?: string }>(
+							fileName,
+							songFolderPath,
+							simfileId,
+							targetFileName
+						)}
 					songFolderPath={song.path || ''}
 					disableUploads={!$authStore.isAuthenticated}
 				/>
@@ -1529,8 +1536,13 @@
 					simfileId={song.linkedSimFileId?.toString() || ''}
 					userFiles={localFiles}
 					loadAssetFiles={loadAssetFilesForDesktop}
-					uploadFile={(fileName, songFolderPath, simfileId) =>
-						desktopHost.uploadFile(fileName, songFolderPath, simfileId)}
+					uploadFile={(fileName, songFolderPath, simfileId, targetFileName) =>
+						desktopHost.uploadFile<{ success: boolean; error?: string }>(
+							fileName,
+							songFolderPath,
+							simfileId,
+							targetFileName
+						)}
 					songFolderPath={song.path || ''}
 					disableUploads={!$authStore.isAuthenticated}
 				/>

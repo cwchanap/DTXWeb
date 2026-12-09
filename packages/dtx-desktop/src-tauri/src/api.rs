@@ -608,6 +608,7 @@ pub async fn upload_file_to_api(
     song_folder_path: &str,
     workspace_root: &str,
     simfile_id: &str,
+    target_file_name: Option<&str>,
 ) -> Value {
     // Enforce song-folder-within-workspace before any file access, mirroring
     // read_preview_within_workspace. Without this, a compromised renderer could
@@ -644,7 +645,10 @@ pub async fn upload_file_to_api(
             return api_failure(format!("File not found: {}", file_path.display()));
         }
     };
-    let upload_name = upload_name_from_file_name(file_name);
+    let upload_name = target_file_name
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| upload_name_from_file_name(file_name));
     upload_bytes_to_api(base_url, token, bytes, &upload_name, simfile_id, None).await
 }
 
@@ -957,6 +961,7 @@ pub async fn upload_file(
     file_name: String,
     song_folder_path: String,
     simfile_id: String,
+    target_file_name: Option<String>,
     state: State<'_, WorkspaceRootState>,
 ) -> Result<Value> {
     let workspace_root = state.current()?;
@@ -969,6 +974,7 @@ pub async fn upload_file(
         &song_folder_path,
         &workspace_root.to_string_lossy(),
         &simfile_id,
+        target_file_name.as_deref(),
     )
     .await)
 }
@@ -990,6 +996,7 @@ pub(crate) async fn upload_file_with_workspace_state(
         &song_folder_path,
         &workspace_root.to_string_lossy(),
         &simfile_id,
+        None,
     )
     .await)
 }

@@ -23,7 +23,8 @@
 		uploadFile?: (
 			fileName: string,
 			songFolderPath: string,
-			simfileId: string
+			simfileId: string,
+			targetFileName?: string
 		) => Promise<{ success: boolean; error?: string }>;
 		isDesktop?: boolean;
 		songFolderPath?: string; // Song folder path for desktop uploads
@@ -178,7 +179,7 @@
 	}
 
 	// Upload a single file without refresh (for bulk operations)
-	async function uploadFileBulk(fileName: string): Promise<boolean> {
+	async function uploadFileBulk(fileName: string, targetFileName?: string): Promise<boolean> {
 		if (!isDesktop) {
 			console.error('Upload functionality is only available in desktop mode');
 			return false;
@@ -199,8 +200,11 @@
 				throw new Error('Upload handler is required for desktop uploads');
 			}
 
-			// Host process will construct the full path from the selected file name.
-			const result = await uploadFile(fileName, songFolderPath, simfileId);
+			// Host process reads fileName locally; targetFileName preserves the
+			// existing cloud key casing for legacy case-insensitive replacements.
+			const result = targetFileName
+				? await uploadFile(fileName, songFolderPath, simfileId, targetFileName)
+				: await uploadFile(fileName, songFolderPath, simfileId);
 
 			if (!result || !result.success) {
 				throw new Error(result?.error || 'Upload failed');
@@ -233,11 +237,11 @@
 		});
 
 		const uploadPromises = [...selectedFiles].map(async (fileName) => {
-			const fileToUpload = mergedFiles.find((f) => f.name === fileName)?.userFile;
-			if (!fileToUpload) return;
+			const mergedFile = mergedFiles.find((f) => f.name === fileName);
+			if (!mergedFile?.userFile) return;
 
 			// Upload without triggering individual refresh (bulk mode)
-			return await uploadFileBulk(fileName);
+			return await uploadFileBulk(fileName, mergedFile.uploadFileName);
 		});
 
 		// Wait for all uploads to complete
@@ -262,16 +266,11 @@
 			source: 'cloud' | 'local';
 			status: 'new' | 'replacing' | 'existing';
 			userFile?: File;
+			uploadFileName?: string;
 		};
 
 		// Filter valid cloud files once and reuse
 		const validCloudFiles = assetFiles.filter((file) => isValidDtxFile(file.fileName));
-
-		// Create a map of cloud files by filename
-		const cloudFileMap = new Map<string, (typeof assetFiles)[0]>();
-		validCloudFiles.forEach((file) => {
-			cloudFileMap.set(file.fileName, file);
-		});
 
 		// Create a map to track which user files we've already processed
 		// This prevents duplicates when the same folder is uploaded multiple times
@@ -287,20 +286,32 @@
 
 		// Add all valid cloud files first (using the already filtered array)
 		validCloudFiles.forEach((cloudFile) => {
-			const userFile = processedUserFiles.get(cloudFile.fileName);
+			let userFileName = cloudFile.fileName;
+			let userFile = processedUserFiles.get(userFileName);
+			if (!userFile) {
+				const cloudNameLower = cloudFile.fileName.toLowerCase();
+				for (const [candidateName, candidateFile] of processedUserFiles) {
+					if (candidateName.toLowerCase() === cloudNameLower) {
+						userFileName = candidateName;
+						userFile = candidateFile;
+						break;
+					}
+				}
+			}
 			merged.push({
-				name: cloudFile.fileName,
+				name: userFile?.name ?? cloudFile.fileName,
 				size: cloudFile.size,
 				lastModified: cloudFile.lastModified,
 				key: cloudFile.key,
 				source: 'cloud',
 				status: userFile ? 'replacing' : 'existing',
-				userFile
+				userFile,
+				uploadFileName: userFile ? cloudFile.fileName : undefined
 			});
 
 			// Remove from the map so we don't process it again
 			if (userFile) {
-				processedUserFiles.delete(cloudFile.fileName);
+				processedUserFiles.delete(userFileName);
 			}
 		});
 

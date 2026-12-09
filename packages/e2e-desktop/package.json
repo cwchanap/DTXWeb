@@ -12,6 +12,7 @@
 		"check": "tsc --noEmit"
 	},
 	"devDependencies": {
+		"@types/mocha": "^10.0.10",
 		"@wdio/cli": "^9.32.0",
 		"@wdio/globals": "^9.29.1",
 		"@wdio/local-runner": "^9.32.0",
@@ -20,8 +21,8 @@
 		"@wdio/spec-reporter": "^9.33.1",
 		"@wdio/tauri-service": "^1.5.1",
 		"@wdio/types": "^9.29.1",
-		"@types/mocha": "^10.0.10",
 		"cross-env": "^10.0.0",
+		"dtx-desktop": "workspace:*",
 		"typescript": "^5.8.3"
 	}
 }

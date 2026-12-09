@@ -35,6 +35,7 @@ import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
 import { workerLogger } from '../lib/workerLogger';
 import {
 	createSimfileChartLoader,
+	createSimfileContentExistenceLoader,
 	createSimfileInventoryLoader
 } from '../services/inventoryLoaders';
 
@@ -420,6 +421,7 @@ const makeContext = (
 	logger: workerLogger,
 	ownerByIdCache: new Map(),
 	inventoryLoader: createSimfileInventoryLoader(db),
+	inventoryExistenceLoader: createSimfileContentExistenceLoader(db),
 	chartLoader: createSimfileChartLoader(db),
 	// Old-root request caches, fresh per request.
 	hasUploadedFilesCache: new Map(),

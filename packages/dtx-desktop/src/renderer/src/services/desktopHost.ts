@@ -432,8 +432,15 @@ export const desktopHost = {
 	uploadFile: async <T = unknown>(
 		fileName: string,
 		songFolderPath: string,
-		simfileId: string
-	): Promise<T> => await invokeHost<T>('upload_file', { fileName, songFolderPath, simfileId }),
+		simfileId: string,
+		targetFileName?: string
+	): Promise<T> =>
+		await invokeHost<T>('upload_file', {
+			fileName,
+			songFolderPath,
+			simfileId,
+			...(targetFileName ? { targetFileName } : {})
+		}),
 
 	checkForUpdate: async (): Promise<UpdateCheckResult> =>
 		await invokeHost<UpdateCheckResult>('check_for_update'),

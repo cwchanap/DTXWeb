@@ -14,10 +14,12 @@ import { join } from 'node:path';
 
 // Real D1 batches and Miniflare migration setup can exceed Vitest's 5s/10s
 // defaults when the full 33-file suite runs in parallel.
+const getUserChartScoreForTest = async (db: D1Database, userId: string, chartId: number) =>
+	(await listUserChartScores(db, userId, [chartId])).get(chartId) ?? null;
+
 vi.setConfig({ testTimeout: 20_000, hookTimeout: 30_000 });
 import {
 	upsertChartScoreAndReplaceScores,
-	getUserChartScore,
 	listUserScoredSimfiles,
 	listUserChartScores,
 	getChartVisibilityBatch,
@@ -36,7 +38,6 @@ import {
 	createDrizzleDb,
 	upsertSimfileObject,
 	listSimfileObjects,
-	getInventoryPreviewKey,
 	buildPreviewKeyUpdate,
 	buildSimfileObjectUpsert,
 	replaceSimfileObjects,
@@ -566,7 +567,7 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 		expect(result.lastPlayedAt).toBe('2026-08-14T13:00:00Z');
 
 		// Verify the scores were inserted via the subquery resolution.
-		const fetched = await getUserChartScore(db, 'user-1', 1);
+		const fetched = await getUserChartScoreForTest(db, 'user-1', 1);
 		expect(fetched).not.toBeNull();
 		expect(fetched!.scores).toHaveLength(2);
 		// is_best DESC ordering: best row first.
@@ -591,7 +592,7 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 			]
 		});
 
-		let fetched = await getUserChartScore(db, 'user-1', 1);
+		let fetched = await getUserChartScoreForTest(db, 'user-1', 1);
 		expect(fetched!.scores).toHaveLength(3);
 
 		// Second upsert: 1 score (replace). The 3 old scores must be deleted.
@@ -607,7 +608,7 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 		expect(result.playCount).toBe(15);
 		expect(result.clearCount).toBe(8);
 
-		fetched = await getUserChartScore(db, 'user-1', 1);
+		fetched = await getUserChartScoreForTest(db, 'user-1', 1);
 		expect(fetched!.scores).toHaveLength(1);
 		expect(fetched!.scores[0].score).toBe(990000);
 		expect(fetched!.scores[0].achievementRate).toBeNull();
@@ -768,7 +769,7 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 		expect(after!.clear_count).toBe(2);
 
 		// The original 2 scores must still be there (DELETE was a no-op).
-		const fetched = await getUserChartScore(db, 'user-1', 1);
+		const fetched = await getUserChartScoreForTest(db, 'user-1', 1);
 		expect(fetched).not.toBeNull();
 		expect(fetched!.scores).toHaveLength(2);
 		expect(fetched!.scores[0].score).toBe(900000);
@@ -823,7 +824,7 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 			scores: [scoreInput({ isBest: true, score: 700000 })]
 		});
 		expect(result.userId).toBe('user-1');
-		const fetched = await getUserChartScore(db, 'user-1', 1);
+		const fetched = await getUserChartScoreForTest(db, 'user-1', 1);
 		expect(fetched!.scores).toHaveLength(1);
 	});
 
@@ -965,7 +966,7 @@ describe('upsertChartScoreAndReplaceScores (real D1)', () => {
 			displayOrder: 2
 		};
 
-		const fetched = await getUserChartScore(db, 'user-1', 1);
+		const fetched = await getUserChartScoreForTest(db, 'user-1', 1);
 		expect(fetched).not.toBeNull();
 		const projected = fetched!.scores.map(({ id, chartScoreId, createdAt, ...rest }) => rest);
 		expect(projected).toEqual([finalBest, finalRecent1, finalRecent2]);
@@ -1052,7 +1053,7 @@ describe('D1 CHECK constraints (real D1)', () => {
 			...defaultChartScoreFields,
 			scores: []
 		});
-		const chartScore = await getUserChartScore(db, 'user-1', 1);
+		const chartScore = await getUserChartScoreForTest(db, 'user-1', 1);
 		const chartScoreId = chartScore!.chartScore.id;
 
 		for (const [column, value] of [
@@ -1089,7 +1090,7 @@ describe('D1 partial unique indexes (real D1)', () => {
 			scores: [scoreInput({ isBest: true, score: 900000 })]
 		});
 
-		const chartScore = await getUserChartScore(db, 'user-1', 1);
+		const chartScore = await getUserChartScoreForTest(db, 'user-1', 1);
 		const chartScoreId = chartScore!.chartScore.id;
 
 		await expect(
@@ -1113,7 +1114,7 @@ describe('D1 partial unique indexes (real D1)', () => {
 			]
 		});
 
-		const chartScore = await getUserChartScore(db, 'user-1', 1);
+		const chartScore = await getUserChartScoreForTest(db, 'user-1', 1);
 		const chartScoreId = chartScore!.chartScore.id;
 
 		// Attempt to insert a second score with display_order=1 for the same
@@ -1146,7 +1147,7 @@ describe('D1 partial unique indexes (real D1)', () => {
 			]
 		});
 
-		const fetched = await getUserChartScore(db, 'user-1', 1);
+		const fetched = await getUserChartScoreForTest(db, 'user-1', 1);
 		expect(fetched!.scores).toHaveLength(3);
 	});
 });
@@ -1730,8 +1731,12 @@ describe('simfile reads and writes (real D1)', () => {
 			});
 		}
 
-		expect((await getUserChartScore(db, 'user-1', chart.id))!.chartScore.playCount).toBe(3);
-		expect((await getUserChartScore(db, 'user-2', chart.id))!.chartScore.playCount).toBe(9);
+		expect((await getUserChartScoreForTest(db, 'user-1', chart.id))!.chartScore.playCount).toBe(
+			3
+		);
+		expect((await getUserChartScoreForTest(db, 'user-2', chart.id))!.chartScore.playCount).toBe(
+			9
+		);
 	});
 
 	it('chunks chart ids and child scores across both 99-row boundaries', async () => {
@@ -1833,7 +1838,7 @@ describe('simfile reads and writes (real D1)', () => {
 			})
 		).rejects.toThrow();
 
-		const stored = await getUserChartScore(db, 'user-1', chart.id);
+		const stored = await getUserChartScoreForTest(db, 'user-1', chart.id);
 		expect(stored!.chartScore.playCount).toBe(5);
 		expect(stored!.chartScore.clearCount).toBe(2);
 		expect(stored!.scores.map((score) => score.score)).toEqual([900000, null]);
@@ -2061,7 +2066,6 @@ describe('simfile object inventory (real D1)', () => {
 			buildPreviewKeyUpdate(orm, songId)
 		]);
 		expect(previewRows).toHaveLength(1);
-		expect(await getInventoryPreviewKey(db, songId)).toBe(`${songId}/PREVIEW.MP3`);
 		let stored = await db
 			.prepare('SELECT r2_preview_key FROM simfiles WHERE id = ?')
 			.bind(songId)
@@ -2224,7 +2228,6 @@ describe('simfile object inventory (real D1)', () => {
 		const songId = await seedInventorySong();
 		expect(await listSimfileObjects(db, [])).toEqual(new Map());
 		expect((await listSimfileObjects(db, [songId])).get(songId)).toEqual([]);
-		expect(await getInventoryPreviewKey(db, songId)).toBeNull();
 		expect(await listChartsWithObjects(db, [])).toEqual([]);
 		expect(await listChartsWithObjects(db, [999])).toEqual([]);
 	});

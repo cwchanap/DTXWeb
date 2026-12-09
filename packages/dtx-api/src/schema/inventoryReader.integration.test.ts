@@ -153,10 +153,12 @@ const insertChartScore = async (
 type CountingDb = {
 	db: D1Database;
 	inventoryQueries: string[];
+	existenceQueries: string[];
 	chartJoinQueries: string[];
 };
 const countInventoryQueries = (): CountingDb => {
 	const inventoryQueries: string[] = [];
+	const existenceQueries: string[] = [];
 	const chartJoinQueries: string[] = [];
 	const proxy = new Proxy(db, {
 		get(target, property) {
@@ -164,9 +166,12 @@ const countInventoryQueries = (): CountingDb => {
 				return (sql: string) => {
 					// Chart hydration and inventory hydration are counted
 					// separately so a per-song fan-out in either path fails.
-					if (sql.includes('left join "simfile_objects"')) {
+					const normalizedSql = sql.toLowerCase();
+					if (normalizedSql.includes('left join "simfile_objects"')) {
 						chartJoinQueries.push(sql);
-					} else if (sql.includes('from "simfile_objects"')) {
+					} else if (normalizedSql.includes('exists (')) {
+						existenceQueries.push(sql);
+					} else if (normalizedSql.includes('from "simfile_objects"')) {
 						inventoryQueries.push(sql);
 					}
 					return target.prepare(sql);
@@ -176,7 +181,7 @@ const countInventoryQueries = (): CountingDb => {
 			return typeof value === 'function' ? value.bind(target) : value;
 		}
 	}) as D1Database;
-	return { db: proxy, inventoryQueries, chartJoinQueries };
+	return { db: proxy, inventoryQueries, existenceQueries, chartJoinQueries };
 };
 
 const makeReadCtx = (options: { userId?: string; db: D1Database; bucket: R2Bucket }) =>
@@ -267,8 +272,9 @@ describe('D1 GraphQL reader (real D1, instrumented R2)', () => {
 			fileEncoding: 'SHIFT_JIS',
 			myChartScore: { playCount: 3 }
 		});
-		// One inventory batch plus one indexed chart join for the request.
+		// One inventory batch, one existence batch, and one indexed chart join.
 		expect(counted.inventoryQueries).toHaveLength(1);
+		expect(counted.existenceQueries).toHaveLength(1);
 		expect(counted.chartJoinQueries).toHaveLength(1);
 		expect(instrumented.calls).toEqual([]);
 	});
@@ -301,6 +307,7 @@ describe('D1 GraphQL reader (real D1, instrumented R2)', () => {
 		expect(rowFor('4').hasUploadedFiles).toBe(false);
 		// 4 simfiles => still one query per loader, not one per row.
 		expect(counted.inventoryQueries).toHaveLength(1);
+		expect(counted.existenceQueries).toHaveLength(1);
 		expect(counted.chartJoinQueries).toHaveLength(1);
 		expect(instrumented.calls).toEqual([]);
 		const firstChart = (
@@ -340,6 +347,7 @@ describe('D1 GraphQL reader (real D1, instrumented R2)', () => {
 		});
 		expect(result.data?.b).toEqual(result.data?.a);
 		expect(counted.inventoryQueries).toHaveLength(1);
+		expect(counted.existenceQueries).toHaveLength(1);
 		expect(counted.chartJoinQueries).toHaveLength(1);
 	});
 
@@ -363,6 +371,31 @@ describe('D1 GraphQL reader (real D1, instrumented R2)', () => {
 		});
 	});
 
+	it('uses a batched existence probe when a list selects only hasUploadedFiles', async () => {
+		for (const id of [21, 22, 23]) await insertSimfile(id);
+		await insertObject('21/preview.jpg', 21);
+		await insertObject('22/assets/preview.mp3', 22);
+		await insertObject('23/song.dtx', 23);
+
+		const counted = countInventoryQueries();
+		const result = await runQuery(
+			makeReadCtx({ db: counted.db, bucket: instrumentR2Bucket(bucket) }),
+			{ query: '{ simfiles(scope: PUBLISHED) { data { id hasUploadedFiles } } }' }
+		);
+
+		expect(result.errors).toBeUndefined();
+		expect(result.data?.simfiles).toEqual({
+			data: [
+				{ id: '21', hasUploadedFiles: false },
+				{ id: '22', hasUploadedFiles: false },
+				{ id: '23', hasUploadedFiles: true }
+			]
+		});
+		expect(counted.inventoryQueries).toHaveLength(0);
+		expect(counted.existenceQueries).toHaveLength(1);
+		expect(counted.existenceQueries[0]).not.toContain('uploaded');
+	});
+
 	it('returns INTERNAL for missing chart size/encoding and isolates scores per user', async () => {
 		await insertSimfile(11);
 		await insertChart(110, 11, 'BSC', 4, '11/missing.dtx');
@@ -380,6 +413,7 @@ describe('D1 GraphQL reader (real D1, instrumented R2)', () => {
 		// Chart-only hydration uses the indexed join, not the inventory loader.
 		expect(sizeCounted.chartJoinQueries).toHaveLength(1);
 		expect(sizeCounted.inventoryQueries).toHaveLength(0);
+		expect(sizeCounted.existenceQueries).toHaveLength(0);
 
 		const query = '{ simfile(id: "11") { dtxFiles { id myChartScore { playCount } } } }';
 		const a = await runQuery(

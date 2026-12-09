@@ -10,9 +10,7 @@ import {
 	isPreviewMp3Key,
 	isTopLevelNamedR2Key,
 	isTopLevelR2Key,
-	listAllR2Objects,
 	r2FileName,
-	toPublicR2Url,
 	type R2ObjectMeta
 } from '../lib/r2Files';
 
@@ -143,7 +141,7 @@ const parseSetDefFilesByLabel = (setDefText: string): Map<string, SetDefFileRef[
 	const filesByLabel = new Map<string, SetDefFileRef[]>();
 	for (const { label, fileName } of parseSetDefDocumentLevels(setDefText)) {
 		// Store the normalized filename plus the explicit-relative marker.
-		// Path resolution is deferred to the caller (discoverCatalogFiles),
+		// Path resolution is deferred to the caller,
 		// which has access to the R2 object map and can try the set.def's
 		// directory first with a simfile-root fallback. This matches
 		// the DTX convention — confirmed by the desktop parser at
@@ -4137,45 +4135,3 @@ export const createR2CatalogObjectReader = (bucket: R2Bucket): CatalogObjectRead
 	readHeaderLevel: (key, maxBytes, expectedEtag) =>
 		probeChartHeaderLevel(bucket, key, maxBytes, expectedEtag)
 });
-
-/**
- * Compatibility wrapper used by the legacy matching tests: list the song
- * prefix, run the matcher over the prelisted objects, then map the returned
- * exact keys to public URLs. Test-only after this task; the Worker reads D1.
- */
-export const discoverCatalogFiles = async (
-	bucket: R2Bucket,
-	{ simfileId, dtxFiles, publicBaseUrl }: CatalogDiscoveryOptions,
-	logger: WorkerLogger
-): Promise<CatalogFileDiscovery> => {
-	const prefix = `${simfileId}/`;
-	const objects = (await listAllR2Objects(bucket, prefix)).filter(
-		(obj: R2ObjectMeta) => obj.key.length > prefix.length
-	);
-	const objectsByKey = new Map(objects.map((obj: R2ObjectMeta) => [obj.key, obj]));
-	const match = await matchCatalogFiles(
-		objects,
-		{ simfileId, dtxFiles },
-		createR2CatalogObjectReader(bucket),
-		logger
-	);
-
-	const charts = dtxFiles.map((file, index): CatalogChartFile => {
-		const key = match.chartKeys[index];
-		const object = key ? objectsByKey.get(key) : undefined;
-		if (!object) {
-			return { ...file, fileUrl: null, fileSizeBytes: null, fileEncoding: 'SHIFT_JIS' };
-		}
-		return {
-			...file,
-			fileUrl: toPublicR2Url(publicBaseUrl, object.key),
-			fileSizeBytes: object.size,
-			fileEncoding: 'SHIFT_JIS'
-		};
-	});
-
-	return {
-		previewUrl: match.previewKey ? toPublicR2Url(publicBaseUrl, match.previewKey) : null,
-		charts
-	};
-};

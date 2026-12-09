@@ -2,6 +2,7 @@ import DataLoader from 'dataloader';
 import type { D1Database } from '@cloudflare/workers-types';
 import {
 	listChartsWithObjects,
+	listSimfileContentExistence,
 	listSimfileObjects,
 	type ChartObjectRow,
 	type SimfileObjectRow
@@ -25,6 +26,20 @@ export const createSimfileInventoryLoader = (
 			const bySimfileId = await listSimfileObjects(db, [...simfileIds]);
 			// DataLoader requires one value per requested key, in input order.
 			return simfileIds.map((id) => bySimfileId.get(id) ?? []);
+		},
+		{ maxBatchSize: INVENTORY_BATCH_SIZE }
+	);
+
+/**
+ * Batched boolean loader for list pages that need only catalog-content
+ * existence, excluding preview.jpg/preview.mp3. Kept separate from the full
+ * inventory loader so those pages do not hydrate every object row.
+ */
+export const createSimfileContentExistenceLoader = (db: D1Database): DataLoader<number, boolean> =>
+	new DataLoader(
+		async (simfileIds) => {
+			const existsBySimfileId = await listSimfileContentExistence(db, [...simfileIds]);
+			return simfileIds.map((id) => existsBySimfileId.get(id) ?? false);
 		},
 		{ maxBatchSize: INVENTORY_BATCH_SIZE }
 	);

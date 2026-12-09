@@ -497,6 +497,43 @@ async fn upload_file_to_api_posts_multipart_with_desktop_headers_and_strips_firs
 }
 
 #[tokio::test]
+async fn upload_file_to_api_uses_target_file_name_without_changing_the_source_path() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let song_folder = temp.path().join("song");
+    fs::create_dir(&song_folder).expect("song dir");
+    fs::write(song_folder.join("EXT.DTX"), b"chart").expect("chart file");
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/upload"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "message": "File uploaded successfully",
+            "file": { "fileName": "ext.dtx", "key": "42/ext.dtx" }
+        })))
+        .mount(&server)
+        .await;
+
+    let result = upload_file_to_api(
+        &server.uri(),
+        "token-1",
+        "EXT.DTX",
+        song_folder.to_str().expect("utf8 path"),
+        temp.path().to_str().expect("utf8 workspace"),
+        "42",
+        Some("ext.dtx"),
+    )
+    .await;
+
+    assert_eq!(result["success"], true);
+    let requests = server.received_requests().await.expect("received requests");
+    let body = String::from_utf8_lossy(&requests[0].body);
+    assert!(
+        body.contains("filename=\"ext.dtx\""),
+        "multipart body must use the existing cloud filename: {body}"
+    );
+}
+
+#[tokio::test]
 async fn upload_file_to_api_rejects_paths_outside_song_folder() {
     let temp = tempfile::tempdir().expect("tempdir");
     let song_folder = temp.path().join("song");
@@ -520,6 +557,7 @@ async fn upload_file_to_api_rejects_paths_outside_song_folder() {
         song_folder.to_str().expect("utf8 path"),
         temp.path().to_str().expect("utf8 workspace"),
         "42",
+        None,
     )
     .await;
 
@@ -776,6 +814,7 @@ async fn upload_file_to_api_fails_when_song_folder_is_missing() {
         "/this/path/does/not/exist",
         workspace.path().to_str().expect("utf8 workspace"),
         "42",
+        None,
     )
     .await;
 
@@ -825,6 +864,7 @@ async fn upload_file_to_api_fails_when_file_missing_within_folder() {
         temp.path().to_str().expect("utf8 path"),
         temp.path().to_str().expect("utf8 workspace"),
         "42",
+        None,
     )
     .await;
 
@@ -1168,6 +1208,7 @@ async fn upload_file_to_api_fails_when_song_folder_missing() {
         "/nonexistent-folder-12345",
         workspace.path().to_str().unwrap(),
         "sim-1",
+        None,
     )
     .await;
 
@@ -1188,6 +1229,7 @@ async fn upload_file_to_api_fails_when_file_missing() {
         dir.path().to_str().unwrap(),
         dir.path().to_str().unwrap(),
         "sim-1",
+        None,
     )
     .await;
 
@@ -1213,6 +1255,7 @@ async fn upload_file_to_api_rejects_path_outside_song_folder() {
         song_dir.path().to_str().unwrap(),
         song_dir.path().to_str().unwrap(),
         "sim-1",
+        None,
     )
     .await;
 
@@ -1237,6 +1280,7 @@ async fn upload_file_to_api_rejects_song_folder_outside_workspace() {
         outside_song.to_str().unwrap(),
         workspace.path().to_str().unwrap(),
         "sim-1",
+        None,
     )
     .await;
 

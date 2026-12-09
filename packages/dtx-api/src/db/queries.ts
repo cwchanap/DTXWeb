@@ -675,19 +675,46 @@ export const listSimfileObjects = async (
 	return result;
 };
 
-/** Deterministic preview candidate: top-level first, then BINARY full key. */
-export const getInventoryPreviewKey = async (
+/** Mirrors r2Files.isPreviewKey for either preview basename, case-insensitively. */
+const previewAssetPredicate = (): SQL => sql`(
+	lower(substr(${simfileObjects.key}, -11)) IN ('preview.jpg', 'preview.mp3')
+	AND (length(${simfileObjects.key}) = 11 OR substr(${simfileObjects.key}, -12, 1) = '/')
+)`;
+
+/**
+ * Batched content-existence probe keyed by simfile ID. EXISTS stops at the
+ * first non-preview object instead of hydrating every inventory row for list
+ * pages that select only hasUploadedFiles.
+ */
+export const listSimfileContentExistence = async (
 	db: D1Database,
-	simfileId: number
-): Promise<string | null> => {
+	simfileIds: number[]
+): Promise<Map<number, boolean>> => {
+	const result = new Map<number, boolean>();
+	const uniqueIds = [...new Set(simfileIds)];
+	for (const id of uniqueIds) result.set(id, false);
+	if (uniqueIds.length === 0) return result;
+
 	const orm = createDrizzleDb(db);
-	const [row] = await orm
-		.select({ key: simfileObjects.key })
-		.from(simfileObjects)
-		.where(and(eq(simfileObjects.simfileId, simfileId), previewMp3Predicate()))
-		.orderBy(previewTopLevelRank(simfileId), asc(simfileObjects.key))
-		.limit(1);
-	return row?.key ?? null;
+	const CHUNK_SIZE = 100;
+	for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+		const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+		const values = sql.join(
+			chunk.map((id) => sql`(${id})`),
+			sql`, `
+		);
+		const rows = await orm.all<{ simfileId: number; hasContent: number }>(sql`
+			WITH input(simfile_id) AS (VALUES ${values})
+			SELECT input.simfile_id AS "simfileId", EXISTS (
+				SELECT 1 FROM ${simfileObjects}
+				WHERE ${simfileObjects.simfileId} = input.simfile_id
+					AND NOT ${previewAssetPredicate()}
+			) AS "hasContent"
+			FROM input
+		`);
+		for (const row of rows) result.set(row.simfileId, row.hasContent === 1);
+	}
+	return result;
 };
 
 /**
@@ -996,26 +1023,6 @@ export const upsertChartScoreAndReplaceScores = async (
 	return chartScore;
 };
 
-export const getUserChartScore = async (
-	db: D1Database,
-	userId: string,
-	chartId: number
-): Promise<{ chartScore: ChartScoreRow; scores: ScoreRow[] } | null> => {
-	const orm = createDrizzleDb(db);
-	const [chartScore] = await orm
-		.select()
-		.from(chartScores)
-		.where(and(eq(chartScores.userId, userId), eq(chartScores.chartId, chartId)))
-		.limit(1);
-	if (!chartScore) return null;
-	const scoreRows = await orm
-		.select()
-		.from(scores)
-		.where(eq(scores.chartScoreId, chartScore.id))
-		.orderBy(desc(scores.isBest), asc(scores.displayOrder));
-	return { chartScore, scores: scoreRows };
-};
-
 export const listUserScoredSimfiles = async (
 	db: D1Database,
 	options: { userId: string; page?: number; pageSize?: number }
@@ -1104,7 +1111,7 @@ export const listUserScoredSimfiles = async (
 };
 
 /**
- * Batched sibling of getUserChartScore: fetches the caller's chart_scores +
+ * Batched caller score lookup: fetches the caller's chart_scores +
  * their scores for many charts at once. Two D1 queries per 99-chart chunk
  * (one for the aggregate rows, one for all their scores), so a scored-simfiles
  * page does not fan out into 2 queries per chart. D1 limits each statement to

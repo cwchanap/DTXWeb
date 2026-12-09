@@ -1,5 +1,5 @@
 {
-	"$schema": "../../node_modules/wrangler/config-schema.json",
+	"$schema": "../../../node_modules/wrangler/config-schema.json",
 	"name": "dtx-inventory-backfill-local",
 	"compatibility_date": "2025-01-01",
 	"compatibility_flags": ["nodejs_compat"],

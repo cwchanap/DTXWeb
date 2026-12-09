@@ -18,7 +18,8 @@
 		uploadFile: (
 			fileName: string,
 			songFolderPath: string,
-			simfileId: string
+			simfileId: string,
+			targetFileName?: string
 		) => Promise<{ success: boolean; error?: string }>;
 		songFolderPath: string;
 		disableUploads: boolean;

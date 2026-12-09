@@ -442,6 +442,7 @@ describe('uploadScores', () => {
 			makeCtx({
 				user: { id: 'user-1' } as never,
 				inventoryLoader: { clear: vi.fn() } as never,
+				inventoryExistenceLoader: { clear: vi.fn() } as never,
 				chartLoader: { clear: vi.fn() } as never
 			}),
 			{

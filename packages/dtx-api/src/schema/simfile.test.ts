@@ -18,6 +18,7 @@ vi.mock('../db/queries', async () => {
 		updateSimfileDriveFile: vi.fn(),
 		deleteSimfile: vi.fn(),
 		listSimfileObjects: vi.fn(),
+		listSimfileContentExistence: vi.fn(),
 		listChartsWithObjects: vi.fn(),
 		listUserChartScores: vi.fn()
 	};
@@ -31,9 +32,14 @@ const mockedNextDisplayId = vi.mocked(getNextDisplayId);
 const mockedUpdate = vi.mocked(updateSimfile);
 const mockedUpdateDriveFile = vi.mocked(updateSimfileDriveFile);
 
-const { listSimfileObjects, listChartsWithObjects, listUserChartScores } =
-	await import('../db/queries');
+const {
+	listSimfileObjects,
+	listSimfileContentExistence,
+	listChartsWithObjects,
+	listUserChartScores
+} = await import('../db/queries');
 const mockedListObjects = vi.mocked(listSimfileObjects);
+const mockedListContentExistence = vi.mocked(listSimfileContentExistence);
 const mockedListCharts = vi.mocked(listChartsWithObjects);
 const mockedListChartScores = vi.mocked(listUserChartScores);
 
@@ -553,6 +559,7 @@ const inventoryMap = (entries: Record<number, InventoryFixture[]>) =>
 describe('D1 inventory reader (files, chart metadata, preview)', () => {
 	beforeEach(() => {
 		mockedListObjects.mockReset().mockResolvedValue(new Map());
+		mockedListContentExistence.mockReset().mockResolvedValue(new Map());
 		mockedListCharts.mockReset().mockResolvedValue([]);
 	});
 
@@ -768,6 +775,7 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 				]
 			})
 		);
+		mockedListContentExistence.mockResolvedValueOnce(new Map([[42, false]]));
 		const previewOnly = await runQuery(makeCtx(), {
 			query: '{ simfile(id: "42") { hasUploadedFiles } }'
 		});
@@ -782,13 +790,14 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 				]
 			})
 		);
+		mockedListContentExistence.mockResolvedValueOnce(new Map([[42, true]]));
 		const withCatalog = await runQuery(makeCtx(), {
 			query: '{ simfile(id: "42") { hasUploadedFiles } }'
 		});
 		expect(withCatalog.data?.simfile).toEqual({ hasUploadedFiles: true });
 	});
 
-	it('shares one inventory batch across files and hasUploadedFiles in a list query', async () => {
+	it('uses separate batched inventory loaders for files and hasUploadedFiles in a list query', async () => {
 		const sim1 = { ...publishedSimfile, id: 1 };
 		const sim2 = { ...publishedSimfile, id: 2 };
 		const mockedList = vi.mocked((await import('../db/queries')).listSimfiles);
@@ -800,6 +809,12 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 			})
 		);
 
+		mockedListContentExistence.mockResolvedValueOnce(
+			new Map([
+				[1, true],
+				[2, false]
+			])
+		);
 		const result = await runQuery(makeCtx(), {
 			query: `{
 				simfiles(scope: PUBLISHED, pageSize: 2) {
@@ -815,9 +830,11 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 				{ id: '2', files: [{ key: '2/preview.jpg' }], hasUploadedFiles: false }
 			]
 		});
-		// Both fields resolve through the one request inventory loader.
+		// Each field uses its own request-scoped loader, with one batch per loader.
 		expect(mockedListObjects).toHaveBeenCalledTimes(1);
 		expect(mockedListObjects).toHaveBeenCalledWith(expect.anything(), [1, 2]);
+		expect(mockedListContentExistence).toHaveBeenCalledTimes(1);
+		expect(mockedListContentExistence).toHaveBeenCalledWith(expect.anything(), [1, 2]);
 	});
 
 	it('issues one inventory query and one indexed join for a combined list read', async () => {
@@ -910,6 +927,7 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 		mockedListObjects.mockRejectedValue(new Error('D1 unavailable'));
+		mockedListContentExistence.mockRejectedValue(new Error('D1 unavailable'));
 
 		const filesResult = await runQuery(makeCtx(), {
 			query: '{ simfile(id: "42") { files { key } } }'
@@ -974,6 +992,7 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 			}
 		]);
 
+		mockedListContentExistence.mockResolvedValueOnce(new Map([[7, true]]));
 		const result = await runQuery(
 			makeCtx({ env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://cdn.example' } }),
 			{

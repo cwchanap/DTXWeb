@@ -284,20 +284,26 @@
 		// Create merged file objects
 		const merged: MergedFile[] = [];
 
-		// Add all valid cloud files first (using the already filtered array)
-		validCloudFiles.forEach((cloudFile) => {
-			let userFileName = cloudFile.fileName;
-			let userFile = processedUserFiles.get(userFileName);
-			if (!userFile) {
-				const cloudNameLower = cloudFile.fileName.toLowerCase();
-				for (const [candidateName, candidateFile] of processedUserFiles) {
-					if (candidateName.toLowerCase() === cloudNameLower) {
-						userFileName = candidateName;
-						userFile = candidateFile;
-						break;
-					}
+		const cloudEntries = validCloudFiles.map((cloudFile) => {
+			const userFile = processedUserFiles.get(cloudFile.fileName);
+			if (userFile) processedUserFiles.delete(cloudFile.fileName);
+			return { cloudFile, userFile };
+		});
+
+		cloudEntries.forEach((entry) => {
+			if (entry.userFile) return;
+			const cloudNameLower = entry.cloudFile.fileName.toLowerCase();
+			for (const [candidateName, candidateFile] of processedUserFiles) {
+				if (candidateName.toLowerCase() === cloudNameLower) {
+					entry.userFile = candidateFile;
+					processedUserFiles.delete(candidateName);
+					break;
 				}
 			}
+		});
+
+		// Add all valid cloud files first (using the already filtered array)
+		cloudEntries.forEach(({ cloudFile, userFile }) => {
 			merged.push({
 				name: userFile?.name ?? cloudFile.fileName,
 				size: cloudFile.size,
@@ -308,11 +314,6 @@
 				userFile,
 				uploadFileName: userFile ? cloudFile.fileName : undefined
 			});
-
-			// Remove from the map so we don't process it again
-			if (userFile) {
-				processedUserFiles.delete(userFileName);
-			}
 		});
 
 		// Add remaining user files that don't exist in the cloud

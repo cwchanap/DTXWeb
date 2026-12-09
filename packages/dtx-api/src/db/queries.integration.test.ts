@@ -38,6 +38,7 @@ import {
 	createDrizzleDb,
 	upsertSimfileObject,
 	listSimfileObjects,
+	listSimfileContentExistence,
 	buildPreviewKeyUpdate,
 	buildSimfileObjectUpsert,
 	replaceSimfileObjects,
@@ -1993,6 +1994,64 @@ describe('simfile object inventory (real D1)', () => {
 		]);
 		expect(listed.get(song2)!.map((row) => row.key)).toEqual([`${song2}/a.dtx`]);
 		expect(listed.get(999)).toEqual([]);
+	});
+
+	it('returns false for empty input, unknown IDs, and inventory-free songs', async () => {
+		const songId = await seedInventorySong();
+
+		expect(await listSimfileContentExistence(db, [])).toEqual(new Map());
+		expect(await listSimfileContentExistence(db, [songId, 999])).toEqual(
+			new Map([
+				[songId, false],
+				[999, false]
+			])
+		);
+	});
+
+	it('excludes preview basenames case-insensitively without excluding suffix names', async () => {
+		const previewSong = await seedInventorySong('Preview only');
+		const suffixSong = await seedInventorySong('Suffix files');
+		for (const [simfileId, key] of [
+			[previewSong, `${previewSong}/PREVIEW.JPG`],
+			[previewSong, `${previewSong}/sub/PREVIEW.MP3`],
+			[suffixSong, `${suffixSong}/xpreview.jpg`],
+			[suffixSong, `${suffixSong}/mypreview.mp3`]
+		] as const) {
+			await upsertSimfileObject(db, {
+				key,
+				simfileId,
+				size: 1,
+				uploaded: '2026-01-01T00:00:00.000Z'
+			});
+		}
+
+		expect(await listSimfileContentExistence(db, [previewSong, suffixSong])).toEqual(
+			new Map([
+				[previewSong, false],
+				[suffixSong, true]
+			])
+		);
+	});
+
+	it('chunks content-existence reads over 100 simfile IDs', async () => {
+		const songs = Array.from({ length: 101 }, (_, index) => index + 1);
+		await db.exec(
+			`INSERT INTO simfiles (id, title, artist, bpm, user_id) VALUES ${songs
+				.map((id) => `(${id}, 'Song ${id}', 'A', 120, 'user-1')`)
+				.join(',')}`
+		);
+		await db.exec(
+			`INSERT INTO simfile_objects (key, simfile_id, size, uploaded) VALUES ${songs
+				.slice(0, 100)
+				.map((id) => `('${id}/chart.dtx', ${id}, ${id}, '2026-01-01T00:00:00.000Z')`)
+				.join(',')}, ('101/preview.jpg', 101, 101, '2026-01-01T00:00:00.000Z')`
+		);
+
+		const existence = await listSimfileContentExistence(db, [...songs].reverse());
+		expect(existence.size).toBe(101);
+		expect(existence.get(1)).toBe(true);
+		expect(existence.get(100)).toBe(true);
+		expect(existence.get(101)).toBe(false);
 	});
 
 	it('chunks inventory reads over 100 simfile IDs', async () => {

@@ -391,6 +391,43 @@ describe('UploadedAssetFiles', () => {
 		});
 	});
 
+	it('prefers an exact-case cloud match before case-insensitive fallback', async () => {
+		const uploadFile = vi.fn().mockResolvedValue({ success: true });
+		const localFile = new File(['content'], 'bas.dtx', { type: 'text/plain' });
+		const loadAssetFiles = vi.fn().mockResolvedValue([
+			{
+				fileName: 'BAS.dtx',
+				size: 100,
+				lastModified: '2024-01-01T00:00:00Z',
+				key: '42/BAS.dtx'
+			},
+			{
+				fileName: 'bas.dtx',
+				size: 100,
+				lastModified: '2024-01-01T00:00:00Z',
+				key: '42/bas.dtx'
+			}
+		]);
+		render(UploadedAssetFiles, {
+			props: makeProps({
+				simfileId: '42',
+				isDesktop: true,
+				songFolderPath: '/songs/song',
+				userFiles: [localFile],
+				loadAssetFiles,
+				uploadFile
+			})
+		});
+
+		await waitFor(() => screen.getByRole('button', { name: /Bulk Upload/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Bulk Upload/i }));
+
+		await waitFor(() => {
+			expect(uploadFile).toHaveBeenCalledTimes(1);
+			expect(uploadFile).toHaveBeenCalledWith('bas.dtx', '/songs/song', '42', 'bas.dtx');
+		});
+	});
+
 	it('uploads a case-insensitive replacement under the existing cloud file name', async () => {
 		const uploadFile = vi.fn().mockResolvedValue({ success: true });
 		const localFile = new File(['content'], 'EXT.DTX', { type: 'text/plain' });

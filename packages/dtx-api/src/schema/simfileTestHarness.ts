@@ -5,6 +5,7 @@ import type { Ctx } from '../context';
 import type { Env } from '../env';
 import {
 	createSimfileChartLoader,
+	createSimfileContentExistenceLoader,
 	createSimfileInventoryLoader
 } from '../services/inventoryLoaders';
 
@@ -41,11 +42,15 @@ export const makeCtx = (overrides: Partial<Ctx> = {}): Ctx => {
 		logger: workerLogger,
 		ownerByIdCache: new Map(),
 		inventoryLoader: undefined as unknown as Ctx['inventoryLoader'],
+		inventoryExistenceLoader: undefined as unknown as Ctx['inventoryExistenceLoader'],
 		chartLoader: undefined as unknown as Ctx['chartLoader'],
 		...overrides
 	};
 	ctx.inventoryLoader =
 		overrides.inventoryLoader ?? createSimfileInventoryLoader(ctx.db as Ctx['db']);
+	ctx.inventoryExistenceLoader =
+		overrides.inventoryExistenceLoader ??
+		createSimfileContentExistenceLoader(ctx.db as Ctx['db']);
 	ctx.chartLoader = overrides.chartLoader ?? createSimfileChartLoader(ctx.db as Ctx['db']);
 	return ctx;
 };

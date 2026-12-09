@@ -55,8 +55,13 @@ const { mockDesktopHost, mockHostInvoke } = vi.hoisted(() => {
 			),
 			exportSongToZip: vi.fn((params: unknown) => hostInvoke('export-song-to-zip', params)),
 			parseDtxFiles: vi.fn((folderPath: string) => hostInvoke('parse-dtx-files', folderPath)),
-			uploadFile: vi.fn((fileName: string, songFolderPath: string, simfileId: string) =>
-				hostInvoke('upload-file', fileName, songFolderPath, simfileId)
+			uploadFile: vi.fn(
+				(
+					fileName: string,
+					songFolderPath: string,
+					simfileId: string,
+					targetFileName?: string
+				) => hostInvoke('upload-file', fileName, songFolderPath, simfileId, targetFileName)
 			),
 			uploadSongZipToGoogleDrive: vi.fn(),
 			cancelGoogleDriveUpload: vi.fn(),
@@ -629,6 +634,71 @@ describe('SongDetails', () => {
 				'create-simfile-record',
 				expect.anything()
 			);
+		});
+
+		it('waits for a replacement parse when the effect reruns for the same path', async () => {
+			authState = { ...authState, isAuthenticated: true };
+			type Parsed = {
+				bpm: number;
+				artist: string;
+				levels: Array<{ label: string; level: number; fileName: string }>;
+			};
+			const parseA = deferred<Parsed>();
+			const parseB = deferred<Parsed>();
+			let parseCalls = 0;
+			mockHostInvoke.mockImplementation(async (channel: string) => {
+				if (channel === 'parse-dtx-files') {
+					parseCalls += 1;
+					return parseCalls === 1 ? parseA.promise : parseB.promise;
+				}
+				if (channel === 'get-next-display-id') return 42;
+				if (channel === 'create-simfile-record') return createdSimfileResponse('A');
+				return { files: [] };
+			});
+
+			const song = makeNode('A', '/test/A', { containsDtxFiles: true });
+			const { rerender } = render(SongDetails, { props: { song } });
+			await waitFor(() => expect(parseCalls).toBe(1));
+
+			const chartDetailProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+			const savePromise = chartDetailProps?.$$events?.onSave?.({ detail: saveDetail });
+
+			await rerender({
+				props: {
+					song: {
+						...song,
+						linkedSimFile: { ...makeLinkedSimFile(), bpm: null as unknown as number }
+					}
+				}
+			});
+			await waitFor(() => expect(parseCalls).toBe(2));
+
+			parseA.resolve({
+				bpm: 111,
+				artist: 'old',
+				levels: [{ label: 'OLD', level: 1, fileName: 'old.dtx' }]
+			});
+			await tick();
+			expect(mockHostInvoke).not.toHaveBeenCalledWith(
+				'create-simfile-record',
+				expect.anything()
+			);
+
+			parseB.resolve({
+				bpm: 222,
+				artist: 'new',
+				levels: [{ label: 'NEW', level: 9, fileName: 'new.dtx' }]
+			});
+			await savePromise;
+
+			await waitFor(() => {
+				expect(mockHostInvoke).toHaveBeenCalledWith(
+					'create-simfile-record',
+					expect.objectContaining({
+						levels: [{ label: 'NEW', level: 9, fileName: 'new.dtx' }]
+					})
+				);
+			});
 		});
 
 		it('saves the current song when the stale parse resolves after it', async () => {

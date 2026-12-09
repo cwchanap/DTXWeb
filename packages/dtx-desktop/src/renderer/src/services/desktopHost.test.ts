@@ -387,6 +387,17 @@ describe('desktopHost', () => {
 			}
 		);
 		await expectTauriInvoke(
+			{ success: true },
+			() => desktopHost.uploadFile('EXT.DTX', '/songs/A', '42', 'ext.dtx'),
+			'upload_file',
+			{
+				fileName: 'EXT.DTX',
+				songFolderPath: '/songs/A',
+				simfileId: '42',
+				targetFileName: 'ext.dtx'
+			}
+		);
+		await expectTauriInvoke(
 			'/path/songs.db',
 			() => desktopHost.defaultDtxmaniaDbPath(),
 			'default_dtxmania_db_path'

@@ -4,6 +4,7 @@ import { workerLogger, type WorkerLogger } from './lib/workerLogger';
 import type { ChartObjectRow, SimfileObjectRow } from './db/queries';
 import {
 	createSimfileChartLoader,
+	createSimfileContentExistenceLoader,
 	createSimfileInventoryLoader
 } from './services/inventoryLoaders';
 import { resolveAuthSession, type ApiAuthSession, type ApiAuthUser } from './auth/session';
@@ -25,6 +26,7 @@ export type Ctx = {
 	logger: WorkerLogger;
 	ownerByIdCache: Map<string, OwnerCacheEntry | null>;
 	inventoryLoader: DataLoader<number, SimfileObjectRow[]>;
+	inventoryExistenceLoader: DataLoader<number, boolean>;
 	chartLoader: DataLoader<number, Map<number, ChartObjectRow>>;
 };
 
@@ -41,6 +43,7 @@ export const createContext = async (request: Request, env: Env): Promise<Ctx> =>
 		logger: workerLogger,
 		ownerByIdCache: new Map(),
 		inventoryLoader: createSimfileInventoryLoader(env.DB),
+		inventoryExistenceLoader: createSimfileContentExistenceLoader(env.DB),
 		chartLoader: createSimfileChartLoader(env.DB)
 	};
 };

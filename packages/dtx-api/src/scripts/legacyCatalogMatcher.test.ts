@@ -1,7 +1,14 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { discoverCatalogFiles } from './legacyCatalogMatcher';
+import {
+	createR2CatalogObjectReader,
+	matchCatalogFiles,
+	type CatalogChartFile,
+	type CatalogDiscoveryOptions,
+	type CatalogFileDiscovery
+} from './legacyCatalogMatcher';
+import { listAllR2Objects, toPublicR2Url, type R2ObjectMeta } from '../lib/r2Files';
 import { parseSetDef } from '@dtx/common/encoding';
 import type { R2Bucket } from '@cloudflare/workers-types';
 import type { WorkerLogger } from '../lib/workerLogger';
@@ -50,6 +57,46 @@ const encodeUtf16BeWithBom = (text: string): ArrayBuffer => {
 const encodeUtf16LeNoBom = (text: string): ArrayBuffer => encodeUtf16LeWithBom(text).slice(2);
 
 const encodeUtf16BeNoBom = (text: string): ArrayBuffer => encodeUtf16BeWithBom(text).slice(2);
+
+// Test-local compatibility harness: list the song prefix, run the matcher,
+// then map exact keys to public URLs. Keeping it here leaves no dead Worker
+// production export while preserving the legacy behavior corpus.
+const discoverCatalogFiles = async (
+	bucket: R2Bucket,
+	{ simfileId, dtxFiles, publicBaseUrl }: CatalogDiscoveryOptions,
+	logger: WorkerLogger
+): Promise<CatalogFileDiscovery> => {
+	const prefix = `${simfileId}/`;
+	const objects = (await listAllR2Objects(bucket, prefix)).filter(
+		(obj: R2ObjectMeta) => obj.key.length > prefix.length
+	);
+	const objectsByKey = new Map(objects.map((obj: R2ObjectMeta) => [obj.key, obj]));
+	const match = await matchCatalogFiles(
+		objects,
+		{ simfileId, dtxFiles },
+		createR2CatalogObjectReader(bucket),
+		logger
+	);
+
+	const charts = dtxFiles.map((file, index): CatalogChartFile => {
+		const key = match.chartKeys[index];
+		const object = key ? objectsByKey.get(key) : undefined;
+		if (!object) {
+			return { ...file, fileUrl: null, fileSizeBytes: null, fileEncoding: 'SHIFT_JIS' };
+		}
+		return {
+			...file,
+			fileUrl: toPublicR2Url(publicBaseUrl, object.key),
+			fileSizeBytes: object.size,
+			fileEncoding: 'SHIFT_JIS'
+		};
+	});
+
+	return {
+		previewUrl: match.previewKey ? toPublicR2Url(publicBaseUrl, match.previewKey) : null,
+		charts
+	};
+};
 
 const makeBucket = (
 	objectsPerCall: Array<Array<{ key: string; size: number; uploaded: Date; etag?: string }>>

@@ -8,6 +8,7 @@ import {
 	GraphQLString
 } from 'graphql';
 import { describe, expect, it } from 'vitest';
+import type { R2Bucket } from '@cloudflare/workers-types';
 import { schema as apiSchema } from '../schema';
 import {
 	buildScenarios,
@@ -17,6 +18,7 @@ import {
 	schemaWithSimfileChartFilter,
 	summarizeScenarios,
 	validateResponses,
+	wrapReadOnlyBucket,
 	type CorpusRow,
 	type ParityFailure,
 	type ParityScenario,
@@ -116,6 +118,42 @@ const run = (options: FakeOptions = {}) => {
 		failures: validateResponses(scenarios, makeResponses(scenarios, options), corpus)
 	};
 };
+
+describe('read-only R2 wrapper', () => {
+	it('preserves object method receivers when normalizing a get result', async () => {
+		const sourceKey = '42/chart.dtx';
+		const source = {
+			key: sourceKey,
+			body: null,
+			arrayBuffer(this: { key: string }) {
+				if (this.key !== sourceKey) throw new Error('detached arrayBuffer receiver');
+				return Promise.resolve(new ArrayBuffer(1));
+			},
+			text(this: { key: string }) {
+				if (this.key !== sourceKey) throw new Error('detached text receiver');
+				return Promise.resolve('text');
+			},
+			json(this: { key: string }) {
+				if (this.key !== sourceKey) throw new Error('detached json receiver');
+				return Promise.resolve({ ok: true });
+			},
+			blob(this: { key: string }) {
+				if (this.key !== sourceKey) throw new Error('detached blob receiver');
+				return Promise.resolve(new Blob(['text'], { type: 'text/plain' }));
+			}
+		};
+		const bucket = { get: async () => source } as unknown as R2Bucket;
+		const wrapped = wrapReadOnlyBucket(bucket, { branch: {}, base: {} }, () => 'branch');
+
+		const result = await wrapped.get(sourceKey);
+
+		expect(result).not.toBeNull();
+		await expect(result!.arrayBuffer()).resolves.toBeInstanceOf(ArrayBuffer);
+		await expect(result!.text()).resolves.toBe('text');
+		await expect(result!.json()).resolves.toEqual({ ok: true });
+		await expect(result!.blob()).resolves.toBeInstanceOf(Blob);
+	});
+});
 
 describe('parity response trust', () => {
 	it('accepts complete successful lists and details', () => {

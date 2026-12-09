@@ -923,6 +923,21 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 		expect(mockedListObjects.mock.calls[1][1][0]).toBe(101);
 	});
 
+	it('chunks a 101-ID content-existence batch into 100-ID queries in input order', async () => {
+		const ctx = makeCtx();
+		mockedListContentExistence.mockResolvedValue(new Map());
+		const ids = Array.from({ length: 101 }, (_, index) => index + 1);
+
+		const loaded = await ctx.inventoryExistenceLoader.loadMany(ids);
+
+		expect(loaded).toHaveLength(101);
+		expect(mockedListContentExistence).toHaveBeenCalledTimes(2);
+		expect(mockedListContentExistence.mock.calls[0][1]).toHaveLength(100);
+		expect(mockedListContentExistence.mock.calls[1][1]).toHaveLength(1);
+		expect(mockedListContentExistence.mock.calls[0][1][0]).toBe(1);
+		expect(mockedListContentExistence.mock.calls[1][1][0]).toBe(101);
+	});
+
 	it('propagates inventory failures for files and falls back to false for hasUploadedFiles', async () => {
 		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);

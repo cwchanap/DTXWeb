@@ -506,5 +506,8 @@ describe('parseBackfillArgs', () => {
 		expect(() => parseBackfillArgs(['--env=local', '--ids=0'])).toThrow(
 			'--ids must be positive integers'
 		);
+		expect(() => parseBackfillArgs(['--env=local', '--ids='])).toThrow(
+			'--ids must be positive integers'
+		);
 	});
 });

@@ -353,10 +353,10 @@ const normalizeBody = (result: Record<string, unknown>): Record<string, unknown>
 	get body() {
 		return result.body;
 	},
-	arrayBuffer: () => (result.arrayBuffer as () => Promise<ArrayBuffer>)(),
-	text: () => (result.text as () => Promise<string>)(),
-	json: () => (result.json as () => Promise<unknown>)(),
-	blob: () => (result.blob as () => Promise<Blob>)()
+	arrayBuffer: () => (result.arrayBuffer as () => Promise<ArrayBuffer>).call(result),
+	text: () => (result.text as () => Promise<string>).call(result),
+	json: () => (result.json as () => Promise<unknown>).call(result),
+	blob: () => (result.blob as () => Promise<Blob>).call(result)
 });
 
 /**

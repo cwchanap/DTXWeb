@@ -384,7 +384,6 @@ export const parseBackfillArgs = (
 			ids = arg
 				.slice('--ids='.length)
 				.split(',')
-				.filter(Boolean)
 				.map((value) => Number(value));
 			if (ids.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
 				throw new Error('--ids must be positive integers');

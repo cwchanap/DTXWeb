@@ -105,6 +105,12 @@ export const inspectBgmM4aGeneration = async (
 		if (typeof derivative.size !== 'number' || !Number.isFinite(derivative.size)) {
 			throw new Error('BGM derivative HEAD is missing a valid size');
 		}
+		if (
+			!(derivative.uploaded instanceof Date) ||
+			!Number.isFinite(derivative.uploaded.getTime())
+		) {
+			throw new Error('BGM derivative HEAD is missing a valid upload timestamp');
+		}
 		// The Worker returns cached before any Workflow step, so this branch must
 		// record the existing derivative itself or it stays invisible to reads.
 		const inventory = await upsertSimfileObject(env.DB, {
@@ -204,7 +210,8 @@ export const transcodeAndPublishBgmM4a = async (
 		typeof output?.key !== 'string' ||
 		typeof output.size !== 'number' ||
 		!Number.isFinite(output.size) ||
-		!(output.uploaded instanceof Date)
+		!(output.uploaded instanceof Date) ||
+		!Number.isFinite(output.uploaded.getTime())
 	) {
 		throw new Error('BGM derivative put returned incomplete identity');
 	}

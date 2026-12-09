@@ -340,6 +340,25 @@ describe('inspectBgmM4aGeneration', () => {
 		);
 	});
 
+	it('fails loudly when the cached derivative HEAD has an invalid upload timestamp', async () => {
+		const derivative = makeIdentity({
+			key: '42/bgm.m4a',
+			uploaded: 'invalid-date',
+			customMetadata: {
+				'source-etag': capturedSource.etag,
+				'source-version': capturedSource.version,
+				'source-uploaded': capturedSource.uploaded,
+				'transcode-profile': BGM_TRANSCODE_PROFILE
+			}
+		});
+		const harness = makeBucket({ derivative });
+
+		await expect(inspectBgmM4aGeneration(makeEnv(harness.bucket), payload)).rejects.toThrow(
+			'BGM derivative HEAD is missing a valid upload timestamp'
+		);
+		expect(upsertMock).not.toHaveBeenCalled();
+	});
+
 	it.each([
 		['source-version', { 'source-version': 'stale-version' }],
 		['source-uploaded', { 'source-uploaded': '2026-08-27T04:00:00.000Z' }]
@@ -569,6 +588,23 @@ describe('transcodeAndPublishBgmM4a', () => {
 			size: 4,
 			uploaded: capturedSource.uploaded
 		});
+	});
+
+	it('fails loudly when the derivative put returns an invalid upload timestamp', async () => {
+		const harness = makeBucket();
+		const output = makeContainerResponse();
+		getContainerMock.mockReturnValue({
+			fetch: vi.fn().mockResolvedValue(output.response)
+		});
+		harness.put.mockResolvedValueOnce({
+			...makeIdentity({ key: '42/bgm.m4a' }),
+			uploaded: new Date('invalid-date')
+		});
+
+		await expect(
+			transcodeAndPublishBgmM4a(makeEnv(harness.bucket), payload, capturedSource, logger)
+		).rejects.toThrow('BGM derivative put returned incomplete identity');
+		expect(upsertMock).not.toHaveBeenCalled();
 	});
 
 	it('returns superseded and deletes the orphan derivative when the parent was deleted after the put', async () => {

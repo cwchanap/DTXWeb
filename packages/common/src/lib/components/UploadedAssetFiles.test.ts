@@ -418,6 +418,69 @@ describe('UploadedAssetFiles', () => {
 		});
 	});
 
+	it('uploads only one file when differently cased samples share a lowercased target', async () => {
+		const uploadFile = vi.fn().mockResolvedValue({ success: true });
+		const upperSample = new File(['upper-content'], 'BGM.ogg', { type: 'audio/ogg' });
+		const lowerSample = new File(['lower-content'], 'bgm.ogg', { type: 'audio/ogg' });
+		// Charts keep case-sensitive targets, so both must still upload.
+		const upperChart = new File(['upper-chart'], 'BAS.dtx', { type: 'text/plain' });
+		const lowerChart = new File(['lower-chart'], 'bas.dtx', { type: 'text/plain' });
+		render(UploadedAssetFiles, {
+			props: makeProps({
+				simfileId: '42',
+				isDesktop: true,
+				songFolderPath: '/songs/song',
+				userFiles: [upperSample, lowerSample, upperChart, lowerChart],
+				loadAssetFiles: vi.fn().mockResolvedValue([]),
+				uploadFile
+			})
+		});
+
+		await waitFor(() => screen.getByRole('button', { name: /Bulk Upload/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Bulk Upload/i }));
+
+		await waitFor(() => {
+			// 2 samples collapse to one `bgm.ogg` write (exact lowercase source
+			// wins) plus both charts = 3 uploads, never two racing writes.
+			expect(uploadFile).toHaveBeenCalledTimes(3);
+			expect(uploadFile).toHaveBeenCalledWith('bgm.ogg', '/songs/song', '42', 'bgm.ogg');
+			expect(uploadFile).toHaveBeenCalledWith('BAS.dtx', '/songs/song', '42');
+			expect(uploadFile).toHaveBeenCalledWith('bas.dtx', '/songs/song', '42');
+			expect(uploadFile).not.toHaveBeenCalledWith('BGM.ogg', '/songs/song', '42', 'bgm.ogg');
+		});
+	});
+
+	it('does not race a new sample against an existing lowercase cloud row with the same target', async () => {
+		const uploadFile = vi.fn().mockResolvedValue({ success: true });
+		const lowerSample = new File(['lower-content'], 'bgm.ogg', { type: 'audio/ogg' });
+		const upperSample = new File(['upper-content'], 'BGM.ogg', { type: 'audio/ogg' });
+		render(UploadedAssetFiles, {
+			props: makeProps({
+				simfileId: '42',
+				isDesktop: true,
+				songFolderPath: '/songs/song',
+				userFiles: [lowerSample, upperSample],
+				loadAssetFiles: vi.fn().mockResolvedValue([
+					{
+						fileName: 'bgm.ogg',
+						size: 100,
+						lastModified: '2024-01-01T00:00:00Z',
+						key: '42/bgm.ogg'
+					}
+				]),
+				uploadFile
+			})
+		});
+
+		await waitFor(() => screen.getByRole('button', { name: /Bulk Upload/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Bulk Upload/i }));
+
+		await waitFor(() => {
+			expect(uploadFile).toHaveBeenCalledTimes(1);
+			expect(uploadFile).toHaveBeenCalledWith('bgm.ogg', '/songs/song', '42', 'bgm.ogg');
+		});
+	});
+
 	it('prefers an exact-case cloud match before case-insensitive fallback', async () => {
 		const uploadFile = vi.fn().mockResolvedValue({ success: true });
 		const localFile = new File(['content'], 'bas.dtx', { type: 'text/plain' });

@@ -391,6 +391,33 @@ describe('UploadedAssetFiles', () => {
 		});
 	});
 
+	it('publishes new samples under lowercased keys while keeping chart names exact', async () => {
+		const uploadFile = vi.fn().mockResolvedValue({ success: true });
+		const bgm = new File(['content'], 'BGM.ogg', { type: 'audio/ogg' });
+		const chart = new File(['content'], 'EXT.DTX', { type: 'text/plain' });
+		render(UploadedAssetFiles, {
+			props: makeProps({
+				simfileId: '42',
+				isDesktop: true,
+				songFolderPath: '/songs/song',
+				userFiles: [bgm, chart],
+				loadAssetFiles: vi.fn().mockResolvedValue([]),
+				uploadFile
+			})
+		});
+
+		await waitFor(() => screen.getByRole('button', { name: /Bulk Upload/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Bulk Upload/i }));
+
+		await waitFor(() => {
+			expect(uploadFile).toHaveBeenCalledTimes(2);
+			// Local source names stay exact for the host read; only the cloud
+			// target of a new sample is lowercased to match SoundChip lookups.
+			expect(uploadFile).toHaveBeenCalledWith('BGM.ogg', '/songs/song', '42', 'bgm.ogg');
+			expect(uploadFile).toHaveBeenCalledWith('EXT.DTX', '/songs/song', '42');
+		});
+	});
+
 	it('prefers an exact-case cloud match before case-insensitive fallback', async () => {
 		const uploadFile = vi.fn().mockResolvedValue({ success: true });
 		const localFile = new File(['content'], 'bas.dtx', { type: 'text/plain' });

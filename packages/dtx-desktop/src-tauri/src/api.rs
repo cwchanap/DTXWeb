@@ -645,9 +645,11 @@ pub async fn upload_file_to_api(
             return api_failure(format!("File not found: {}", file_path.display()));
         }
     };
+    // Fall back only for an all-whitespace target; otherwise keep the target
+    // verbatim (e.g. a leading-space cloud basename) so the upload lands on
+    // the exact object existing references point at.
     let upload_name = target_file_name
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
+        .filter(|name| !name.trim().is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| upload_name_from_file_name(file_name));
     upload_bytes_to_api(base_url, token, bytes, &upload_name, simfile_id, None).await

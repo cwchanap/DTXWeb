@@ -571,6 +571,43 @@ async fn upload_file_to_api_falls_back_to_source_name_for_whitespace_target_file
 }
 
 #[tokio::test]
+async fn upload_file_to_api_preserves_leading_whitespace_in_target_file_name() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let song_folder = temp.path().join("song");
+    fs::create_dir(&song_folder).expect("song dir");
+    fs::write(song_folder.join("EXT.DTX"), b"chart").expect("chart file");
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/upload"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "message": "File uploaded successfully",
+            "file": { "fileName": " EXT.DTX", "key": "42/ EXT.DTX" }
+        })))
+        .mount(&server)
+        .await;
+
+    let result = upload_file_to_api(
+        &server.uri(),
+        "token-1",
+        "EXT.DTX",
+        song_folder.to_str().expect("utf8 path"),
+        temp.path().to_str().expect("utf8 workspace"),
+        "42",
+        Some(" EXT.DTX"),
+    )
+    .await;
+
+    assert_eq!(result["success"], true);
+    let requests = server.received_requests().await.expect("received requests");
+    let body = String::from_utf8_lossy(&requests[0].body);
+    assert!(
+        body.contains("filename=\" EXT.DTX\""),
+        "leading-whitespace target must be preserved verbatim: {body}"
+    );
+}
+
+#[tokio::test]
 async fn upload_file_to_api_rejects_paths_outside_song_folder() {
     let temp = tempfile::tempdir().expect("tempdir");
     let song_folder = temp.path().join("song");

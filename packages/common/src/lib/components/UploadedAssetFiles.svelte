@@ -200,8 +200,9 @@
 				throw new Error('Upload handler is required for desktop uploads');
 			}
 
-			// Host process reads fileName locally; targetFileName preserves the
-			// existing cloud key casing for legacy case-insensitive replacements.
+			// Host process reads fileName locally; targetFileName is the cloud key:
+			// the existing cloud name for replacements, or the lowercased name for
+			// new non-chart files (sample/set.def readers fetch lowercased names).
 			const result = targetFileName
 				? await uploadFile(fileName, songFolderPath, simfileId, targetFileName)
 				: await uploadFile(fileName, songFolderPath, simfileId);
@@ -326,7 +327,13 @@
 					key: '',
 					source: 'local' as const,
 					status: 'new' as const,
-					userFile
+					userFile,
+					// Charts keep their exact name (persisted r2_key is case-sensitive);
+					// new samples/set.def publish lowercased, matching SoundChip's
+					// lowercased references and the hardcoded set.def URL.
+					uploadFileName: fileName.toLowerCase().endsWith('.dtx')
+						? undefined
+						: fileName.toLowerCase()
 				});
 			});
 		}

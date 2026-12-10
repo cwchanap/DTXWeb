@@ -339,36 +339,61 @@ export const firstDiffPath = (left: unknown, right: unknown, path = '$'): string
 	return path;
 };
 
-const normalizeBody = (result: Record<string, unknown>): Record<string, unknown> => ({
-	key: result.key,
-	etag: result.etag,
-	httpEtag: result.httpEtag,
-	size: result.size,
-	uploaded: result.uploaded,
-	httpMetadata: result.httpMetadata,
-	customMetadata: result.customMetadata,
-	range: result.range,
-	checksums: result.checksums,
-	bodyUsed: false,
-	get body() {
-		return result.body;
-	},
-	arrayBuffer: () => (result.arrayBuffer as () => Promise<ArrayBuffer>).call(result),
-	text: () => (result.text as () => Promise<string>).call(result),
-	json: () => (result.json as () => Promise<unknown>).call(result),
-	blob: () => (result.blob as () => Promise<Blob>).call(result)
-});
+const stableCacheKey = (value: unknown): string =>
+	JSON.stringify(value, (_key, nested: unknown) => {
+		if (!nested || typeof nested !== 'object' || Array.isArray(nested)) return nested;
+		return Object.fromEntries(
+			Object.entries(nested).sort(([left], [right]) => left.localeCompare(right))
+		);
+	});
+
+const cacheBodyResult = async (
+	result: Record<string, unknown>
+): Promise<Record<string, unknown>> => {
+	const bytes = await (result.arrayBuffer as () => Promise<ArrayBuffer>).call(result);
+	const copyBytes = () => bytes.slice(0);
+	const contentType = asObject(result.httpMetadata)?.contentType;
+	return {
+		key: result.key,
+		etag: result.etag,
+		httpEtag: result.httpEtag,
+		size: result.size,
+		uploaded: result.uploaded,
+		httpMetadata: result.httpMetadata,
+		customMetadata: result.customMetadata,
+		range: result.range,
+		checksums: result.checksums,
+		bodyUsed: false,
+		get body() {
+			return result.body == null ? null : new Blob([copyBytes()]).stream();
+		},
+		arrayBuffer: () => Promise.resolve(copyBytes()),
+		text: () => Promise.resolve(new TextDecoder().decode(copyBytes())),
+		json: () => Promise.resolve(JSON.parse(new TextDecoder().decode(copyBytes()))),
+		blob: () =>
+			Promise.resolve(
+				new Blob(
+					[copyBytes()],
+					typeof contentType === 'string' ? { type: contentType } : undefined
+				)
+			)
+	};
+};
 
 /**
  * Read-only R2 wrapper: Wrangler's proxy object is consumed on `.body`, so
  * normalize `get` results; reject put/delete and count every call per schema.
+ * The catalog is frozen during parity, so identical reads are deduplicated
+ * without changing the frozen observable state.
  */
 export const wrapReadOnlyBucket = (
 	bucket: R2Bucket,
 	counters: { branch: R2Counters; base: R2Counters },
 	active: () => 'branch' | 'base'
-): R2Bucket =>
-	new Proxy(bucket, {
+): R2Bucket => {
+	const getCache = new Map<string, Promise<Record<string, unknown> | null>>();
+	const listCache = new Map<string, Promise<unknown>>();
+	return new Proxy(bucket, {
 		get(target, property) {
 			const name = String(property);
 			if (name === 'put' || name === 'delete') {
@@ -382,11 +407,36 @@ export const wrapReadOnlyBucket = (
 			if (name === 'get') {
 				return async (key: string, options?: unknown) => {
 					counters[active()][name] = (counters[active()][name] ?? 0) + 1;
-					const result = await (
+					const cacheKey = stableCacheKey([key, options]);
+					const cached = getCache.get(cacheKey);
+					if (cached) return cached;
+					const promise = (
 						value as (k: string, o?: unknown) => Promise<Record<string, unknown> | null>
-					).call(target, key, options);
-					if (!result || typeof result.arrayBuffer !== 'function') return result;
-					return normalizeBody(result);
+					)
+						.call(target, key, options)
+						.then((result) =>
+							result && typeof result.arrayBuffer === 'function'
+								? cacheBodyResult(result)
+								: result
+						);
+					getCache.set(cacheKey, promise);
+					promise.catch(() => getCache.delete(cacheKey));
+					return promise;
+				};
+			}
+			if (name === 'list') {
+				return (options?: unknown) => {
+					counters[active()][name] = (counters[active()][name] ?? 0) + 1;
+					const cacheKey = stableCacheKey([options]);
+					const cached = listCache.get(cacheKey);
+					if (cached) return cached;
+					const promise = (value as (o?: unknown) => Promise<unknown>).call(
+						target,
+						options
+					);
+					listCache.set(cacheKey, promise);
+					promise.catch(() => listCache.delete(cacheKey));
+					return promise;
 				};
 			}
 			return (...args: unknown[]) => {
@@ -395,6 +445,7 @@ export const wrapReadOnlyBucket = (
 			};
 		}
 	}) as R2Bucket;
+};
 
 export const normalizeBranchSdl = (branchSdl: string): string | null => {
 	const inputBlockMatch = /input DtxFileInput \{\n(?: {2}[^\n]+\n)+\}/.exec(branchSdl);

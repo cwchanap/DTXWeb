@@ -120,27 +120,14 @@ const run = (options: FakeOptions = {}) => {
 };
 
 describe('read-only R2 wrapper', () => {
-	it('preserves object method receivers when normalizing a get result', async () => {
+	it('normalizes get body methods from cached bytes', async () => {
 		const sourceKey = '42/chart.dtx';
+		const text = '{"ok":true}';
+		const bytes = new TextEncoder().encode(text).buffer;
 		const source = {
 			key: sourceKey,
 			body: null,
-			arrayBuffer(this: { key: string }) {
-				if (this.key !== sourceKey) throw new Error('detached arrayBuffer receiver');
-				return Promise.resolve(new ArrayBuffer(1));
-			},
-			text(this: { key: string }) {
-				if (this.key !== sourceKey) throw new Error('detached text receiver');
-				return Promise.resolve('text');
-			},
-			json(this: { key: string }) {
-				if (this.key !== sourceKey) throw new Error('detached json receiver');
-				return Promise.resolve({ ok: true });
-			},
-			blob(this: { key: string }) {
-				if (this.key !== sourceKey) throw new Error('detached blob receiver');
-				return Promise.resolve(new Blob(['text'], { type: 'text/plain' }));
-			}
+			arrayBuffer: () => Promise.resolve(bytes.slice(0))
 		};
 		const bucket = { get: async () => source } as unknown as R2Bucket;
 		const wrapped = wrapReadOnlyBucket(bucket, { branch: {}, base: {} }, () => 'branch');
@@ -149,9 +136,40 @@ describe('read-only R2 wrapper', () => {
 
 		expect(result).not.toBeNull();
 		await expect(result!.arrayBuffer()).resolves.toBeInstanceOf(ArrayBuffer);
-		await expect(result!.text()).resolves.toBe('text');
+		await expect(result!.text()).resolves.toBe(text);
 		await expect(result!.json()).resolves.toEqual({ ok: true });
 		await expect(result!.blob()).resolves.toBeInstanceOf(Blob);
+	});
+
+	it('deduplicates repeated frozen reads while counting logical calls', async () => {
+		const bytes = new TextEncoder().encode('chart').buffer;
+		let getCalls = 0;
+		let listCalls = 0;
+		const bucket = {
+			get: async () => {
+				getCalls += 1;
+				return {
+					key: '42/chart.dtx',
+					body: null,
+					arrayBuffer: () => Promise.resolve(bytes.slice(0))
+				};
+			},
+			list: async () => {
+				listCalls += 1;
+				return { objects: [], truncated: false, cursor: '' };
+			}
+		} as unknown as R2Bucket;
+		const counters = { branch: {}, base: {} };
+		const wrapped = wrapReadOnlyBucket(bucket, counters, () => 'branch');
+
+		await wrapped.get('42/chart.dtx');
+		await wrapped.get('42/chart.dtx');
+		await wrapped.list({ prefix: '42/' });
+		await wrapped.list({ prefix: '42/' });
+
+		expect(getCalls).toBe(1);
+		expect(listCalls).toBe(1);
+		expect(counters.branch).toEqual({ get: 2, list: 2 });
 	});
 });
 

@@ -14,6 +14,7 @@ import {
 	buildScenarios,
 	buildScoredIdsByOwner,
 	hashOwner,
+	hasTransientInfrastructureError,
 	normalizeBranchSdl,
 	schemaWithSimfileChartFilter,
 	summarizeScenarios,
@@ -171,9 +172,65 @@ describe('read-only R2 wrapper', () => {
 		expect(listCalls).toBe(1);
 		expect(counters.branch).toEqual({ get: 2, list: 2 });
 	});
+
+	it('limits remote concurrency and retries transient reads', async () => {
+		const bytes = new TextEncoder().encode('chart').buffer;
+		let openGate!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			openGate = resolve;
+		});
+		let attempts = 0;
+		let running = 0;
+		let maxRunning = 0;
+		const bucket = {
+			get: async (key: string) => {
+				attempts += 1;
+				const attempt = attempts;
+				running += 1;
+				maxRunning = Math.max(maxRunning, running);
+				await gate;
+				running -= 1;
+				if (attempt === 1) throw new TypeError('fetch failed');
+				return { key, body: null, arrayBuffer: () => Promise.resolve(bytes.slice(0)) };
+			}
+		} as unknown as R2Bucket;
+		const counters = { branch: {}, base: {} };
+		const wrapped = wrapReadOnlyBucket(bucket, counters, () => 'branch');
+
+		const reads = Array.from({ length: 20 }, (_, index) => wrapped.get(`${index}/chart.dtx`));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(running).toBe(8);
+		openGate();
+		await Promise.all(reads);
+
+		expect(maxRunning).toBe(8);
+		expect(attempts).toBe(21);
+		expect(counters.branch).toEqual({ get: 20 });
+	});
 });
 
 describe('parity response trust', () => {
+	it('detects transient infrastructure errors without matching semantic errors', () => {
+		expect(
+			hasTransientInfrastructureError({
+				status: 200,
+				body: { errors: [{ message: 'Failed query: select count(*) from simfiles' }] }
+			})
+		).toBe(true);
+		expect(
+			hasTransientInfrastructureError({
+				status: 200,
+				body: { errors: [{ message: 'fetch failed' }] }
+			})
+		).toBe(true);
+		expect(
+			hasTransientInfrastructureError({
+				status: 200,
+				body: { errors: [{ message: 'DTX chart file not found in R2' }] }
+			})
+		).toBe(false);
+	});
+
 	it('accepts complete successful lists and details', () => {
 		const { scenarios, failures } = run();
 

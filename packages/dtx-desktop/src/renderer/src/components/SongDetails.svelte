@@ -982,10 +982,13 @@
 				console.warn('Failed to parse local DTX files via IPC:', error);
 				parsedLocalData = {};
 				parsedPath = null;
+				const detail =
+					error instanceof Error ? error.message : typeof error === 'string' ? error : '';
 				parseFailure = {
 					path,
-					message:
-						'Could not parse local DTX files. Reselect the song to retry the parse.'
+					message: detail
+						? `Could not parse local DTX files: ${detail} Reselect the song to retry the parse.`
+						: 'Could not parse local DTX files. Reselect the song to retry the parse.'
 				};
 			} finally {
 				if (!cancelled && generation === parseGeneration) pendingParse = null;

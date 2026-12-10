@@ -347,6 +347,49 @@ const stableCacheKey = (value: unknown): string =>
 		);
 	});
 
+const R2_REMOTE_CONCURRENCY = 8;
+const R2_READ_RETRIES = 2;
+
+const createLimiter = (limit: number) => {
+	let running = 0;
+	const waiting: Array<() => Promise<void>> = [];
+	const pump = () => {
+		while (running < limit && waiting.length > 0) {
+			running += 1;
+			void waiting.shift()!().finally(() => {
+				running -= 1;
+				pump();
+			});
+		}
+	};
+	return <T>(read: () => Promise<T>): Promise<T> =>
+		new Promise<T>((resolve, reject) => {
+			waiting.push(() => read().then(resolve, reject));
+			pump();
+		});
+};
+
+const isTransientR2ReadError = (error: unknown): boolean => {
+	const message = error instanceof Error ? error.message : String(error);
+	return ['fetch failed', 'ECONNRESET', 'ETIMEDOUT', 'socket hang up', 'terminated'].some(
+		(part) => message.includes(part)
+	);
+};
+
+const readRemoteR2 = async <T>(
+	limiter: ReturnType<typeof createLimiter>,
+	read: () => Promise<T>
+): Promise<T> => {
+	for (let attempt = 0; ; attempt += 1) {
+		try {
+			return await limiter(read);
+		} catch (error) {
+			if (attempt >= R2_READ_RETRIES || !isTransientR2ReadError(error)) throw error;
+			await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+		}
+	}
+};
+
 const cacheBodyResult = async (
 	result: Record<string, unknown>
 ): Promise<Record<string, unknown>> => {
@@ -384,7 +427,9 @@ const cacheBodyResult = async (
  * Read-only R2 wrapper: Wrangler's proxy object is consumed on `.body`, so
  * normalize `get` results; reject put/delete and count every call per schema.
  * The catalog is frozen during parity, so identical reads are deduplicated
- * without changing the frozen observable state.
+ * without changing the frozen observable state. Remote proxy reads are also
+ * bounded/retried: unbounded legacy resolver fan-out exhausts the proxy
+ * before the cache can warm.
  */
 export const wrapReadOnlyBucket = (
 	bucket: R2Bucket,
@@ -393,6 +438,7 @@ export const wrapReadOnlyBucket = (
 ): R2Bucket => {
 	const getCache = new Map<string, Promise<Record<string, unknown> | null>>();
 	const listCache = new Map<string, Promise<unknown>>();
+	const limiter = createLimiter(R2_REMOTE_CONCURRENCY);
 	return new Proxy(bucket, {
 		get(target, property) {
 			const name = String(property);
@@ -410,15 +456,20 @@ export const wrapReadOnlyBucket = (
 					const cacheKey = stableCacheKey([key, options]);
 					const cached = getCache.get(cacheKey);
 					if (cached) return cached;
-					const promise = (
-						value as (k: string, o?: unknown) => Promise<Record<string, unknown> | null>
-					)
-						.call(target, key, options)
-						.then((result) =>
-							result && typeof result.arrayBuffer === 'function'
-								? cacheBodyResult(result)
-								: result
-						);
+					const promise = readRemoteR2(limiter, async () =>
+						(
+							value as (
+								k: string,
+								o?: unknown
+							) => Promise<Record<string, unknown> | null>
+						)
+							.call(target, key, options)
+							.then((result) =>
+								result && typeof result.arrayBuffer === 'function'
+									? cacheBodyResult(result)
+									: result
+							)
+					);
 					getCache.set(cacheKey, promise);
 					promise.catch(() => getCache.delete(cacheKey));
 					return promise;
@@ -430,9 +481,8 @@ export const wrapReadOnlyBucket = (
 					const cacheKey = stableCacheKey([options]);
 					const cached = listCache.get(cacheKey);
 					if (cached) return cached;
-					const promise = (value as (o?: unknown) => Promise<unknown>).call(
-						target,
-						options
+					const promise = readRemoteR2(limiter, () =>
+						(value as (o?: unknown) => Promise<unknown>).call(target, options)
 					);
 					listCache.set(cacheKey, promise);
 					promise.catch(() => listCache.delete(cacheKey));
@@ -646,6 +696,13 @@ const errorText = (error: unknown): string => {
 	const message = asObject(error)?.message;
 	return typeof message === 'string' ? message : '';
 };
+
+/** Transient Wrangler remote-binding failures; persistent SQL/schema errors still fail after retries. */
+export const hasTransientInfrastructureError = (response: SchemaResponse): boolean =>
+	responseErrors(response).some((error) => {
+		const message = errorText(error);
+		return message.includes('fetch failed') || message.startsWith('Failed query:');
+	});
 
 const dataObject = (response: SchemaResponse): JsonObject | null =>
 	asObject(asObject(response.body)?.data);
@@ -896,28 +953,43 @@ export const runCorpusParity = async ({
 	for (const scenario of scenarios) {
 		const chartId =
 			scenario.expectation.kind === 'detail' ? scenario.expectation.chartId : undefined;
-		activeSchema = 'branch';
-		const branch = await chartRunner(branchSchema, chartId, branchChartRunners, runBranch)(
-			scenario.ownerId,
-			scenario.query,
-			env,
-			db,
-			wrappedBucket
-		);
-		activeSchema = 'base';
-		const base = await chartRunner(baseSchema, chartId, baseChartRunners, runBase)(
-			scenario.ownerId,
-			scenario.query,
-			env,
-			db,
-			wrappedBucket
-		);
-		branchResponses.push(branch);
-		if (branch.status !== base.status || !isDeepStrictEqual(branch.body, base.body)) {
+		let branch: SchemaResponse | undefined;
+		let base: SchemaResponse | undefined;
+		for (let attempt = 0; attempt <= R2_READ_RETRIES; attempt += 1) {
+			activeSchema = 'branch';
+			branch = await chartRunner(branchSchema, chartId, branchChartRunners, runBranch)(
+				scenario.ownerId,
+				scenario.query,
+				env,
+				db,
+				wrappedBucket
+			);
+			activeSchema = 'base';
+			base = await chartRunner(baseSchema, chartId, baseChartRunners, runBase)(
+				scenario.ownerId,
+				scenario.query,
+				env,
+				db,
+				wrappedBucket
+			);
+			if (
+				attempt === R2_READ_RETRIES ||
+				(!hasTransientInfrastructureError(branch) && !hasTransientInfrastructureError(base))
+			) {
+				break;
+			}
+		}
+		const finalBranch = branch!;
+		const finalBase = base!;
+		branchResponses.push(finalBranch);
+		if (
+			finalBranch.status !== finalBase.status ||
+			!isDeepStrictEqual(finalBranch.body, finalBase.body)
+		) {
 			failures.push({
 				scenario: scenario.name,
-				status: `${branch.status}/${base.status}`,
-				firstDiff: firstDiffPath(branch.body, base.body)
+				status: `${finalBranch.status}/${finalBase.status}`,
+				firstDiff: firstDiffPath(finalBranch.body, finalBase.body)
 			});
 		}
 	}

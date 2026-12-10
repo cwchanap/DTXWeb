@@ -1969,7 +1969,7 @@ describe('simfile object inventory (real D1)', () => {
 		).rejects.toThrow();
 	});
 
-	it('lists only requested songs in BINARY key order, including duplicate basenames', async () => {
+	it('lists only requested songs in insertion order, including non-BINARY key order', async () => {
 		const song1 = await seedInventorySong('Song 1');
 		const song2 = await seedInventorySong('Song 2');
 		for (const [songId, key] of [
@@ -1988,9 +1988,9 @@ describe('simfile object inventory (real D1)', () => {
 
 		const listed = await listSimfileObjects(db, [song2, song1, 999]);
 		expect(listed.get(song1)!.map((row) => row.key)).toEqual([
-			`${song1}/B.dtx`,
+			`${song1}/set.def`,
 			`${song1}/a.dtx`,
-			`${song1}/set.def`
+			`${song1}/B.dtx`
 		]);
 		expect(listed.get(song2)!.map((row) => row.key)).toEqual([`${song2}/a.dtx`]);
 		expect(listed.get(999)).toEqual([]);
@@ -2190,6 +2190,19 @@ describe('simfile object inventory (real D1)', () => {
 			.bind(song1)
 			.first<{ r2_preview_key: string | null }>();
 		expect(cleared!.r2_preview_key).toBeNull();
+	});
+
+	it('preserves non-BINARY input order through batched inventory replacement', async () => {
+		const songId = await seedInventorySong('Ordered replacement');
+
+		await replaceSimfileObjects(db, songId, [
+			{ key: `${songId}/ext.dtx.png`, size: 1, uploaded: '2026-02-01T00:00:00.000Z' },
+			{ key: `${songId}/ext.dtx`, size: 2, uploaded: '2026-02-01T00:00:00.000Z' }
+		]);
+
+		expect((await listSimfileObjects(db, [songId])).get(songId)!.map((row) => row.key)).toEqual(
+			[`${songId}/ext.dtx.png`, `${songId}/ext.dtx`]
+		);
 	});
 
 	it('applies chart key assignments and chunked inventory inserts in the same song batch', async () => {

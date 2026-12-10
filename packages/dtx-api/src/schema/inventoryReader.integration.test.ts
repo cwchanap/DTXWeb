@@ -259,10 +259,10 @@ describe('D1 GraphQL reader (real D1, instrumented R2)', () => {
 		expect(simfile.previewUrl).toBe('https://cdn.example.test/42/preview.mp3');
 		expect(simfile.hasUploadedFiles).toBe(true);
 		expect(simfile.files.map((file) => file.key)).toEqual([
-			'42/adv.dtx',
 			'42/basic.dtx',
-			'42/bgm.m4a',
+			'42/adv.dtx',
 			'42/preview.mp3',
+			'42/bgm.m4a',
 			'42/unmapped.dtx'
 		]);
 		expect(simfile.dtxFiles[0]).toMatchObject({
@@ -351,7 +351,7 @@ describe('D1 GraphQL reader (real D1, instrumented R2)', () => {
 		expect(counted.chartJoinQueries).toHaveLength(1);
 	});
 
-	it('prefers the explicit preview override and preserves BINARY key order', async () => {
+	it('prefers the explicit preview override and preserves insertion order', async () => {
 		await insertSimfile(9, {
 			previewUrl: 'https://db.example/override.mp3',
 			r2PreviewKey: '9/preview.mp3'

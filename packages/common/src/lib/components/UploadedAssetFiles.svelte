@@ -237,12 +237,26 @@
 			uploadProgress[fileName] = 'pending';
 		});
 
-		const uploadPromises = [...selectedFiles].map(async (fileName) => {
+		// Two local samples differing only by case (e.g. BGM.ogg/bgm.ogg) resolve
+		// to the same lowercased target; upload only one per destination —
+		// preferring the source whose name already equals the target — so
+		// concurrent writes cannot race on the same R2 key. Charts keep exact
+		// case-sensitive targets, so BAS.dtx/bas.dtx remain distinct.
+		const byTarget = new Map<string, (typeof mergedFiles)[number]>();
+		for (const fileName of selectedFiles) {
 			const mergedFile = mergedFiles.find((f) => f.name === fileName);
-			if (!mergedFile?.userFile) return;
+			if (!mergedFile?.userFile) continue;
 
+			const target = mergedFile.uploadFileName ?? mergedFile.name;
+			const existing = byTarget.get(target);
+			if (!existing || (existing.name !== target && mergedFile.name === target)) {
+				byTarget.set(target, mergedFile);
+			}
+		}
+
+		const uploadPromises = [...byTarget.values()].map(async (mergedFile) => {
 			// Upload without triggering individual refresh (bulk mode)
-			return await uploadFileBulk(fileName, mergedFile.uploadFileName);
+			return await uploadFileBulk(mergedFile.name, mergedFile.uploadFileName);
 		});
 
 		// Wait for all uploads to complete

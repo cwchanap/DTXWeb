@@ -646,6 +646,7 @@ pub async fn upload_file_to_api(
         }
     };
     let upload_name = target_file_name
+        .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| upload_name_from_file_name(file_name));

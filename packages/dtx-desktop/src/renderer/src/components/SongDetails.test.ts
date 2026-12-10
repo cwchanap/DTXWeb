@@ -623,6 +623,7 @@ describe('SongDetails', () => {
 
 			await waitFor(() => {
 				expect(statusContainer.textContent).toContain('Could not parse local DTX files');
+				expect(statusContainer.textContent).toContain('Parse failed');
 				expect(statusContainer.textContent).toContain('Reselect the song to retry');
 			});
 			// Save reuses the cached failure instead of silently retrying the

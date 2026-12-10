@@ -739,7 +739,7 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 		expect(mockedListObjects).not.toHaveBeenCalled();
 	});
 
-	it('serves files from inventory in stored BINARY key order', async () => {
+	it('serves files from inventory in stored insertion order', async () => {
 		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 		mockedListObjects.mockResolvedValue(

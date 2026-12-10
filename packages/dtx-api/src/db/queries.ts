@@ -648,8 +648,9 @@ export const upsertSimfileObject = async (
 };
 
 /**
- * Inventory rows for many simfiles, grouped by simfile ID in input order and
- * ordered by full key using SQLite's default BINARY collation (R2 byte order).
+ * Inventory rows for many simfiles, grouped by simfile ID in input order.
+ * Rowid preserves the R2 order captured by the backfill and upload completion
+ * order afterward; production R2 prefix ties are not BINARY key order.
  * D1 allows 100 bound parameters per statement, so IDs are chunked.
  */
 export const listSimfileObjects = async (
@@ -669,7 +670,7 @@ export const listSimfileObjects = async (
 			.select()
 			.from(simfileObjects)
 			.where(inArray(simfileObjects.simfileId, chunk))
-			.orderBy(asc(simfileObjects.simfileId), asc(simfileObjects.key));
+			.orderBy(asc(simfileObjects.simfileId), asc(sql`rowid`));
 		for (const row of rows) result.get(row.simfileId)?.push(row);
 	}
 	return result;

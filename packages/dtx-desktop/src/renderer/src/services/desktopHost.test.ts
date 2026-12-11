@@ -562,6 +562,65 @@ describe('desktopHost', () => {
 		}
 	});
 
+	it('maps HPA-1191 Drive backup commands to native IPC without renderer identity data', async () => {
+		vi.mocked(runtime.invoke)
+			.mockResolvedValueOnce({ status: 'READY' })
+			.mockResolvedValueOnce({ status: 'ROOT_REQUIRED' })
+			.mockResolvedValueOnce([{ path: 'Artist/Song', status: 'UNIQUE' }])
+			.mockResolvedValueOnce({ simfileId: '42', folderId: 'song-1', status: 'LINKED' })
+			.mockResolvedValueOnce({ success: true })
+			.mockResolvedValueOnce(true)
+			.mockResolvedValueOnce({ success: true, simfileId: '99' })
+			.mockResolvedValueOnce(undefined);
+
+		await expect(desktopHost.getDriveBackupStatus()).resolves.toEqual({ status: 'READY' });
+		await desktopHost.getDriveBackupStatus('row-1');
+		await desktopHost.discoverBackupFolders(['/songs/Artist/Song', '/etc/passwd']);
+		await desktopHost.simfileDriveBackup('42');
+		await desktopHost.linkBackupFolder({ simfileId: '42', folderId: 'song-1', replace: true });
+		await desktopHost.unlinkBackupFolder('42');
+		await desktopHost.createLinkedDraft({
+			title: 'Draft',
+			artist: 'Artist',
+			bpm: 140,
+			displayId: null,
+			folderId: 'song-2',
+			levels: [{ label: 'BSC', level: 5.5, fileName: 'basic.dtx' }]
+		});
+		await desktopHost.openAccountDriveSettings();
+
+		expect(runtime.invoke.mock.calls).toEqual([
+			['drive_backup_status', { accountId: null }],
+			['drive_backup_status', { accountId: 'row-1' }],
+			['discover_backup_folders', { songPaths: ['/songs/Artist/Song', '/etc/passwd'] }],
+			['simfile_drive_backup', { simfileId: '42' }],
+			['link_backup_folder', { simfileId: '42', folderId: 'song-1', replace: true }],
+			['unlink_backup_folder', { simfileId: '42' }],
+			[
+				'create_linked_draft',
+				{
+					draft: {
+						title: 'Draft',
+						artist: 'Artist',
+						bpm: 140,
+						displayId: null,
+						folderId: 'song-2',
+						levels: [{ label: 'BSC', level: 5.5, fileName: 'basic.dtx' }]
+					}
+				}
+			],
+			['open_account_drive_settings']
+		]);
+		// The draft payload carries no local path and no identity/root fields:
+		// native owns workspace containment and the publisher stays untouched.
+		const draftPayload = (
+			runtime.invoke.mock.calls[6]?.[1] as { draft: Record<string, unknown> }
+		).draft;
+		expect(Object.keys(draftPayload)).not.toContain('songPath');
+		expect(Object.keys(draftPayload)).not.toContain('userId');
+		expect(Object.keys(draftPayload)).not.toContain('workspaceRoot');
+	});
+
 	it('uses send for external URLs', async () => {
 		await desktopHost.openExternalUrl('https://example.com/login');
 		expect(runtime.send).toHaveBeenCalledWith('open_external_url', {

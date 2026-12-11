@@ -1,0 +1,8 @@
+query DesktopSimfileDriveBackup($simfileId: ID!) {
+	simfileDriveBackup(simfileId: $simfileId) {
+		simfileId
+		folderId
+		folderName
+		status
+	}
+}

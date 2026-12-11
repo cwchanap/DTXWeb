@@ -1,0 +1,8 @@
+mutation DesktopLinkBackupFolder($simfileId: ID!, $folderId: String!, $replace: Boolean!) {
+	linkBackupFolder(simfileId: $simfileId, folderId: $folderId, replace: $replace) {
+		simfileId
+		folderId
+		folderName
+		status
+	}
+}

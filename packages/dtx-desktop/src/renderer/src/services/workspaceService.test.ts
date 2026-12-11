@@ -892,6 +892,17 @@ describe('WorkspaceService', () => {
 				[preexistingCandidate, discovered],
 				1
 			);
+			// Discovery must actually receive the newly expanded song child
+			// node, not just any nonempty list returning the mocked candidate.
+			const discoverMock = vi.mocked(linkingService.discoverCandidates);
+			expect(discoverMock).toHaveBeenCalledTimes(1);
+			const [discoveredNodes] = discoverMock.mock.calls[0];
+			expect(discoveredNodes).toHaveLength(1);
+			expect(discoveredNodes[0]).toMatchObject({
+				path: '/test/node/NewSong',
+				name: 'NewSong',
+				containsDtxFiles: true
+			});
 		});
 
 		it('should return early when node is not found', async () => {

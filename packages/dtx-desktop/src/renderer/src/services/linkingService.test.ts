@@ -494,31 +494,54 @@ describe('linkingService discovery', () => {
 		);
 	});
 
-	it('switch during server unlink: native remove gets the initiating scope and its rejection preserves state', async () => {
+	it('switch during server unlink: no native remove and no store update (stale)', async () => {
 		mockHost.unlinkBackupFolder.mockImplementation(async () => {
 			mockScope.userId = 'user-2';
 			return true;
 		});
-		// Native refuses the stale expected scope (user-1 captured at start).
+		const ok = await linkingService.unlinkDriveFolder({
+			path: '/ws/SongA',
+			linkedSimFileId: 'sim-9'
+		});
+		expect(ok).toBe('stale');
+		// The switch is detected immediately after the server await: the new
+		// scope's device entry is never touched and no view state changes.
+		expect(mockHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+	});
+
+	it('switch during native remove: stale suppresses the shared-store mutation', async () => {
+		mockHost.unlinkBackupFolder.mockResolvedValue(true);
 		mockHost.removeWorkspaceSongLink.mockImplementation(
 			async (_path: string, _id: string, ownerId: string) => {
-				if (ownerId !== mockScope.userId) throw new Error('scope changed');
-				return 'removed';
+				// Native remove lands under the initiating scope, then the
+				// selection view switches before the response is applied.
+				mockScope.userId = 'user-2';
+				return ownerId === 'user-1' ? 'removed' : 'changed';
 			}
 		);
 		const ok = await linkingService.unlinkDriveFolder({
 			path: '/ws/SongA',
 			linkedSimFileId: 'sim-9'
 		});
-		expect(ok).toBe('failed');
-		expect(mockHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
-			'/ws/SongA',
-			'sim-9',
-			'user-1',
-			'/ws'
-		);
+		expect(ok).toBe('stale');
 		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
 		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+	});
+
+	it('switch during retain persist: stale suppresses retention state', async () => {
+		mockHost.unlinkBackupFolder.mockResolvedValue(true);
+		mockHost.setWorkspaceSongLink.mockImplementation(async () => {
+			mockScope.userId = 'user-2';
+		});
+		const ok = await linkingService.unlinkDriveFolder(
+			{ path: '/ws/SongA', linkedSimFileId: 'sim-9' },
+			{ retainLocal: true }
+		);
+		expect(ok).toBe('stale');
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
 	});
 
 	it('switch during device persist: no store update and the batch stops', async () => {
@@ -554,6 +577,22 @@ describe('linkingService discovery', () => {
 		await expect(linkingService.confirmCandidate(candidate)).rejects.toThrow(
 			'could not be saved on this device'
 		);
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+	});
+
+	it('device persist rejection after a switch is suppressed, not surfaced as disk failure', async () => {
+		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
+		mockHost.setWorkspaceSongLink.mockImplementation(async () => {
+			mockScope.userId = 'user-2';
+			throw new Error('Song link was not saved because the account or workspace changed');
+		});
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({})],
+			[result({ linkedSimfileId: 'sim-9' })],
+			new Map()
+		);
+		await expect(linkingService.confirmCandidate(candidate)).resolves.toBe(false);
 		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
 		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
 	});

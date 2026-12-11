@@ -776,6 +776,164 @@ async fn song_link_remove_is_single_entry_and_idempotent() {
 }
 
 #[tokio::test]
+async fn song_link_conditional_retain_survives_reload() {
+    let data = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    let song = root.path().join("SongA");
+    fs::create_dir_all(&song).unwrap();
+    let root = canonical_dir(root.path());
+    let song = song.to_string_lossy().into_owned();
+
+    // Seed the association (server link already present on this device).
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        "user-a",
+        &root,
+        &song,
+        "sim-9",
+    )
+    .await
+    .unwrap();
+
+    // Unlink-with-retain: conditional write of the same id.
+    assert_eq!(
+        set_workspace_song_link_if_current_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            "sim-9",
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_SET
+    );
+    // Reload (fresh read from disk): the retained R2-only association
+    // survived, which the previous mocked-write test could not prove.
+    let reloaded = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        std::slice::from_ref(&song),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reloaded.get(&song).map(String::as_str), Some("sim-9"));
+
+    // Server-restored link (no device entry yet): retention still writes.
+    assert_eq!(
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            Some("sim-9"),
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_REMOVED
+    );
+    assert_eq!(
+        set_workspace_song_link_if_current_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            "sim-9",
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_SET
+    );
+    let reloaded = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        std::slice::from_ref(&song),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reloaded.get(&song).map(String::as_str), Some("sim-9"));
+}
+
+#[tokio::test]
+async fn song_link_conditional_retain_preserves_newer_association() {
+    let data = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    let song = root.path().join("SongA");
+    fs::create_dir_all(&song).unwrap();
+    let root = canonical_dir(root.path());
+    let song = song.to_string_lossy().into_owned();
+
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        "user-a",
+        &root,
+        &song,
+        "sim-9",
+    )
+    .await
+    .unwrap();
+    // A newer association lands while the unlink is pending.
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        "user-a",
+        &root,
+        &song,
+        "sim-new",
+    )
+    .await
+    .unwrap();
+
+    // The delayed retain of the old id must not overwrite it.
+    assert_eq!(
+        set_workspace_song_link_if_current_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            "sim-9",
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_SET_CHANGED
+    );
+    let reloaded = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        std::slice::from_ref(&song),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reloaded.get(&song).map(String::as_str), Some("sim-new"));
+}
+
+#[tokio::test]
 async fn song_link_outside_root_is_rejected_on_set_and_skipped_on_read() {
     let data = TempDir::new().unwrap();
     let root = TempDir::new().unwrap();

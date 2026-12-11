@@ -168,6 +168,7 @@ pub fn run() {
             preferences::write_score_song_links,
             preferences::read_workspace_song_links,
             preferences::set_workspace_song_link,
+            preferences::set_workspace_song_link_if_current,
             preferences::remove_workspace_song_link,
             songs::create_song,
             songs::export_song_to_zip,

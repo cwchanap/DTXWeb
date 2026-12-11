@@ -992,6 +992,9 @@ pub(crate) async fn relative_posix_path_within_workspace(
     Ok(segments.join("/"))
 }
 
+/// Test-only convenience wrapper (the command passes its trusted
+/// account/workspace snapshot to the guarded variant directly).
+#[cfg(test)]
 pub(crate) async fn discover_backup_folders_impl(
     base_url: &str,
     token: &str,

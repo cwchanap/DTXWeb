@@ -1,0 +1,8 @@
+mutation DesktopUnlinkBackupFolder($simfileId: ID!) {
+	unlinkBackupFolder(simfileId: $simfileId) {
+		simfileId
+		folderId
+		folderName
+		status
+	}
+}

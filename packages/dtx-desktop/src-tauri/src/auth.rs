@@ -462,6 +462,29 @@ pub async fn open_external_url(app: AppHandle, url: String) -> Result<()> {
     open_external_url_impl(&app, &url)
 }
 
+/// Opens the fixed web account page (Drive backup setup lives there) in the
+/// user's browser, where the existing browser auth flow applies. The URL is
+/// assembled natively from the configured web origin — the renderer supplies
+/// nothing, and no session/bearer token is ever placed in the URL.
+#[tauri::command]
+pub async fn open_account_drive_settings(app: AppHandle) -> Result<()> {
+    open_account_drive_settings_impl(&app)
+}
+
+pub(crate) fn open_account_drive_settings_impl<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
+    let url = account_drive_settings_url()?;
+    open_external_url_impl(app, &url)
+}
+
+pub(crate) fn account_drive_settings_url() -> Result<String> {
+    let base_url = api_base_url_from_values(config_env!("VITE_DTX_API_URL").as_deref())?;
+    let origin = match config_env!("VITE_DTX_WEB_URL") {
+        Some(web_url) => web_origin_from_values(Some(&web_url))?,
+        None => infer_web_origin_from_api_url(&base_url)?,
+    };
+    Ok(format!("{origin}/app/account"))
+}
+
 pub(crate) fn open_external_url_impl<R: Runtime>(app: &AppHandle<R>, raw_url: &str) -> Result<()> {
     ensure_allowed_external_url(raw_url)?;
     app.opener()

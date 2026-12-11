@@ -119,6 +119,13 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             auth::open_external_url,
+            auth::open_account_drive_settings,
+            api::drive_backup_status,
+            api::discover_backup_folders,
+            api::simfile_drive_backup,
+            api::link_backup_folder,
+            api::unlink_backup_folder,
+            api::create_linked_draft,
             auth::validate_session,
             auth::get_current_session,
             auth::logout_session,

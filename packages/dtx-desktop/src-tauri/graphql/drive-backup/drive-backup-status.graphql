@@ -1,0 +1,12 @@
+query DesktopDriveBackupStatus($accountId: ID) {
+	driveBackupStatus(accountId: $accountId) {
+		status
+		hasGoogleAccount
+		hasDriveReadonlyScope
+		hasRefreshToken
+		hasUsableAccessToken
+		googleAccountRowId
+		backupRootFolderId
+		backupRootFolderName
+	}
+}

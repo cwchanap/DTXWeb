@@ -442,7 +442,8 @@ async fn run_graphql_value_extracts_first_graphql_error_code() {
         result,
         ApiResultValue::Failure {
             error: "FORBIDDEN: nope".to_string(),
-            code: Some("FORBIDDEN".to_string())
+            code: Some("FORBIDDEN".to_string()),
+            existing_simfile_id: None
         }
     );
 }
@@ -667,7 +668,7 @@ async fn run_graphql_value_extracts_error_field_on_non_success_status() {
     .await;
 
     assert!(
-        matches!(result, ApiResultValue::Failure { ref error, code: None } if error.contains("boom"))
+        matches!(result, ApiResultValue::Failure { ref error, code: None, .. } if error.contains("boom"))
     );
 }
 
@@ -690,7 +691,7 @@ async fn run_graphql_value_extracts_message_field_when_error_absent() {
     .await;
 
     assert!(
-        matches!(result, ApiResultValue::Failure { ref error, code: None } if error.contains("failed"))
+        matches!(result, ApiResultValue::Failure { ref error, code: None, .. } if error.contains("failed"))
     );
 }
 
@@ -713,7 +714,7 @@ async fn run_graphql_value_falls_back_to_http_status_without_error_fields() {
     .await;
 
     assert!(
-        matches!(result, ApiResultValue::Failure { ref error, code: None } if error.contains("502"))
+        matches!(result, ApiResultValue::Failure { ref error, code: None, .. } if error.contains("502"))
     );
 }
 
@@ -757,7 +758,7 @@ async fn run_graphql_value_returns_status_text_for_non_success_non_json_body() {
     .await;
 
     assert!(
-        matches!(result, ApiResultValue::Failure { ref error, code: None } if error.contains("Server"))
+        matches!(result, ApiResultValue::Failure { ref error, code: None, .. } if error.contains("Server"))
     );
 }
 
@@ -782,7 +783,7 @@ async fn run_graphql_value_surfaces_graphql_error_without_extensions_code() {
     .await;
 
     assert!(
-        matches!(result, ApiResultValue::Failure { ref error, code: None } if error.contains("Something went wrong"))
+        matches!(result, ApiResultValue::Failure { ref error, code: None, .. } if error.contains("Something went wrong"))
     );
 }
 
@@ -805,7 +806,7 @@ async fn run_graphql_value_falls_back_when_graphql_error_has_no_message() {
     .await;
 
     assert!(
-        matches!(result, ApiResultValue::Failure { ref error, code: None } if error.contains("GraphQL"))
+        matches!(result, ApiResultValue::Failure { ref error, code: None, .. } if error.contains("GraphQL"))
     );
 }
 
@@ -1237,6 +1238,7 @@ fn api_result_value_success_data_returns_error_tuple_for_failure() {
     let result = ApiResultValue::Failure {
         error: "boom".to_string(),
         code: Some("INTERNAL".to_string()),
+        existing_simfile_id: None,
     };
 
     let (error, code) = result.success_data().unwrap_err();
@@ -2432,4 +2434,344 @@ async fn authenticated_user_id_errors_when_user_id_is_empty() {
         error,
         crate::google_drive::DriveMetadataError::Authentication
     );
+}
+
+// ---------------------------------------------------------------------------
+// HPA-1191 Drive backup linkage commands.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn drive_backup_status_impl_parses_status_and_sends_bearer() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(header("authorization", "Bearer token-1"))
+        .and(body_partial_json(
+            json!({ "variables": { "accountId": "row-1" } }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "driveBackupStatus": {
+                "status": "READY",
+                "hasGoogleAccount": true,
+                "hasDriveReadonlyScope": true,
+                "hasRefreshToken": true,
+                "hasUsableAccessToken": true,
+                "googleAccountRowId": "row-1",
+                "backupRootFolderId": "root-1",
+                "backupRootFolderName": "Backup Root"
+            } }
+        })))
+        .mount(&server)
+        .await;
+
+    let status = drive_backup_status_impl(&server.uri(), "token-1", Some("row-1".to_string()))
+        .await
+        .expect("status");
+    assert_eq!(status.status, "READY");
+    assert_eq!(status.backup_root_folder_id.as_deref(), Some("root-1"));
+    let requests = server.received_requests().await.expect("received request");
+    let body: Value = serde_json::from_slice(&requests[0].body).expect("GraphQL JSON body");
+    assert!(body["query"]
+        .as_str()
+        .expect("query")
+        .contains("driveBackupStatus"));
+}
+
+#[tokio::test]
+async fn simfile_drive_backup_impl_maps_null_to_none_and_linked_row() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_partial_json(
+            json!({ "variables": { "simfileId": "42" } }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "simfileDriveBackup": null }
+        })))
+        .mount(&server)
+        .await;
+    let none = simfile_drive_backup_impl(&server.uri(), "token-1", "42")
+        .await
+        .expect("unlinked");
+    assert!(none.is_none());
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "simfileDriveBackup": {
+                "simfileId": "42", "folderId": "song-1", "folderName": "Song One", "status": "STALE"
+            } }
+        })))
+        .mount(&server)
+        .await;
+    let linked = simfile_drive_backup_impl(&server.uri(), "token-1", "42")
+        .await
+        .expect("linked")
+        .expect("some backup");
+    assert_eq!(linked.folder_id, "song-1");
+    assert_eq!(linked.status, "STALE");
+}
+
+#[tokio::test]
+async fn link_backup_folder_impl_surfaces_structured_conflict_with_existing_id() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_partial_json(json!({
+            "variables": { "simfileId": "7", "folderId": "song-1", "replace": false }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "errors": [{
+                "message": "Backup folder is already linked to another simfile",
+                "extensions": { "code": "CONFLICT", "existingSimfileId": "42" }
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    let result = link_backup_folder_impl(&server.uri(), "token-1", "7", "song-1", false)
+        .await
+        .expect("envelope");
+    assert!(!result.success);
+    assert_eq!(result.code.as_deref(), Some("CONFLICT"));
+    assert_eq!(result.existing_simfile_id.as_deref(), Some("42"));
+    assert!(result.data.is_none());
+}
+
+#[tokio::test]
+async fn link_backup_folder_impl_parses_success_and_unlink_returns_true() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "linkBackupFolder": {
+                "simfileId": "7", "folderId": "song-2", "folderName": "Song Two", "status": "LINKED"
+            } }
+        })))
+        .mount(&server)
+        .await;
+    let linked = link_backup_folder_impl(&server.uri(), "token-1", "7", "song-2", true)
+        .await
+        .expect("envelope");
+    assert!(linked.success);
+    assert_eq!(linked.data.expect("backup").folder_id, "song-2");
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "unlinkBackupFolder": null }
+        })))
+        .mount(&server)
+        .await;
+    assert!(unlink_backup_folder_impl(&server.uri(), "token-1", "7")
+        .await
+        .expect("unlink"));
+}
+
+fn draft_simfile_json() -> Value {
+    json!({
+        "id": "99", "displayId": 3, "title": "Draft", "artist": "Artist", "bpm": 140.0,
+        "userId": "user-1", "googleDriveFileId": null, "isPublished": false,
+        "downloadUrl": null, "previewUrl": null, "videoPreviewUrl": null,
+        "publishDate": "2026-01-01", "createdAt": "2026-01-01", "updatedAt": "2026-01-01",
+        "dtxFiles": [{ "id": "5", "level": 5.5, "label": "BSC" }]
+    })
+}
+
+#[tokio::test]
+async fn create_linked_draft_impl_is_metadata_only_with_fragment() {
+    use crate::api_contracts::{CreateLinkedDraftInput, CreateSimfileLevelInput};
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "createLinkedDraft": draft_simfile_json() }
+        })))
+        .mount(&server)
+        .await;
+
+    let result = create_linked_draft_impl(
+        &server.uri(),
+        "token-1",
+        CreateLinkedDraftInput {
+            title: "Draft".to_string(),
+            artist: "Artist".to_string(),
+            bpm: 140.0,
+            display_id: None,
+            folder_id: "song-2".to_string(),
+            levels: vec![CreateSimfileLevelInput {
+                label: "BSC".to_string(),
+                level: 5.5,
+                file_name: "basic.dtx".to_string(),
+            }],
+        },
+    )
+    .await
+    .expect("draft envelope");
+
+    assert!(result.success);
+    assert_eq!(result.simfile_id.as_deref(), Some("99"));
+    assert!(!result.data.expect("simfile").is_published);
+    // Exactly one GraphQL request: no upload/preview calls on the draft path.
+    let requests = server.received_requests().await.expect("received request");
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_slice(&requests[0].body).expect("GraphQL JSON body");
+    let query = body["query"].as_str().expect("query");
+    assert!(query.contains("createLinkedDraft"));
+    assert!(query.contains("fragment DesktopSimfileFull"));
+    assert_eq!(body["variables"]["folderId"], "song-2");
+    assert_eq!(body["variables"]["dtxFiles"][0]["fileName"], "basic.dtx");
+    assert!(body["variables"].get("songPath").is_none());
+}
+
+#[tokio::test]
+async fn create_linked_draft_impl_surfaces_conflict_existing_id() {
+    use crate::api_contracts::CreateLinkedDraftInput;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "errors": [{
+                "message": "Backup folder is already linked to another simfile",
+                "extensions": { "code": "CONFLICT", "existingSimfileId": "42" }
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    let result = create_linked_draft_impl(
+        &server.uri(),
+        "token-1",
+        CreateLinkedDraftInput {
+            title: "Draft".to_string(),
+            artist: "Artist".to_string(),
+            bpm: 120.0,
+            display_id: None,
+            folder_id: "song-1".to_string(),
+            levels: vec![],
+        },
+    )
+    .await
+    .expect("draft envelope");
+    assert!(!result.success);
+    assert_eq!(result.code.as_deref(), Some("CONFLICT"));
+    assert_eq!(result.existing_simfile_id.as_deref(), Some("42"));
+}
+
+#[tokio::test]
+async fn relative_posix_path_rejects_outside_root_and_root_itself() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let outside = tempfile::tempdir().expect("outside");
+    let song = workspace.path().join("Artist").join("Song");
+    fs::create_dir_all(&song).expect("song dir");
+
+    let relative =
+        relative_posix_path_within_workspace(song.to_str().expect("utf8"), workspace.path())
+            .await
+            .expect("inside path");
+    assert_eq!(relative, "Artist/Song");
+
+    assert!(
+        relative_posix_path_within_workspace(
+            outside.path().to_str().expect("utf8"),
+            workspace.path()
+        )
+        .await
+        .is_err(),
+        "paths outside the workspace root must be rejected"
+    );
+    assert!(
+        relative_posix_path_within_workspace(
+            workspace.path().to_str().expect("utf8"),
+            workspace.path()
+        )
+        .await
+        .is_err(),
+        "the workspace root itself has no relative song path"
+    );
+    // Traversal text must never resolve to a relative path either.
+    let traversal = workspace
+        .path()
+        .join("Artist")
+        .join("..")
+        .join("..")
+        .join("escape");
+    assert!(
+        relative_posix_path_within_workspace(traversal.to_str().expect("utf8"), workspace.path())
+            .await
+            .is_err(),
+        "traversal escaping the root must be rejected"
+    );
+}
+
+#[tokio::test]
+async fn discover_sends_relative_paths_only_and_marks_outside_invalid() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let outside = tempfile::tempdir().expect("outside");
+    let song = workspace.path().join("Artist").join("Song");
+    fs::create_dir_all(&song).expect("song dir");
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_partial_json(
+            json!({ "variables": { "paths": ["Artist/Song"] } }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "discoverBackupFolders": [{
+                "path": "Artist/Song", "status": "UNIQUE", "folderId": "song-1",
+                "folderName": "Song", "linkedSimfileId": null, "candidates": []
+            }] }
+        })))
+        .mount(&server)
+        .await;
+
+    let results = discover_backup_folders_impl(
+        &server.uri(),
+        "token-1",
+        &[
+            song.to_str().expect("utf8").to_string(),
+            outside.path().to_str().expect("utf8").to_string(),
+        ],
+        workspace.path(),
+    )
+    .await
+    .expect("discovery");
+
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].status, "UNIQUE");
+    assert_eq!(results[0].path, "Artist/Song");
+    assert_eq!(results[1].status, "INVALID");
+    // Only the relative path was sent; the absolute outside path never left native.
+    let requests = server.received_requests().await.expect("received request");
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_slice(&requests[0].body).expect("GraphQL JSON body");
+    assert_eq!(body["variables"]["paths"], json!(["Artist/Song"]));
+    let raw_body = String::from_utf8_lossy(&requests[0].body);
+    assert!(!raw_body.contains(workspace.path().to_str().expect("utf8")));
+    assert!(!raw_body.contains(outside.path().to_str().expect("utf8")));
+}
+
+#[test]
+fn account_drive_settings_url_is_fixed_account_route_without_token() {
+    let _guard = crate::logout_env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let previous_api = std::env::var("VITE_DTX_API_URL").ok();
+    let previous_web = std::env::var("VITE_DTX_WEB_URL").ok();
+    std::env::set_var("VITE_DTX_API_URL", "https://api.example.com");
+    std::env::set_var("VITE_DTX_WEB_URL", "https://dtx.example.com");
+    let url = crate::auth::account_drive_settings_url().expect("settings url");
+    match previous_api {
+        Some(value) => std::env::set_var("VITE_DTX_API_URL", value),
+        None => std::env::remove_var("VITE_DTX_API_URL"),
+    }
+    match previous_web {
+        Some(value) => std::env::set_var("VITE_DTX_WEB_URL", value),
+        None => std::env::remove_var("VITE_DTX_WEB_URL"),
+    }
+    assert_eq!(url, "https://dtx.example.com/app/account");
+    assert!(!url.contains("token"));
 }

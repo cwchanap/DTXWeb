@@ -335,6 +335,140 @@ pub struct CreateSimfileRecordResult {
     pub warnings: Option<Vec<String>>,
 }
 
+/// HPA-1191 owner-only Drive backup status, as returned by the
+/// `driveBackupStatus` GraphQL operation. Contains no credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(
+    export,
+    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
+)]
+pub struct DriveBackupStatusInfo {
+    pub status: String,
+    pub has_google_account: bool,
+    pub has_drive_readonly_scope: bool,
+    pub has_refresh_token: bool,
+    pub has_usable_access_token: bool,
+    pub google_account_row_id: Option<String>,
+    pub backup_root_folder_id: Option<String>,
+    pub backup_root_folder_name: Option<String>,
+}
+
+/// One ambiguous Drive folder candidate from backup discovery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(
+    export,
+    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
+)]
+pub struct DriveFolderCandidate {
+    pub folder_id: String,
+    pub folder_name: String,
+    pub linked_simfile_id: Option<String>,
+}
+
+/// Per-path backup discovery result. `path` is the POSIX relative path that
+/// was sent to the API (native-computed against the trusted workspace root).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(
+    export,
+    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
+)]
+pub struct DriveBackupDiscoveryResult {
+    pub path: String,
+    pub status: String,
+    pub folder_id: Option<String>,
+    pub folder_name: Option<String>,
+    pub linked_simfile_id: Option<String>,
+    pub candidates: Vec<DriveFolderCandidate>,
+}
+
+/// Dedicated owner-only backup linkage for one simfile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(
+    export,
+    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
+)]
+pub struct SimfileDriveBackupInfo {
+    #[ts(type = "string")]
+    pub simfile_id: String,
+    pub folder_id: String,
+    pub folder_name: Option<String>,
+    pub status: String,
+}
+
+/// Envelope for `link_backup_folder`: structured failures carry the GraphQL
+/// error code and, for owned-holder CONFLICTs, the existing simfile id so the
+/// renderer can reload/discover and retry explicitly.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(
+    export,
+    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
+)]
+pub struct LinkBackupFolderResult {
+    pub success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub data: Option<SimfileDriveBackupInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub existing_simfile_id: Option<String>,
+}
+
+/// Metadata-only draft input. Deliberately has no song path: creating a
+/// linked draft never reads local files or uploads previews.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(
+    export,
+    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
+)]
+pub struct CreateLinkedDraftInput {
+    pub title: String,
+    pub artist: String,
+    pub bpm: f64,
+    #[ts(type = "number | null")]
+    pub display_id: Option<i64>,
+    pub folder_id: String,
+    pub levels: Vec<CreateSimfileLevelInput>,
+}
+
+/// Envelope for `create_linked_draft`, mirroring `CreateSimfileRecordResult`
+/// plus the structured CONFLICT fields.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(
+    export,
+    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
+)]
+pub struct CreateLinkedDraftResult {
+    pub success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub simfile_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub data: Option<NativeSimfile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub existing_simfile_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(

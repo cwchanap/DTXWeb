@@ -370,6 +370,10 @@
 	};
 	let driveBackup = $state<SimfileDriveBackupInfo | null>(null);
 	let driveBackupKey = $state<string | null>(null);
+	// Set ONLY when the lookup successfully confirmed there is no Drive
+	// source (`null`). A failed lookup leaves this null: it must never be
+	// mistaken for confirmed-null and bypass the server unlink.
+	let driveBackupNullKey = $state<string | null>(null);
 	let driveBackupError = $state<string | null>(null);
 	let retainLocalOnUnlink = $state(false);
 	let backupFetchKey = '';
@@ -487,6 +491,7 @@
 		if (!key || !simfileId || !$authStore.isAuthenticated) {
 			driveBackup = null;
 			driveBackupKey = null;
+			driveBackupNullKey = null;
 			driveBackupError = null;
 			return;
 		}
@@ -507,13 +512,16 @@
 				if (!stillScoped()) return;
 				driveBackup = info;
 				driveBackupKey = key;
+				driveBackupNullKey = info === null ? key : null;
 				driveBackupError = null;
 			} catch (error) {
 				if (!stillScoped()) return;
+				console.warn('Failed to load Drive backup status:', error);
 				driveBackup = null;
 				driveBackupKey = key;
+				driveBackupNullKey = null;
 				driveBackupError =
-					error instanceof Error ? error.message : 'Failed to load Drive backup status';
+					'Could not verify Drive backup status. Unlinking will be verified with the server.';
 			}
 		})();
 		// ID-only device link (no fetched model yet): load display data.
@@ -543,13 +551,14 @@
 		if (!targetPath || !simfileId) return;
 		const ownerAtStart = currentOwnerId;
 		const workspaceAtStart = currentWorkspacePath;
-		// Server already confirmed there is no Drive source for this record
-		// (completed fetch returned null): the link is known R2-only, so
-		// removal is a direct native remove with no server unlink required.
+		// Server successfully confirmed there is no Drive source for this
+		// record (completed fetch returned null): the link is known R2-only,
+		// so removal is a direct native remove with no server unlink needed.
+		// A failed lookup is NOT confirmed-null and must take the server path.
 		const localOnly =
 			driveBackup === null &&
 			backupFetchCurrentKey !== null &&
-			driveBackupKey === backupFetchCurrentKey;
+			driveBackupNullKey === backupFetchCurrentKey;
 		const localActionKey = getLocalSongActionKey(song, $workspaceStore.path || '');
 		const localAction = beginLocalSongAction(localActionKey, 'backup');
 		if (!localAction) return;
@@ -660,6 +669,7 @@
 					status: 'LINKED'
 				};
 				driveBackupKey = backupFetchCurrentKey;
+				driveBackupNullKey = null;
 			}
 			return ok;
 		});
@@ -733,6 +743,7 @@
 					folderName: backupCandidate?.folderName ?? null,
 					status: 'LINKED'
 				};
+				driveBackupNullKey = null;
 			}
 			workspaceStore.removeDriveCandidate(targetPath);
 			return true;
@@ -1655,6 +1666,19 @@
 			<p class="text-cyan text-sm">{$_('googleDrive.backup.working')}</p>
 		{:else if driveBackupError}
 			<p class="text-red text-sm">{driveBackupError}</p>
+			{#if song.linkedSimFileId && driveBackupKey === backupFetchCurrentKey}
+				<label class="text-dim flex items-center gap-2 text-xs">
+					<input type="checkbox" bind:checked={retainLocalOnUnlink} />
+					{$_('googleDrive.backup.retainLocal')}
+				</label>
+				<button
+					class="border-red/40 bg-red/10 text-red hover:bg-red/20 rounded-lg px-3 py-1.5 text-sm focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+					onclick={handleBackupUnlink}
+					disabled={!song.path}
+				>
+					{$_('googleDrive.backup.unlink')}
+				</button>
+			{/if}
 		{:else if backupCandidate?.conflictSimfileId}
 			<p class="text-yellow text-sm">{$_('googleDrive.backup.conflict')}</p>
 			<div class="flex flex-wrap gap-2">

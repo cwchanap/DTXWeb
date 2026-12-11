@@ -3057,6 +3057,28 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 	});
 
+	it('failed status lookup surfaces distinctly and unlinks through the server (no bypass)', async () => {
+		mockDesktopHost.simfileDriveBackup.mockRejectedValue(new Error('network down'));
+		render(SongDetails, { props: { song: linkedSong() } });
+		// Failure is surfaced as an unverified lookup, never as confirmed-null.
+		expect(
+			await screen.findByText(/Could not verify Drive backup status/i)
+		).toBeInTheDocument();
+		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
+		await fireEvent.click(unlinkBtn);
+		await waitFor(() => {
+			// Not a confirmed-null R2-only link: the server unlink must run,
+			// so a Drive source cannot be silently orphaned.
+			expect(mockDesktopHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-1');
+			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'sim-1',
+				'user-1',
+				''
+			);
+		});
+	});
+
 	it('shows LINKED folder and unlinks through the server flow, clearing local link on success', async () => {
 		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
 			simfileId: 'sim-1',

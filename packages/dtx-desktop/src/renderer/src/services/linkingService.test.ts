@@ -407,15 +407,27 @@ describe('linkingService discovery', () => {
 		expect(workspaceStore.unlinkSimFileFromFolder).toHaveBeenCalledWith('/ws/SongA', 'sim-9');
 	});
 
-	it('failed unlink retains the local link untouched', async () => {
+	it('server unlink failure is reported distinctly and retains the local link', async () => {
 		mockHost.unlinkBackupFolder.mockRejectedValue(new Error('network'));
 		const ok = await linkingService.unlinkDriveFolder({
 			path: '/ws/SongA',
 			linkedSimFileId: 'sim-9'
 		});
-		expect(ok).toBe('failed');
+		expect(ok).toBe('server-failed');
 		expect(mockHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
 		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+	});
+
+	it('device removal failure after server success is reported distinctly', async () => {
+		mockHost.unlinkBackupFolder.mockResolvedValue(true);
+		mockHost.removeWorkspaceSongLink.mockRejectedValue(new Error('disk full'));
+		const ok = await linkingService.unlinkDriveFolder({
+			path: '/ws/SongA',
+			linkedSimFileId: 'sim-9'
+		});
+		expect(ok).toBe('device-failed');
+		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
 	});
 
 	it('race: association changed during unlink — outcome changed keeps in-memory link', async () => {
@@ -529,14 +541,14 @@ describe('linkingService discovery', () => {
 		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
 	});
 
-	it('retainLocal reports failed (not retained) when the device persist fails', async () => {
+	it('retainLocal reports device-failed (not retained) when the device persist fails', async () => {
 		mockHost.unlinkBackupFolder.mockResolvedValue(true);
 		mockHost.setWorkspaceSongLinkIfCurrent.mockRejectedValue(new Error('disk full'));
 		const ok = await linkingService.unlinkDriveFolder(
 			{ path: '/ws/SongA', linkedSimFileId: 'sim-9' },
 			{ retainLocal: true }
 		);
-		expect(ok).toBe('failed');
+		expect(ok).toBe('device-failed');
 		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
 	});
 

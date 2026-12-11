@@ -27,10 +27,36 @@ import {
 const chartInsertHook = vi.hoisted(() => ({
 	hook: null as null | (() => Promise<void>)
 }));
+// R3 test hook: runs immediately before the real guarded write executes,
+// simulating a reset/reconnect that lands after live validation but before
+// the atomic statement (the window the embedded credential predicate closes).
+const writeGuardHook = vi.hoisted(() => ({
+	before: null as null | ((kind: 'settings' | 'link' | 'draft') => Promise<void>),
+	async run(kind: 'settings' | 'link' | 'draft'): Promise<void> {
+		if (!this.before) return;
+		const hook = this.before;
+		this.before = null;
+		await hook(kind);
+	}
+}));
 vi.mock('../db/queries', async () => {
 	const actual = await vi.importActual<typeof import('../db/queries')>('../db/queries');
 	return {
 		...actual,
+		upsertDriveBackupSettings: async (
+			...args: Parameters<typeof actual.upsertDriveBackupSettings>
+		) => {
+			await writeGuardHook.run('settings');
+			return actual.upsertDriveBackupSettings(...args);
+		},
+		setSimfileDriveSource: async (...args: Parameters<typeof actual.setSimfileDriveSource>) => {
+			await writeGuardHook.run('link');
+			return actual.setSimfileDriveSource(...args);
+		},
+		createSimfile: async (...args: Parameters<typeof actual.createSimfile>) => {
+			await writeGuardHook.run('draft');
+			return actual.createSimfile(...args);
+		},
 		createDtxFiles: async (
 			db: Parameters<typeof actual.createDtxFiles>[0],
 			files: Parameters<typeof actual.createDtxFiles>[1]
@@ -45,7 +71,7 @@ vi.mock('../db/queries', async () => {
 		}
 	};
 });
-import { DRIVE_READONLY_SCOPE } from '../auth/driveToken';
+import { DRIVE_READONLY_SCOPE, selectOwnedGoogleAccount } from '../auth/driveToken';
 import type { Ctx } from '../context';
 import type { Env } from '../env';
 
@@ -1482,5 +1508,125 @@ describe('draft rollback-and-retry (real failure after insert)', () => {
 			.bind(retryId)
 			.all<{ r2_key: string }>();
 		expect(charts.results).toEqual([{ r2_key: `${retryId}/basic.dtx` }]);
+	});
+});
+
+// R3: the credential predicate is folded into each dependent write, so a
+// reset landing after live validation but before the statement cannot
+// persist anything under the superseded grant.
+describe('R3 atomic grant predicate', () => {
+	const resetOwnerCredentials = async (): Promise<void> => {
+		await db
+			.prepare(
+				`UPDATE account SET access_token = NULL, refresh_token = NULL,
+				    scope = NULL, access_token_expires_at = NULL, updated_at = ?
+				 WHERE id = ?`
+			)
+			.bind(Date.now() + 1, OWNER_ROW)
+			.run();
+	};
+
+	it('root save: reset immediately before the settings write → CONFLICT, nothing persisted', async () => {
+		writeGuardHook.before = async (kind) => {
+			expect(kind).toBe('settings');
+			await resetOwnerCredentials();
+		};
+
+		const result = await setRoot(ctxFor(OWNER_ID), 'root-1');
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		await expect(getDriveBackupSettings(db, OWNER_ID)).resolves.toBeNull();
+	});
+
+	it('link: reset immediately before the conditional source write → CONFLICT, source unchanged', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		writeGuardHook.before = async (kind) => {
+			expect(kind).toBe('link');
+			await resetOwnerCredentials();
+		};
+
+		const result = await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'song-2', false);
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect((await simfileDbRow(unlinkedSongId)).google_drive_source_folder_id).toBeNull();
+	});
+
+	it('draft: reset immediately before the guarded insert → CONFLICT, no row created', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		const before = await simfileCount();
+		writeGuardHook.before = async (kind) => {
+			expect(kind).toBe('draft');
+			await resetOwnerCredentials();
+		};
+
+		const result = await createDraft(ctxFor(OWNER_ID), {
+			title: 'Reset Draft',
+			artist: 'Draft Artist',
+			bpm: 140,
+			folderId: 'song-2',
+			dtxFiles: []
+		});
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect(await simfileCount()).toBe(before);
+	});
+
+	it('stale snapshots fail the settings, source and insert predicates directly', async () => {
+		const snapshot = await selectOwnedGoogleAccount(env, OWNER_ID, OWNER_ROW);
+		expect(snapshot).not.toBeNull();
+		await resetOwnerCredentials();
+
+		await expect(
+			upsertDriveBackupSettings(db, {
+				userId: OWNER_ID,
+				googleAccountRowId: OWNER_ROW,
+				backupRootFolderId: 'root-1',
+				credentialSnapshot: snapshot!
+			})
+		).rejects.toThrow(/grant changed/);
+		await expect(getDriveBackupSettings(db, OWNER_ID)).resolves.toBeNull();
+
+		// Seed settings without the credential guard so the source/insert
+		// guards are the only remaining failure cause.
+		await upsertDriveBackupSettings(db, {
+			userId: OWNER_ID,
+			googleAccountRowId: OWNER_ROW,
+			backupRootFolderId: 'root-1'
+		});
+		await expect(
+			setSimfileDriveSource(db, unlinkedSongId, OWNER_ID, 'song-2', {
+				expectedSourceFolderId: null,
+				settings: {
+					userId: OWNER_ID,
+					googleAccountRowId: OWNER_ROW,
+					backupRootFolderId: 'root-1',
+					credentialSnapshot: snapshot!
+				}
+			})
+		).rejects.toThrow(/grant changed/);
+		expect((await simfileDbRow(unlinkedSongId)).google_drive_source_folder_id).toBeNull();
+
+		const before = await simfileCount();
+		await expect(
+			createSimfile(db, {
+				title: 'Stale Draft',
+				artist: 'Draft Artist',
+				bpm: 120,
+				userId: OWNER_ID,
+				isPublished: false,
+				displayId: null,
+				downloadUrl: null,
+				previewUrl: null,
+				videoPreviewUrl: null,
+				googleDriveSourceFolderId: 'song-2',
+				driveBackupSettingsGuard: {
+					userId: OWNER_ID,
+					googleAccountRowId: OWNER_ROW,
+					backupRootFolderId: 'root-1',
+					credentialSnapshot: snapshot!
+				}
+			})
+		).rejects.toThrow(/configuration changed/);
+		expect(await simfileCount()).toBe(before);
 	});
 });

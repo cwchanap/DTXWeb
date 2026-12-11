@@ -1,7 +1,7 @@
 import type { SongSaveOutcome } from '$lib/services/googleDriveService';
 
 export type LocalSongAction = {
-	kind: 'create' | 'update' | 'drive' | 'link';
+	kind: 'create' | 'update' | 'drive' | 'link' | 'backup';
 };
 
 type SongIdentity = {

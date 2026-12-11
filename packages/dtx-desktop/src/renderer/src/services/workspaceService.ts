@@ -1,5 +1,6 @@
 import { workspaceStore, type TreeNode, type WorkspaceState } from '../stores/workspaceStore';
-import { simFileStore, type SimFileState } from '../stores/simFileStore';
+import { simFileStore } from '../stores/simFileStore';
+import { authStore } from '../stores/authStore';
 import { linkingService } from './linkingService';
 import { linkageCacheService } from './linkageCacheService';
 import type { WorkspaceBookmark } from '../stores/bookmarkStore';
@@ -388,16 +389,16 @@ export const workspaceService = {
 				if (!canCommit()) return;
 				workspaceStore.setTreeStructure(treeData);
 
-				// Trigger auto-linking after tree structure is loaded
-				workspaceService.triggerAutoLinking();
+				// Read-only discovery for the loaded songs (never writes).
+				workspaceService.hydrateDriveLinks(treeData);
 			} else {
 				// If no sub-workspace is selected, show all folders in the workspace
 				const treeData = await desktopHost.loadTreeStructure<TreeNode[]>(snapshot.path);
 				if (!canCommit()) return;
 				workspaceStore.setTreeStructure(treeData);
 
-				// Trigger auto-linking after tree structure is loaded
-				workspaceService.triggerAutoLinking();
+				// Read-only discovery for the loaded songs (never writes).
+				workspaceService.hydrateDriveLinks(treeData);
 			}
 		} catch (error) {
 			console.error('Failed to load tree structure:', error);
@@ -408,63 +409,99 @@ export const workspaceService = {
 	},
 
 	/**
-	 * Triggers automatic linking between remote simFiles and local folders
+	 * Hydrates device song links and runs read-only Drive discovery for the
+	 * given (just-loaded) nodes. Discovery never writes; results are dropped
+	 * when the owner, root, or view changed while the request was in flight.
 	 */
-	triggerAutoLinking: (): void => {
-		// Get current simFile state
-		let currentSimFileState: SimFileState | null = null;
-		const unsubscribeSimFile = simFileStore.subscribe((state) => {
-			currentSimFileState = state;
-		});
-		unsubscribeSimFile();
+	hydrateDriveLinks: (nodes: TreeNode[], mode: 'replace' | 'merge' = 'replace'): void => {
+		const transition = workspaceTransitionGeneration;
+		const snapshot = getWorkspaceSnapshot();
+		const userId = get(authStore).user?.id ?? null;
+		if (!userId || !snapshot.path) return;
+		const isCurrent = () =>
+			workspaceService.isTransitionCurrent(transition) &&
+			isWorkspaceSnapshotCurrent(snapshot) &&
+			get(authStore).user?.id === userId;
 
-		// Get current workspace state
-		let currentWorkspaceState: WorkspaceState | null = null;
-		const unsubscribeWorkspace = workspaceStore.subscribe((state) => {
-			currentWorkspaceState = state;
-		});
-		unsubscribeWorkspace();
+		const songNodes = linkingService.collectLoadedSongNodes(nodes);
+		if (songNodes.length === 0) return;
+		const paths = songNodes.map((n) => n.path);
 
-		// Only proceed if we have both remote simFiles and local tree structure
-		if (
-			currentSimFileState?.userSimFiles?.length > 0 &&
-			currentWorkspaceState?.treeStructure?.length > 0
-		) {
-			console.log('Triggering automatic linking from workspace service...');
-			linkingService.autoLinkSimFilesToFolders(
-				currentSimFileState.userSimFiles,
-				currentWorkspaceState.treeStructure
-			);
-		} else {
-			console.log('Skipping auto-linking from workspace service: insufficient data', {
-				remoteSimFiles: currentSimFileState?.userSimFiles?.length || 0,
-				localFolders: currentWorkspaceState?.treeStructure?.length || 0
-			});
-		}
+		void (async () => {
+			try {
+				const localLinks = await desktopHost.readWorkspaceSongLinks(paths);
+				if (!isCurrent()) return;
+				// Display models only: fetched simfiles win; the disposable v2
+				// cache supplies a model solely when its stored id matches an
+				// authoritatively applied id (never as identity itself).
+				const buildModels = (): Map<string, import('@dtx/common').SimfileModel> => {
+					const models = new Map<string, import('@dtx/common').SimfileModel>();
+					for (const p of paths) {
+						const cached = linkageCacheService.getLinkage(p);
+						if (cached?.cloudSongData) {
+							models.set(String(cached.linkedSimFileId), cached.cloudSongData);
+						}
+					}
+					for (const s of simFileStore.getCurrentState().userSimFiles) {
+						models.set(String(s.id), s);
+					}
+					return models;
+				};
+				if (Object.keys(localLinks).length > 0) {
+					workspaceStore.applySongLinkIds(localLinks, buildModels());
+				}
+
+				// Re-read nodes so server conflicts compare against the
+				// just-applied device links.
+				const currentTree = get(workspaceStore).treeStructure;
+				const currentSongNodes = linkingService
+					.collectLoadedSongNodes(currentTree)
+					.filter((n) => paths.includes(n.path));
+				const candidates = await linkingService.discoverCandidates(
+					currentSongNodes.length > 0 ? currentSongNodes : songNodes,
+					isCurrent
+				);
+				if (!candidates || !isCurrent()) return;
+
+				// A fresh tree load (initial/subworkspace view) replaces the
+				// candidate set; an expansion merges into it. Either way the
+				// batch is labelled with the total loaded-song count.
+				const existing = mode === 'merge' ? get(workspaceStore).driveCandidates : [];
+				const freshPaths = new Set(candidates.map((c) => c.path));
+				const loadedCount = linkingService.collectLoadedSongNodes(
+					get(workspaceStore).treeStructure
+				).length;
+				workspaceStore.setDriveCandidates(
+					[...existing.filter((c) => !freshPaths.has(c.path)), ...candidates],
+					loadedCount > 0 ? loadedCount : paths.length
+				);
+				// Existing server links restore by folder id (folder ids
+				// survive Drive renames); conflicts stay unresolved until
+				// the user chooses explicitly.
+				const models = buildModels();
+				const restore: Record<string, string> = {};
+				for (const candidate of candidates) {
+					if (
+						candidate.status === 'UNIQUE' &&
+						candidate.linkedSimfileId &&
+						!candidate.conflictSimfileId
+					) {
+						restore[candidate.path] = candidate.linkedSimfileId;
+					}
+				}
+				if (Object.keys(restore).length > 0) {
+					workspaceStore.applySongLinkIds(restore, models);
+				}
+			} catch (error) {
+				console.warn('Drive link hydration skipped:', error);
+			}
+		})();
 	},
 
-	/**
-	 * Triggers automatic linking for a specific set of newly loaded nodes
-	 * @param newNodes Array of newly loaded TreeNodes
-	 */
-	triggerAutoLinkingForNewNodes: (newNodes: TreeNode[]): void => {
-		// Get current simFile state
-		let currentSimFileState: SimFileState | null = null;
-		const unsubscribeSimFile = simFileStore.subscribe((state) => {
-			currentSimFileState = state;
-		});
-		unsubscribeSimFile();
-
-		// Only proceed if we have remote simFiles and new nodes
-		if (currentSimFileState?.userSimFiles?.length > 0 && newNodes?.length > 0) {
-			console.log('Triggering automatic linking for newly loaded nodes...');
-			linkingService.linkSimFilesToNewNodes(currentSimFileState.userSimFiles, newNodes);
-		} else {
-			console.log('Skipping auto-linking for new nodes: insufficient data', {
-				remoteSimFiles: currentSimFileState?.userSimFiles?.length || 0,
-				newNodes: newNodes?.length || 0
-			});
-		}
+	/** Re-runs hydration/discovery over the whole currently loaded tree. */
+	refreshDriveLinks: (): void => {
+		const tree = get(workspaceStore).treeStructure;
+		if (tree.length > 0) workspaceService.hydrateDriveLinks(tree);
 	},
 
 	/**
@@ -512,33 +549,22 @@ export const workspaceService = {
 			const children = await desktopHost.loadTreeStructure<TreeNode[]>(nodePath);
 			if (!canCommit()) return;
 
-			// Apply cached linkage to newly loaded children
-			const enrichedChildren = children.map((child: TreeNode) => {
-				const cachedLinkage = linkageCacheService.getLinkage(child.path);
-				if (cachedLinkage) {
-					return {
-						...child,
-						linkedSimFileId: String(cachedLinkage.linkedSimFileId),
-						linkedSimFile: cachedLinkage.cloudSongData
-					};
-				}
-				return child;
-			});
-
-			// Update the node with enriched children and expanded state
+			// Update the node with newly loaded children and expanded state.
+			// (No cached-identity hydration: device/server links are applied
+			// by hydrateDriveLinks below.)
 			workspaceStore.updateTreeNode(nodePath, {
 				isExpanded: true,
 				isLoading: false,
-				children: enrichedChildren,
-				hasChildren: enrichedChildren.length > 0
+				children,
+				hasChildren: children.length > 0
 			});
 
 			if (expandRequests.get(nodePath) === request) {
 				expandRequests.delete(nodePath);
 			}
 
-			// Trigger auto-linking for newly loaded children (more efficient than full tree scan)
-			workspaceService.triggerAutoLinkingForNewNodes(enrichedChildren);
+			// Read-only discovery for the newly loaded songs.
+			workspaceService.hydrateDriveLinks(children, 'merge');
 		} catch (error) {
 			console.error('Failed to expand tree node:', error);
 			if (canCommit()) {
@@ -562,7 +588,7 @@ export const workspaceService = {
 			async () => {
 				workspaceStore.setCurrentSubWorkspace(subWorkspace);
 				await workspaceService.loadTreeStructure();
-				// Note: loadTreeStructure already triggers auto-linking, so no need to call it again here
+				// Note: loadTreeStructure already runs discovery, so no need to call it again here
 			},
 			() => undefined
 		);

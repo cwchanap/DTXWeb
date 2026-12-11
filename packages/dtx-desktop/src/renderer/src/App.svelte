@@ -8,14 +8,12 @@
 	import { authService } from './services/authService';
 	import { simFileService } from './services/simFileService';
 	import { simFileStore } from './stores/simFileStore';
-	import { workspaceStore, type WorkspaceState } from './stores/workspaceStore';
+	import { workspaceStore } from './stores/workspaceStore';
 	import { bookmarkStore } from './stores/bookmarkStore';
-	import { linkingService } from './services/linkingService';
 	import { workspaceService } from './services/workspaceService';
 	import { desktopHost } from './services/desktopHost';
 	import { onMount, onDestroy } from 'svelte';
 	import { _ } from 'svelte-i18n';
-	import type { SimfileModel } from '@dtx/common';
 
 	// Routing state
 	let currentRoute = $state('workspace');
@@ -123,38 +121,16 @@
 					`Loaded ${result.data.length} simFiles ${result.fromCache ? 'from cache' : 'from server'}`
 				);
 
-				// Trigger automatic linking after simFiles are loaded
-				triggerAutoLinking(result.data);
+				// Re-run device-link hydration + read-only discovery now that
+				// fetched display models are available. Discovery never
+				// writes; nothing links without explicit confirmation.
+				workspaceService.refreshDriveLinks();
 			}
 		} catch (error) {
 			console.error('Failed to fetch simFile data:', error);
 			simFileStore.setError(
 				error instanceof Error ? error.message : 'Failed to load simFiles'
 			);
-		}
-	}
-
-	// Function to trigger automatic linking between remote simFiles and local folders
-	function triggerAutoLinking(remoteSimFiles: SimfileModel[]) {
-		// Get current workspace state
-		let currentWorkspaceState: WorkspaceState | null = null;
-		const unsubscribe = workspaceStore.subscribe((state) => {
-			currentWorkspaceState = state;
-		});
-		unsubscribe();
-
-		// Only proceed if we have both remote simFiles and local tree structure
-		if (remoteSimFiles.length > 0 && currentWorkspaceState?.treeStructure?.length > 0) {
-			console.log('Triggering automatic linking...');
-			linkingService.autoLinkSimFilesToFolders(
-				remoteSimFiles,
-				currentWorkspaceState.treeStructure
-			);
-		} else {
-			console.log('Skipping auto-linking: insufficient data', {
-				remoteSimFiles: remoteSimFiles.length,
-				localFolders: currentWorkspaceState?.treeStructure?.length || 0
-			});
 		}
 	}
 

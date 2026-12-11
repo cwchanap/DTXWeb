@@ -48,7 +48,8 @@ vi.mock('../stores/workspaceStore', () => ({
 			callback({ treeStructure: [], path: null });
 			return vi.fn();
 		}),
-		setTreeStructure: vi.fn()
+		setTreeStructure: vi.fn(),
+		clearDriveCandidates: vi.fn()
 	}
 }));
 
@@ -516,6 +517,9 @@ describe('authService', () => {
 					expect.objectContaining({ linkedSimFileId: null, linkedSimFile: null })
 				])
 			);
+			// Discovery candidates are dropped on logout while durable
+			// device links (native preferences) and v2 candidate ids survive.
+			expect(workspaceStore.clearDriveCandidates).toHaveBeenCalledOnce();
 		});
 
 		it('refuses a new login while logout is still canceling and allows it after', async () => {

@@ -7,6 +7,9 @@
 	import WorkspaceTree from './WorkspaceTree.svelte';
 	import SubWorkspaceItem from './SubWorkspaceItem.svelte';
 	import WorkspaceBookmarksMenu from './WorkspaceBookmarksMenu.svelte';
+	import { linkingService } from '../services/linkingService';
+	import type { DriveLinkCandidate } from '../stores/workspaceStore';
+	import { _ } from 'svelte-i18n';
 
 	const workspacePath = $derived($workspaceStore.path);
 	const currentSubWorkspace = $derived($workspaceStore.currentSubWorkspace);
@@ -18,6 +21,12 @@
 	let contents: HTMLElement | undefined = $state();
 	let scrollTop = 0;
 	let refreshing = $state(false);
+
+	const driveCandidates = $derived<DriveLinkCandidate[]>($workspaceStore.driveCandidates);
+	const driveLoadedSongCount = $derived($workspaceStore.driveLoadedSongCount);
+	let showBatchPreview = $state(false);
+	let batchBusy = $state(false);
+	let batchError = $state<string | null>(null);
 
 	// App hydration and workspace transitions already load the tree. Restoring
 	// the view here preserves expanded folders and avoids another native scan.
@@ -46,6 +55,39 @@
 			await workspaceService.loadTreeStructure();
 		} finally {
 			refreshing = false;
+		}
+	};
+
+	// Exact matches awaiting explicit confirmation. Already-restored server
+	// links (node linked to the same simfile) are not re-offered.
+	const batchCandidates = $derived.by(() => {
+		const linkedByPath = new Map(
+			linkingService
+				.collectLoadedSongNodes(treeStructure)
+				.map((n) => [n.path, n.linkedSimFileId ? String(n.linkedSimFileId) : null])
+		);
+		return driveCandidates.filter((candidate) => {
+			if (!linkingService.isBatchConfirmable(candidate)) return false;
+			const targetId = candidate.linkedSimfileId ?? candidate.candidateSimfileId;
+			return linkedByPath.get(candidate.path) !== targetId;
+		});
+	});
+
+	const handleConfirmBatch = async () => {
+		if (batchBusy) return;
+		batchBusy = true;
+		batchError = null;
+		try {
+			const { failed } = await linkingService.confirmCandidates(batchCandidates);
+			if (failed.length > 0) {
+				batchError = $_('googleDrive.backup.batchFailed', {
+					values: { count: String(failed.length) }
+				});
+			} else {
+				showBatchPreview = false;
+			}
+		} finally {
+			batchBusy = false;
 		}
 	};
 
@@ -216,6 +258,54 @@
 					{/each}
 				</div>
 			{/if}
+
+			{#if batchCandidates.length > 0}
+				<div class="border-cyan/40 bg-cyan/10 mb-4 rounded-lg border p-3">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<p class="text-cyan text-sm">
+							{$_('googleDrive.backup.batchSummary', {
+								values: {
+									matches: String(batchCandidates.length),
+									loaded: String(driveLoadedSongCount)
+								}
+							})}
+						</p>
+						<div class="flex gap-2">
+							<button
+								class="border-hairline rounded-lg border px-3 py-1.5 text-sm focus:outline-none"
+								onclick={() => (showBatchPreview = !showBatchPreview)}
+								disabled={batchBusy}
+								aria-expanded={showBatchPreview}
+							>
+								{$_('googleDrive.backup.batchReview')}
+							</button>
+							<button
+								class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none disabled:opacity-50"
+								onclick={handleConfirmBatch}
+								disabled={batchBusy}
+							>
+								{batchBusy
+									? $_('googleDrive.backup.working')
+									: $_('googleDrive.backup.batchLinkAll')}
+							</button>
+						</div>
+					</div>
+					{#if batchError}
+						<p class="text-red mt-2 text-sm">{batchError}</p>
+					{/if}
+					{#if showBatchPreview}
+						<ul class="mt-2 space-y-1">
+							{#each batchCandidates as candidate (candidate.path)}
+								<li class="text-hi text-sm">
+									{candidate.name} → {candidate.folderName ?? candidate.folderId}
+								</li>
+							{/each}
+						</ul>
+						<p class="text-dim mt-2 text-xs">{$_('googleDrive.backup.pendingSync')}</p>
+					{/if}
+				</div>
+			{/if}
+
 			<h3
 				class="text-base-text font-display mb-2 truncate text-xs font-semibold tracking-widest uppercase"
 			>

@@ -53,6 +53,9 @@ const manualAuthorizationMessage = (verificationUri: string, userCode: string): 
  */
 const clearCloudLinkages = (): void => {
 	workspaceStore.clearDriveCandidates();
+	// Restore offers were owner-validated under the signed-out account:
+	// never leave them confirmable (and writing) under the next account.
+	workspaceStore.setDriveRestoreCandidates([]);
 
 	let currentState: WorkspaceState | null = null;
 	const unsubscribe = workspaceStore.subscribe((state) => {

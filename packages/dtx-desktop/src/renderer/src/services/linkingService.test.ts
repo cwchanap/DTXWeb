@@ -722,7 +722,9 @@ describe('restore step (upgrade path)', () => {
 				name: 'A',
 				simfileId: 'sim-a',
 				folderId: 'folder-a',
-				folderName: 'Folder A'
+				folderName: 'Folder A',
+				ownerId: 'user-1',
+				workspacePath: '/ws'
 			}
 		]);
 		// Device-linked D never reaches validation with either id.
@@ -734,7 +736,15 @@ describe('restore step (upgrade path)', () => {
 
 	it('confirm writes native links under the initiating scope and applies them', async () => {
 		const outcome = await linkingService.confirmRestoreCandidates([
-			{ path: '/ws/A', name: 'A', simfileId: 'sim-a', folderId: 'folder-a', folderName: 'A' }
+			{
+				path: '/ws/A',
+				name: 'A',
+				simfileId: 'sim-a',
+				folderId: 'folder-a',
+				folderName: 'A',
+				ownerId: 'user-1',
+				workspacePath: '/ws'
+			}
 		]);
 		expect(outcome).toEqual({ linked: ['/ws/A'], failed: [], stopped: false });
 		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
@@ -750,14 +760,83 @@ describe('restore step (upgrade path)', () => {
 		expect(workspaceStore.setDriveRestoreCandidates).toHaveBeenCalledWith([]);
 	});
 
+	it('confirm under another account writes nothing for its stale offers', async () => {
+		// Offers collected (and owner-validated) under user-1, then a
+		// logout -> login-as-user-2 sequence: confirming them under B must
+		// never write A's catalog id into B's device map.
+		mockScope.userId = 'user-2';
+		const outcome = await linkingService.confirmRestoreCandidates([
+			{
+				path: '/ws/A',
+				name: 'A',
+				simfileId: 'sim-a',
+				folderId: null,
+				folderName: null,
+				ownerId: 'user-1',
+				workspacePath: '/ws'
+			}
+		]);
+		expect(outcome.linked).toEqual([]);
+		expect(outcome.failed).toEqual(['/ws/A']);
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		// The stale offer is not kept in the next account's store either.
+		expect(workspaceStore.setDriveRestoreCandidates).toHaveBeenCalledWith([]);
+	});
+
+	it('switching back re-scopes: a fresh collection confirms under its owner', async () => {
+		vi.spyOn(linkageCacheService, 'getLinkage').mockReturnValue({
+			linkedSimFileId: 'sim-a',
+			linkedAt: '2026-01-01T00:00:00.000Z',
+			cloudSongData: { id: 'sim-a' }
+		} as never);
+		mockHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-a',
+			folderId: 'folder-a',
+			folderName: 'Folder A',
+			status: 'SETUP_REQUIRED'
+		});
+		// Back as user-1: the re-collected offer is bound to user-1 again.
+		mockScope.userId = 'user-1';
+		const collected = await linkingService.collectRestoreCandidates(
+			[makeNode({ name: 'A', path: '/ws/A' })],
+			() => true
+		);
+		expect(collected?.[0]).toMatchObject({ ownerId: 'user-1', workspacePath: '/ws' });
+		const outcome = await linkingService.confirmRestoreCandidates(collected ?? []);
+		expect(outcome.linked).toEqual(['/ws/A']);
+		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/A',
+			'sim-a',
+			'user-1',
+			'/ws'
+		);
+	});
+
 	it('confirm stops without applying when the scope switches during persist', async () => {
 		mockHost.setWorkspaceSongLink.mockImplementation(async () => {
 			mockScope.userId = 'user-2';
 		});
 		const outcome = await linkingService.confirmRestoreCandidates(
 			[
-				{ path: '/ws/A', name: 'A', simfileId: 'sim-a', folderId: null, folderName: null },
-				{ path: '/ws/B', name: 'B', simfileId: 'sim-b', folderId: null, folderName: null }
+				{
+					path: '/ws/A',
+					name: 'A',
+					simfileId: 'sim-a',
+					folderId: null,
+					folderName: null,
+					ownerId: 'user-1',
+					workspacePath: '/ws'
+				},
+				{
+					path: '/ws/B',
+					name: 'B',
+					simfileId: 'sim-b',
+					folderId: null,
+					folderName: null,
+					ownerId: 'user-1',
+					workspacePath: '/ws'
+				}
 			],
 			() => mockScope.userId === 'user-1'
 		);

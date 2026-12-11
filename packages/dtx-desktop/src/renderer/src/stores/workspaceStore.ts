@@ -53,6 +53,10 @@ export interface DriveRestoreCandidate {
 	simfileId: string;
 	folderId: string | null;
 	folderName: string | null;
+	/** Account that owner-validated this id when it was collected. */
+	ownerId: string;
+	/** Workspace root the validation ran under. */
+	workspacePath: string;
 }
 
 export interface WorkspaceState {

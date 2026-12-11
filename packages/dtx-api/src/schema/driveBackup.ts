@@ -12,10 +12,12 @@ import { createSimfileWithDtx } from '../services/createSimfile';
 import { DtxFileInput, SimfileRef } from './simfile';
 import {
 	hasDriveReadonlyScope,
+	isGrantSnapshotCurrent,
 	probeDriveGrant,
 	runWithDriveToken,
 	selectOwnedGoogleAccount,
-	type DriveOpResult
+	type DriveOpResult,
+	type GoogleAccountRow
 } from '../auth/driveToken';
 import {
 	getDriveFolder,
@@ -431,19 +433,18 @@ builder.mutationField('setDriveBackupRoot', (t) =>
 				throw driveOpError(message, 'BAD_USER_INPUT');
 			}
 
-			// Recheck the selected account is still the owner's row before
-			// the single atomic settings write.
-			const freshRow = await selectOwnedGoogleAccount(
-				ctx.env,
-				userId,
-				String(args.accountId)
-			);
-			if (!freshRow || freshRow.id !== rowAtStart.id) {
-				return failure('SETUP_REQUIRED');
+			// Bind the dependent write to the credential snapshot the
+			// minted token was bound to: re-verify the FULL snapshot
+			// (not just the row id) immediately before the settings
+			// write, so a reset/reconnect landing after the Drive read
+			// refuses the write instead of persisting a root against a
+			// superseded grant.
+			if (!(await isGrantSnapshotCurrent(ctx.env, userId, run.grantSnapshot))) {
+				return failure('UNAVAILABLE');
 			}
 			const saved = await upsertDriveBackupSettings(ctx.db, {
 				userId,
-				googleAccountRowId: freshRow.id,
+				googleAccountRowId: run.grantSnapshot.id,
 				backupRootFolderId: run.value.folderId
 			});
 			return {
@@ -811,6 +812,7 @@ const validateLinkedSourceFolder = async (
 ): Promise<{
 	folderName: string | null;
 	settingsGuard: { userId: string; googleAccountRowId: string; backupRootFolderId: string };
+	grantSnapshot: GoogleAccountRow;
 }> => {
 	const settings = await getDriveBackupSettings(ctx.db, userId);
 	if (!settings) {
@@ -835,14 +837,22 @@ const validateLinkedSourceFolder = async (
 		);
 	}
 	const validated = run.kind === 'ok' ? run.value : throwForRunFailure(run.kind, 'validation');
+	const grantSnapshot =
+		run.kind === 'ok' ? run.grantSnapshot : throwForRunFailure(run.kind, 'validation');
 	if (!validated.valid) {
 		throw driveOpError(
 			'Backup folder is not available under the current Drive backup root',
 			'BAD_USER_INPUT'
 		);
 	}
+	// Reject a superseded grant before any dependent write: the row must
+	// still carry exactly the credential snapshot the token was bound to.
+	if (!(await isGrantSnapshotCurrent(ctx.env, userId, grantSnapshot))) {
+		throw driveOpError('Drive backup grant changed during validation; retry', 'UNAVAILABLE');
+	}
 	return {
 		folderName: validated.folderName,
+		grantSnapshot,
 		// Snapshot the write must still match (fix round 1): the conditional
 		// update/insert re-checks this exact account+root at write time.
 		settingsGuard: {
@@ -911,13 +921,17 @@ builder.mutationField('linkBackupFolder', (t) =>
 			}
 
 			// Idempotent same-folder link still proves current-root readiness.
-			const { folderName, settingsGuard } = await validateLinkedSourceFolder(
+			const { folderName, settingsGuard, grantSnapshot } = await validateLinkedSourceFolder(
 				ctx,
 				userId,
 				folderId
 			);
 
 			if (currentSource !== folderId) {
+				// Final grant check immediately before the dependent write.
+				if (!(await isGrantSnapshotCurrent(ctx.env, userId, grantSnapshot))) {
+					throw driveOpError('Drive backup grant changed during link; retry', 'CONFLICT');
+				}
 				try {
 					// Conditional write (fix round 1): only lands while the source
 					// still equals the value read above AND the validated
@@ -1019,7 +1033,18 @@ builder.mutationField('createLinkedDraft', (t) =>
 				throw driveOpError('Invalid bpm', 'BAD_USER_INPUT');
 			}
 			const userId = ctx.user!.id;
-			const { settingsGuard } = await validateLinkedSourceFolder(ctx, userId, folderId);
+			const { settingsGuard, grantSnapshot } = await validateLinkedSourceFolder(
+				ctx,
+				userId,
+				folderId
+			);
+			// Final grant check immediately before the dependent insert.
+			if (!(await isGrantSnapshotCurrent(ctx.env, userId, grantSnapshot))) {
+				throw driveOpError(
+					'Drive backup grant changed during draft creation; retry',
+					'CONFLICT'
+				);
+			}
 
 			let created: Awaited<ReturnType<typeof createSimfileWithDtx>>;
 			try {

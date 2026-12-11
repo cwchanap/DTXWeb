@@ -114,6 +114,22 @@
 		try {
 			const info = await getDriveBackupStatus(requestedAccountId ?? undefined);
 			if (requestSeq !== driveStatusRequestSeq) return;
+			// Consent attribution: with an explicit selection carried
+			// through the OAuth round trip as a hint, only that exact
+			// row's verified status may present as this callback's
+			// result. A different row's grant is never applied under the
+			// selection (no false success); the server status query for
+			// the hinted row is the verification. With no explicit
+			// selection, show the unattributed current-grant status.
+			if (
+				afterCallback &&
+				requestedAccountId &&
+				info.googleAccountRowId !== requestedAccountId
+			) {
+				error =
+					'Google account connected, but Drive backup access is not ready. Use Enable/Reconnect to try again.';
+				return;
+			}
 			statusInfo = info;
 			// An error signal (even alongside ?linked=google) takes
 			// precedence: never present callback success or overwrite the
@@ -167,6 +183,13 @@
 		message = '';
 		try {
 			const saved = await setDriveBackupRoot(accountId, folderIdOrUrl);
+			// Apply the result only to the initiating selection: a switch
+			// mid-save must never show account A's saved root (or its
+			// success/error) under account B's selection.
+			if (rootAccountId !== accountId) {
+				void loadDriveStatus(false);
+				return;
+			}
 			statusInfo = saved;
 			if (saved.status === DriveBackupStatusValue.Ready) {
 				backupRootInput = '';
@@ -176,8 +199,10 @@
 					'The backup root could not be saved. Check the folder ID or URL and that it belongs to the connected Google account.';
 			}
 		} catch {
-			error =
-				'The backup root could not be saved. Check the folder ID or URL and that it belongs to the connected Google account.';
+			if (rootAccountId === accountId) {
+				error =
+					'The backup root could not be saved. Check the folder ID or URL and that it belongs to the connected Google account.';
+			}
 		} finally {
 			isSavingRoot = false;
 		}
@@ -225,7 +250,15 @@
 				scopes: ['https://www.googleapis.com/auth/drive.readonly'],
 				additionalParams: { prompt: 'consent' },
 				loginHint: typeof email === 'string' ? email : undefined,
-				callbackURL: accountCallbackUrl('/app/account?linked=google'),
+				// Carry the selected row id as a hint through the round trip
+				// so the callback can attribute success to that exact row
+				// (the server status query verifies it; the hint alone
+				// proves nothing).
+				callbackURL: accountCallbackUrl(
+					rootAccountId
+						? `/app/account?linked=google&driveAccountId=${encodeURIComponent(rootAccountId)}`
+						: '/app/account?linked=google'
+				),
 				errorCallbackURL: accountCallbackUrl('/app/account')
 			});
 
@@ -257,14 +290,23 @@
 			error = sanitizeGoogleAuthError(callbackError);
 		}
 
+		// Restore the selected-row hint carried through the consent round
+		// trip: the status query below targets exactly that owned row.
+		const hintedAccountId = params.get('driveAccountId');
+		if (hintedAccountId) {
+			selectedDriveAccountId = hintedAccountId;
+		}
+
 		if (
 			params.has('linked') ||
+			params.has('driveAccountId') ||
 			params.has('error') ||
 			params.has('error_description') ||
 			params.has('error_code')
 		) {
 			const cleanUrl = new URL($page.url);
 			cleanUrl.searchParams.delete('linked');
+			cleanUrl.searchParams.delete('driveAccountId');
 			cleanUrl.searchParams.delete('error');
 			cleanUrl.searchParams.delete('error_description');
 			cleanUrl.searchParams.delete('error_code');

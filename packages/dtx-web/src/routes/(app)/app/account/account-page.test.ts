@@ -23,6 +23,23 @@ vi.mock('$app/navigation', () => ({
 	replaceState: vi.fn()
 }));
 
+const webEnvMock = vi.hoisted(() => ({
+	PUBLIC_DTX_API_URL: 'http://localhost:8787',
+	PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED: 'true'
+}));
+
+const probeMock = vi.hoisted(() => ({
+	body: {
+		status: 'setup-required',
+		hasGoogleAccount: false,
+		hasDriveReadonlyScope: false,
+		hasRefreshToken: false,
+		hasUsableAccessToken: false
+	} as Record<string, unknown>,
+	fetch: vi.fn()
+}));
+
+vi.mock('$env/dynamic/public', () => ({ env: webEnvMock }));
 vi.mock('$lib/auth/client', () => ({ authClient: authClientMock }));
 vi.mock('@lucide/svelte');
 
@@ -42,6 +59,16 @@ describe('/app/account page', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		webEnvMock.PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED = 'true';
+		probeMock.body = {
+			status: 'setup-required',
+			hasGoogleAccount: false,
+			hasDriveReadonlyScope: false,
+			hasRefreshToken: false,
+			hasUsableAccessToken: false
+		};
+		probeMock.fetch.mockImplementation(async () => Response.json(probeMock.body));
+		vi.stubGlobal('fetch', probeMock.fetch);
 		pageMock.url = new URL('http://localhost/app/account');
 		authClientMock.listAccounts.mockResolvedValue({ data: [], error: null });
 		authClientMock.linkSocial.mockResolvedValue({ data: {}, error: null });
@@ -53,6 +80,7 @@ describe('/app/account page', () => {
 	});
 
 	afterEach(() => {
+		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
 		Object.defineProperty(window, 'location', {
 			value: originalLocation,
@@ -74,16 +102,23 @@ describe('/app/account page', () => {
 		});
 	});
 
-	it('shows a connected Google account from Better Auth account providers', async () => {
+	it('shows verified Drive access from the server probe, not account-row existence', async () => {
 		authClientMock.listAccounts.mockResolvedValueOnce({
 			data: [{ providerId: 'google', accountId: 'google-user-id' }],
 			error: null
 		});
+		probeMock.body = {
+			status: 'ready',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true
+		};
 
 		render(AccountPage, { props: makeData() });
 
 		await vi.waitFor(() => {
-			expect(screen.getByText('Google is connected')).toBeInTheDocument();
+			expect(screen.getByText('Drive backup access is enabled')).toBeInTheDocument();
 		});
 		expect(
 			screen.getByRole('button', { name: 'Reconnect Drive backup access' })
@@ -184,12 +219,98 @@ describe('/app/account page', () => {
 		});
 	});
 
-	it('shows callback success and clears it from the URL', async () => {
+	it('shows callback success only after the server probe verifies the grant', async () => {
 		pageMock.url = new URL('http://localhost/app/account?linked=google');
+		probeMock.body = {
+			status: 'ready',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true
+		};
 		render(AccountPage, { props: makeData() });
 
 		await vi.waitFor(() => {
-			expect(screen.getByText('Google account connected.')).toBeInTheDocument();
+			expect(screen.getByText('Drive backup access is enabled.')).toBeInTheDocument();
+			expect(screen.getByText('Drive backup access is enabled')).toBeInTheDocument();
 		});
+		expect(probeMock.fetch).toHaveBeenCalledWith(
+			'http://localhost:8787/drive-backup/probe',
+			expect.objectContaining({ credentials: 'include' })
+		);
+	});
+
+	it('keeps the user in reconnect state after callback when the Drive scope is missing', async () => {
+		pageMock.url = new URL('http://localhost/app/account?linked=google');
+		probeMock.body = {
+			status: 'reconnect-required',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: false,
+			hasRefreshToken: true,
+			hasUsableAccessToken: false
+		};
+		render(AccountPage, { props: makeData() });
+
+		await vi.waitFor(() => {
+			expect(
+				screen.getByText(/Google is connected, but Drive backup access needs reconnect/)
+			).toBeInTheDocument();
+		});
+		expect(screen.queryByText('Drive backup access is enabled.')).not.toBeInTheDocument();
+		expect(
+			screen.getByRole('button', { name: 'Enable Drive backup access' })
+		).toBeInTheDocument();
+	});
+
+	it('keeps the user in reconnect state after callback when the refresh token is missing', async () => {
+		pageMock.url = new URL('http://localhost/app/account?linked=google');
+		probeMock.body = {
+			status: 'reconnect-required',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: false,
+			hasUsableAccessToken: false
+		};
+		render(AccountPage, { props: makeData() });
+
+		await vi.waitFor(() => {
+			expect(
+				screen.getByText(/Google is connected, but Drive backup access needs reconnect/)
+			).toBeInTheDocument();
+		});
+		expect(screen.queryByText('Drive backup access is enabled.')).not.toBeInTheDocument();
+	});
+
+	it('stays in setup state after callback when the probe reports a wrong/missing account', async () => {
+		pageMock.url = new URL('http://localhost/app/account?linked=google');
+		probeMock.body = {
+			status: 'setup-required',
+			hasGoogleAccount: false,
+			hasDriveReadonlyScope: false,
+			hasRefreshToken: false,
+			hasUsableAccessToken: false
+		};
+		render(AccountPage, { props: makeData() });
+
+		await vi.waitFor(() => {
+			expect(screen.getByText('Google is not connected')).toBeInTheDocument();
+		});
+		expect(screen.queryByText('Drive backup access is enabled.')).not.toBeInTheDocument();
+		expect(screen.getByText(/Drive backup access is not ready/)).toBeInTheDocument();
+	});
+
+	it('does not expose Drive consent when the environment gate is off', async () => {
+		webEnvMock.PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED = 'false';
+		render(AccountPage, { props: makeData() });
+
+		await vi.waitFor(() => {
+			expect(
+				screen.getByText('Drive backup access is not enabled in this environment.')
+			).toBeInTheDocument();
+		});
+		expect(
+			screen.queryByRole('button', { name: 'Enable Drive backup access' })
+		).not.toBeInTheDocument();
+		expect(probeMock.fetch).not.toHaveBeenCalled();
 	});
 });

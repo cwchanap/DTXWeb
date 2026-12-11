@@ -9,7 +9,8 @@
 	},
 	"vars": {
 		"PUBLIC_DTX_API_URL": "http://localhost:8787",
-		"PUBLIC_ENABLE_BLOG_DOWNLOAD": "false"
+		"PUBLIC_ENABLE_BLOG_DOWNLOAD": "false",
+		"PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED": "false"
 	},
 	"keep_vars": true,
 	"observability": {
@@ -23,7 +24,8 @@
 			"workers_dev": false,
 			"vars": {
 				"PUBLIC_DTX_API_URL": "https://api.dtx.hapadona.com",
-				"PUBLIC_ENABLE_BLOG_DOWNLOAD": "false"
+				"PUBLIC_ENABLE_BLOG_DOWNLOAD": "false",
+				"PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED": "false"
 			},
 			"services": [{ "binding": "API", "service": "dtx-api" }]
 		},
@@ -32,7 +34,8 @@
 			"workers_dev": false,
 			"vars": {
 				"PUBLIC_DTX_API_URL": "https://api.pre-prod.dtx.hapadona.com",
-				"PUBLIC_ENABLE_BLOG_DOWNLOAD": "false"
+				"PUBLIC_ENABLE_BLOG_DOWNLOAD": "false",
+				"PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED": "false"
 			},
 			"services": [{ "binding": "API", "service": "dtx-api-pre-prod" }]
 		}

@@ -147,6 +147,7 @@
 			"batchSummary": "読み込み済みの {loaded} 曲中、{matches} 曲が完全一致しています",
 			"batchReview": "確認",
 			"batchLinkAll": "すべてリンク",
+			"batchCancel": "キャンセル",
 			"batchFailed": "{count} 件のリンクに失敗し、未リンクのまま保持されました。"
 		},
 		"songDetails": {

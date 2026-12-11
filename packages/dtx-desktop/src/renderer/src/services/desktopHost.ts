@@ -461,8 +461,16 @@ export const desktopHost = {
 	setWorkspaceSongLink: async (songPath: string, simfileId: string): Promise<void> =>
 		await invokeHost<void>('set_workspace_song_link', { songPath, simfileId }),
 
-	removeWorkspaceSongLink: async (songPath: string): Promise<void> =>
-		await invokeHost<void>('remove_workspace_song_link', { songPath }),
+	// Conditional remove: only deletes the entry when it still points at
+	// expectedSimfileId; resolves false when the association changed.
+	removeWorkspaceSongLink: async (
+		songPath: string,
+		expectedSimfileId?: string
+	): Promise<boolean> =>
+		await invokeHost<boolean>('remove_workspace_song_link', {
+			songPath,
+			expectedSimfileId: expectedSimfileId ?? null
+		}),
 
 	fetchCloudSong: async (cloudSongId: string): Promise<FetchCloudSongResult> =>
 		await invokeHost<FetchCloudSongResult>('fetch_cloud_song', { cloudSongId }),

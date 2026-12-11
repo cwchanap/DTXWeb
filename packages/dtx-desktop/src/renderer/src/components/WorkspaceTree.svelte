@@ -6,11 +6,9 @@
 		FolderOpen,
 		Loader,
 		Music,
-		Link,
-		Unlink
+		Link
 	} from '@lucide/svelte';
 	import { workspaceService } from '../services/workspaceService';
-	import { linkingService } from '../services/linkingService';
 	import type { TreeNode } from '../stores/workspaceStore';
 	import WorkspaceTree from './WorkspaceTree.svelte';
 
@@ -46,16 +44,8 @@
 		workspaceService.selectSong(song);
 	};
 
-	const handleUnlinkFolder = async (event: Event, node: TreeNode) => {
-		event.stopPropagation(); // Prevent triggering the folder click
-		// Same async server unlink flow as SongDetails: the local association
-		// is cleared only after the server source is cleared; on failure the
-		// linked status stays intact.
-		const ok = await linkingService.unlinkDriveFolder(node);
-		if (!ok) {
-			console.warn(`Unlink failed for "${node.name}"; link retained.`);
-		}
-	};
+	// No inline unlink: unlinking (with its R2-only retain choice) lives in
+	// SongDetails, where the full association context is visible.
 </script>
 
 {#each nodes as node (node.path)}
@@ -117,16 +107,6 @@
 					</span>
 				{/if}
 			</button>
-			{#if node.containsDtxFiles && node.linkedSimFileId}
-				<button
-					class="text-dim hover:bg-red/10 hover:text-red flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors"
-					onclick={(event) => handleUnlinkFolder(event, node)}
-					title="Unlink from cloud"
-					aria-label="Unlink folder from cloud simFile"
-				>
-					<Unlink size={15} />
-				</button>
-			{/if}
 		</div>
 		{#if node.isExpanded && node.children.length > 0 && !node.containsDtxFiles}
 			<WorkspaceTree nodes={node.children} level={level + 1} {selectedPath} />

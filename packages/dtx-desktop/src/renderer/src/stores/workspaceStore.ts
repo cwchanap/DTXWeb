@@ -202,10 +202,18 @@ function createWorkspaceStore() {
 					const simfileId = linksByPath[node.path];
 					let next = node;
 					if (simfileId) {
+						// Never pair a new id with the previous song's model:
+						// keep the existing model only when it belongs to the
+						// same simfile; otherwise clear it (SongDetails
+						// refetches by id).
+						const keepModel =
+							node.linkedSimFile && String(node.linkedSimFile.id) === simfileId
+								? node.linkedSimFile
+								: null;
 						next = {
 							...node,
 							linkedSimFileId: simfileId,
-							linkedSimFile: modelsById.get(simfileId) ?? node.linkedSimFile ?? null
+							linkedSimFile: modelsById.get(simfileId) ?? keepModel
 						};
 					}
 					if (next.children.length > 0) {
@@ -382,11 +390,37 @@ function createWorkspaceStore() {
 				return { ...state, treeStructure, selectedSong };
 			});
 		},
-		unlinkSimFileFromFolder: (folderPath: string) => {
-			// Remove from localStorage cache
-			linkageCacheService.removeLinkage(folderPath);
-
-			setLink(folderPath, null);
+		unlinkSimFileFromFolder: (folderPath: string, expectedSimfileId?: string) => {
+			// With an expected id, only clear when the node still points at
+			// that simfile — an association changed while an async unlink
+			// was pending must survive. The open details copy is cleared
+			// together with the tree node (see setLink).
+			update((state) => {
+				let cleared = false;
+				const clearNode = (node: TreeNode): TreeNode => {
+					let next = node;
+					if (
+						node.path === folderPath &&
+						(!expectedSimfileId || node.linkedSimFileId === expectedSimfileId)
+					) {
+						cleared = true;
+						next = { ...node, linkedSimFileId: null, linkedSimFile: null };
+					}
+					if (next.children.length > 0) {
+						next = { ...next, children: next.children.map(clearNode) };
+					}
+					return next;
+				};
+				const treeStructure = state.treeStructure.map(clearNode);
+				const selectedSong =
+					state.selectedSong?.path === folderPath &&
+					(!expectedSimfileId || state.selectedSong.linkedSimFileId === expectedSimfileId)
+						? { ...state.selectedSong, linkedSimFileId: null, linkedSimFile: null }
+						: state.selectedSong;
+				if (!cleared && selectedSong === state.selectedSong) return state;
+				linkageCacheService.removeLinkage(folderPath);
+				return { ...state, treeStructure, selectedSong };
+			});
 		},
 		setActiveSection: (section: ShellSection) =>
 			update((state) => {

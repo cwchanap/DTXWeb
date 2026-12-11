@@ -49,7 +49,8 @@ vi.mock('../stores/workspaceStore', () => ({
 			return vi.fn();
 		}),
 		setTreeStructure: vi.fn(),
-		clearDriveCandidates: vi.fn()
+		clearDriveCandidates: vi.fn(),
+		setDriveRestoreCandidates: vi.fn()
 	}
 }));
 
@@ -492,6 +493,14 @@ describe('authService', () => {
 			expect(clearStoredSessionData.mock.invocationCallOrder[0]).toBeLessThan(
 				host.cancelDeviceAuthorization.mock.invocationCallOrder[0]
 			);
+		});
+
+		it('clears validated Drive restore offers on logout', async () => {
+			await authService.logout();
+
+			// Offers are bound to the signed-out account's validation scope:
+			// they must never survive into a later account's session.
+			expect(vi.mocked(workspaceStore).setDriveRestoreCandidates).toHaveBeenCalledWith([]);
 		});
 
 		it('removes cloud linkages from the workspace tree', async () => {

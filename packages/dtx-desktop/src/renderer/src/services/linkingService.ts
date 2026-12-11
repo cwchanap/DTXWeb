@@ -396,6 +396,7 @@ export const linkingService = {
 		isCurrent: () => boolean
 	): Promise<DriveRestoreCandidate[] | null> => {
 		const generation = captureLinkingGeneration();
+		const expected = currentExpectedScope();
 		const candidates: DriveRestoreCandidate[] = [];
 		for (const node of nodes) {
 			if (node.linkedSimFileId) continue;
@@ -409,7 +410,11 @@ export const linkingService = {
 					name: node.name,
 					simfileId,
 					folderId: info?.folderId ?? null,
-					folderName: info?.folderName ?? null
+					folderName: info?.folderName ?? null,
+					// Bind the offer to the scope that validated it: it can
+					// only ever be confirmed under that same owner+workspace.
+					ownerId: expected.ownerId,
+					workspacePath: expected.workspacePath
 				});
 			} catch {
 				// Not owned (FORBIDDEN/NOT_FOUND): never offered for restore.
@@ -447,6 +452,16 @@ export const linkingService = {
 				stopped = true;
 				break;
 			}
+			// Expected-owner guard: the offer was validated under (and bound
+			// to) its collection scope. A stale offer surviving a logout →
+			// login-as-B sequence must never be written into B's device map.
+			if (
+				candidate.ownerId !== expected.ownerId ||
+				candidate.workspacePath !== expected.workspacePath
+			) {
+				failed.push(candidate.path);
+				continue;
+			}
 			try {
 				await desktopHost.setWorkspaceSongLink(
 					candidate.path,
@@ -469,9 +484,14 @@ export const linkingService = {
 			);
 			linked.push(candidate.path);
 		}
-		// Keep only what was not restored on offer (failed/stopped rows).
+		// Keep only still-current-scope offers that were not restored.
 		workspaceStore.setDriveRestoreCandidates(
-			candidates.filter((c) => !linked.includes(c.path))
+			candidates.filter(
+				(c) =>
+					!linked.includes(c.path) &&
+					c.ownerId === expected.ownerId &&
+					c.workspacePath === expected.workspacePath
+			)
 		);
 		return { linked, failed, stopped };
 	},

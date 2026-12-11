@@ -31,20 +31,34 @@ const parseMaxPages = (raw: string | null): number => {
  * - `?listFolderId=<id>&maxPages=<n>`: bounded child-folder listing via
  *   `listAllDriveChildFolders` (cap clamped; page-cap overflow surfaces
  *   as `unavailable`, never partial-ok).
- * - `?readFileId=<id>`: small file-text read (`alt=media`, truncated).
+ * - `?readFileId=<id>`: small file-text read (`alt=media`, truncated;
+ *   oversized files surface as `too-large` via the bounded stream read).
+ *
+ * The list/read debug operations are gated by the same default-off
+ * isolated-environment flag as Drive consent
+ * (`DRIVE_BACKUP_CONSENT_ENABLED`): refused (403) in every environment
+ * until the runbook authorizes enabling it there. The plain status
+ * probe above stays available as-is.
  *
  * Operation results: `ok` | `setup-required` | `reconnect-required` |
- * `unavailable`, using the same live-validation + single-refresh-retry
- * classification as the status probe.
+ * `unavailable` | `too-large`, using the same live-validation +
+ * single-refresh-retry classification as the status probe.
  */
 export const routeDriveBackupProbe = async (request: Request, env: Env): Promise<Response> => {
+	const params = new URL(request.url).searchParams;
+	const listFolderId = params.get('listFolderId');
+	const readFileId = params.get('readFileId');
+	if ((listFolderId || readFileId) && env.DRIVE_BACKUP_CONSENT_ENABLED !== 'true') {
+		return json(
+			{ error: 'Drive backup debug operations are not enabled in this environment.' },
+			403
+		);
+	}
+
 	const session = await resolveAuthSession(request, env);
 	if (!session) return json({ error: 'Unauthorized' }, 401);
 
-	const params = new URL(request.url).searchParams;
 	const accountId = params.get('accountId') ?? undefined;
-	const listFolderId = params.get('listFolderId');
-	const readFileId = params.get('readFileId');
 	if (listFolderId && readFileId) {
 		return json({ error: 'Specify only one of listFolderId or readFileId.' }, 400);
 	}

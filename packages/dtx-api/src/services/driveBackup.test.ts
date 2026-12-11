@@ -118,6 +118,34 @@ describe('readDriveFileText', () => {
 		expect(capturedAuth).toBe('Bearer token');
 	});
 
+	it('stops streaming and reports too-large beyond the byte cap without buffering the rest', async () => {
+		let pulled = 0;
+		let cancelled = false;
+		const chunk = new TextEncoder().encode('x'.repeat(1024));
+		const body = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				pulled += 1;
+				// 128 chunks (128 KiB total) available; the cap is 4 KiB.
+				if (pulled > 128) {
+					controller.close();
+					return;
+				}
+				controller.enqueue(chunk);
+			},
+			cancel() {
+				cancelled = true;
+			}
+		});
+		const fetchImpl: DriveFetch = async () => new Response(body);
+
+		await expect(readDriveFileText('token', 'big-file', fetchImpl, 4096)).resolves.toEqual({
+			kind: 'too-large'
+		});
+		// The reader aborted at the cap instead of draining the whole body.
+		expect(cancelled).toBe(true);
+		expect(pulled).toBeLessThan(128);
+	});
+
 	it('classifies read failures like listing failures', async () => {
 		const failing =
 			(status: number): DriveFetch =>

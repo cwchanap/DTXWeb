@@ -181,6 +181,73 @@ describe('worker fetch router', () => {
 		expect(authMocks.handler).toHaveBeenCalledWith(request);
 	});
 
+	it('refuses direct Drive-scope link-social requests while the server gate is off', async () => {
+		const request = new Request('https://api.test/api/auth/link-social', {
+			method: 'POST',
+			headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				provider: 'google',
+				scopes: ['https://www.googleapis.com/auth/drive.readonly']
+			})
+		});
+
+		const response = await worker.fetch(request, makeEnv(), makeExecutionCtx());
+
+		expect(response.status).toBe(403);
+		expect(authMocks.handler).not.toHaveBeenCalled();
+	});
+
+	it('refuses direct Drive-scope sign-in/social requests while the server gate is off', async () => {
+		const request = new Request('https://api.test/api/auth/sign-in/social', {
+			method: 'POST',
+			headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				provider: 'google',
+				scopes: ['https://www.googleapis.com/auth/drive.readonly']
+			})
+		});
+
+		const response = await worker.fetch(request, makeEnv(), makeExecutionCtx());
+
+		expect(response.status).toBe(403);
+		expect(authMocks.handler).not.toHaveBeenCalled();
+	});
+
+	it('passes identity-only link-social requests while the server gate is off', async () => {
+		authMocks.handler.mockResolvedValue(new Response('better-auth POST', { status: 201 }));
+		const request = new Request('https://api.test/api/auth/link-social', {
+			method: 'POST',
+			headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' },
+			body: JSON.stringify({ provider: 'google' })
+		});
+
+		const response = await worker.fetch(request, makeEnv(), makeExecutionCtx());
+
+		expect(response.status).toBe(201);
+		expect(authMocks.handler).toHaveBeenCalled();
+	});
+
+	it('allows Drive-scope requests only when the server gate is explicitly enabled', async () => {
+		authMocks.handler.mockResolvedValue(new Response('better-auth POST', { status: 201 }));
+		const request = new Request('https://api.test/api/auth/link-social', {
+			method: 'POST',
+			headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				provider: 'google',
+				scopes: ['https://www.googleapis.com/auth/drive.readonly']
+			})
+		});
+
+		const response = await worker.fetch(
+			request,
+			makeEnv({ DRIVE_BACKUP_CONSENT_ENABLED: 'true' }),
+			makeExecutionCtx()
+		);
+
+		expect(response.status).toBe(201);
+		expect(authMocks.handler).toHaveBeenCalled();
+	});
+
 	it('keeps unrelated GraphQL routing outside Better Auth', async () => {
 		const response = await worker.fetch(
 			new Request('https://api.test/graphql', {

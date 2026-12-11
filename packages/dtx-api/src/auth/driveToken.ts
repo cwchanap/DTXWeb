@@ -1,6 +1,6 @@
 import { and, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
-import { decryptOAuthToken } from 'better-auth/oauth2';
+import { decryptOAuthToken, setTokenUtil } from 'better-auth/oauth2';
 import { createAuth } from './auth';
 import * as authSchema from './schema';
 import { validateDriveAccess, type DriveFetch } from '../services/driveBackup';
@@ -69,27 +69,38 @@ export const selectOwnedGoogleAccount = async (
 	return row ?? null;
 };
 
+type TokenEndpointContext = Parameters<typeof decryptOAuthToken>[1];
+
 /**
- * Better Auth's getAccessToken discards the provider error cause, so a
- * rejected (revoked) refresh grant is indistinguishable from a transient
- * failure there. On token-resolution failure only, classify with one
- * direct refresh grant against Google's token endpoint: `invalid_grant`
- * means the user must reconnect; anything else stays transient. The
- * decrypted refresh token is used in-memory only and never logged.
- * Our auth config always uses a single string secret, so BA's
- * secretConfig is that string (see createAuthOptions).
+ * Minimal BA context for token encrypt/decrypt helpers. Our auth config
+ * always uses a single string secret, so BA's secretConfig is that string
+ * (see createAuthOptions).
  */
-const classifyRefreshFailure = async (
+const tokenContext = (env: Env): TokenEndpointContext =>
+	({
+		options: { account: { encryptOAuthTokens: true } },
+		secretConfig: env.BETTER_AUTH_SECRET
+	}) as unknown as TokenEndpointContext;
+
+/**
+ * One direct refresh grant against Google's token endpoint. Used both to
+ * classify Better Auth token-resolution failures (BA discards the provider
+ * error cause, so `invalid_grant` would otherwise look transient) and to
+ * retry once after Drive rejects a cached access token with 401 while the
+ * refresh token may still be valid. On success the minted tokens are
+ * persisted encrypted exactly like BA's refresh path (a replacement
+ * refresh token only when Google returns one). Tokens are handled
+ * in-memory only and never logged.
+ */
+const attemptDirectRefresh = async (
 	env: Env,
 	row: GoogleAccountRow,
 	deps: DriveTokenDeps
 ): Promise<TokenResolution> => {
 	const fetchImpl = deps.fetchImpl ?? fetch;
 	try {
-		const refreshToken = await decryptOAuthToken(row.refreshToken!, {
-			options: { account: { encryptOAuthTokens: true } },
-			secretConfig: env.BETTER_AUTH_SECRET
-		} as unknown as Parameters<typeof decryptOAuthToken>[1]);
+		const ctx = tokenContext(env);
+		const refreshToken = await decryptOAuthToken(row.refreshToken!, ctx);
 		const response = await fetchImpl('https://oauth2.googleapis.com/token', {
 			method: 'POST',
 			headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -101,12 +112,34 @@ const classifyRefreshFailure = async (
 			})
 		});
 		if (response.ok) {
-			const data = (await response.json()) as { access_token?: string };
-			// BA failed transiently but a fresh token was just minted; it is
-			// not persisted here — the next BA call will refresh/persist.
-			return data.access_token
-				? { kind: 'token', accessToken: data.access_token }
-				: { kind: 'transient' };
+			const data = (await response.json()) as {
+				access_token?: string;
+				refresh_token?: string;
+				expires_in?: number;
+				refresh_token_expires_in?: number;
+			};
+			if (!data.access_token) return { kind: 'transient' };
+			const orm = drizzle(env.DB, { schema: authSchema });
+			await orm
+				.update(authSchema.account)
+				.set({
+					accessToken: await setTokenUtil(data.access_token, ctx),
+					accessTokenExpiresAt: data.expires_in
+						? new Date(Date.now() + data.expires_in * 1000)
+						: undefined,
+					...(data.refresh_token
+						? { refreshToken: await setTokenUtil(data.refresh_token, ctx) }
+						: {}),
+					...(data.refresh_token_expires_in
+						? {
+								refreshTokenExpiresAt: new Date(
+									Date.now() + data.refresh_token_expires_in * 1000
+								)
+							}
+						: {})
+				})
+				.where(eq(authSchema.account.id, row.id));
+			return { kind: 'token', accessToken: data.access_token };
 		}
 		const error = await response
 			.clone()
@@ -135,7 +168,7 @@ const resolveDriveToken = async (
 			? { kind: 'token', accessToken: tokens.accessToken }
 			: { kind: 'transient' };
 	} catch {
-		return classifyRefreshFailure(env, row, deps);
+		return attemptDirectRefresh(env, row, deps);
 	}
 };
 
@@ -206,13 +239,26 @@ export const probeDriveGrant = async (
 	if (resolution.kind === 'transient') {
 		return { ...base, status: 'unavailable', hasUsableAccessToken: false };
 	}
-	const validation = await validateDriveAccess(resolution.accessToken, deps.fetchImpl ?? fetch);
+	let validation = await validateDriveAccess(resolution.accessToken, deps.fetchImpl ?? fetch);
+	if (validation === 'unauthorized') {
+		// The cached access token was rejected, but the refresh token may
+		// still be valid: retry once with a freshly minted token and only
+		// ask for reconnection when that refresh is itself rejected.
+		const refreshed = await attemptDirectRefresh(env, row, deps);
+		if (refreshed.kind === 'authorization-rejected') {
+			return { ...base, status: 'reconnect-required', hasUsableAccessToken: false };
+		}
+		if (refreshed.kind === 'transient') {
+			return { ...base, status: 'unavailable', hasUsableAccessToken: false };
+		}
+		validation = await validateDriveAccess(refreshed.accessToken, deps.fetchImpl ?? fetch);
+	}
 	return {
 		...base,
 		status:
 			validation === 'ok'
 				? 'ready'
-				: validation === 'authorization-rejected'
+				: validation === 'authorization-rejected' || validation === 'unauthorized'
 					? 'reconnect-required'
 					: 'unavailable',
 		hasUsableAccessToken: validation === 'ok'

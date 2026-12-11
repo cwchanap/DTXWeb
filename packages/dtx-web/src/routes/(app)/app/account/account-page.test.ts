@@ -299,6 +299,60 @@ describe('/app/account page', () => {
 		expect(screen.getByText(/Drive backup access is not ready/)).toBeInTheDocument();
 	});
 
+	it('stays in reconnect state after a denied callback even when a previous grant probes ready', async () => {
+		pageMock.url = new URL('http://localhost/app/account?error=access_denied');
+		probeMock.body = {
+			status: 'ready',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true
+		};
+		render(AccountPage, { props: makeData() });
+
+		await vi.waitFor(() => {
+			expect(
+				screen.getByText(/Google is connected, but Drive backup access needs reconnect/)
+			).toBeInTheDocument();
+		});
+		expect(screen.queryByText('Drive backup access is enabled')).not.toBeInTheDocument();
+		expect(screen.queryByText('Drive backup access is enabled.')).not.toBeInTheDocument();
+		expect(
+			screen.getByText('Google authentication failed. Please try again.')
+		).toBeInTheDocument();
+		// The probe still re-verifies server-side before settling state.
+		expect(probeMock.fetch).toHaveBeenCalled();
+	});
+
+	it('stays in reconnect state after a wrong-account callback even when a previous grant probes ready', async () => {
+		pageMock.url = new URL(
+			'http://localhost/app/account?error=account_already_linked_to_different_user'
+		);
+		probeMock.body = {
+			status: 'ready',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true
+		};
+		render(AccountPage, { props: makeData() });
+
+		await vi.waitFor(() => {
+			expect(
+				screen.getByText(
+					'That Google account is already connected to another Drumery account.'
+				)
+			).toBeInTheDocument();
+		});
+		await vi.waitFor(() => {
+			expect(
+				screen.getByText(/Google is connected, but Drive backup access needs reconnect/)
+			).toBeInTheDocument();
+		});
+		expect(screen.queryByText('Drive backup access is enabled')).not.toBeInTheDocument();
+		expect(screen.queryByText('Drive backup access is enabled.')).not.toBeInTheDocument();
+	});
+
 	it('does not expose Drive consent when the environment gate is off', async () => {
 		webEnvMock.PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED = 'false';
 		render(AccountPage, { props: makeData() });

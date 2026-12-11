@@ -3,8 +3,18 @@ import { workspaceService } from './workspaceService';
 import { workspaceStore } from '../stores/workspaceStore';
 import { simFileStore } from '../stores/simFileStore';
 import { linkingService } from './linkingService';
-import { linkageCacheService } from './linkageCacheService';
 import { desktopHost } from './desktopHost';
+
+const mockAuthState = vi.hoisted(() => ({ user: null as { id: string } | null }));
+
+vi.mock('../stores/authStore', () => ({
+	authStore: {
+		subscribe: vi.fn((cb: (s: unknown) => void) => {
+			cb({ user: mockAuthState.user, isAuthenticated: !!mockAuthState.user });
+			return vi.fn();
+		})
+	}
+}));
 
 vi.mock('./desktopHost', () => ({
 	desktopHost: {
@@ -16,7 +26,9 @@ vi.mock('./desktopHost', () => ({
 		getWorkspaceRoot: vi.fn(),
 		pathExists: vi.fn(),
 		listDirectories: vi.fn(),
-		loadTreeStructure: vi.fn()
+		loadTreeStructure: vi.fn(),
+		readWorkspaceSongLinks: vi.fn().mockResolvedValue({}),
+		discoverBackupFolders: vi.fn().mockResolvedValue([])
 	}
 }));
 
@@ -62,32 +74,50 @@ vi.mock('../stores/workspaceStore', () => ({
 		clearWorkspace: vi.fn(),
 		hydratePath: vi.fn(),
 		hydrateRootId: vi.fn(),
+		applySongLinkIds: vi.fn(),
+		setDriveCandidates: vi.fn(),
+		clearDriveCandidates: vi.fn(),
 		reset: vi.fn()
-	}
-}));
-
-vi.mock('../stores/simFileStore', () => ({
-	simFileStore: {
-		subscribe: vi.fn()
-	}
-}));
-
-vi.mock('./linkingService', () => ({
-	linkingService: {
-		autoLinkSimFilesToFolders: vi.fn(),
-		linkSimFilesToNewNodes: vi.fn()
 	}
 }));
 
 vi.mock('./linkageCacheService', () => ({
 	linkageCacheService: {
-		getLinkage: vi.fn()
+		getLinkage: vi.fn().mockReturnValue(null)
+	}
+}));
+
+vi.mock('../stores/simFileStore', () => ({
+	simFileStore: {
+		subscribe: vi.fn(),
+		getCurrentState: vi.fn(() => ({ userSimFiles: [] }))
+	}
+}));
+
+vi.mock('./linkingService', () => ({
+	linkingService: {
+		collectLoadedSongNodes: (
+			nodes: Array<{ containsDtxFiles?: boolean; children: never[] }>
+		) => {
+			const out: unknown[] = [];
+			const walk = (list: unknown[]): void =>
+				(list as Array<Record<string, unknown>>).forEach((n) => {
+					if (n.containsDtxFiles) out.push(n);
+					walk(n.children as unknown[]);
+				});
+			walk(nodes as unknown[]);
+			return out;
+		},
+		discoverCandidates: vi.fn().mockResolvedValue([])
 	}
 }));
 
 describe('WorkspaceService', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mockAuthState.user = null;
+		vi.mocked(linkingService.discoverCandidates).mockResolvedValue([]);
+		host.readWorkspaceSongLinks.mockResolvedValue({});
 
 		host.listDirectories.mockResolvedValue([]);
 		host.getCurrentWorkspaceRootId.mockResolvedValue(null);
@@ -622,97 +652,108 @@ describe('WorkspaceService', () => {
 		});
 	});
 
-	describe('triggerAutoLinking', () => {
-		it('should call autoLinkSimFilesToFolders when both simFiles and tree exist', () => {
-			const mockSimFiles = [{ id: 1, title: 'Song' }] as any;
-			const mockTree = [{ name: 'folder', path: '/a', children: [] }] as any;
+	describe('hydrateDriveLinks', () => {
+		const songNode = {
+			name: 'TestSong',
+			path: '/test/path/TestSong',
+			isExpanded: false,
+			isLoading: false,
+			children: [],
+			hasChildren: false,
+			containsDtxFiles: true,
+			songTitle: 'Test Song Title'
+		};
+		const loadedState = {
+			path: '/test/workspace',
+			currentSubWorkspace: null,
+			subWorkspaces: [],
+			treeStructure: [songNode],
+			driveCandidates: []
+		};
 
-			(simFileStore.subscribe as any).mockImplementation((callback: any) => {
-				callback({ userSimFiles: mockSimFiles });
-				return vi.fn();
-			});
+		it('applies device links and stores discovery candidates after tree load', async () => {
+			mockAuthState.user = { id: 'user-1' };
 			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {
-				callback({ treeStructure: mockTree });
+				callback(loadedState);
 				return vi.fn();
 			});
+			host.readWorkspaceSongLinks.mockResolvedValue({ '/test/path/TestSong': 'sim-device' });
+			vi.mocked(linkingService.discoverCandidates).mockResolvedValue([
+				{
+					path: '/test/path/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-1',
+					folderName: 'Renamed Song',
+					linkedSimfileId: 'sim-server',
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			] as never);
 
-			workspaceService.triggerAutoLinking();
+			await workspaceService.loadTreeStructure();
+			await vi.waitFor(() => expect(workspaceStore.setDriveCandidates).toHaveBeenCalled());
 
-			expect(linkingService.autoLinkSimFilesToFolders).toHaveBeenCalledWith(
-				mockSimFiles,
-				mockTree
+			expect(host.readWorkspaceSongLinks).toHaveBeenCalledWith([
+				'/test/path/TestSong',
+				'/test/path/AnotherSong'
+			]);
+			expect(workspaceStore.applySongLinkIds).toHaveBeenCalledWith(
+				{ '/test/path/TestSong': 'sim-device' },
+				expect.any(Map)
+			);
+			// Server link restores by folder id even though the Drive folder
+			// was renamed (folderName differs from the local node name).
+			expect(workspaceStore.applySongLinkIds).toHaveBeenCalledWith(
+				{ '/test/path/TestSong': 'sim-server' },
+				expect.any(Map)
 			);
 		});
 
-		it('should skip auto-linking when no simFiles', () => {
-			(simFileStore.subscribe as any).mockImplementation((callback: any) => {
-				callback({ userSimFiles: [] });
-				return vi.fn();
-			});
+		it('does nothing while signed out', async () => {
+			mockAuthState.user = null;
 			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {
-				callback({ treeStructure: [{ name: 'folder' }] });
+				callback(loadedState);
 				return vi.fn();
 			});
 
-			workspaceService.triggerAutoLinking();
+			await workspaceService.loadTreeStructure();
+			await flushPromises();
 
-			expect(linkingService.autoLinkSimFilesToFolders).not.toHaveBeenCalled();
+			expect(host.readWorkspaceSongLinks).not.toHaveBeenCalled();
+			expect(linkingService.discoverCandidates).not.toHaveBeenCalled();
 		});
 
-		it('should skip auto-linking when no tree structure', () => {
-			(simFileStore.subscribe as any).mockImplementation((callback: any) => {
-				callback({ userSimFiles: [{ id: 1 }] });
-				return vi.fn();
-			});
+		it('drops discovery results after an owner switch mid-flight', async () => {
+			mockAuthState.user = { id: 'user-1' };
 			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {
-				callback({ treeStructure: [] });
+				callback(loadedState);
 				return vi.fn();
 			});
+			const deferred = createDeferred<unknown[]>();
+			vi.mocked(linkingService.discoverCandidates).mockReturnValue(deferred.promise as never);
 
-			workspaceService.triggerAutoLinking();
+			await workspaceService.loadTreeStructure();
+			await vi.waitFor(() => expect(linkingService.discoverCandidates).toHaveBeenCalled());
 
-			expect(linkingService.autoLinkSimFilesToFolders).not.toHaveBeenCalled();
-		});
-	});
+			mockAuthState.user = { id: 'user-2' };
+			deferred.resolve([
+				{
+					path: '/test/path/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-1',
+					folderName: 'TestSong',
+					linkedSimfileId: 'sim-server',
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]);
+			await flushPromises();
 
-	describe('triggerAutoLinkingForNewNodes', () => {
-		it('should call linkSimFilesToNewNodes when simFiles and nodes exist', () => {
-			const mockSimFiles = [{ id: 1 }] as any;
-			const mockNodes = [{ name: 'node', path: '/n', children: [] }] as any;
-
-			(simFileStore.subscribe as any).mockImplementation((callback: any) => {
-				callback({ userSimFiles: mockSimFiles });
-				return vi.fn();
-			});
-
-			workspaceService.triggerAutoLinkingForNewNodes(mockNodes);
-
-			expect(linkingService.linkSimFilesToNewNodes).toHaveBeenCalledWith(
-				mockSimFiles,
-				mockNodes
-			);
-		});
-
-		it('should skip when no simFiles', () => {
-			(simFileStore.subscribe as any).mockImplementation((callback: any) => {
-				callback({ userSimFiles: [] });
-				return vi.fn();
-			});
-
-			workspaceService.triggerAutoLinkingForNewNodes([{ name: 'n' } as any]);
-
-			expect(linkingService.linkSimFilesToNewNodes).not.toHaveBeenCalled();
-		});
-
-		it('should skip when no new nodes', () => {
-			(simFileStore.subscribe as any).mockImplementation((callback: any) => {
-				callback({ userSimFiles: [{ id: 1 }] });
-				return vi.fn();
-			});
-
-			workspaceService.triggerAutoLinkingForNewNodes([]);
-
-			expect(linkingService.linkSimFilesToNewNodes).not.toHaveBeenCalled();
+			expect(workspaceStore.setDriveCandidates).not.toHaveBeenCalled();
 		});
 	});
 
@@ -750,11 +791,6 @@ describe('WorkspaceService', () => {
 				return vi.fn();
 			});
 			host.loadTreeStructure.mockResolvedValue(mockChildren);
-			(linkageCacheService.getLinkage as any).mockReturnValue(null);
-			(simFileStore.subscribe as any).mockImplementation((callback: any) => {
-				callback({ userSimFiles: [] });
-				return vi.fn();
-			});
 
 			await workspaceService.expandTreeNode('/test/node');
 
@@ -767,34 +803,21 @@ describe('WorkspaceService', () => {
 			);
 		});
 
-		it('should apply cached linkage to children', async () => {
+		it('passes children through without v2 identity hydration', async () => {
 			const existingNode = { path: '/test/node', children: [], isExpanded: false };
 			const mockChild = { name: 'child', path: '/test/node/child', children: [] };
-			const mockLinkage = {
-				linkedSimFileId: '42',
-				cloudSongData: { id: 42, title: 'Cached Song' }
-			};
 			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {
-				callback({ treeStructure: [existingNode] });
+				callback({ treeStructure: [existingNode], path: null, currentSubWorkspace: null });
 				return vi.fn();
 			});
 			host.loadTreeStructure.mockResolvedValue([mockChild]);
-			(linkageCacheService.getLinkage as any).mockReturnValue(mockLinkage);
-			(simFileStore.subscribe as any).mockImplementation((callback: any) => {
-				callback({ userSimFiles: [] });
-				return vi.fn();
-			});
 
 			await workspaceService.expandTreeNode('/test/node');
 
-			expect(linkageCacheService.getLinkage).toHaveBeenCalledWith('/test/node/child');
 			const updateCall = (workspaceStore.updateTreeNode as any).mock.calls.find(
 				(call: any[]) => call[0] === '/test/node' && call[1].children !== undefined
 			);
-			expect(updateCall[1].children[0]).toMatchObject({
-				linkedSimFileId: '42',
-				linkedSimFile: mockLinkage.cloudSongData
-			});
+			expect(updateCall[1].children[0]).toEqual(mockChild);
 		});
 
 		it('should return early when node is not found', async () => {

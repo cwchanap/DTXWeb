@@ -65,7 +65,16 @@ const { mockDesktopHost, mockHostInvoke } = vi.hoisted(() => {
 			),
 			uploadSongZipToGoogleDrive: vi.fn(),
 			cancelGoogleDriveUpload: vi.fn(),
-			onGoogleDriveUploadProgress: vi.fn()
+			onGoogleDriveUploadProgress: vi.fn(),
+			simfileDriveBackup: vi.fn().mockResolvedValue(null),
+			createLinkedDraft: vi.fn(),
+			linkBackupFolder: vi.fn(),
+			unlinkBackupFolder: vi.fn(),
+			setWorkspaceSongLink: vi.fn().mockResolvedValue(undefined),
+			removeWorkspaceSongLink: vi.fn().mockResolvedValue(undefined),
+			readWorkspaceSongLinks: vi.fn().mockResolvedValue({}),
+			openAccountDriveSettings: vi.fn().mockResolvedValue(undefined),
+			getDriveBackupStatus: vi.fn()
 		}
 	};
 });
@@ -83,7 +92,9 @@ const initialWorkspaceState = {
 	isLoading: false,
 	error: null as string | null,
 	selectedSong: null as TreeNode | null,
-	showNewSong: false
+	showNewSong: false,
+	driveCandidates: [] as Array<Record<string, unknown>>,
+	driveLoadedSongCount: 0
 };
 let workspaceState = { ...initialWorkspaceState };
 const workspaceListeners: Array<(s: typeof workspaceState) => void> = [];
@@ -100,7 +111,11 @@ vi.mock('../stores/workspaceStore', () => ({
 		}),
 		closeSongDetails: vi.fn(),
 		linkSimFileToFolder: vi.fn(),
-		mergeGoogleDriveFields: vi.fn()
+		mergeGoogleDriveFields: vi.fn(),
+		updateTreeNode: vi.fn(),
+		unlinkSimFileFromFolder: vi.fn(),
+		removeDriveCandidate: vi.fn(),
+		applySongLinkIds: vi.fn()
 	}
 }));
 
@@ -2111,7 +2126,12 @@ describe('SongDetails', () => {
 				)
 			).toBeInTheDocument();
 			expect(song.linkedSimFile?.googleDriveFileId).toBe('drive-old');
-			expect(screen.queryByRole('button', { name: /unlink|delete associated/i })).toBeNull();
+			// No unlink affordance for the legacy published Drive file; the
+			// separate Drive *backup* unlink (source folder) is a different
+			// association and may be present.
+			expect(
+				screen.queryByRole('button', { name: /delete associated|unlink.*(file|download)/i })
+			).toBeNull();
 
 			googleDriveStore.setConnection({ connected: false });
 			mockHostInvoke.mockImplementation(async (channel: string) => {
@@ -2977,5 +2997,131 @@ describe('SongDetails', () => {
 				expect(getNextDisplayIdCallCount()).toBeGreaterThanOrEqual(2);
 			});
 		});
+	});
+});
+
+describe('SongDetails – Drive backup panel', () => {
+	beforeEach(() => {
+		authState = {
+			isAuthenticated: true,
+			isLoading: false,
+			user: { id: 'user-1' } as never,
+			error: null
+		};
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue(null);
+		mockDesktopHost.setWorkspaceSongLink.mockResolvedValue(undefined);
+		mockDesktopHost.removeWorkspaceSongLink.mockResolvedValue(undefined);
+		mockDesktopHost.unlinkBackupFolder.mockResolvedValue(true);
+		mockDesktopHost.linkBackupFolder.mockResolvedValue({ success: true });
+		mockDesktopHost.createLinkedDraft.mockResolvedValue({
+			success: true,
+			simfileId: 'sim-new',
+			data: { ...makeLinkedSimFile(), id: 'sim-new' }
+		});
+		mockDesktopHost.parseDtxFiles.mockResolvedValue({
+			bpm: 140,
+			artist: 'Backup Artist',
+			levels: [{ label: 'BASIC', level: 3, fileName: 'song.dtx' }]
+		});
+	});
+
+	const linkedSong = () =>
+		makeNode('TestSong', '/test/TestSong', {
+			containsDtxFiles: true,
+			linkedSimFileId: 'sim-1',
+			linkedSimFile: makeLinkedSimFile() as never
+		});
+
+	it('queries simfileDriveBackup by catalog id for a known id', async () => {
+		render(SongDetails, { props: { song: linkedSong() } });
+		await waitFor(() => {
+			expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledWith('sim-1');
+		});
+	});
+
+	it('shows LINKED folder and unlinks through the server flow, clearing local link on success', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Backup Folder',
+			status: 'LINKED'
+		});
+		render(SongDetails, { props: { song: linkedSong() } });
+		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
+		// The i18n test mock does not interpolate {name}; match the template.
+		expect(screen.getByText(/Linked to Drive backup folder/)).toBeInTheDocument();
+		await fireEvent.click(unlinkBtn);
+		await waitFor(() => {
+			expect(mockDesktopHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-1');
+			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalledWith('/test/TestSong');
+		});
+	});
+
+	it('retains the local link when the server unlink fails', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Backup Folder',
+			status: 'LINKED'
+		});
+		mockDesktopHost.unlinkBackupFolder.mockRejectedValue(new Error('network down'));
+		render(SongDetails, { props: { song: linkedSong() } });
+		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
+		await fireEvent.click(unlinkBtn);
+		await waitFor(() => {
+			expect(screen.getByText(/unlink failed/i)).toBeInTheDocument();
+		});
+		expect(mockDesktopHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
+	});
+
+	it('shows STALE with relink for a moved/trashed backup folder', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-old',
+			folderName: 'Old Folder',
+			status: 'STALE'
+		});
+		render(SongDetails, { props: { song: linkedSong() } });
+		expect(await screen.findByText(/no longer available/i)).toBeInTheDocument();
+	});
+
+	it('creates a metadata-only linked draft for an exact folder with no candidate', async () => {
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-9',
+					folderName: 'TestSong',
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		};
+		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
+		render(SongDetails, { props: { song } });
+		const createBtn = await screen.findByRole('button', {
+			name: /Create catalog draft for this folder/i
+		});
+		await fireEvent.click(createBtn);
+		await waitFor(() => {
+			expect(mockDesktopHost.createLinkedDraft).toHaveBeenCalledWith(
+				expect.objectContaining({ folderId: 'folder-9', displayId: null })
+			);
+		});
+		// Metadata-only: no song path / preview upload in the draft payload.
+		const draftArg = mockDesktopHost.createLinkedDraft.mock.calls[0][0] as Record<
+			string,
+			unknown
+		>;
+		expect(draftArg).not.toHaveProperty('songPath');
+		expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+			'/test/TestSong',
+			'sim-new'
+		);
 	});
 });

@@ -45,9 +45,15 @@
 		workspaceService.selectSong(song);
 	};
 
-	const handleUnlinkFolder = (event: Event, node: TreeNode) => {
+	const handleUnlinkFolder = async (event: Event, node: TreeNode) => {
 		event.stopPropagation(); // Prevent triggering the folder click
-		linkingService.unlinkSimFileFromFolder(node.path);
+		// Same async server unlink flow as SongDetails: the local association
+		// is cleared only after the server source is cleared; on failure the
+		// linked status stays intact.
+		const ok = await linkingService.unlinkDriveFolder(node);
+		if (!ok) {
+			console.warn(`Unlink failed for "${node.name}"; link retained.`);
+		}
 	};
 
 	const getIndentStyle = (level: number) => {

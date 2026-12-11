@@ -15,8 +15,10 @@
 	import type {
 		CreateSimfileRecordInput,
 		DtxParseResult,
+		SimfileDriveBackupInfo,
 		UpdateSimfileRecordInput
 	} from '$lib/lib/generated/native-api-contracts';
+	import { linkingService } from '$lib/services/linkingService';
 	import { googleDriveService, type SongSaveOutcome } from '$lib/services/googleDriveService';
 	import {
 		getActiveGoogleDriveOperationForSimfile,
@@ -283,6 +285,7 @@
 	const currentLocalSongAction = $derived(localSongActions.get(currentLocalSongActionKey));
 	const isUploading = $derived(currentLocalSongAction?.kind === 'create');
 	const isUpdating = $derived(currentLocalSongAction?.kind === 'update');
+	const isBackupActionInProgress = $derived(currentLocalSongAction?.kind === 'backup');
 	const isDriveActionInProgress = $derived(currentLocalSongAction?.kind === 'drive');
 	const currentDriveOperation = $derived(
 		getActiveGoogleDriveOperationForSimfile($googleDriveStore, currentSimfileId)
@@ -324,6 +327,191 @@
 			};
 		}
 		workspaceStore.mergeGoogleDriveFields(targetPath, simfileId, fields);
+	};
+
+	// Drive backup (source-folder) state. The server association is read by
+	// catalog id even when the local path is missing, so a stale/relink
+	// state can be shown instead of silently implying "unlinked".
+	let driveBackup = $state<SimfileDriveBackupInfo | null>(null);
+	let driveBackupKey = $state<string | null>(null);
+	let driveBackupError = $state<string | null>(null);
+	let retainLocalOnUnlink = $state(false);
+	let backupFetchKey = '';
+	const backupCandidate = $derived(
+		$workspaceStore.driveCandidates?.find((c) => c.path === song.path)
+	);
+	const backupFetchCurrentKey = $derived(
+		song.linkedSimFileId ? `${song.path}\u0000${song.linkedSimFileId}` : null
+	);
+
+	const persistSongLink = (path: string, simfileId: string): void => {
+		try {
+			void desktopHost.setWorkspaceSongLink(path, simfileId).catch((error) => {
+				console.warn('Failed to persist device song link:', error);
+			});
+		} catch (error) {
+			console.warn('Failed to persist device song link:', error);
+		}
+	};
+
+	$effect(() => {
+		const key = backupFetchCurrentKey;
+		const simfileId = song.linkedSimFileId ? String(song.linkedSimFileId) : null;
+		const path = song.path;
+		if (!key || !simfileId || !$authStore.isAuthenticated) {
+			driveBackup = null;
+			driveBackupKey = null;
+			driveBackupError = null;
+			return;
+		}
+		if (backupFetchKey === key) return;
+		backupFetchKey = key;
+		void (async () => {
+			try {
+				const info = await desktopHost.simfileDriveBackup(simfileId);
+				if (song.path !== path || String(song.linkedSimFileId) !== simfileId) return;
+				driveBackup = info;
+				driveBackupKey = key;
+				driveBackupError = null;
+			} catch (error) {
+				if (song.path !== path || String(song.linkedSimFileId) !== simfileId) return;
+				driveBackup = null;
+				driveBackupKey = key;
+				driveBackupError =
+					error instanceof Error ? error.message : 'Failed to load Drive backup status';
+			}
+		})();
+		// ID-only device link (no fetched model yet): load display data.
+		if (!song.linkedSimFile) {
+			void (async () => {
+				try {
+					const result = await desktopHost.fetchCloudSong(simfileId);
+					if (song.path !== path || String(song.linkedSimFileId) !== simfileId) return;
+					if (result.success && result.cloudSongData) {
+						const model = result.cloudSongData as SimfileModel;
+						song = { ...song, linkedSimFile: model };
+						workspaceStore.updateTreeNode(path, {
+							linkedSimFileId: simfileId,
+							linkedSimFile: model
+						});
+					}
+				} catch (error) {
+					console.warn('Failed to load linked cloud song:', error);
+				}
+			})();
+		}
+	});
+
+	const handleBackupUnlink = async (): Promise<void> => {
+		const targetPath = song.path;
+		const simfileId = song.linkedSimFileId ? String(song.linkedSimFileId) : null;
+		if (!targetPath || !simfileId) return;
+		const localActionKey = getLocalSongActionKey(song, $workspaceStore.path || '');
+		const localAction = beginLocalSongAction(localActionKey, 'backup');
+		if (!localAction) return;
+		driveBackupError = null;
+		try {
+			const ok = await linkingService.unlinkDriveFolder(
+				{ path: targetPath, linkedSimFileId: simfileId },
+				{ retainLocal: retainLocalOnUnlink }
+			);
+			if (!ok) {
+				driveBackupError = 'Drive backup unlink failed. Your link was kept.';
+				return;
+			}
+			driveBackup = null;
+			if (!retainLocalOnUnlink && song.path === targetPath) {
+				song = { ...song, linkedSimFileId: null, linkedSimFile: null };
+			}
+		} finally {
+			finishLocalSongAction(localActionKey, localAction);
+		}
+	};
+
+	const runBackupAction = async (action: () => Promise<boolean>): Promise<boolean> => {
+		const localActionKey = getLocalSongActionKey(song, $workspaceStore.path || '');
+		const localAction = beginLocalSongAction(localActionKey, 'backup');
+		if (!localAction) return false;
+		driveBackupError = null;
+		try {
+			return await action();
+		} catch (error) {
+			driveBackupError =
+				error instanceof Error ? error.message : 'Drive backup action failed';
+			return false;
+		} finally {
+			finishLocalSongAction(localActionKey, localAction);
+		}
+	};
+
+	const handleBackupLinkToFolder = (folderId: string | null): void => {
+		const candidate = backupCandidate;
+		const simfileId = song.linkedSimFileId ? String(song.linkedSimFileId) : null;
+		if (!candidate || !folderId) return;
+		void runBackupAction(async () => {
+			// Relink/replace uses the known catalog id explicitly; a plain
+			// candidate confirm uses the server/v2 candidate id.
+			const effective = simfileId
+				? { ...candidate, linkedSimfileId: simfileId, candidateSimfileId: null }
+				: candidate;
+			const ok = await linkingService.confirmCandidate(effective, folderId);
+			if (ok && song.path === candidate.path) {
+				driveBackup = {
+					simfileId: effective.linkedSimfileId ?? effective.candidateSimfileId ?? '',
+					folderId,
+					folderName: candidate.folderName,
+					status: 'LINKED'
+				};
+				driveBackupKey = backupFetchCurrentKey;
+			}
+			return ok;
+		});
+	};
+
+	const handleCreateLinkedDraftForFolder = (folderId: string | null): void => {
+		if (!folderId || !song.path) return;
+		const targetPath = song.path;
+		void runBackupAction(async () => {
+			await ensureParsedForCurrentSong(targetPath);
+			const result = await desktopHost.createLinkedDraft({
+				title: String(song.songTitle || song.name || ''),
+				artist: String(parsedLocalData.artist || ''),
+				bpm: Number(parsedLocalData.bpm || 0),
+				displayId: null,
+				folderId,
+				levels: Array.isArray(parsedLocalData.levels)
+					? parsedLocalData.levels.map((level) => ({
+							label: String(level.label || ''),
+							level: Number(level.level || 0),
+							fileName: String(level.fileName || '')
+						}))
+					: []
+			});
+			if (!result.success || !result.data) {
+				throw new Error(result.error || 'Failed to create linked draft');
+			}
+			const model = result.data as unknown as SimfileModel;
+			const newId = result.simfileId || String(model.id);
+			persistSongLink(targetPath, newId);
+			workspaceStore.linkSimFileToFolder(targetPath, model);
+			if (song.path === targetPath) {
+				song = { ...song, linkedSimFileId: newId, linkedSimFile: model };
+				driveBackup = {
+					simfileId: newId,
+					folderId,
+					folderName: backupCandidate?.folderName ?? null,
+					status: 'LINKED'
+				};
+			}
+			workspaceStore.removeDriveCandidate(targetPath);
+			return true;
+		});
+	};
+
+	const handleOpenAccountDriveSettings = (): void => {
+		void desktopHost.openAccountDriveSettings().catch((error) => {
+			console.warn('Failed to open Drive backup settings:', error);
+		});
 	};
 
 	// Settings store subscription for export directory
@@ -485,6 +673,7 @@
 					const savedSimfileId = result.simfileId || String(result.data.id);
 					targetSong.linkedSimFileId = savedSimfileId;
 					targetSong.linkedSimFile = linkedSimfile;
+					persistSongLink(targetPath, savedSimfileId);
 					workspaceStore.linkSimFileToFolder(targetPath, linkedSimfile);
 					if (
 						isSelectionCurrent({
@@ -654,6 +843,7 @@
 					song.linkedSimFileId = String(linkedSimfile.id);
 					song.linkedSimFile = linkedSimfile;
 
+					persistSongLink(song.path, String(linkedSimfile.id));
 					// Update the workspace store (this will automatically cache to localStorage)
 					workspaceStore.linkSimFileToFolder(song.path, linkedSimfile);
 
@@ -747,6 +937,7 @@
 						...(result.data || {})
 					};
 					targetSong.linkedSimFile = updatedSimfile;
+					persistSongLink(targetPath, simfileId);
 					workspaceStore.linkSimFileToFolder(targetPath, updatedSimfile);
 					if (
 						isSelectionCurrent({
@@ -1091,6 +1282,153 @@
 		onRetry={handleRetryDriveUpload}
 		onCreateReplacement={handleCreateReplacementDriveFile}
 	/>
+{/if}
+
+{#if $authStore.isAuthenticated && song.path}
+	<section
+		class="border-hairline bg-surface-1 m-4 space-y-2 rounded-lg border p-3"
+		aria-labelledby="drive-backup-title"
+	>
+		<h3 id="drive-backup-title" class="text-hi text-sm font-medium">
+			{$_('googleDrive.backup.title')}
+		</h3>
+		<p class="text-dim text-xs">{$_('googleDrive.backup.separateFromPublished')}</p>
+
+		{#if isBackupActionInProgress}
+			<p class="text-cyan text-sm">{$_('googleDrive.backup.working')}</p>
+		{:else if driveBackupError}
+			<p class="text-red text-sm">{driveBackupError}</p>
+		{:else if driveBackup && driveBackupKey === backupFetchCurrentKey && (driveBackup.status === 'LINKED' || driveBackup.status === 'STALE')}
+			{#if driveBackup.status === 'LINKED'}
+				<p class="text-green text-sm">
+					{$_('googleDrive.backup.linked', {
+						values: { name: driveBackup.folderName ?? driveBackup.folderId }
+					})}
+				</p>
+			{:else}
+				<p class="text-yellow text-sm">
+					{$_('googleDrive.backup.stale', {
+						values: { name: driveBackup.folderName ?? driveBackup.folderId }
+					})}
+				</p>
+				<p class="text-dim text-xs">{$_('googleDrive.backup.pendingSync')}</p>
+				{#if backupCandidate?.status === 'UNIQUE' && backupCandidate.folderId}
+					<button
+						class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none"
+						onclick={() => handleBackupLinkToFolder(backupCandidate.folderId)}
+					>
+						{$_('googleDrive.backup.relink')}
+					</button>
+				{/if}
+			{/if}
+			<label class="text-dim flex items-center gap-2 text-xs">
+				<input type="checkbox" bind:checked={retainLocalOnUnlink} />
+				{$_('googleDrive.backup.retainLocal')}
+			</label>
+			<button
+				class="border-red/40 bg-red/10 text-red hover:bg-red/20 rounded-lg px-3 py-1.5 text-sm focus:outline-none"
+				onclick={handleBackupUnlink}
+			>
+				{$_('googleDrive.backup.unlink')}
+			</button>
+		{:else if driveBackup && driveBackupKey === backupFetchCurrentKey && driveBackup.status !== 'LINKED' && driveBackup.status !== 'STALE'}
+			<p class="text-yellow text-sm">{$_('googleDrive.backup.reconnectRequired')}</p>
+			<button
+				class="border-hairline rounded-lg border px-3 py-1.5 text-sm focus:outline-none"
+				onclick={handleOpenAccountDriveSettings}
+			>
+				{$_('googleDrive.backup.openSettings')}
+			</button>
+		{:else if backupCandidate?.conflictSimfileId}
+			<p class="text-yellow text-sm">{$_('googleDrive.backup.conflict')}</p>
+			<div class="flex flex-wrap gap-2">
+				<button
+					class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none"
+					onclick={() => void linkingService.resolveConflict(backupCandidate, true)}
+				>
+					{$_('googleDrive.backup.useCloudLink')}
+				</button>
+				<button
+					class="border-hairline rounded-lg border px-3 py-1.5 text-sm focus:outline-none"
+					onclick={() => void linkingService.resolveConflict(backupCandidate, false)}
+				>
+					{$_('googleDrive.backup.keepDeviceLink')}
+				</button>
+			</div>
+		{:else if backupCandidate?.status === 'UNIQUE' && backupCandidate.folderId}
+			<p class="text-dim text-sm">
+				{$_('googleDrive.backup.exactMatch', {
+					values: { name: backupCandidate.folderName ?? backupCandidate.folderId }
+				})}
+			</p>
+			{#if song.linkedSimFileId || backupCandidate.linkedSimfileId || backupCandidate.candidateSimfileId}
+				<button
+					class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none"
+					onclick={() => handleBackupLinkToFolder(backupCandidate.folderId)}
+				>
+					{$_('googleDrive.backup.linkFolder')}
+				</button>
+			{:else}
+				<button
+					class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none"
+					onclick={() => handleCreateLinkedDraftForFolder(backupCandidate.folderId)}
+				>
+					{$_('googleDrive.backup.createDraft')}
+				</button>
+			{/if}
+			<p class="text-dim text-xs">{$_('googleDrive.backup.pendingSync')}</p>
+		{:else if backupCandidate?.status === 'AMBIGUOUS'}
+			<p class="text-yellow text-sm">{$_('googleDrive.backup.ambiguous')}</p>
+			<div class="space-y-1">
+				{#each backupCandidate.candidates as option (option.folderId)}
+					<div class="flex flex-wrap items-center gap-2">
+						<span class="text-hi text-sm">{option.folderName ?? option.folderId}</span>
+						{#if option.linkedSimfileId}
+							<button
+								class="border-hairline rounded-lg border px-2 py-1 text-xs focus:outline-none"
+								onclick={() =>
+									void runBackupAction(() =>
+										linkingService.confirmCandidate(
+											{
+												...backupCandidate,
+												linkedSimfileId: option.linkedSimfileId,
+												candidateSimfileId: null
+											},
+											option.folderId
+										)
+									)}
+							>
+								{$_('googleDrive.backup.linkFolder')}
+							</button>
+						{:else}
+							<button
+								class="border-hairline rounded-lg border px-2 py-1 text-xs focus:outline-none"
+								onclick={() => handleCreateLinkedDraftForFolder(option.folderId)}
+							>
+								{$_('googleDrive.backup.createDraft')}
+							</button>
+						{/if}
+					</div>
+				{/each}
+			</div>
+		{:else if song.linkedSimFileId && driveBackupKey === backupFetchCurrentKey}
+			<p class="text-dim text-sm">{$_('googleDrive.backup.notLinked')}</p>
+			<p class="text-dim text-xs">{$_('googleDrive.backup.pendingSync')}</p>
+			<label class="text-dim flex items-center gap-2 text-xs">
+				<input type="checkbox" bind:checked={retainLocalOnUnlink} />
+				{$_('googleDrive.backup.retainLocal')}
+			</label>
+			<button
+				class="border-red/40 bg-red/10 text-red hover:bg-red/20 rounded-lg px-3 py-1.5 text-sm focus:outline-none"
+				onclick={handleBackupUnlink}
+			>
+				{$_('googleDrive.backup.unlink')}
+			</button>
+		{:else}
+			<p class="text-dim text-sm">{$_('googleDrive.backup.notLinked')}</p>
+			<p class="text-dim text-xs">{$_('googleDrive.backup.pendingSync')}</p>
+		{/if}
+	</section>
 {/if}
 
 {#if uploadWarnings.length > 0 && $authStore.isAuthenticated}

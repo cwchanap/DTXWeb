@@ -17,7 +17,9 @@ vi.mock('../stores/workspaceStore', () => {
 		selectedCloudSimFile: null as SimfileModel | null,
 		showCloudSongDetails: false,
 		showNewSong: false,
-		activeSection: 'library' as ShellSection
+		activeSection: 'library' as ShellSection,
+		driveCandidates: [] as Array<Record<string, unknown>>,
+		driveLoadedSongCount: 0
 	};
 	const listeners: Array<(s: typeof state) => void> = [];
 
@@ -44,7 +46,9 @@ vi.mock('../stores/workspaceStore', () => {
 					selectedCloudSimFile: null,
 					showCloudSongDetails: false,
 					showNewSong: false,
-					activeSection: 'library'
+					activeSection: 'library',
+					driveCandidates: [],
+					driveLoadedSongCount: 0
 				};
 				listeners.forEach((cb) => cb(state));
 			},
@@ -52,6 +56,33 @@ vi.mock('../stores/workspaceStore', () => {
 		}
 	};
 });
+
+vi.mock('../services/linkingService', () => ({
+	linkingService: {
+		collectLoadedSongNodes: (nodes: TreeNode[]): TreeNode[] => {
+			const out: TreeNode[] = [];
+			const walk = (list: TreeNode[]) =>
+				list.forEach((n) => {
+					if (n.containsDtxFiles) out.push(n);
+					walk(n.children ?? []);
+				});
+			walk(nodes);
+			return out;
+		},
+		isBatchConfirmable: (c: {
+			status: string;
+			conflictSimfileId: string | null;
+			folderId: string | null;
+			linkedSimfileId: string | null;
+			candidateSimfileId: string | null;
+		}) =>
+			c.status === 'UNIQUE' &&
+			c.conflictSimfileId === null &&
+			!!c.folderId &&
+			!!(c.linkedSimfileId ?? c.candidateSimfileId),
+		confirmCandidates: vi.fn().mockResolvedValue({ linked: [], failed: [] })
+	}
+}));
 
 vi.mock('../services/workspaceService', () => ({
 	workspaceService: {
@@ -401,5 +432,61 @@ describe('Workspace – filterTreeNodes edge cases', () => {
 		const input = screen.getByPlaceholderText(/search songs and folders/i);
 		await fireEvent.input(input, { target: { value: 'ChildMatch' } });
 		expect(screen.getByText(/no results found for "ChildMatch"/i)).toBeInTheDocument();
+	});
+});
+
+describe('Workspace – Drive backup batch banner', () => {
+	it('shows loaded-song batch summary and confirms only on Link all', async () => {
+		const { linkingService } = await import('../services/linkingService');
+		const song = {
+			name: 'SongA',
+			path: '/ws/SongA',
+			isExpanded: false,
+			isLoading: false,
+			children: [],
+			hasChildren: false,
+			containsDtxFiles: true,
+			songTitle: null,
+			linkedSimFileId: null,
+			linkedSimFile: null
+		};
+		vi.mocked(workspaceStore).setState({
+			path: '/ws',
+			treeStructure: [song],
+			driveLoadedSongCount: 5,
+			driveCandidates: [
+				{
+					path: '/ws/SongA',
+					name: 'SongA',
+					status: 'UNIQUE',
+					folderId: 'folder-1',
+					folderName: 'SongA',
+					linkedSimfileId: 'sim-1',
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				},
+				{
+					path: '/ws/SongB',
+					name: 'SongB',
+					status: 'AMBIGUOUS',
+					folderId: null,
+					folderName: null,
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		});
+		render(Workspace);
+		// Banner counts only the confirmable exact match, labelled against
+		// loaded songs (5), not a whole-library claim.
+		expect(screen.getByText(/1.*5.*loaded/i)).toBeInTheDocument();
+		expect(linkingService.confirmCandidates).not.toHaveBeenCalled();
+		await fireEvent.click(screen.getByRole('button', { name: /Link all/i }));
+		expect(linkingService.confirmCandidates).toHaveBeenCalledWith([
+			expect.objectContaining({ path: '/ws/SongA' })
+		]);
 	});
 });

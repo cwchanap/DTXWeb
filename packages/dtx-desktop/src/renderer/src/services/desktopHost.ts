@@ -453,6 +453,17 @@ export const desktopHost = {
 	writeScoreSongLinks: async (links: Record<string, string>): Promise<void> =>
 		await sendHost('write_score_song_links', { links }),
 
+	// Scoped manual workspace song links: native derives the owner and
+	// trusted root itself; the renderer only supplies local song paths.
+	readWorkspaceSongLinks: async (songPaths: string[]): Promise<Record<string, string>> =>
+		await invokeHost<Record<string, string>>('read_workspace_song_links', { songPaths }),
+
+	setWorkspaceSongLink: async (songPath: string, simfileId: string): Promise<void> =>
+		await invokeHost<void>('set_workspace_song_link', { songPath, simfileId }),
+
+	removeWorkspaceSongLink: async (songPath: string): Promise<void> =>
+		await invokeHost<void>('remove_workspace_song_link', { songPath }),
+
 	fetchCloudSong: async (cloudSongId: string): Promise<FetchCloudSongResult> =>
 		await invokeHost<FetchCloudSongResult>('fetch_cloud_song', { cloudSongId }),
 

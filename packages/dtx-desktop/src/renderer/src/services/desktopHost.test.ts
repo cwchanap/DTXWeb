@@ -621,6 +621,31 @@ describe('desktopHost', () => {
 		expect(Object.keys(draftPayload)).not.toContain('workspaceRoot');
 	});
 
+	it('maps workspace song-link commands without renderer-supplied owner/root identity', async () => {
+		vi.mocked(runtime.invoke)
+			.mockResolvedValueOnce({ '/songs/SongA': '42' })
+			.mockResolvedValueOnce(undefined)
+			.mockResolvedValueOnce(undefined);
+
+		await expect(desktopHost.readWorkspaceSongLinks(['/songs/SongA'])).resolves.toEqual({
+			'/songs/SongA': '42'
+		});
+		await desktopHost.setWorkspaceSongLink('/songs/SongA', '42');
+		await desktopHost.removeWorkspaceSongLink('/songs/SongA');
+
+		expect(runtime.invoke.mock.calls).toEqual([
+			['read_workspace_song_links', { songPaths: ['/songs/SongA'] }],
+			['set_workspace_song_link', { songPath: '/songs/SongA', simfileId: '42' }],
+			['remove_workspace_song_link', { songPath: '/songs/SongA' }]
+		]);
+		for (const [, payload] of runtime.invoke.mock.calls) {
+			const keys = Object.keys((payload ?? {}) as Record<string, unknown>);
+			expect(keys).not.toContain('userId');
+			expect(keys).not.toContain('workspaceRoot');
+			expect(keys).not.toContain('root');
+		}
+	});
+
 	it('uses send for external URLs', async () => {
 		await desktopHost.openExternalUrl('https://example.com/login');
 		expect(runtime.send).toHaveBeenCalledWith('open_external_url', {

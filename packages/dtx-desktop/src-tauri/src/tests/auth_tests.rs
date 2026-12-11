@@ -105,6 +105,52 @@ async fn auth_state_preserves_user_epoch_and_generation_across_session_changes()
 }
 
 #[tokio::test]
+async fn session_token_for_expected_user_binds_token_to_that_owner_snapshot() {
+    let state = AuthState::default();
+    state
+        .set_current_session(Some(serde_json::json!({
+            "sessionToken": "opaque-token-1",
+            "user": { "id": "user-1" }
+        })))
+        .await;
+    // Same-snapshot acquisition for the initiating owner succeeds.
+    assert_eq!(
+        state
+            .current_session_token_for_user("user-1")
+            .await
+            .unwrap(),
+        "opaque-token-1"
+    );
+
+    // An account switch landing before acquisition refuses the expected
+    // owner's request instead of returning the new account's bearer.
+    state
+        .set_current_session(Some(serde_json::json!({
+            "sessionToken": "opaque-token-2",
+            "user": { "id": "user-2" }
+        })))
+        .await;
+    assert!(state
+        .current_session_token_for_user("user-1")
+        .await
+        .is_err());
+    assert_eq!(
+        state
+            .current_session_token_for_user("user-2")
+            .await
+            .unwrap(),
+        "opaque-token-2"
+    );
+
+    // Signed-out state refuses either owner.
+    state.set_current_session(None).await;
+    assert!(state
+        .current_session_token_for_user("user-2")
+        .await
+        .is_err());
+}
+
+#[tokio::test]
 async fn empty_or_missing_opaque_session_token_is_not_authenticated() {
     let state = AuthState::default();
     state

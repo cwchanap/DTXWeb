@@ -172,6 +172,12 @@ describe('SimFileService', () => {
 			localStorageMock.removeItem.mockImplementation((key: string) => {
 				store.delete(key);
 			});
+			// Faithful localStorage semantics: clear() removes ALL keys. Without
+			// this, a regression calling localStorage.clear() in clearCache()
+			// would pass while wiping the linkage entry in the real app.
+			localStorageMock.clear.mockImplementation(() => {
+				store.clear();
+			});
 
 			simFileService.clearCache();
 
@@ -179,11 +185,13 @@ describe('SimFileService', () => {
 			expect(store.has('simfiles_cache_timestamp_v2')).toBe(false);
 			expect(store.get('dtx_linkage_cache_v2')).toBe(linkageEntry);
 			expect(localStorageMock.removeItem).not.toHaveBeenCalledWith('dtx_linkage_cache_v2');
+			expect(localStorageMock.clear).not.toHaveBeenCalled();
 
 			// Restore default mock behavior for subsequent tests.
 			localStorageMock.getItem.mockReset();
 			localStorageMock.setItem.mockReset();
 			localStorageMock.removeItem.mockReset();
+			localStorageMock.clear.mockReset();
 			localStorageMock.getItem.mockReturnValue(null);
 		});
 

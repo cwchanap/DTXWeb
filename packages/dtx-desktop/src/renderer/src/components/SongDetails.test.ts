@@ -3250,7 +3250,8 @@ describe('SongDetails – Drive backup panel', () => {
 		await fireEvent.click(createBtn);
 		await waitFor(() => {
 			expect(mockDesktopHost.createLinkedDraft).toHaveBeenCalledWith(
-				expect.objectContaining({ folderId: 'folder-9', displayId: null })
+				expect.objectContaining({ folderId: 'folder-9', displayId: null }),
+				'user-1'
 			);
 		});
 		// Metadata-only: no song path / preview upload in the draft payload.
@@ -3991,5 +3992,75 @@ describe('SongDetails – Drive backup panel', () => {
 		expect(mockDesktopHost.setWorkspaceSongLink.mock.calls.length).toBe(persistCallsBefore);
 		expect(pendingDeviceLinkStore.getFor('user-1', '/ws-1', '/test/TestSong')).toBeUndefined();
 		expect(pendingDeviceLinkStore.getFor('user-2', '/ws-1', '/test/TestSong')).toBeUndefined();
+	});
+
+	it('account switch during linked-draft invoke: device persist refused, pending bound to initiating owner only', async () => {
+		workspaceState = {
+			...workspaceState,
+			path: '/ws-1',
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-9',
+					folderName: 'TestSong',
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		};
+		const createDeferred = deferred<{
+			success: boolean;
+			simfileId: string;
+			data: Record<string, unknown>;
+		}>();
+		mockDesktopHost.createLinkedDraft.mockReturnValueOnce(createDeferred.promise);
+		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
+		render(SongDetails, { props: { song } });
+		const linkCallsBefore = vi.mocked(workspaceStore.linkSimFileToFolder).mock.calls.length;
+		const createBtn = await screen.findByRole('button', {
+			name: /Create catalog draft for this folder/i
+		});
+		await fireEvent.click(createBtn);
+		await waitFor(() => {
+			expect(mockDesktopHost.createLinkedDraft).toHaveBeenCalled();
+		});
+		// The initiating owner is bound into the native invoke.
+		expect(mockDesktopHost.createLinkedDraft.mock.calls.at(-1)?.[1]).toBe('user-1');
+		// Switch account while the server create is in flight.
+		authState = {
+			isAuthenticated: true,
+			isLoading: false,
+			user: { id: 'user-2' } as never,
+			error: null
+		};
+		notifyAuthListeners();
+		createDeferred.resolve({
+			success: true,
+			simfileId: 'sim-new',
+			data: { ...makeLinkedSimFile(), id: 'sim-new' }
+		});
+		await tick();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		// Invariant: no device-link store write under either account, and
+		// recovery is bound strictly to the initiating owner (user-1) —
+		// never executable (or even visible) as user-2.
+		expect(vi.mocked(workspaceStore.linkSimFileToFolder).mock.calls.length).toBe(
+			linkCallsBefore
+		);
+		const pending = pendingDeviceLinkStore.getFor('user-1', '/ws-1', '/test/TestSong');
+		expect(pending?.simfileId).toBe('sim-new');
+		expect(pendingDeviceLinkStore.getFor('user-2', '/ws-1', '/test/TestSong')).toBeUndefined();
+		expect(
+			screen.queryByRole('button', { name: /Link existing song on this device/i })
+		).not.toBeInTheDocument();
+		// Every native persist carried the initiating scope as expected.
+		for (const call of mockDesktopHost.setWorkspaceSongLink.mock.calls) {
+			expect(call[2]).toBe('user-1');
+		}
 	});
 });

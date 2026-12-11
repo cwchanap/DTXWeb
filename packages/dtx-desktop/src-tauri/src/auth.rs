@@ -96,6 +96,32 @@ impl AuthState {
             .ok_or_else(|| DesktopError::Message("No authenticated session".to_string()))
     }
 
+    /// Bearer token + owner identity from ONE locked session snapshot,
+    /// verified against the owner the renderer captured before invoking.
+    /// An account switch landing between the renderer invoke and this
+    /// acquisition refuses instead of executing under the new account:
+    /// the token returned here is always provably the expected owner's.
+    pub(crate) async fn current_session_token_for_user(
+        &self,
+        expected_user_id: &str,
+    ) -> Result<String> {
+        let session = self.current_session.lock().await;
+        let session = session
+            .as_ref()
+            .ok_or_else(|| DesktopError::Message("No authenticated session".to_string()))?;
+        if session.user.id.trim() != expected_user_id.trim() {
+            return Err(DesktopError::Message(
+                "Account changed before the request could start; nothing was created".to_string(),
+            ));
+        }
+        if session.session_token.trim().is_empty() {
+            return Err(DesktopError::Message(
+                "No authenticated session".to_string(),
+            ));
+        }
+        Ok(session.session_token.clone())
+    }
+
     /// Returns the authenticated Drumery user identifier from native state.
     #[allow(dead_code)]
     pub async fn current_user_id(&self) -> Option<String> {
@@ -116,7 +142,11 @@ impl AuthState {
     }
 
     pub(crate) async fn set_current_auth_session(&self, session: Option<DesktopAuthSession>) {
-        *self.current_session.lock().await = session;
+        // Hold the session lock across the generation bump so an epoch
+        // reader (which loads the generation under the same lock) never
+        // pairs a new session with the previous generation.
+        let mut current = self.current_session.lock().await;
+        *current = session;
         self.session_generation.fetch_add(1, Ordering::SeqCst);
     }
 

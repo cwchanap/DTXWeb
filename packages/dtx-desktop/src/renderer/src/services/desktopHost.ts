@@ -357,8 +357,18 @@ export const desktopHost = {
 
 	// Metadata-only draft: no local previews are uploaded (unlike
 	// createSimfileRecord), and the legacy publisher stays untouched.
-	createLinkedDraft: async (draft: CreateLinkedDraftInput): Promise<CreateLinkedDraftResult> =>
-		await invokeHost<CreateLinkedDraftResult>('create_linked_draft', { draft }),
+	// `expectedOwnerId` is the owner captured before the invoke: native
+	// verifies it against the same session snapshot the bearer comes from
+	// and refuses on mismatch, so a mid-invoke account switch cannot
+	// create under the new account while recovery stays bound to the old.
+	createLinkedDraft: async (
+		draft: CreateLinkedDraftInput,
+		expectedOwnerId: string
+	): Promise<CreateLinkedDraftResult> =>
+		await invokeHost<CreateLinkedDraftResult>('create_linked_draft', {
+			draft,
+			expectedOwnerId
+		}),
 
 	openFolder: async (folderPath: string): Promise<OpenFolderResult> =>
 		await invokeHost<OpenFolderResult>('open_folder', { folderPath }),

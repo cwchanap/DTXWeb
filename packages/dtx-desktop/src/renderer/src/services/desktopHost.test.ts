@@ -579,14 +579,17 @@ describe('desktopHost', () => {
 		await desktopHost.simfileDriveBackup('42');
 		await desktopHost.linkBackupFolder({ simfileId: '42', folderId: 'song-1', replace: true });
 		await desktopHost.unlinkBackupFolder('42');
-		await desktopHost.createLinkedDraft({
-			title: 'Draft',
-			artist: 'Artist',
-			bpm: 140,
-			displayId: null,
-			folderId: 'song-2',
-			levels: [{ label: 'BSC', level: 5.5, fileName: 'basic.dtx' }]
-		});
+		await desktopHost.createLinkedDraft(
+			{
+				title: 'Draft',
+				artist: 'Artist',
+				bpm: 140,
+				displayId: null,
+				folderId: 'song-2',
+				levels: [{ label: 'BSC', level: 5.5, fileName: 'basic.dtx' }]
+			},
+			'user-1'
+		);
 		await desktopHost.openAccountDriveSettings();
 
 		expect(runtime.invoke.mock.calls).toEqual([
@@ -606,7 +609,8 @@ describe('desktopHost', () => {
 						displayId: null,
 						folderId: 'song-2',
 						levels: [{ label: 'BSC', level: 5.5, fileName: 'basic.dtx' }]
-					}
+					},
+					expectedOwnerId: 'user-1'
 				}
 			],
 			['open_account_drive_settings']

@@ -637,20 +637,23 @@
 					'Account or workspace changed while preparing this song. Nothing was created; please try again.'
 				);
 			}
-			const result = await desktopHost.createLinkedDraft({
-				title: String(song.songTitle || song.name || ''),
-				artist: String(parsedLocalData.artist || ''),
-				bpm: Number(parsedLocalData.bpm || 0),
-				displayId: null,
-				folderId,
-				levels: Array.isArray(parsedLocalData.levels)
-					? parsedLocalData.levels.map((level) => ({
-							label: String(level.label || ''),
-							level: Number(level.level || 0),
-							fileName: String(level.fileName || '')
-						}))
-					: []
-			});
+			const result = await desktopHost.createLinkedDraft(
+				{
+					title: String(song.songTitle || song.name || ''),
+					artist: String(parsedLocalData.artist || ''),
+					bpm: Number(parsedLocalData.bpm || 0),
+					displayId: null,
+					folderId,
+					levels: Array.isArray(parsedLocalData.levels)
+						? parsedLocalData.levels.map((level) => ({
+								label: String(level.label || ''),
+								level: Number(level.level || 0),
+								fileName: String(level.fileName || '')
+							}))
+						: []
+				},
+				createOwnerId
+			);
 			if (!result.success || !result.data) {
 				throw new Error(result.error || 'Failed to create linked draft');
 			}

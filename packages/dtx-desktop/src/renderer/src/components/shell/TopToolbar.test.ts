@@ -130,7 +130,11 @@ describe('TopToolbar', () => {
 			await fireEvent.click(screen.getByRole('button', { name: /Clear cache/i }));
 			expect(simFileService.clearCache).toHaveBeenCalled();
 			// Cache clear must not destroy the one-time v2 link candidates;
-			// only the simfile/template caches are disposable.
+			// only the simfile/template caches are disposable. (The toolbar's
+			// own direct removal path must not target the linkage key either;
+			// the real simFileService.clearCache() behavior is proven in
+			// simFileService.test.ts.)
+			expect(window.localStorage.removeItem).not.toHaveBeenCalledWith('dtx_linkage_cache_v2');
 			expect(window.localStorage.getItem('dtx_linkage_cache_v2')).toBe(linkageEntry);
 		});
 	});

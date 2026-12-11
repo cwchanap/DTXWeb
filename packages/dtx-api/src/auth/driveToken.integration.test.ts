@@ -58,6 +58,8 @@ let env: Env;
 let auth: ReturnType<typeof makeTestAuth>;
 let tokenResponse: Record<string, unknown>;
 let refreshCalls: string[] = [];
+let driveStub: { status: number; body: unknown } = { status: 200, body: { files: [] } };
+let tokenStubError: { status: number; body: unknown } | null = null;
 
 const makeTestAuth = () => {
 	const options = createAuthOptions({
@@ -249,7 +251,14 @@ beforeAll(async () => {
 		const url =
 			typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
 		if (url === 'https://oauth2.googleapis.com/token') {
-			return Response.json(tokenResponse);
+			return tokenStubError
+				? new Response(JSON.stringify(tokenStubError.body), {
+						status: tokenStubError.status
+					})
+				: Response.json(tokenResponse);
+		}
+		if (url.startsWith('https://www.googleapis.com/drive/v3/files')) {
+			return new Response(JSON.stringify(driveStub.body), { status: driveStub.status });
 		}
 		throw new Error(`Unexpected fetch in dummy-provider test: ${url}`);
 	});
@@ -262,6 +271,8 @@ afterAll(async () => {
 
 beforeEach(async () => {
 	refreshCalls = [];
+	driveStub = { status: 200, body: { files: [] } };
+	tokenStubError = null;
 	tokenResponse = {
 		access_token: DUMMY_ACCESS,
 		refresh_token: DUMMY_REFRESH,
@@ -497,6 +508,69 @@ describe('Task 0 dummy-provider OAuth slice (real D1 + adapter)', () => {
 		expect(body).not.toContain(DUMMY_ACCESS);
 		expect(body).not.toContain(DUMMY_REFRESH);
 		expect(body).not.toContain(DUMMY_ID_TOKEN);
+	});
+
+	it('classifies a revoked refresh grant as reconnect-required, not transient', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		await linkGoogleWithDriveScope(cookie);
+		const row = await googleRow(OWNER_ID);
+		// Force the refresh path, then make Google reject the refresh grant.
+		await db
+			.prepare('UPDATE account SET access_token_expires_at = ? WHERE id = ?')
+			.bind(Date.now() - 60_000, row!.id)
+			.run();
+		tokenStubError = { status: 400, body: { error: 'invalid_grant' } };
+
+		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({
+			status: 'reconnect-required',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: false
+		});
+	});
+
+	it('classifies a transient provider failure during refresh as unavailable', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		await linkGoogleWithDriveScope(cookie);
+		const row = await googleRow(OWNER_ID);
+		await db
+			.prepare('UPDATE account SET access_token_expires_at = ? WHERE id = ?')
+			.bind(Date.now() - 60_000, row!.id)
+			.run();
+		tokenStubError = { status: 500, body: { error: 'server_error' } };
+
+		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({
+			status: 'unavailable',
+			hasGoogleAccount: true,
+			hasUsableAccessToken: false
+		});
+	});
+
+	it('does not call a cached token ready when the live Drive request is rejected', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		await linkGoogleWithDriveScope(cookie);
+
+		driveStub = { status: 401, body: { error: { code: 401, message: 'Invalid Credentials' } } };
+		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({
+			status: 'reconnect-required',
+			hasUsableAccessToken: false
+		});
+
+		driveStub = {
+			status: 403,
+			body: { error: { code: 403, errors: [{ reason: 'insufficientFilePermissions' }] } }
+		};
+		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({
+			status: 'reconnect-required',
+			hasUsableAccessToken: false
+		});
+
+		driveStub = { status: 500, body: { error: { code: 500, message: 'backendError' } } };
+		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({
+			status: 'unavailable',
+			hasUsableAccessToken: false
+		});
 	});
 
 	it('reports setup-required before any Google link exists', async () => {

@@ -8,7 +8,6 @@ import { routeLocalR2 } from './rest/localR2';
 import { routeDriveBackupProbe } from './rest/driveBackupProbe';
 import { handlePreflight, withCors } from './lib/cors';
 import { createAuth } from './auth/auth';
-import { DRIVE_READONLY_SCOPE } from './auth/driveToken';
 import type { Env } from './env';
 
 export { BgmTranscoderContainer } from './containers/bgmTranscoder';
@@ -48,7 +47,19 @@ const driveConsentGateResponse = async (request: Request, env: Env): Promise<Res
 	} catch {
 		return null;
 	}
-	if (!Array.isArray(scopes) || !scopes.includes(DRIVE_READONLY_SCOPE)) return null;
+	if (!Array.isArray(scopes)) return null;
+	// Callers can smuggle scopes as one space-joined string
+	// ("openid https://www.googleapis.com/auth/drive.readonly") which BA
+	// joins verbatim into the authorization scope — normalize first, and
+	// gate every Google Drive scope while off (this slice is read-only).
+	const requestsDrive = scopes.some(
+		(scope) =>
+			typeof scope === 'string' &&
+			scope
+				.split(/[\s,]+/)
+				.some((token) => token.startsWith('https://www.googleapis.com/auth/drive'))
+	);
+	if (!requestsDrive) return null;
 	return new Response(
 		JSON.stringify({ error: 'Drive backup access is not enabled in this environment.' }),
 		{ status: 403, headers: { 'content-type': 'application/json' } }

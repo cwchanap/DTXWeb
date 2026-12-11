@@ -42,6 +42,15 @@ describe('listAllDriveChildFolders', () => {
 		expect(new URL(seenUrls[2]).searchParams.get('pageToken')).toBe('tok-3');
 	});
 
+	it('returns incomplete (never partial ok) when the page cap is reached with pages pending', async () => {
+		const fetchImpl: DriveFetch = async () =>
+			Response.json({ files: [file('1')], nextPageToken: 'always-more' });
+
+		await expect(listAllDriveChildFolders('token', 'root', fetchImpl, 2)).resolves.toEqual({
+			kind: 'incomplete'
+		});
+	});
+
 	it('escapes single quotes and backslashes in folder ids', async () => {
 		let captured = '';
 		const fetchImpl: DriveFetch = async (input) => {

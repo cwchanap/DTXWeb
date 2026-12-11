@@ -68,6 +68,16 @@ describe('createSimfileWithDtx', () => {
 		);
 	});
 
+	it('passes a Drive backup settings guard through to the insert', async () => {
+		mockedCreate.mockResolvedValue(baseRow);
+		const guard = { userId: 'u1', googleAccountRowId: 'row-1', backupRootFolderId: 'root-1' };
+		await createSimfileWithDtx({} as never, { ...baseArgs, driveBackupSettingsGuard: guard });
+		expect(mockedCreate).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ driveBackupSettingsGuard: guard })
+		);
+	});
+
 	it('passes an explicit backup source folder through to the insert', async () => {
 		mockedCreate.mockResolvedValue({ ...baseRow, googleDriveSourceFolderId: 'folder-1' });
 		await createSimfileWithDtx({} as never, {

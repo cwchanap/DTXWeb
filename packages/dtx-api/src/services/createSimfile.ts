@@ -1,7 +1,7 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { GraphQLError } from 'graphql';
 import { createSimfile, createDtxFiles, deleteSimfile } from '../db/queries';
-import type { SimfileRow } from '../db/queries';
+import type { DriveBackupSettingsGuard, SimfileRow } from '../db/queries';
 import { sanitizeFilename } from '../lib/sanitizeFilename';
 
 export type CreateSimfileArgs = {
@@ -17,6 +17,9 @@ export type CreateSimfileArgs = {
 	/** HPA-1191: private Drive backup source, set only by createLinkedDraft
 	 * in the initial insert; the general create path leaves it null. */
 	googleDriveSourceFolderId?: string | null;
+	/** HPA-1191 fix round 1: when set, the initial insert only lands while
+	 * this settings snapshot is still current (else nothing is written). */
+	driveBackupSettingsGuard?: DriveBackupSettingsGuard;
 	publishDate?: string;
 	/** `fileName` is the exact parsed top-level basename, not a label. */
 	dtxFiles: { label: string; level: number; fileName: string }[];
@@ -102,6 +105,7 @@ export const createSimfileWithDtx = async (
 		displayId: args.displayId,
 		downloadUrl: args.downloadUrl,
 		googleDriveSourceFolderId: args.googleDriveSourceFolderId ?? null,
+		driveBackupSettingsGuard: args.driveBackupSettingsGuard,
 		previewUrl: args.previewUrl,
 		videoPreviewUrl: args.videoPreviewUrl,
 		publishDate: args.publishDate

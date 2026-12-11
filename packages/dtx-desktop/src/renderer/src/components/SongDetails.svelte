@@ -333,8 +333,13 @@
 	const backupCandidate = $derived(
 		$workspaceStore.driveCandidates?.find((c) => c.path === song.path)
 	);
+	// Scoped by initiating owner + workspace as well as path + simfile id:
+	// a late response from account A must never render under account B when
+	// the same song stays selected across a logout/login.
 	const backupFetchCurrentKey = $derived(
-		song.linkedSimFileId ? `${song.path}\u0000${song.linkedSimFileId}` : null
+		song.linkedSimFileId
+			? `${currentOwnerId}\u0000${currentWorkspacePath}\u0000${song.path}\u0000${song.linkedSimFileId}`
+			: null
 	);
 
 	// Awaited: manual links must not present as durably saved until the
@@ -444,15 +449,24 @@
 		}
 		if (backupFetchKey === key) return;
 		backupFetchKey = key;
+		// Initiating scope: every commit below is discarded when the
+		// owner/workspace changed while the request was in flight.
+		const requestOwnerId = currentOwnerId;
+		const requestWorkspacePath = currentWorkspacePath;
+		const stillScoped = () =>
+			currentOwnerId === requestOwnerId &&
+			currentWorkspacePath === requestWorkspacePath &&
+			song.path === path &&
+			String(song.linkedSimFileId) === simfileId;
 		void (async () => {
 			try {
 				const info = await desktopHost.simfileDriveBackup(simfileId);
-				if (song.path !== path || String(song.linkedSimFileId) !== simfileId) return;
+				if (!stillScoped()) return;
 				driveBackup = info;
 				driveBackupKey = key;
 				driveBackupError = null;
 			} catch (error) {
-				if (song.path !== path || String(song.linkedSimFileId) !== simfileId) return;
+				if (!stillScoped()) return;
 				driveBackup = null;
 				driveBackupKey = key;
 				driveBackupError =
@@ -464,7 +478,7 @@
 			void (async () => {
 				try {
 					const result = await desktopHost.fetchCloudSong(simfileId);
-					if (song.path !== path || String(song.linkedSimFileId) !== simfileId) return;
+					if (!stillScoped()) return;
 					if (result.success && result.cloudSongData) {
 						const model = result.cloudSongData as SimfileModel;
 						song = { ...song, linkedSimFile: model };
@@ -1037,7 +1051,14 @@
 			}
 			// Manual link: durable only once the native write succeeds;
 			// on failure surface the error and do not mark it linked.
-			if (!(await persistSongLink(targetPath, String(result.cloudSongData.id)))) {
+			if (
+				!(await persistSongLink(
+					targetPath,
+					String(result.cloudSongData.id),
+					userId ? String(userId) : '',
+					workspacePath || ''
+				))
+			) {
 				throw new Error('Song found, but the link on this device could not be saved.');
 			}
 			workspaceStore.linkSimFileToFolder(targetPath, result.cloudSongData);

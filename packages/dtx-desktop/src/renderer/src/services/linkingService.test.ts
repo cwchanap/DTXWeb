@@ -49,6 +49,7 @@ const mockHost = vi.hoisted(() => ({
 	linkBackupFolder: vi.fn(),
 	unlinkBackupFolder: vi.fn(),
 	setWorkspaceSongLink: vi.fn(),
+	setWorkspaceSongLinkIfCurrent: vi.fn(),
 	removeWorkspaceSongLink: vi.fn(),
 	readWorkspaceSongLinks: vi.fn()
 }));
@@ -95,6 +96,7 @@ describe('linkingService discovery', () => {
 		mockScope.userId = 'user-1';
 		mockScope.path = '/ws';
 		mockHost.setWorkspaceSongLink.mockResolvedValue(undefined);
+		mockHost.setWorkspaceSongLinkIfCurrent.mockResolvedValue('set');
 		mockHost.removeWorkspaceSongLink.mockResolvedValue('removed');
 	});
 
@@ -457,20 +459,35 @@ describe('linkingService discovery', () => {
 		expect(ok).toBe('retained');
 		// The scoped device id is persisted BEFORE retention is reported,
 		// so a server-restored in-memory link survives reload as R2-only.
-		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+		expect(mockHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
 			'/ws/SongA',
 			'sim-9',
 			'user-1',
 			'/ws'
 		);
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
 		expect(mockHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
 		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
 		expect(workspaceStore.removeDriveCandidate).toHaveBeenCalledWith('/ws/SongA');
 	});
 
+	it('retainLocal preserves a newer association reported changed', async () => {
+		mockHost.unlinkBackupFolder.mockResolvedValue(true);
+		mockHost.setWorkspaceSongLinkIfCurrent.mockResolvedValue('changed');
+		const ok = await linkingService.unlinkDriveFolder(
+			{ path: '/ws/SongA', linkedSimFileId: 'sim-9' },
+			{ retainLocal: true }
+		);
+		expect(ok).toBe('changed');
+		// The newer association is never overwritten and no state is cleared.
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+	});
+
 	it('retainLocal reports failed (not retained) when the device persist fails', async () => {
 		mockHost.unlinkBackupFolder.mockResolvedValue(true);
-		mockHost.setWorkspaceSongLink.mockRejectedValue(new Error('disk full'));
+		mockHost.setWorkspaceSongLinkIfCurrent.mockRejectedValue(new Error('disk full'));
 		const ok = await linkingService.unlinkDriveFolder(
 			{ path: '/ws/SongA', linkedSimFileId: 'sim-9' },
 			{ retainLocal: true }
@@ -532,8 +549,9 @@ describe('linkingService discovery', () => {
 
 	it('switch during retain persist: stale suppresses retention state', async () => {
 		mockHost.unlinkBackupFolder.mockResolvedValue(true);
-		mockHost.setWorkspaceSongLink.mockImplementation(async () => {
+		mockHost.setWorkspaceSongLinkIfCurrent.mockImplementation(async () => {
 			mockScope.userId = 'user-2';
+			return 'set';
 		});
 		const ok = await linkingService.unlinkDriveFolder(
 			{ path: '/ws/SongA', linkedSimFileId: 'sim-9' },

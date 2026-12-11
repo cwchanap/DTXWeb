@@ -523,8 +523,11 @@ export const linkingService = {
 			// Persist the scoped device id BEFORE reporting retention: a
 			// server-restored (in-memory-only) link otherwise vanishes on
 			// reload instead of surviving as the retained R2-only link.
+			// Conditional: a newer association created while the unlink
+			// was pending is preserved ('changed'), never overwritten.
+			let retainStatus: string;
 			try {
-				await desktopHost.setWorkspaceSongLink(
+				retainStatus = await desktopHost.setWorkspaceSongLinkIfCurrent(
 					node.path,
 					simfileId,
 					expected.ownerId,
@@ -536,6 +539,7 @@ export const linkingService = {
 				return 'failed';
 			}
 			if (!scopeStillCurrent()) return 'stale';
+			if (retainStatus === 'changed') return 'changed';
 			workspaceStore.removeDriveCandidate(node.path);
 			return 'retained';
 		}

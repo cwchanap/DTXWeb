@@ -629,12 +629,18 @@ describe('desktopHost', () => {
 		vi.mocked(runtime.invoke)
 			.mockResolvedValueOnce({ '/songs/SongA': '42' })
 			.mockResolvedValueOnce(undefined)
+			.mockResolvedValueOnce('set')
 			.mockResolvedValueOnce('removed');
 
 		await expect(desktopHost.readWorkspaceSongLinks(['/songs/SongA'])).resolves.toEqual({
 			'/songs/SongA': '42'
 		});
 		await desktopHost.setWorkspaceSongLink('/songs/SongA', '42', 'user-1', '/ws');
+		// Conditional retain set reports set/changed (never overwrites a
+		// newer association).
+		await expect(
+			desktopHost.setWorkspaceSongLinkIfCurrent('/songs/SongA', '42', 'user-1', '/ws')
+		).resolves.toBe('set');
 		// Conditional remove reports removed/absent/changed.
 		await expect(
 			desktopHost.removeWorkspaceSongLink('/songs/SongA', '42', 'user-1', '/ws')
@@ -644,6 +650,15 @@ describe('desktopHost', () => {
 			['read_workspace_song_links', { songPaths: ['/songs/SongA'] }],
 			[
 				'set_workspace_song_link',
+				{
+					songPath: '/songs/SongA',
+					simfileId: '42',
+					expectedOwnerId: 'user-1',
+					expectedWorkspaceRoot: '/ws'
+				}
+			],
+			[
+				'set_workspace_song_link_if_current',
 				{
 					songPath: '/songs/SongA',
 					simfileId: '42',

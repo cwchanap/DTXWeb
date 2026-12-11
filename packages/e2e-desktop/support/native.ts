@@ -137,15 +137,30 @@ export const createSong = async ({
  * so E2E fixtures that need a pre-linked song must write the native
  * song_links entry the app will read on tree load.
  */
-export const seedWorkspaceSongLink = async (songPath: string, simfileId: string): Promise<void> => {
-	await browser.tauri.execute<void, [string, string]>(
-		({ core }, targetSongPath: string, targetSimfileId: string) =>
+export const seedWorkspaceSongLink = async (
+	songPath: string,
+	simfileId: string,
+	expectedOwnerId: string,
+	expectedWorkspaceRoot: string
+): Promise<void> => {
+	await browser.tauri.execute<void, [string, string, string, string]>(
+		(
+			{ core },
+			targetSongPath: string,
+			targetSimfileId: string,
+			targetExpectedOwnerId: string,
+			targetExpectedWorkspaceRoot: string
+		) =>
 			core.invoke('set_workspace_song_link', {
 				songPath: targetSongPath,
-				simfileId: targetSimfileId
+				simfileId: targetSimfileId,
+				expectedOwnerId: targetExpectedOwnerId,
+				expectedWorkspaceRoot: targetExpectedWorkspaceRoot
 			}) as unknown as void,
 		songPath,
-		simfileId
+		simfileId,
+		expectedOwnerId,
+		expectedWorkspaceRoot
 	);
 };
 

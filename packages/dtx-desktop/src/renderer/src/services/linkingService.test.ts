@@ -7,11 +7,24 @@ import type { DriveBackupDiscoveryResult } from '$lib/lib/generated/native-api-c
 
 vi.mock('../stores/workspaceStore', () => ({
 	workspaceStore: {
+		subscribe: vi.fn((cb: (s: { path: string }) => void) => {
+			cb({ path: '/ws' });
+			return vi.fn();
+		}),
 		applySongLinkIds: vi.fn(),
 		removeDriveCandidate: vi.fn(),
 		unlinkSimFileFromFolder: vi.fn(),
 		setDriveCandidates: vi.fn(),
 		clearDriveCandidates: vi.fn()
+	}
+}));
+
+vi.mock('../stores/authStore', () => ({
+	authStore: {
+		subscribe: vi.fn((cb: (s: { user: { id: string } | null }) => void) => {
+			cb({ user: { id: 'user-1' } });
+			return vi.fn();
+		})
 	}
 }));
 
@@ -201,7 +214,12 @@ describe('linkingService discovery', () => {
 			folderId: 'folder-1',
 			replace: false
 		});
-		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith('/ws/SongA', 'sim-9');
+		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-9',
+			'user-1',
+			'/ws'
+		);
 		expect(workspaceStore.applySongLinkIds).toHaveBeenCalledWith(
 			{ '/ws/SongA': 'sim-9' },
 			expect.any(Map)
@@ -378,7 +396,12 @@ describe('linkingService discovery', () => {
 			new Map()
 		);
 		expect(await linkingService.resolveConflict(candidate, true)).toBe(true);
-		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith('/ws/SongA', 'sim-server');
+		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-server',
+			'user-1',
+			'/ws'
+		);
 		expect(workspaceStore.applySongLinkIds).toHaveBeenCalledWith(
 			{ '/ws/SongA': 'sim-server' },
 			expect.any(Map)

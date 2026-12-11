@@ -454,12 +454,25 @@ export const desktopHost = {
 		await sendHost('write_score_song_links', { links }),
 
 	// Scoped manual workspace song links: native derives the owner and
-	// trusted root itself; the renderer only supplies local song paths.
+	// trusted root itself. On writes the renderer passes the owner/root it
+	// captured before its awaited work as EXPECTED scope only — native
+	// compares them against the currently derived scope and refuses the
+	// write on mismatch, so renderer values are never identity.
 	readWorkspaceSongLinks: async (songPaths: string[]): Promise<Record<string, string>> =>
 		await invokeHost<Record<string, string>>('read_workspace_song_links', { songPaths }),
 
-	setWorkspaceSongLink: async (songPath: string, simfileId: string): Promise<void> =>
-		await invokeHost<void>('set_workspace_song_link', { songPath, simfileId }),
+	setWorkspaceSongLink: async (
+		songPath: string,
+		simfileId: string,
+		expectedOwnerId: string,
+		expectedWorkspaceRoot: string
+	): Promise<void> =>
+		await invokeHost<void>('set_workspace_song_link', {
+			songPath,
+			simfileId,
+			expectedOwnerId,
+			expectedWorkspaceRoot
+		}),
 
 	// Conditional remove: only deletes the entry when it still points at
 	// expectedSimfileId. Resolves 'removed' | 'absent' | 'changed'.

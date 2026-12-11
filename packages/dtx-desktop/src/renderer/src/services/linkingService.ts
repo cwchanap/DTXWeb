@@ -1,10 +1,19 @@
 import { get } from 'svelte/store';
 import { workspaceStore, type DriveLinkCandidate, type TreeNode } from '../stores/workspaceStore';
+import { authStore } from '../stores/authStore';
 import { simFileStore } from '../stores/simFileStore';
 import { linkageCacheService } from './linkageCacheService';
 import { desktopHost } from './desktopHost';
 import type { DriveBackupDiscoveryResult } from '$lib/lib/generated/native-api-contracts';
 import type { SimfileModel } from '@dtx/common';
+
+// Scope captured before any await, passed to the native write as the
+// comparison-only expected scope (native re-derives identity and refuses
+// on mismatch if the account/workspace switched mid-flight).
+const currentExpectedScope = (): { ownerId: string; workspacePath: string } => ({
+	ownerId: String(get(authStore).user?.id ?? ''),
+	workspacePath: get(workspaceStore).path || ''
+});
 
 const modelsById = (): Map<string, SimfileModel> => {
 	const map = new Map<string, SimfileModel>();
@@ -153,6 +162,7 @@ export const linkingService = {
 		// itself (an explicit relink of the device-linked song).
 		if (candidate.conflictSimfileId && simfileId !== candidate.conflictSimfileId) return false;
 		const isCurrent = options.isCurrent ?? (() => true);
+		const expected = currentExpectedScope();
 		try {
 			const result = await desktopHost.linkBackupFolder({
 				simfileId,
@@ -168,7 +178,12 @@ export const linkingService = {
 		// it was pending: skip the native write and all store updates.
 		if (!isCurrent()) return false;
 		try {
-			await desktopHost.setWorkspaceSongLink(candidate.path, simfileId);
+			await desktopHost.setWorkspaceSongLink(
+				candidate.path,
+				simfileId,
+				expected.ownerId,
+				expected.workspacePath
+			);
 		} catch (error) {
 			// The server link exists and discovery restores it; a failed
 			// device persist must not undo a successful confirmation.
@@ -219,8 +234,14 @@ export const linkingService = {
 		useServerLink: boolean
 	): Promise<boolean> => {
 		if (useServerLink && candidate.linkedSimfileId) {
+			const expected = currentExpectedScope();
 			try {
-				await desktopHost.setWorkspaceSongLink(candidate.path, candidate.linkedSimfileId);
+				await desktopHost.setWorkspaceSongLink(
+					candidate.path,
+					candidate.linkedSimfileId,
+					expected.ownerId,
+					expected.workspacePath
+				);
 			} catch (error) {
 				console.warn('Failed to persist resolved song link:', error);
 				return false;

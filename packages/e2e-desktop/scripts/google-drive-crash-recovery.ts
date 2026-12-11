@@ -285,14 +285,24 @@ const seedRendererState = async (
 	}
 	// Identity via durable native song_links (the v2 cache above is now
 	// display-only and joined by id after the native link is read).
-	await session.tauri.execute<void, [string, string]>(
-		({ core }, targetSongPath: string, targetSimfileId: string) =>
+	await session.tauri.execute<void, [string, string, string, string]>(
+		(
+			{ core },
+			targetSongPath: string,
+			targetSimfileId: string,
+			targetExpectedOwnerId: string,
+			targetExpectedWorkspaceRoot: string
+		) =>
 			core.invoke('set_workspace_song_link', {
 				songPath: targetSongPath,
-				simfileId: targetSimfileId
+				simfileId: targetSimfileId,
+				expectedOwnerId: targetExpectedOwnerId,
+				expectedWorkspaceRoot: targetExpectedWorkspaceRoot
 			}) as unknown as void,
 		fixture.songFolder,
-		simfileId
+		simfileId,
+		e2eUserId,
+		fixture.workspaceRoot
 	);
 	await session.refresh();
 	await waitForReloadedWorkspace(session, previousDocumentToken);

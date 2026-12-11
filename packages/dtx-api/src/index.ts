@@ -28,16 +28,18 @@ const internalError = () =>
 	});
 
 /**
- * Server-side Drive-consent gate (HPA-1191): an authenticated caller must
- * not be able to request the Drive scope directly through the auth API
- * while the isolated-environment gate is off. Default off everywhere;
- * only the authorized isolated env enables it after the credential reset
- * is verified (see runbook). Identity-only link/sign-in is unaffected.
+ * Server-side Drive-consent gate (HPA-1191), enforced in BOTH flag states:
+ * only the explicit link-social action may request the read-only Drive
+ * scope, and only while the isolated-environment gate is on (default off
+ * everywhere; enabled only after the credential reset is verified — see
+ * runbook). Ordinary sign-in/social stays identity-only in both states,
+ * and broader Drive scopes are never allowed through this surface.
+ * Identity-only link/sign-in is unaffected.
  */
 const DRIVE_CONSENT_PATHS = new Set(['/api/auth/link-social', '/api/auth/sign-in/social']);
+const DRIVE_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 
 const driveConsentGateResponse = async (request: Request, env: Env): Promise<Response | null> => {
-	if (env.DRIVE_BACKUP_CONSENT_ENABLED === 'true') return null;
 	const { pathname } = new URL(request.url);
 	if (request.method !== 'POST' || !DRIVE_CONSENT_PATHS.has(pathname)) return null;
 	let scopes: unknown;
@@ -49,18 +51,26 @@ const driveConsentGateResponse = async (request: Request, env: Env): Promise<Res
 	if (!Array.isArray(scopes)) return null;
 	// Callers can smuggle scopes as one space-joined string
 	// ("openid https://www.googleapis.com/auth/drive.readonly") which BA
-	// joins verbatim into the authorization scope — normalize first, and
-	// gate every Google Drive scope while off (this slice is read-only).
-	const requestsDrive = scopes.some(
-		(scope) =>
-			typeof scope === 'string' &&
-			scope
-				.split(/[\s,]+/)
-				.some((token) => token.startsWith('https://www.googleapis.com/auth/drive'))
+	// joins verbatim into the authorization scope — normalize first.
+	const driveTokens = scopes.flatMap((scope) =>
+		typeof scope === 'string'
+			? scope
+					.split(/[\s,]+/)
+					.filter((token) => token.startsWith('https://www.googleapis.com/auth/drive'))
+			: []
 	);
-	if (!requestsDrive) return null;
+	if (driveTokens.length === 0) return null;
+	const enabled = env.DRIVE_BACKUP_CONSENT_ENABLED === 'true';
+	const isExplicitLink = pathname === '/api/auth/link-social';
+	const allowed =
+		enabled && isExplicitLink && driveTokens.every((token) => token === DRIVE_READONLY_SCOPE);
+	if (allowed) return null;
 	return new Response(
-		JSON.stringify({ error: 'Drive backup access is not enabled in this environment.' }),
+		JSON.stringify({
+			error: enabled
+				? 'Only explicit linking may request the read-only Drive scope.'
+				: 'Drive backup access is not enabled in this environment.'
+		}),
 		{ status: 403, headers: { 'content-type': 'application/json' } }
 	);
 };

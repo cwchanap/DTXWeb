@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull, type Column, type SQL } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { decryptOAuthToken, setTokenUtil } from 'better-auth/oauth2';
 import { createAuth } from './auth';
@@ -21,12 +21,41 @@ export type DriveGrantProbe = {
 	hasUsableAccessToken: boolean;
 };
 
+/**
+ * Full selected credential state of an owned Google row. Snapshotted
+ * before any refresh and re-checked afterwards: a reset/reconnect that
+ * lands mid-refresh changes some field here (even when it retains the
+ * same refresh token), and must never be overwritten or reported ready.
+ */
 type GoogleAccountRow = {
 	id: string;
 	userId: string;
 	scope: string | null;
+	accessToken: string | null;
 	refreshToken: string | null;
+	idToken: string | null;
+	accessTokenExpiresAt: Date | null;
+	refreshTokenExpiresAt: Date | null;
+	updatedAt: Date | null;
 };
+
+const sameSnapshotValue = (a: unknown, b: unknown): boolean => {
+	if (a instanceof Date || b instanceof Date) {
+		return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+	}
+	return a === b;
+};
+
+const sameCredentialSnapshot = (a: GoogleAccountRow, b: GoogleAccountRow): boolean =>
+	a.id === b.id &&
+	a.userId === b.userId &&
+	sameSnapshotValue(a.scope, b.scope) &&
+	sameSnapshotValue(a.accessToken, b.accessToken) &&
+	sameSnapshotValue(a.refreshToken, b.refreshToken) &&
+	sameSnapshotValue(a.idToken, b.idToken) &&
+	sameSnapshotValue(a.accessTokenExpiresAt, b.accessTokenExpiresAt) &&
+	sameSnapshotValue(a.refreshTokenExpiresAt, b.refreshTokenExpiresAt) &&
+	sameSnapshotValue(a.updatedAt, b.updatedAt);
 
 type TokenResolution =
 	| { kind: 'token'; accessToken: string }
@@ -61,7 +90,12 @@ export const selectOwnedGoogleAccount = async (
 			id: authSchema.account.id,
 			userId: authSchema.account.userId,
 			scope: authSchema.account.scope,
-			refreshToken: authSchema.account.refreshToken
+			accessToken: authSchema.account.accessToken,
+			refreshToken: authSchema.account.refreshToken,
+			idToken: authSchema.account.idToken,
+			accessTokenExpiresAt: authSchema.account.accessTokenExpiresAt,
+			refreshTokenExpiresAt: authSchema.account.refreshTokenExpiresAt,
+			updatedAt: authSchema.account.updatedAt
 		})
 		.from(authSchema.account)
 		.where(
@@ -84,6 +118,12 @@ const tokenContext = (env: Env): TokenEndpointContext =>
 		secretConfig: env.BETTER_AUTH_SECRET
 	}) as unknown as TokenEndpointContext;
 
+/** `col = value`, or `col IS NULL` when the snapshot value is null. */
+const eqOrNull = (column: Column, value: unknown): SQL => {
+	if (value === null || value === undefined) return isNull(column);
+	return eq(column, value as never);
+};
+
 /**
  * One direct refresh grant against Google's token endpoint. Used both to
  * classify Better Auth token-resolution failures (BA discards the provider
@@ -92,11 +132,12 @@ const tokenContext = (env: Env): TokenEndpointContext =>
  * refresh token may still be valid. On success the minted tokens are
  * persisted encrypted exactly like BA's refresh path (a replacement
  * refresh token only when Google returns one). The persist is conditional
- * on the stored refresh-token ciphertext selected above still matching —
- * if a reset/reconnect changed the row while the refresh was in flight,
- * the write is skipped and the stale result is treated as transient,
- * never as a usable grant. Tokens are handled in-memory only and never
- * logged.
+ * on the FULL selected credential snapshot still matching (refresh and
+ * access ciphertexts, scope, id token, both expiries, updatedAt) — if a
+ * reset/reconnect changed the row while the refresh was in flight (even
+ * a reconnect retaining the same refresh token), the write is skipped
+ * and the stale result is treated as transient, never as a usable grant.
+ * Tokens are handled in-memory only and never logged.
  */
 const attemptDirectRefresh = async (
 	env: Env,
@@ -149,7 +190,16 @@ const attemptDirectRefresh = async (
 						eq(authSchema.account.id, row.id),
 						eq(authSchema.account.userId, row.userId),
 						eq(authSchema.account.providerId, 'google'),
-						eq(authSchema.account.refreshToken, row.refreshToken!)
+						eqOrNull(authSchema.account.refreshToken, row.refreshToken),
+						eqOrNull(authSchema.account.accessToken, row.accessToken),
+						eqOrNull(authSchema.account.scope, row.scope),
+						eqOrNull(authSchema.account.idToken, row.idToken),
+						eqOrNull(authSchema.account.accessTokenExpiresAt, row.accessTokenExpiresAt),
+						eqOrNull(
+							authSchema.account.refreshTokenExpiresAt,
+							row.refreshTokenExpiresAt
+						),
+						eqOrNull(authSchema.account.updatedAt, row.updatedAt)
 					)
 				)) as { meta?: { changes?: number } };
 			// Stale grant (reset/reconnect landed mid-refresh): do not
@@ -170,19 +220,34 @@ const attemptDirectRefresh = async (
 	}
 };
 
+/**
+ * Token resolution for the selected snapshot. Pinned BA 1.7.29
+ * `getAccessToken` has no refresh-disable option: when the stored access
+ * token is expired it refreshes internally and persists with an
+ * unconditional by-id update, which would restore/overwrite a
+ * reset/reconnect that landed meanwhile. So an expired snapshot never
+ * goes through BA — it takes the conditional direct refresh instead.
+ * The unexpired BA path performs no write; its result is still trusted
+ * only after re-reading the row and confirming the snapshot is intact.
+ */
 const resolveDriveToken = async (
 	env: Env,
 	userId: string,
 	row: GoogleAccountRow,
 	deps: DriveTokenDeps
 ): Promise<TokenResolution> => {
+	const expired =
+		row.accessTokenExpiresAt !== null &&
+		row.accessTokenExpiresAt.getTime() - Date.now() < 5_000;
+	if (expired) return attemptDirectRefresh(env, row, deps);
 	try {
 		const tokens = await createAuth(env).api.getAccessToken({
 			body: { accountId: row.id, userId }
 		});
-		return tokens?.accessToken
-			? { kind: 'token', accessToken: tokens.accessToken }
-			: { kind: 'transient' };
+		if (!tokens?.accessToken) return { kind: 'transient' };
+		const current = await selectOwnedGoogleAccount(env, userId, row.id);
+		if (!current || !sameCredentialSnapshot(row, current)) return { kind: 'transient' };
+		return { kind: 'token', accessToken: tokens.accessToken };
 	} catch {
 		return attemptDirectRefresh(env, row, deps);
 	}
@@ -213,7 +278,8 @@ export type DriveOpResult<T> =
 	| { kind: 'unauthorized' }
 	| { kind: 'authorization-rejected' }
 	| { kind: 'unavailable' }
-	| { kind: 'incomplete' };
+	| { kind: 'incomplete' }
+	| { kind: 'too-large' };
 
 export type DriveRunResult<T> =
 	| { kind: 'ok'; value: T }
@@ -223,6 +289,7 @@ export type DriveRunResult<T> =
 			hasRefreshToken: boolean;
 	  }
 	| { kind: 'setup-required' }
+	| { kind: 'too-large' }
 	| { kind: 'unavailable' };
 
 /**
@@ -264,6 +331,7 @@ export const runWithDriveToken = async <T>(
 
 	const mapResult = (result: DriveOpResult<T>): DriveRunResult<T> => {
 		if (result.kind === 'ok') return result;
+		if (result.kind === 'too-large') return { kind: 'too-large' };
 		if (result.kind === 'authorization-rejected') {
 			return {
 				kind: 'reconnect-required',

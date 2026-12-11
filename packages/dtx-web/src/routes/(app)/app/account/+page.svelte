@@ -132,17 +132,29 @@
 	onMount(() => {
 		const params = $page.url.searchParams;
 		const afterCallback = params.get('linked') === 'google';
-		const callbackError = params.get('error_description') ?? params.get('error');
-		if (callbackError) {
+		// Detect each error parameter independently: an empty
+		// error_description must not mask a present error/error_code
+		// (and vice versa) via nullish coalescing.
+		const hasCallbackError =
+			params.has('error') || params.has('error_description') || params.has('error_code');
+		const callbackError =
+			params.get('error_description') || params.get('error') || params.get('error_code');
+		if (hasCallbackError) {
 			callbackFailed = true;
 			error = sanitizeGoogleAuthError(callbackError);
 		}
 
-		if (params.has('linked') || params.has('error') || params.has('error_description')) {
+		if (
+			params.has('linked') ||
+			params.has('error') ||
+			params.has('error_description') ||
+			params.has('error_code')
+		) {
 			const cleanUrl = new URL($page.url);
 			cleanUrl.searchParams.delete('linked');
 			cleanUrl.searchParams.delete('error');
 			cleanUrl.searchParams.delete('error_description');
+			cleanUrl.searchParams.delete('error_code');
 			// cleanUrl is a fully-resolved URL object; resolve() would
 			// double-prefix a configured base path.
 			// eslint-disable-next-line svelte/no-navigation-without-resolve

@@ -248,6 +248,42 @@ describe('worker fetch router', () => {
 		expect(authMocks.handler).toHaveBeenCalled();
 	});
 
+	it('refuses probe list/read debug operations at the router while the gate is off', async () => {
+		for (const query of ['listFolderId=root-folder', 'readFileId=file-1']) {
+			const refused = await worker.fetch(
+				new Request(`https://api.test/drive-backup/probe?${query}`, {
+					method: 'GET',
+					headers: { Origin: 'http://localhost:5173' }
+				}),
+				makeEnv(),
+				makeExecutionCtx()
+			);
+			expect(refused.status).toBe(403);
+		}
+
+		// Enabled: the gate passes and the owner-only route runs (401 anon).
+		const allowed = await worker.fetch(
+			new Request('https://api.test/drive-backup/probe?listFolderId=root-folder', {
+				method: 'GET',
+				headers: { Origin: 'http://localhost:5173' }
+			}),
+			makeEnv({ DRIVE_BACKUP_CONSENT_ENABLED: 'true' }),
+			makeExecutionCtx()
+		);
+		expect(allowed.status).toBe(401);
+
+		// Plain status probe is not gated by the debug flag (401 anon here).
+		const plain = await worker.fetch(
+			new Request('https://api.test/drive-backup/probe', {
+				method: 'GET',
+				headers: { Origin: 'http://localhost:5173' }
+			}),
+			makeEnv(),
+			makeExecutionCtx()
+		);
+		expect(plain.status).toBe(401);
+	});
+
 	it('keeps unrelated GraphQL routing outside Better Auth', async () => {
 		const response = await worker.fetch(
 			new Request('https://api.test/graphql', {

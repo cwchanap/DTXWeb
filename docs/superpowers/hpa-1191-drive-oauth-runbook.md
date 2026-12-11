@@ -74,7 +74,10 @@ the API Worker rejects any direct Drive-scope request to
 the API var is exactly `"true"` — hiding the button is not the only
 defense. Gate matching normalizes joined scope strings (whitespace/
 comma tokens) and blocks every `auth/drive*` scope while gated off.
-Deploying this code alone never exposes Drive consent.
+The same flag also gates the probe's debug list/read operations
+(`GET /drive-backup/probe?listFolderId=…` / `?readFileId=…`, refused
+403 while off); the plain status probe stays available. Deploying
+this code alone never exposes Drive consent or the debug operations.
 
 1. Deploy the encrypted-writers code to the isolated environment first.
    Confirm no older worker/preview sharing that D1 can still write

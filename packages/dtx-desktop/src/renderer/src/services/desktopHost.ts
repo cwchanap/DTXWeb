@@ -485,14 +485,20 @@ export const desktopHost = {
 		}),
 
 	// Conditional remove: only deletes the entry when it still points at
-	// expectedSimfileId. Resolves 'removed' | 'absent' | 'changed'.
+	// expectedSimfileId AND the natively derived scope still matches the
+	// initiating expected owner/root (native refuses otherwise).
+	// Resolves 'removed' | 'absent' | 'changed'.
 	removeWorkspaceSongLink: async (
 		songPath: string,
-		expectedSimfileId?: string
+		expectedSimfileId: string | undefined,
+		expectedOwnerId: string,
+		expectedWorkspaceRoot: string
 	): Promise<string> =>
 		await invokeHost<string>('remove_workspace_song_link', {
 			songPath,
-			expectedSimfileId: expectedSimfileId ?? null
+			expectedSimfileId: expectedSimfileId ?? null,
+			expectedOwnerId,
+			expectedWorkspaceRoot
 		}),
 
 	fetchCloudSong: async (cloudSongId: string): Promise<FetchCloudSongResult> =>

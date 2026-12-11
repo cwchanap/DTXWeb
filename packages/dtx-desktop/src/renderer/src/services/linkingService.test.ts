@@ -5,10 +5,12 @@ import { desktopHost } from './desktopHost';
 import { linkageCacheService } from './linkageCacheService';
 import type { DriveBackupDiscoveryResult } from '$lib/lib/generated/native-api-contracts';
 
+const mockScope = vi.hoisted(() => ({ userId: 'user-1', path: '/ws' }));
+
 vi.mock('../stores/workspaceStore', () => ({
 	workspaceStore: {
 		subscribe: vi.fn((cb: (s: { path: string }) => void) => {
-			cb({ path: '/ws' });
+			cb({ path: mockScope.path });
 			return vi.fn();
 		}),
 		applySongLinkIds: vi.fn(),
@@ -22,7 +24,7 @@ vi.mock('../stores/workspaceStore', () => ({
 vi.mock('../stores/authStore', () => ({
 	authStore: {
 		subscribe: vi.fn((cb: (s: { user: { id: string } | null }) => void) => {
-			cb({ user: { id: 'user-1' } });
+			cb({ user: { id: mockScope.userId } });
 			return vi.fn();
 		})
 	}
@@ -77,6 +79,8 @@ const result = (
 describe('linkingService discovery', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mockScope.userId = 'user-1';
+		mockScope.path = '/ws';
 		mockHost.setWorkspaceSongLink.mockResolvedValue(undefined);
 		mockHost.removeWorkspaceSongLink.mockResolvedValue('removed');
 	});
@@ -125,6 +129,16 @@ describe('linkingService discovery', () => {
 		);
 		expect(candidates[0].candidateSimfileId).toBe('sim-v2');
 		expect(linkingService.isBatchConfirmable(candidates[0])).toBe(true);
+	});
+
+	it('durable device id wins over a stale v2 candidate (discovery precedence)', () => {
+		const node = makeNode({ linkedSimFileId: 'sim-device' });
+		const candidates = linkingService.buildCandidates(
+			[node],
+			[result()],
+			new Map([['/ws/SongA', 'sim-stale-v2']])
+		);
+		expect(candidates[0].candidateSimfileId).toBe('sim-device');
 	});
 
 	it('flags a conflicting local association instead of overwriting it', () => {
@@ -281,7 +295,12 @@ describe('linkingService discovery', () => {
 		});
 		expect(ok).toBe('removed');
 		expect(mockHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-9');
-		expect(mockHost.removeWorkspaceSongLink).toHaveBeenCalledWith('/ws/SongA', 'sim-9');
+		expect(mockHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-9',
+			'user-1',
+			'/ws'
+		);
 		expect(workspaceStore.unlinkSimFileFromFolder).toHaveBeenCalledWith('/ws/SongA', 'sim-9');
 	});
 
@@ -305,7 +324,12 @@ describe('linkingService discovery', () => {
 			linkedSimFileId: 'sim-9'
 		});
 		expect(ok).toBe('changed');
-		expect(mockHost.removeWorkspaceSongLink).toHaveBeenCalledWith('/ws/SongA', 'sim-9');
+		expect(mockHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-9',
+			'user-1',
+			'/ws'
+		);
 		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
 	});
 
@@ -374,9 +398,107 @@ describe('linkingService discovery', () => {
 			{ retainLocal: true }
 		);
 		expect(ok).toBe('retained');
+		// The scoped device id is persisted BEFORE retention is reported,
+		// so a server-restored in-memory link survives reload as R2-only.
+		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-9',
+			'user-1',
+			'/ws'
+		);
 		expect(mockHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
 		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
 		expect(workspaceStore.removeDriveCandidate).toHaveBeenCalledWith('/ws/SongA');
+	});
+
+	it('retainLocal reports failed (not retained) when the device persist fails', async () => {
+		mockHost.unlinkBackupFolder.mockResolvedValue(true);
+		mockHost.setWorkspaceSongLink.mockRejectedValue(new Error('disk full'));
+		const ok = await linkingService.unlinkDriveFolder(
+			{ path: '/ws/SongA', linkedSimFileId: 'sim-9' },
+			{ retainLocal: true }
+		);
+		expect(ok).toBe('failed');
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+	});
+
+	it('localOnly unlink removes the device link directly without a server unlink', async () => {
+		const ok = await linkingService.unlinkDriveFolder(
+			{ path: '/ws/SongA', linkedSimFileId: 'sim-9' },
+			{ localOnly: true }
+		);
+		expect(ok).toBe('removed');
+		expect(mockHost.unlinkBackupFolder).not.toHaveBeenCalled();
+		expect(mockHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-9',
+			'user-1',
+			'/ws'
+		);
+	});
+
+	it('switch during server unlink: native remove gets the initiating scope and its rejection preserves state', async () => {
+		mockHost.unlinkBackupFolder.mockImplementation(async () => {
+			mockScope.userId = 'user-2';
+			return true;
+		});
+		// Native refuses the stale expected scope (user-1 captured at start).
+		mockHost.removeWorkspaceSongLink.mockImplementation(
+			async (_path: string, _id: string, ownerId: string) => {
+				if (ownerId !== mockScope.userId) throw new Error('scope changed');
+				return 'removed';
+			}
+		);
+		const ok = await linkingService.unlinkDriveFolder({
+			path: '/ws/SongA',
+			linkedSimFileId: 'sim-9'
+		});
+		expect(ok).toBe('failed');
+		expect(mockHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-9',
+			'user-1',
+			'/ws'
+		);
+		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+	});
+
+	it('switch during device persist: no store update and the batch stops', async () => {
+		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
+		mockHost.setWorkspaceSongLink.mockImplementation(async () => {
+			mockScope.userId = 'user-2';
+		});
+		const nodes = [makeNode({}), makeNode({ name: 'B', path: '/ws/B' })];
+		const candidates = linkingService.buildCandidates(
+			nodes,
+			[result({ linkedSimfileId: 'sim-1' }), result({ path: 'B', linkedSimfileId: 'sim-2' })],
+			new Map()
+		);
+		const outcome = await linkingService.confirmCandidates(
+			candidates,
+			() => mockScope.userId === 'user-1'
+		);
+		expect(outcome.stopped).toBe(true);
+		expect(outcome.linked).toEqual([]);
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+		expect(mockHost.linkBackupFolder).toHaveBeenCalledTimes(1);
+	});
+
+	it('device persist failure surfaces distinctly and applies no store state', async () => {
+		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
+		mockHost.setWorkspaceSongLink.mockRejectedValue(new Error('disk full'));
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({})],
+			[result({ linkedSimfileId: 'sim-9' })],
+			new Map()
+		);
+		await expect(linkingService.confirmCandidate(candidate)).rejects.toThrow(
+			'could not be saved on this device'
+		);
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
 	});
 
 	it('confirmCandidate refuses to bypass a conflicting local association', async () => {

@@ -3072,7 +3072,9 @@ describe('SongDetails – Drive backup panel', () => {
 			expect(mockDesktopHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-1');
 			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
 				'/test/TestSong',
-				'sim-1'
+				'sim-1',
+				'user-1',
+				''
 			);
 		});
 	});
@@ -3175,7 +3177,9 @@ describe('SongDetails – Drive backup panel', () => {
 		await waitFor(() => {
 			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
 				'/test/TestSong',
-				'sim-1'
+				'sim-1',
+				'user-1',
+				''
 			);
 		});
 		// Changed mid-request: the SELECTION keeps its association. Assert on
@@ -3463,10 +3467,14 @@ describe('SongDetails – Drive backup panel', () => {
 		expect(screen.getByText(/Keep the catalog link on this device only/)).toBeInTheDocument();
 		await fireEvent.click(unlinkBtn);
 		await waitFor(() => {
-			expect(mockDesktopHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-1');
+			// Server confirmed no Drive source (null above): known R2-only
+			// link — direct native remove, no server unlink required.
+			expect(mockDesktopHost.unlinkBackupFolder).not.toHaveBeenCalled();
 			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
 				'/test/TestSong',
-				'sim-1'
+				'sim-1',
+				'user-1',
+				''
 			);
 		});
 	});

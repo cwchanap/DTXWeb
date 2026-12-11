@@ -541,6 +541,15 @@
 		const targetPath = song.path;
 		const simfileId = song.linkedSimFileId ? String(song.linkedSimFileId) : null;
 		if (!targetPath || !simfileId) return;
+		const ownerAtStart = currentOwnerId;
+		const workspaceAtStart = currentWorkspacePath;
+		// Server already confirmed there is no Drive source for this record
+		// (completed fetch returned null): the link is known R2-only, so
+		// removal is a direct native remove with no server unlink required.
+		const localOnly =
+			driveBackup === null &&
+			backupFetchCurrentKey !== null &&
+			driveBackupKey === backupFetchCurrentKey;
 		const localActionKey = getLocalSongActionKey(song, $workspaceStore.path || '');
 		const localAction = beginLocalSongAction(localActionKey, 'backup');
 		if (!localAction) return;
@@ -548,8 +557,13 @@
 		try {
 			const outcome = await linkingService.unlinkDriveFolder(
 				{ path: targetPath, linkedSimFileId: simfileId },
-				{ retainLocal: retainLocalOnUnlink }
+				{ retainLocal: retainLocalOnUnlink, localOnly }
 			);
+			// Scope switched while the unlink was in flight: apply nothing
+			// (no error banner, no selection/state change) under the new owner.
+			if (currentOwnerId !== ownerAtStart || currentWorkspacePath !== workspaceAtStart) {
+				return;
+			}
 			if (outcome === 'failed') {
 				driveBackupError = 'Drive backup unlink failed. Your link was kept.';
 				return;
@@ -591,6 +605,9 @@
 		const candidate = backupCandidate;
 		const simfileId = song.linkedSimFileId ? String(song.linkedSimFileId) : null;
 		if (!candidate || !folderId) return;
+		const targetPath = song.path;
+		const ownerAtStart = currentOwnerId;
+		const workspaceAtStart = currentWorkspacePath;
 		void runBackupAction(async () => {
 			// Relink/replace uses the known catalog id explicitly; a plain
 			// candidate confirm uses the server/v2 candidate id. When this
@@ -600,8 +617,19 @@
 				? { ...candidate, linkedSimfileId: simfileId, candidateSimfileId: null }
 				: candidate;
 			const replace = !!simfileId && driveBackup !== null;
-			const ok = await linkingService.confirmCandidate(effective, folderId, { replace });
-			if (ok && song.path === candidate.path) {
+			const ok = await linkingService.confirmCandidate(effective, folderId, {
+				replace,
+				isCurrent: () =>
+					currentOwnerId === ownerAtStart &&
+					currentWorkspacePath === workspaceAtStart &&
+					song.path === targetPath
+			});
+			if (
+				ok &&
+				song.path === candidate.path &&
+				currentOwnerId === ownerAtStart &&
+				currentWorkspacePath === workspaceAtStart
+			) {
 				driveBackup = {
 					simfileId: effective.linkedSimfileId ?? effective.candidateSimfileId ?? '',
 					folderId,

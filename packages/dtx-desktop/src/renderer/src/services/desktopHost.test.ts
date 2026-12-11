@@ -636,9 +636,9 @@ describe('desktopHost', () => {
 		});
 		await desktopHost.setWorkspaceSongLink('/songs/SongA', '42', 'user-1', '/ws');
 		// Conditional remove reports removed/absent/changed.
-		await expect(desktopHost.removeWorkspaceSongLink('/songs/SongA', '42')).resolves.toBe(
-			'removed'
-		);
+		await expect(
+			desktopHost.removeWorkspaceSongLink('/songs/SongA', '42', 'user-1', '/ws')
+		).resolves.toBe('removed');
 
 		expect(runtime.invoke.mock.calls).toEqual([
 			['read_workspace_song_links', { songPaths: ['/songs/SongA'] }],
@@ -651,7 +651,15 @@ describe('desktopHost', () => {
 					expectedWorkspaceRoot: '/ws'
 				}
 			],
-			['remove_workspace_song_link', { songPath: '/songs/SongA', expectedSimfileId: '42' }]
+			[
+				'remove_workspace_song_link',
+				{
+					songPath: '/songs/SongA',
+					expectedSimfileId: '42',
+					expectedOwnerId: 'user-1',
+					expectedWorkspaceRoot: '/ws'
+				}
+			]
 		]);
 		// Expected scope is comparison-only: no bare identity keys are sent.
 		for (const [, payload] of runtime.invoke.mock.calls) {

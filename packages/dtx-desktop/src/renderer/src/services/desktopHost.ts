@@ -2,14 +2,20 @@ import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { listen as tauriListen } from '@tauri-apps/api/event';
 import { getVersion, getTauriVersion } from '@tauri-apps/api/app';
 import type {
+	CreateLinkedDraftInput,
+	CreateLinkedDraftResult,
 	CreateSimfileRecordInput,
 	CreateSimfileRecordResult,
 	DesktopAuthSession,
 	DeviceAuthorizationAttempt,
 	DeviceAuthorizationPoll,
+	DriveBackupDiscoveryResult,
+	DriveBackupStatusInfo,
 	DtxParseResult,
 	FetchCloudSongResult,
 	FetchUserSimfilesResult,
+	LinkBackupFolderResult,
+	SimfileDriveBackupInfo,
 	UpdateSimfileRecordInput,
 	UpdateSimfileRecordResult
 } from '$lib/lib/generated/native-api-contracts';
@@ -320,6 +326,39 @@ export const desktopHost = {
 
 	openExternalUrl: async (url: string): Promise<void> =>
 		await sendHost('open_external_url', { url }),
+
+	// Opens the fixed web account page for Drive backup setup. Native builds
+	// the URL from the configured web origin; no token travels in it.
+	openAccountDriveSettings: async (): Promise<void> =>
+		await invokeHost<void>('open_account_drive_settings'),
+
+	getDriveBackupStatus: async (accountId?: string): Promise<DriveBackupStatusInfo> =>
+		await invokeHost<DriveBackupStatusInfo>('drive_backup_status', {
+			accountId: accountId ?? null
+		}),
+
+	// Native canonicalizes each local song path against the trusted workspace
+	// root and sends POSIX relative paths only; outside paths return INVALID.
+	discoverBackupFolders: async (songPaths: string[]): Promise<DriveBackupDiscoveryResult[]> =>
+		await invokeHost<DriveBackupDiscoveryResult[]>('discover_backup_folders', { songPaths }),
+
+	simfileDriveBackup: async (simfileId: string): Promise<SimfileDriveBackupInfo | null> =>
+		await invokeHost<SimfileDriveBackupInfo | null>('simfile_drive_backup', { simfileId }),
+
+	linkBackupFolder: async (params: {
+		simfileId: string;
+		folderId: string;
+		replace: boolean;
+	}): Promise<LinkBackupFolderResult> =>
+		await invokeHost<LinkBackupFolderResult>('link_backup_folder', params),
+
+	unlinkBackupFolder: async (simfileId: string): Promise<boolean> =>
+		await invokeHost<boolean>('unlink_backup_folder', { simfileId }),
+
+	// Metadata-only draft: no local previews are uploaded (unlike
+	// createSimfileRecord), and the legacy publisher stays untouched.
+	createLinkedDraft: async (draft: CreateLinkedDraftInput): Promise<CreateLinkedDraftResult> =>
+		await invokeHost<CreateLinkedDraftResult>('create_linked_draft', { draft }),
 
 	openFolder: async (folderPath: string): Promise<OpenFolderResult> =>
 		await invokeHost<OpenFolderResult>('open_folder', { folderPath }),

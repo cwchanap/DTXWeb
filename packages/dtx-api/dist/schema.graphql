@@ -106,9 +106,12 @@ enum FileEncoding {
 }
 
 type Mutation {
+  createLinkedDraft(artist: String, bpm: Float!, displayId: Int, dtxFiles: [DtxFileInput!], folderId: String!, title: String): Simfile!
   createSimfile(input: CreateSimfileInput!): Simfile!
   deleteSimfile(id: ID!): DeleteResult!
+  linkBackupFolder(folderId: String!, replace: Boolean!, simfileId: ID!): SimfileDriveBackup!
   setDriveBackupRoot(accountId: ID!, folderIdOrUrl: String!): DriveBackupStatus!
+  unlinkBackupFolder(simfileId: ID!): SimfileDriveBackup
   updateSimfile(id: ID!, input: UpdateSimfileInput!): Simfile!
   updateSimfileDriveFile(downloadUrl: String!, googleDriveFileId: String!, id: ID!): Simfile!
   updateSimfileDriveFileGuarded(downloadUrl: String!, expectNoExistingDriveFile: Boolean, expectedPreviousDriveFileId: String, googleDriveFileId: String!, id: ID!): Simfile!

@@ -1,0 +1,14 @@
+query DesktopDiscoverBackupFolders($paths: [String!]!) {
+	discoverBackupFolders(paths: $paths) {
+		path
+		status
+		folderId
+		folderName
+		linkedSimfileId
+		candidates {
+			folderId
+			folderName
+			linkedSimfileId
+		}
+	}
+}

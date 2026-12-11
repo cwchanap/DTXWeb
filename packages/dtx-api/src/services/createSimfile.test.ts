@@ -61,6 +61,23 @@ describe('createSimfileWithDtx', () => {
 		expect(result.simfile).toEqual(baseRow);
 		expect(result.dtxFiles).toEqual([]);
 		expect(mockedCreateDtx).not.toHaveBeenCalled();
+		// The general create path never sets a backup source.
+		expect(mockedCreate).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ googleDriveSourceFolderId: null })
+		);
+	});
+
+	it('passes an explicit backup source folder through to the insert', async () => {
+		mockedCreate.mockResolvedValue({ ...baseRow, googleDriveSourceFolderId: 'folder-1' });
+		await createSimfileWithDtx({} as never, {
+			...baseArgs,
+			googleDriveSourceFolderId: 'folder-1'
+		});
+		expect(mockedCreate).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ googleDriveSourceFolderId: 'folder-1' })
+		);
 	});
 
 	it('stores each chart with the exact key its upload will produce', async () => {

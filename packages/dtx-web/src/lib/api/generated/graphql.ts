@@ -122,14 +122,27 @@ export enum SchemaFileEncoding {
 }
 
 export type SchemaMutation = {
+  createLinkedDraft: SchemaSimfile;
   createSimfile: SchemaSimfile;
   deleteSimfile: SchemaDeleteResult;
+  linkBackupFolder: SchemaSimfileDriveBackup;
   setDriveBackupRoot: SchemaDriveBackupStatus;
+  unlinkBackupFolder?: Maybe<SchemaSimfileDriveBackup>;
   updateSimfile: SchemaSimfile;
   updateSimfileDriveFile: SchemaSimfile;
   updateSimfileDriveFileGuarded: SchemaSimfile;
   uploadScores: SchemaUploadScoresResult;
   upsertUserProfile: SchemaUserProfile;
+};
+
+
+export type SchemaMutationCreateLinkedDraftArgs = {
+  artist?: InputMaybe<Scalars['String']['input']>;
+  bpm: Scalars['Float']['input'];
+  displayId?: InputMaybe<Scalars['Int']['input']>;
+  dtxFiles?: InputMaybe<Array<SchemaDtxFileInput>>;
+  folderId: Scalars['String']['input'];
+  title?: InputMaybe<Scalars['String']['input']>;
 };
 
 
@@ -143,9 +156,21 @@ export type SchemaMutationDeleteSimfileArgs = {
 };
 
 
+export type SchemaMutationLinkBackupFolderArgs = {
+  folderId: Scalars['String']['input'];
+  replace: Scalars['Boolean']['input'];
+  simfileId: Scalars['ID']['input'];
+};
+
+
 export type SchemaMutationSetDriveBackupRootArgs = {
   accountId: Scalars['ID']['input'];
   folderIdOrUrl: Scalars['String']['input'];
+};
+
+
+export type SchemaMutationUnlinkBackupFolderArgs = {
+  simfileId: Scalars['ID']['input'];
 };
 
 

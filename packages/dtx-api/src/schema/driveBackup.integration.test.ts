@@ -155,6 +155,20 @@ const seedDrive = (): void => {
 			}
 		],
 		[
+			'outside-2',
+			{ id: 'outside-2', name: 'Free Outside', mimeType: FOLDER, trashed: false, parents: [] }
+		],
+		[
+			'trashed-2',
+			{
+				id: 'trashed-2',
+				name: 'Free Trashed',
+				mimeType: FOLDER,
+				trashed: true,
+				parents: ['artist-1']
+			}
+		],
+		[
 			'file-1',
 			{
 				id: 'file-1',
@@ -734,5 +748,425 @@ describe('source id projection exclusions', () => {
 		const row = await getSimfile(db, linkedSongId);
 		expect(row).not.toBeNull();
 		expect(row).not.toHaveProperty('googleDriveSourceFolderId');
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Task 2: linkBackupFolder / unlinkBackupFolder / createLinkedDraft
+// ---------------------------------------------------------------------------
+
+const BACKUP_FIELDS = 'simfileId folderId folderName status';
+
+const linkFolder = (ctx: Ctx, simfileId: number, folderId: string, replace: boolean) =>
+	runQuery(ctx, {
+		query: `mutation($simfileId: ID!, $folderId: String!, $replace: Boolean!) {
+			linkBackupFolder(simfileId: $simfileId, folderId: $folderId, replace: $replace) { ${BACKUP_FIELDS} }
+		}`,
+		variables: { simfileId: String(simfileId), folderId, replace }
+	});
+
+const unlinkFolder = (ctx: Ctx, simfileId: number) =>
+	runQuery(ctx, {
+		query: `mutation($simfileId: ID!) {
+			unlinkBackupFolder(simfileId: $simfileId) { ${BACKUP_FIELDS} }
+		}`,
+		variables: { simfileId: String(simfileId) }
+	});
+
+const createDraft = (ctx: Ctx, variables: Record<string, unknown>) =>
+	runQuery(ctx, {
+		query: `mutation($title: String, $artist: String, $bpm: Float!, $folderId: String!, $displayId: Int, $dtxFiles: [DtxFileInput!]) {
+			createLinkedDraft(title: $title, artist: $artist, bpm: $bpm, folderId: $folderId, displayId: $displayId, dtxFiles: $dtxFiles) {
+				id title artist bpm isPublished downloadUrl previewUrl videoPreviewUrl googleDriveFileId displayId
+				dtxFiles { id label level }
+			}
+		}`,
+		variables
+	});
+
+type SimfileDbRow = Record<string, unknown>;
+
+const simfileDbRow = async (id: number): Promise<SimfileDbRow> => {
+	const row = await db
+		.prepare('SELECT * FROM simfiles WHERE id = ?')
+		.bind(id)
+		.first<SimfileDbRow>();
+	if (!row) throw new Error(`simfile ${id} missing`);
+	return row;
+};
+
+const simfileCount = async (): Promise<number> =>
+	(await db.prepare('SELECT COUNT(*) AS c FROM simfiles').first<{ c: number }>())!.c;
+
+/** Seeds archive/chart/score/inventory state that link/unlink must never touch. */
+const seedImmutableState = async (simfileId: number): Promise<void> => {
+	await db
+		.prepare(
+			"UPDATE simfiles SET download_url = 'https://drive.google.com/uc?id=archive-1', google_drive_file_id = 'archive-1' WHERE id = ?"
+		)
+		.bind(simfileId)
+		.run();
+	const chart = await db
+		.prepare(
+			"INSERT INTO dtx_files (label, level, simfile_id, r2_key) VALUES ('BSC', 5.5, ?, ?) RETURNING id"
+		)
+		.bind(simfileId, `${simfileId}/basic.dtx`)
+		.first<{ id: number }>();
+	await db
+		.prepare(
+			"INSERT INTO simfile_objects (key, simfile_id, size, uploaded) VALUES (?, ?, 1234, '2026-01-01T00:00:00Z')"
+		)
+		.bind(`${simfileId}/basic.dtx`, simfileId)
+		.run();
+	const aggregate = await db
+		.prepare(
+			'INSERT INTO chart_scores (chart_id, user_id, play_count, clear_count) VALUES (?, ?, 3, 1) RETURNING id'
+		)
+		.bind(chart!.id, OWNER_ID)
+		.first<{ id: number }>();
+	await db
+		.prepare('INSERT INTO scores (chart_score_id, is_best, score) VALUES (?, 1, 999999)')
+		.bind(aggregate!.id)
+		.run();
+};
+
+const immutableSnapshot = async (simfileId: number): Promise<unknown> => {
+	const row = await simfileDbRow(simfileId);
+	const charts = await db
+		.prepare(
+			'SELECT id, label, level, simfile_id, r2_key FROM dtx_files WHERE simfile_id = ? ORDER BY id'
+		)
+		.bind(simfileId)
+		.all();
+	const objects = await db
+		.prepare(
+			'SELECT key, simfile_id, size, uploaded FROM simfile_objects WHERE simfile_id = ? ORDER BY key'
+		)
+		.bind(simfileId)
+		.all();
+	const scores = await db
+		.prepare(
+			'SELECT s.score, s.is_best FROM scores s JOIN chart_scores cs ON cs.id = s.chart_score_id JOIN dtx_files d ON d.id = cs.chart_id WHERE d.simfile_id = ? ORDER BY s.id'
+		)
+		.bind(simfileId)
+		.all();
+	const { google_drive_source_folder_id: _source, updated_at: _updated, ...rest } = row;
+	return { rest, charts: charts.results, objects: objects.results, scores: scores.results };
+};
+
+describe('linkBackupFolder', () => {
+	it('links an unlinked owned simfile and is idempotent for the same folder', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		const linked = await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'song-2', false);
+		expect(linked.errors).toBeUndefined();
+		expect(linked.data?.linkBackupFolder).toEqual({
+			simfileId: String(unlinkedSongId),
+			folderId: 'song-2',
+			folderName: 'Song Two',
+			status: 'LINKED'
+		});
+		expect((await simfileDbRow(unlinkedSongId)).google_drive_source_folder_id).toBe('song-2');
+
+		const again = await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'song-2', false);
+		expect(again.errors).toBeUndefined();
+		expect(again.data?.linkBackupFolder).toMatchObject({
+			folderId: 'song-2',
+			status: 'LINKED'
+		});
+	});
+
+	it('requires explicit replace to relink to a different folder, never overwriting silently', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'song-2', false);
+
+		const refused = await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'dup-nfd', false);
+		expect(refused.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect(refused.errors?.[0]?.extensions?.existingSimfileId).toBeUndefined();
+		expect((await simfileDbRow(unlinkedSongId)).google_drive_source_folder_id).toBe('song-2');
+
+		const replaced = await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'dup-nfd', true);
+		expect(replaced.errors).toBeUndefined();
+		expect(replaced.data?.linkBackupFolder).toMatchObject({
+			folderId: 'dup-nfd',
+			status: 'LINKED'
+		});
+		expect((await simfileDbRow(unlinkedSongId)).google_drive_source_folder_id).toBe('dup-nfd');
+	});
+
+	it('returns structured CONFLICT naming the owned holder when the folder is already linked', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		const conflict = await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'song-1', true);
+		expect(conflict.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect(conflict.errors?.[0]?.extensions?.existingSimfileId).toBe(String(linkedSongId));
+		// replace=true never steals another record's folder.
+		expect((await simfileDbRow(unlinkedSongId)).google_drive_source_folder_id).toBeNull();
+		expect((await simfileDbRow(linkedSongId)).google_drive_source_folder_id).toBe('song-1');
+	});
+
+	it.each([
+		['outside the current root', 'outside-2'],
+		['trashed', 'trashed-2'],
+		['not a folder', 'file-1'],
+		['unknown', 'no-such-folder']
+	])('rejects a folder %s with BAD_USER_INPUT and writes nothing', async (_label, folderId) => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		const result = await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, folderId, true);
+		expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+		expect((await simfileDbRow(unlinkedSongId)).google_drive_source_folder_id).toBeNull();
+	});
+
+	it('fails SETUP_REQUIRED before a root is configured and FORBIDDEN/NOT_FOUND for non-owners/missing', async () => {
+		const noRoot = await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'song-2', false);
+		expect(noRoot.errors?.[0]?.extensions?.code).toBe('SETUP_REQUIRED');
+
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		const other = await linkFolder(ctxFor(OTHER_ID), unlinkedSongId, 'song-2', false);
+		expect(other.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
+		expect(JSON.stringify(other.data ?? {})).not.toContain('song-2');
+		const missing = await linkFolder(ctxFor(OWNER_ID), 999999, 'song-2', false);
+		expect(missing.errors?.[0]?.extensions?.code).toBe('NOT_FOUND');
+		const anon = await linkFolder(ctxFor(null), unlinkedSongId, 'song-2', false);
+		expect(anon.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
+	});
+
+	it('a root change invalidates readiness: folders under the old root are rejected', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		await setRoot(ctxFor(OWNER_ID), 'root-2');
+		const result = await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'song-2', false);
+		expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+		expect((await simfileDbRow(unlinkedSongId)).google_drive_source_folder_id).toBeNull();
+	});
+
+	it('linking never touches archive, charts, scores or R2 inventory', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		await seedImmutableState(unlinkedSongId);
+		const before = await immutableSnapshot(unlinkedSongId);
+		const result = await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'song-2', false);
+		expect(result.errors).toBeUndefined();
+		await expect(immutableSnapshot(unlinkedSongId)).resolves.toEqual(before);
+	});
+});
+
+describe('unlinkBackupFolder', () => {
+	it('clears the source only, idempotently, leaving every other field intact', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		await seedImmutableState(linkedSongId);
+		const before = await immutableSnapshot(linkedSongId);
+
+		const result = await unlinkFolder(ctxFor(OWNER_ID), linkedSongId);
+		expect(result.errors).toBeUndefined();
+		expect(result.data?.unlinkBackupFolder).toBeNull();
+		expect((await simfileDbRow(linkedSongId)).google_drive_source_folder_id).toBeNull();
+		await expect(immutableSnapshot(linkedSongId)).resolves.toEqual(before);
+
+		const again = await unlinkFolder(ctxFor(OWNER_ID), linkedSongId);
+		expect(again.errors).toBeUndefined();
+		expect(again.data?.unlinkBackupFolder).toBeNull();
+	});
+
+	it('unlinks stale links without any Drive validation (trashed folder, no settings)', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		const trashed = await unlinkFolder(ctxFor(OWNER_ID), trashedSongId);
+		expect(trashed.errors).toBeUndefined();
+		expect((await simfileDbRow(trashedSongId)).google_drive_source_folder_id).toBeNull();
+
+		await db.prepare('DELETE FROM drive_backup_settings').run();
+		const noSettings = await unlinkFolder(ctxFor(OWNER_ID), linkedSongId);
+		expect(noSettings.errors).toBeUndefined();
+		expect((await simfileDbRow(linkedSongId)).google_drive_source_folder_id).toBeNull();
+	});
+
+	it('is owner-only: FORBIDDEN leaves the source intact, missing is NOT_FOUND', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		const other = await unlinkFolder(ctxFor(OTHER_ID), linkedSongId);
+		expect(other.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
+		expect((await simfileDbRow(linkedSongId)).google_drive_source_folder_id).toBe('song-1');
+		const missing = await unlinkFolder(ctxFor(OWNER_ID), 999999);
+		expect(missing.errors?.[0]?.extensions?.code).toBe('NOT_FOUND');
+	});
+});
+
+describe('createLinkedDraft', () => {
+	it('creates an unpublished, URL-free, metadata-only draft with charts and no inventory rows', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		const result = await createDraft(ctxFor(OWNER_ID), {
+			title: 'Draft Song',
+			artist: 'Draft Artist',
+			bpm: 140,
+			folderId: 'song-2',
+			dtxFiles: [{ label: 'BSC', level: 5.5, fileName: 'basic.dtx' }]
+		});
+		expect(result.errors).toBeUndefined();
+		const draft = result.data?.createLinkedDraft as Record<string, unknown>;
+		expect(draft).toMatchObject({
+			title: 'Draft Song',
+			isPublished: false,
+			downloadUrl: null,
+			previewUrl: null,
+			videoPreviewUrl: null,
+			googleDriveFileId: null
+		});
+		const draftId = Number(draft.id);
+		const row = await simfileDbRow(draftId);
+		expect(row).toMatchObject({
+			user_id: OWNER_ID,
+			is_published: 0,
+			download_url: null,
+			preview_url: null,
+			video_preview_url: null,
+			google_drive_file_id: null,
+			google_drive_source_folder_id: 'song-2'
+		});
+		const charts = await db
+			.prepare('SELECT label, level, r2_key FROM dtx_files WHERE simfile_id = ?')
+			.bind(draftId)
+			.all<{ label: string; level: number; r2_key: string }>();
+		expect(charts.results).toEqual([
+			{ label: 'BSC', level: 5.5, r2_key: `${draftId}/basic.dtx` }
+		]);
+		// Metadata-only: no R2 inventory entries are created for the draft.
+		const objects = await db
+			.prepare('SELECT COUNT(*) AS c FROM simfile_objects WHERE simfile_id = ?')
+			.bind(draftId)
+			.first<{ c: number }>();
+		expect(objects!.c).toBe(0);
+		// The general projection never exposes the private source.
+		expect(JSON.stringify(result.data)).not.toContain('google_drive_source_folder_id');
+		expect(JSON.stringify(result.data)).not.toContain('song-2');
+	});
+
+	it('accepts a valid zero-chart draft', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		const result = await createDraft(ctxFor(OWNER_ID), {
+			title: 'Empty Draft',
+			artist: 'No Charts',
+			bpm: 120,
+			folderId: 'dup-nfd',
+			dtxFiles: []
+		});
+		expect(result.errors).toBeUndefined();
+		const draft = result.data?.createLinkedDraft as Record<string, unknown>;
+		expect(draft.dtxFiles).toEqual([]);
+		expect((await simfileDbRow(Number(draft.id))).google_drive_source_folder_id).toBe(
+			'dup-nfd'
+		);
+	});
+
+	it('duplicate zero-chart draft is a structured CONFLICT with rollback, then retry succeeds after unlink', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		const first = await createDraft(ctxFor(OWNER_ID), {
+			title: 'First Draft',
+			artist: 'A',
+			bpm: 120,
+			folderId: 'song-2',
+			dtxFiles: []
+		});
+		expect(first.errors).toBeUndefined();
+		const firstId = Number((first.data?.createLinkedDraft as Record<string, unknown>).id);
+		const countBefore = await simfileCount();
+
+		// Same folder again (valid zero-chart payload): always CONFLICT, never
+		// a partial-row success inferred from chart count.
+		const duplicate = await createDraft(ctxFor(OWNER_ID), {
+			title: 'Second Draft',
+			artist: 'A',
+			bpm: 120,
+			folderId: 'song-2',
+			dtxFiles: []
+		});
+		expect(duplicate.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect(duplicate.errors?.[0]?.extensions?.existingSimfileId).toBe(String(firstId));
+		expect(await simfileCount()).toBe(countBefore);
+
+		// Reload/discover-and-retry contract: unlink the holder, retry wins.
+		await unlinkFolder(ctxFor(OWNER_ID), firstId);
+		const retried = await createDraft(ctxFor(OWNER_ID), {
+			title: 'Second Draft',
+			artist: 'A',
+			bpm: 120,
+			folderId: 'song-2',
+			dtxFiles: []
+		});
+		expect(retried.errors).toBeUndefined();
+		expect(
+			(
+				await simfileDbRow(
+					Number((retried.data?.createLinkedDraft as Record<string, unknown>).id)
+				)
+			).google_drive_source_folder_id
+		).toBe('song-2');
+	});
+
+	it('CONFLICT against a pre-existing linked simfile creates no row and deletes nothing', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		const before = await immutableSnapshot(linkedSongId);
+		const countBefore = await simfileCount();
+		const result = await createDraft(ctxFor(OWNER_ID), {
+			title: 'Clash Draft',
+			artist: 'A',
+			bpm: 120,
+			folderId: 'song-1',
+			dtxFiles: [{ label: 'BSC', level: 1, fileName: 'basic.dtx' }]
+		});
+		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect(result.errors?.[0]?.extensions?.existingSimfileId).toBe(String(linkedSongId));
+		expect(await simfileCount()).toBe(countBefore);
+		await expect(immutableSnapshot(linkedSongId)).resolves.toEqual(before);
+	});
+
+	it('rejects invalid folders, bad chart names and unconfigured roots without creating rows', async () => {
+		const noRoot = await createDraft(ctxFor(OWNER_ID), {
+			bpm: 120,
+			folderId: 'song-2',
+			dtxFiles: []
+		});
+		expect(noRoot.errors?.[0]?.extensions?.code).toBe('SETUP_REQUIRED');
+
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		const countBefore = await simfileCount();
+		for (const folderId of ['outside-2', 'trashed-2', 'file-1', 'no-such-folder']) {
+			const result = await createDraft(ctxFor(OWNER_ID), {
+				bpm: 120,
+				folderId,
+				dtxFiles: []
+			});
+			expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+		}
+		const badChart = await createDraft(ctxFor(OWNER_ID), {
+			bpm: 120,
+			folderId: 'song-2',
+			dtxFiles: [{ label: 'BSC', level: 1, fileName: 'not-a-dtx.txt' }]
+		});
+		expect(badChart.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+		expect(await simfileCount()).toBe(countBefore);
+	});
+
+	it('drafts stay private: unpublished rows are owner-only and the generic update cannot set the source', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		const created = await createDraft(ctxFor(OWNER_ID), {
+			title: 'Private Draft',
+			artist: 'A',
+			bpm: 120,
+			folderId: 'song-2',
+			dtxFiles: []
+		});
+		const draftId = Number((created.data?.createLinkedDraft as Record<string, unknown>).id);
+
+		const asOther = await runQuery(ctxFor(OTHER_ID), {
+			query: `{ simfile(id: "${draftId}") { id title } }`
+		});
+		expect(asOther.data?.simfile).toBeNull();
+		const published = await runQuery(ctxFor(OTHER_ID), {
+			query: '{ simfiles(scope: PUBLISHED) { data { id } } }'
+		});
+		expect(JSON.stringify(published.data)).not.toContain(String(draftId));
+
+		// SimfileUpdate has no source field: the generic update path cannot
+		// smuggle a private backup link in.
+		const smuggled = await runQuery(ctxFor(OWNER_ID), {
+			query: `mutation { updateSimfile(id: "${draftId}", input: { title: "X", googleDriveSourceFolderId: "song-1" }) { id } }`
+		});
+		expect(smuggled.errors?.length).toBeGreaterThan(0);
+		expect((await simfileDbRow(draftId)).google_drive_source_folder_id).toBe('song-2');
 	});
 });

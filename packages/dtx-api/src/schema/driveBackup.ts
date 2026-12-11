@@ -4,9 +4,12 @@ import {
 	getDriveBackupSettings,
 	getOwnedSimfileDriveSource,
 	getSimfileOwner,
+	setSimfileDriveSource,
 	upsertDriveBackupSettings,
 	type DriveBackupSettingsRow
 } from '../db/queries';
+import { createSimfileWithDtx } from '../services/createSimfile';
+import { DtxFileInput, SimfileRef } from './simfile';
 import {
 	hasDriveReadonlyScope,
 	probeDriveGrant,
@@ -738,6 +741,279 @@ builder.queryField('simfileDriveBackup', (t) =>
 			if (run.kind === 'reconnect-required') return info('RECONNECT_REQUIRED', null);
 			if (run.kind === 'setup-required') return info('SETUP_REQUIRED', null);
 			return info('UNAVAILABLE', null);
+		}
+	})
+);
+
+// --- Mutation.linkBackupFolder / unlinkBackupFolder / createLinkedDraft ---
+//
+// Explicit-confirmation writes only. Link/relink never overwrites silently:
+// relinking an already-linked simfile to a different folder requires
+// `replace: true`, and a folder already held by another owned simfile is a
+// structured CONFLICT (existingSimfileId only ever names an owned row).
+// Unlink clears the source column only. The draft forces unpublished with
+// null download/preview/archive URLs and attaches the source in the initial
+// insert — no R2 or inventory writes anywhere on these paths.
+
+type SourceConflictExtensions = { code: 'CONFLICT'; existingSimfileId?: string };
+
+/** Structured CONFLICT for the partial-unique (user, source) collision. */
+const sourceConflictError = (message: string, existingSimfileId?: string): GraphQLError => {
+	const extensions: SourceConflictExtensions = { code: 'CONFLICT' };
+	if (existingSimfileId) extensions.existingSimfileId = existingSimfileId;
+	return new GraphQLError(message, { extensions });
+};
+
+/** True when an error (including wrapped causes) is the backup-source unique violation. */
+const isDriveSourceUniqueViolation = (error: unknown): boolean => {
+	const seen = new Set<unknown>();
+	let current: unknown = error;
+	while (current instanceof Error && !seen.has(current)) {
+		seen.add(current);
+		if (
+			current.message.includes('idx_simfiles_user_drive_source') ||
+			/UNIQUE constraint failed:.*google_drive_source_folder_id/i.test(current.message)
+		) {
+			return true;
+		}
+		current = current.cause;
+	}
+	return false;
+};
+
+const requireOwnedSimfileSource = async (
+	ctx: Ctx,
+	numeric: number,
+	userId: string
+): Promise<{ simfileId: number; googleDriveSourceFolderId: string | null }> => {
+	const owned = await getOwnedSimfileDriveSource(ctx.db, numeric, userId);
+	if (owned) return owned;
+	// Distinguish missing from non-owner without leaking anything.
+	const ownerEntry = await getSimfileOwner(ctx.db, numeric);
+	if (!ownerEntry) throw driveOpError('Simfile not found', 'NOT_FOUND');
+	throw driveOpError('Forbidden', 'FORBIDDEN');
+};
+
+/**
+ * Validates a candidate source folder against the CURRENT settings: the
+ * folder and every ancestor up to the configured root must be readable,
+ * untrashed folders under the selected account. Settings are rechecked
+ * after the live walk so a mid-flight root/account change surfaces as
+ * CONFLICT instead of being acted on.
+ */
+const validateLinkedSourceFolder = async (
+	ctx: Ctx,
+	userId: string,
+	sourceFolderId: string
+): Promise<{ folderName: string | null }> => {
+	const settings = await getDriveBackupSettings(ctx.db, userId);
+	if (!settings) {
+		throw driveOpError('Drive backup root is not configured', 'SETUP_REQUIRED');
+	}
+	const row = await selectOwnedGoogleAccount(ctx.env, userId, settings.googleAccountRowId);
+	if (!row) {
+		throw driveOpError('Drive backup account is not connected', 'SETUP_REQUIRED');
+	}
+	const run = await runWithDriveToken(ctx.env, userId, row.id, {}, (token) =>
+		checkSourceAncestry(token, sourceFolderId, settings.backupRootFolderId)
+	);
+	const current = await getDriveBackupSettings(ctx.db, userId);
+	if (
+		!current ||
+		current.googleAccountRowId !== settings.googleAccountRowId ||
+		current.backupRootFolderId !== settings.backupRootFolderId
+	) {
+		throw driveOpError(
+			'Drive backup configuration changed during validation; retry',
+			'CONFLICT'
+		);
+	}
+	const validated = run.kind === 'ok' ? run.value : throwForRunFailure(run.kind, 'validation');
+	if (!validated.valid) {
+		throw driveOpError(
+			'Backup folder is not available under the current Drive backup root',
+			'BAD_USER_INPUT'
+		);
+	}
+	return { folderName: validated.folderName };
+};
+
+const linkedInfo = (
+	numeric: number,
+	folderId: string,
+	folderName: string | null
+): SimfileDriveBackupInfo => ({
+	simfileId: String(numeric),
+	folderId,
+	folderName,
+	status: 'LINKED'
+});
+
+builder.mutationField('linkBackupFolder', (t) =>
+	t.field({
+		type: SimfileDriveBackupRef,
+		args: {
+			simfileId: t.arg.id({ required: true }),
+			folderId: t.arg.string({ required: true }),
+			replace: t.arg.boolean({ required: true })
+		},
+		authScopes: (_root, args) => ({ owner: { simfileId: String(args.simfileId) } }),
+		resolve: async (_root, args, ctx) => {
+			const numeric = Number(args.simfileId);
+			if (!Number.isSafeInteger(numeric) || numeric <= 0) {
+				throw driveOpError('Invalid simfile id', 'BAD_USER_INPUT');
+			}
+			const folderId = parseDriveFolderIdOrUrl(args.folderId);
+			if (!folderId) {
+				throw driveOpError(
+					'Folder must be a Google Drive folder ID or Drive folder URL',
+					'BAD_USER_INPUT'
+				);
+			}
+			const userId = ctx.user!.id;
+			const owned = await requireOwnedSimfileSource(ctx, numeric, userId);
+			const currentSource = owned.googleDriveSourceFolderId;
+
+			if (currentSource !== folderId) {
+				// Another owned simfile already holding this folder blocks the
+				// link regardless of `replace` — replace only governs THIS
+				// simfile's existing link, never stealing another record's.
+				const holders = await findSimfileIdsByDriveSourceFolderIds(ctx.db, userId, [
+					folderId
+				]);
+				const holderId = holders.get(folderId);
+				if (holderId !== undefined) {
+					throw sourceConflictError(
+						'Backup folder is already linked to another simfile',
+						String(holderId)
+					);
+				}
+				if (currentSource && !args.replace) {
+					throw sourceConflictError(
+						'Simfile is already linked to a different backup folder; pass replace to relink'
+					);
+				}
+			}
+
+			// Idempotent same-folder link still proves current-root readiness.
+			const { folderName } = await validateLinkedSourceFolder(ctx, userId, folderId);
+
+			if (currentSource !== folderId) {
+				try {
+					await setSimfileDriveSource(ctx.db, numeric, userId, folderId);
+				} catch (error) {
+					if (isDriveSourceUniqueViolation(error)) {
+						// Lost a concurrent link race: name the owned holder if any.
+						const holders = await findSimfileIdsByDriveSourceFolderIds(ctx.db, userId, [
+							folderId
+						]);
+						const holderId = holders.get(folderId);
+						throw sourceConflictError(
+							'Backup folder is already linked to another simfile',
+							holderId === undefined ? undefined : String(holderId)
+						);
+					}
+					throw error;
+				}
+			}
+			return linkedInfo(numeric, folderId, folderName);
+		}
+	})
+);
+
+builder.mutationField('unlinkBackupFolder', (t) =>
+	t.field({
+		type: SimfileDriveBackupRef,
+		nullable: true,
+		args: { simfileId: t.arg.id({ required: true }) },
+		authScopes: (_root, args) => ({ owner: { simfileId: String(args.simfileId) } }),
+		resolve: async (_root, args, ctx) => {
+			const numeric = Number(args.simfileId);
+			if (!Number.isSafeInteger(numeric) || numeric <= 0) {
+				throw driveOpError('Invalid simfile id', 'BAD_USER_INPUT');
+			}
+			const userId = ctx.user!.id;
+			// Ownership is the only gate: unlink must stay possible even when
+			// the folder moved, was trashed, or the root/account changed.
+			// Clearing the source is idempotent and touches nothing else;
+			// success reads back as null (no backup linked), like the query.
+			await requireOwnedSimfileSource(ctx, numeric, userId);
+			await setSimfileDriveSource(ctx.db, numeric, userId, null);
+			return null;
+		}
+	})
+);
+
+builder.mutationField('createLinkedDraft', (t) =>
+	t.field({
+		type: SimfileRef,
+		args: {
+			title: t.arg.string({ required: false }),
+			artist: t.arg.string({ required: false }),
+			bpm: t.arg.float({ required: true }),
+			folderId: t.arg.string({ required: true }),
+			displayId: t.arg.int({ required: false }),
+			dtxFiles: t.arg({ type: [DtxFileInput], required: false })
+		},
+		authScopes: { user: true },
+		resolve: async (_root, args, ctx) => {
+			const folderId = parseDriveFolderIdOrUrl(args.folderId);
+			if (!folderId) {
+				throw driveOpError(
+					'Folder must be a Google Drive folder ID or Drive folder URL',
+					'BAD_USER_INPUT'
+				);
+			}
+			if (!Number.isFinite(args.bpm)) {
+				throw driveOpError('Invalid bpm', 'BAD_USER_INPUT');
+			}
+			const userId = ctx.user!.id;
+			await validateLinkedSourceFolder(ctx, userId, folderId);
+
+			let created: Awaited<ReturnType<typeof createSimfileWithDtx>>;
+			try {
+				created = await createSimfileWithDtx(ctx.db, {
+					userId,
+					title: args.title ?? '',
+					artist: args.artist ?? '',
+					bpm: args.bpm,
+					// Pure metadata-only draft: never published, no public URLs.
+					isPublished: false,
+					displayId: args.displayId ?? null,
+					downloadUrl: null,
+					previewUrl: null,
+					videoPreviewUrl: null,
+					googleDriveSourceFolderId: folderId,
+					dtxFiles: (args.dtxFiles ?? []).map((f) => ({
+						label: f.label,
+						level: f.level,
+						fileName: f.fileName
+					}))
+				});
+			} catch (error) {
+				if (isDriveSourceUniqueViolation(error)) {
+					// A rolled-back draft (or a pre-existing holder) is never
+					// reported as success; the caller reloads/discovers and
+					// retries. Chart-count heuristics are never used.
+					const holders = await findSimfileIdsByDriveSourceFolderIds(ctx.db, userId, [
+						folderId
+					]);
+					const holderId = holders.get(folderId);
+					throw sourceConflictError(
+						'Backup folder is already linked to another simfile',
+						holderId === undefined ? undefined : String(holderId)
+					);
+				}
+				throw error;
+			}
+
+			ctx.inventoryLoader.clear(created.simfile.id);
+			ctx.inventoryExistenceLoader.clear(created.simfile.id);
+			ctx.chartLoader.clear(created.simfile.id);
+			// Never carry the private backup source into the general projection.
+			const { googleDriveSourceFolderId: omittedSource, ...general } = created.simfile;
+			void omittedSource;
+			return { ...general, dtxFiles: created.dtxFiles };
 		}
 	})
 );

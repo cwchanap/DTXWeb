@@ -14,6 +14,9 @@ export type CreateSimfileArgs = {
 	downloadUrl: string | null;
 	previewUrl: string | null;
 	videoPreviewUrl: string | null;
+	/** HPA-1191: private Drive backup source, set only by createLinkedDraft
+	 * in the initial insert; the general create path leaves it null. */
+	googleDriveSourceFolderId?: string | null;
 	publishDate?: string;
 	/** `fileName` is the exact parsed top-level basename, not a label. */
 	dtxFiles: { label: string; level: number; fileName: string }[];
@@ -98,6 +101,7 @@ export const createSimfileWithDtx = async (
 		isPublished: args.isPublished,
 		displayId: args.displayId,
 		downloadUrl: args.downloadUrl,
+		googleDriveSourceFolderId: args.googleDriveSourceFolderId ?? null,
 		previewUrl: args.previewUrl,
 		videoPreviewUrl: args.videoPreviewUrl,
 		publishDate: args.publishDate

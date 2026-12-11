@@ -73,7 +73,8 @@ const withoutDriveSource = (row: SimfileRow): Omit<SimfileRow, 'googleDriveSourc
 
 /** Narrow create payload: Google Drive ownership columns are only writable by
  * updateSimfileDriveFile; the backup source is writable only by the
- * dedicated draft/link operations (Task 2). */
+ * dedicated draft/link operations (Task 2) via the optional field below —
+ * the general createSimfile mutation never sets it. */
 export type SimfileInsert = Omit<
 	typeof simfiles.$inferInsert,
 	| 'id'
@@ -83,7 +84,7 @@ export type SimfileInsert = Omit<
 	| 'createdAt'
 	| 'updatedAt'
 	| 'r2PreviewKey'
-> & { isPublished?: boolean };
+> & { isPublished?: boolean; googleDriveSourceFolderId?: string | null };
 
 export type SimfileUpdate = Partial<
 	Omit<
@@ -401,6 +402,7 @@ export const createSimfile = async (db: D1Database, data: SimfileInsert): Promis
 				ELSE ${displayId}
 			END`,
 			downloadUrl: data.downloadUrl ?? null,
+			googleDriveSourceFolderId: data.googleDriveSourceFolderId ?? null,
 			previewUrl: data.previewUrl ?? null,
 			videoPreviewUrl: data.videoPreviewUrl ?? null,
 			publishDate: data.publishDate ?? now,
@@ -641,6 +643,31 @@ export const findSimfileIdsByDriveSourceFolderIds = async (
 			if (row.googleDriveSourceFolderId) result.set(row.googleDriveSourceFolderId, row.id);
 		}
 	}
+	return result;
+};
+
+/**
+ * Sets (or clears, with null) the private backup source folder for an owned
+ * simfile. Only the source column and updated_at change — archive id/URL,
+ * charts, scores and R2 inventory rows are untouched. The partial unique
+ * index on (user_id, source) rejects a folder already linked to another of
+ * the owner's simfiles; callers map that violation to a structured CONFLICT.
+ */
+export const setSimfileDriveSource = async (
+	db: D1Database,
+	simfileId: number,
+	userId: string,
+	sourceFolderId: string | null
+): Promise<SimfileRow> => {
+	const [result] = await createDrizzleDb(db)
+		.update(simfiles)
+		.set({
+			googleDriveSourceFolderId: sourceFolderId,
+			updatedAt: new Date().toISOString()
+		})
+		.where(and(eq(simfiles.id, simfileId), eq(simfiles.userId, userId)))
+		.returning();
+	if (!result) throw new Error('Simfile not found');
 	return result;
 };
 

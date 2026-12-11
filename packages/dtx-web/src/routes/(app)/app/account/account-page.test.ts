@@ -503,6 +503,63 @@ describe('/app/account page', () => {
 		});
 	});
 
+	it('multi-row owner selects the granted replacement account and saves a root', async () => {
+		authClientMock.listAccounts.mockResolvedValueOnce({
+			data: [
+				{ providerId: 'google', accountId: 'row-a-noscope' },
+				{ providerId: 'google', accountId: 'row-b-good' }
+			],
+			error: null
+		});
+		const noScopeInfo = {
+			status: 'RECONNECT_REQUIRED',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: false,
+			hasRefreshToken: true,
+			hasUsableAccessToken: false,
+			googleAccountRowId: 'row-a-noscope',
+			backupRootFolderId: null,
+			backupRootFolderName: null
+		};
+		const grantedInfo = {
+			...noScopeInfo,
+			status: 'ROOT_REQUIRED',
+			hasDriveReadonlyScope: true,
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'row-b-good'
+		};
+		// Default (no explicit account) resolves to the first, ungranted
+		// row; selecting the second row drives an explicit-account query.
+		statusMock.get.mockImplementation(async (accountId?: string) =>
+			accountId === 'row-b-good' ? grantedInfo : noScopeInfo
+		);
+		statusMock.setRoot.mockResolvedValueOnce({
+			...grantedInfo,
+			status: 'READY',
+			backupRootFolderId: 'root-1',
+			backupRootFolderName: 'Backup Root'
+		});
+		render(AccountPage, { props: makeData() });
+
+		const select = await screen.findByLabelText('Google account for Drive backup');
+		await vi.waitFor(() => {
+			expect(screen.getByText(/needs reconnect/)).toBeInTheDocument();
+		});
+		await fireEvent.change(select, { target: { value: 'row-b-good' } });
+
+		const input = await screen.findByLabelText('Backup root folder ID or URL');
+		await vi.waitFor(() => {
+			expect(statusMock.get).toHaveBeenCalledWith('row-b-good');
+		});
+		await fireEvent.input(input, { target: { value: 'root-1' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save backup root' }));
+
+		await vi.waitFor(() => {
+			expect(statusMock.setRoot).toHaveBeenCalledWith('row-b-good', 'root-1');
+			expect(screen.getByText('Drive backup root saved.')).toBeInTheDocument();
+		});
+	});
+
 	it('shows a generic error when saving the backup root fails validation', async () => {
 		statusMock.info = {
 			status: 'ROOT_REQUIRED',

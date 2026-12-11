@@ -41,15 +41,16 @@ export const BASELINE_PUBLISHED_FILES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Published numbered SQL files with no mapping entry (and not an exempt
- * historical baseline). A new Wrangler migration that was never mapped to
- * a generated drizzle-kit file must fail the check instead of slipping
- * past it uninspected.
+ * Published SQL files with no mapping entry (and not an exempt historical
+ * baseline). Wrangler discovers every top-level `*.sql` file in the
+ * migrations directory — not just `NNNN_*.sql` — so ANY `.sql` file that
+ * is neither a mapped published migration nor an exempt baseline must
+ * fail the check instead of being applied uninspected.
  */
 export const findUnmappedPublishedMigrations = (publishedFiles: string[]): string[] => {
 	const mappedPublished = new Set(MIGRATION_MAPPING.map((entry) => entry.publishedFile));
 	return publishedFiles
-		.filter((name) => /^\d{4}_.+\.sql$/.test(name))
+		.filter((name) => /\.sql$/i.test(name))
 		.filter((name) => !BASELINE_PUBLISHED_FILES.has(name) && !mappedPublished.has(name))
 		.sort();
 };
@@ -197,7 +198,7 @@ const run = (): void => {
 	// Symmetric direction: every later published Wrangler migration must
 	// be mapped (historical baselines above are explicitly exempt).
 	const publishedFiles = readdirSync(publishedDir)
-		.filter((name) => /^\d{4}_.+\.sql$/.test(name))
+		.filter((name) => /\.sql$/i.test(name))
 		.sort();
 	const unmappedPublished = findUnmappedPublishedMigrations(publishedFiles);
 	if (unmappedPublished.length > 0) {

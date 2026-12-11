@@ -409,6 +409,42 @@ describe('driveBackupStatus', () => {
 		});
 	});
 
+	it('multi-row owner: default picks the earliest row, explicit selection reaches the granted row and saves a root', async () => {
+		const MULTI_ID = 'multi-1';
+		await insertUser(MULTI_ID, 'multi@example.com');
+		// Earliest row has no Drive scope; the later replacement row does.
+		await insertGoogleAccount('google-row-a-noscope', MULTI_ID, 'openid');
+		await insertGoogleAccount('google-row-b-good', MULTI_ID, `openid ${DRIVE_READONLY_SCOPE}`);
+
+		const fallback = await runQuery(ctxFor(MULTI_ID), {
+			query: `{ driveBackupStatus { ${STATUS_FIELDS} } }`
+		});
+		expect(fallback.data?.driveBackupStatus).toMatchObject({
+			status: 'RECONNECT_REQUIRED',
+			googleAccountRowId: 'google-row-a-noscope',
+			hasDriveReadonlyScope: false
+		});
+
+		const explicit = await runQuery(ctxFor(MULTI_ID), {
+			query: `{ driveBackupStatus(accountId: "google-row-b-good") { ${STATUS_FIELDS} } }`
+		});
+		expect(explicit.data?.driveBackupStatus).toMatchObject({
+			status: 'ROOT_REQUIRED',
+			googleAccountRowId: 'google-row-b-good',
+			hasUsableAccessToken: true
+		});
+
+		const saved = await setRoot(ctxFor(MULTI_ID), 'root-1', 'google-row-b-good');
+		expect(saved.data?.setDriveBackupRoot).toMatchObject({
+			status: 'READY',
+			googleAccountRowId: 'google-row-b-good'
+		});
+		await expect(getDriveBackupSettings(db, MULTI_ID)).resolves.toMatchObject({
+			googleAccountRowId: 'google-row-b-good',
+			backupRootFolderId: 'root-1'
+		});
+	});
+
 	it('a wrong-owner explicit accountId resolves to SETUP_REQUIRED without fallback', async () => {
 		const result = await runQuery(ctxFor(OWNER_ID), {
 			query: `{ driveBackupStatus(accountId: "${OTHER_ROW}") { ${STATUS_FIELDS} } }`
@@ -542,6 +578,29 @@ describe('discoverBackupFolders', () => {
 		});
 		expect(result.errors?.[0]?.extensions?.code).toBe('ROOT_INVALID');
 		expect(result.data?.discoverBackupFolders ?? null).toBeNull();
+	});
+
+	it('mid-flight root change surfaces CONFLICT, not a stale ROOT_INVALID, when validation returns invalid', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		// The saved root is trashed, so validating it returns invalid...
+		driveEntries.get('root-1')!.trashed = true;
+		// ...but a new root is saved while that validation is in flight.
+		let changed = false;
+		driveFetchHook = async (url) => {
+			if (!changed && url.includes('/files/root-1')) {
+				changed = true;
+				await upsertDriveBackupSettings(db, {
+					userId: OWNER_ID,
+					googleAccountRowId: OWNER_ROW,
+					backupRootFolderId: 'root-2'
+				});
+			}
+		};
+		const result = await runQuery(ctxFor(OWNER_ID), {
+			query: `{ discoverBackupFolders(paths: ["Artist One/Song One"]) { ${DISCOVER_FIELDS} } }`
+		});
+		expect(changed).toBe(true);
+		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
 	});
 
 	it('fails with SETUP_REQUIRED before a root is configured', async () => {

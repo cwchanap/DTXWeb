@@ -16,7 +16,15 @@ import {
 	sql
 } from 'drizzle-orm';
 import { escapeLikePattern } from '../lib/escapeLikePattern';
-import { chartScores, dtxFiles, scores, simfileObjects, simfiles, userProfiles } from './schema';
+import {
+	chartScores,
+	driveBackupSettings,
+	dtxFiles,
+	scores,
+	simfileObjects,
+	simfiles,
+	userProfiles
+} from './schema';
 
 const drizzleSchema = {
 	simfiles,
@@ -24,7 +32,8 @@ const drizzleSchema = {
 	userProfiles,
 	chartScores,
 	scores,
-	simfileObjects
+	simfileObjects,
+	driveBackupSettings
 };
 
 export const createDrizzleDb = (db: D1Database): DrizzleD1Database<typeof drizzleSchema> =>
@@ -37,22 +46,43 @@ export type UserProfileRow = typeof userProfiles.$inferSelect;
 export type ChartScoreRow = typeof chartScores.$inferSelect;
 export type ScoreRow = typeof scores.$inferSelect;
 export type SimfileObjectRow = typeof simfileObjects.$inferSelect;
+export type DriveBackupSettingsRow = typeof driveBackupSettings.$inferSelect;
 
 type DtxFileSummary = Pick<DtxFileRow, 'id' | 'level' | 'label' | 'r2Key'>;
 
 /** Simfile with its chart rows. Published projections intentionally omit the
- * owner-only columns (userId/googleDriveFileId). */
-export type SimfileWithDtxFiles = Omit<SimfileRow, 'userId' | 'googleDriveFileId'> & {
+ * owner-only columns (userId/googleDriveFileId). The private backup source
+ * folder id (googleDriveSourceFolderId) is omitted entirely here — it is
+ * exposed only through the dedicated owner-only Drive backup operations. */
+export type SimfileWithDtxFiles = Omit<
+	SimfileRow,
+	'userId' | 'googleDriveFileId' | 'googleDriveSourceFolderId'
+> & {
 	userId?: string;
 	googleDriveFileId?: string | null;
 	dtxFiles: DtxFileSummary[];
 };
 
+/** Strips the private backup source from a full simfile row before it
+ * crosses into a general catalog projection. */
+const withoutDriveSource = (row: SimfileRow): Omit<SimfileRow, 'googleDriveSourceFolderId'> => {
+	const { googleDriveSourceFolderId: omitted, ...rest } = row;
+	void omitted;
+	return rest;
+};
+
 /** Narrow create payload: Google Drive ownership columns are only writable by
- * updateSimfileDriveFile. */
+ * updateSimfileDriveFile; the backup source is writable only by the
+ * dedicated draft/link operations (Task 2). */
 export type SimfileInsert = Omit<
 	typeof simfiles.$inferInsert,
-	'id' | 'googleDriveFileId' | 'isPublished' | 'createdAt' | 'updatedAt' | 'r2PreviewKey'
+	| 'id'
+	| 'googleDriveFileId'
+	| 'googleDriveSourceFolderId'
+	| 'isPublished'
+	| 'createdAt'
+	| 'updatedAt'
+	| 'r2PreviewKey'
 > & { isPublished?: boolean };
 
 export type SimfileUpdate = Partial<
@@ -61,6 +91,7 @@ export type SimfileUpdate = Partial<
 		| 'id'
 		| 'userId'
 		| 'googleDriveFileId'
+		| 'googleDriveSourceFolderId'
 		| 'isPublished'
 		| 'createdAt'
 		| 'updatedAt'
@@ -106,7 +137,7 @@ export const getSimfile = async (
 		.where(eq(dtxFiles.simfileId, id))
 		.orderBy(asc(dtxFiles.id));
 
-	return { ...row, dtxFiles: dtx };
+	return { ...withoutDriveSource(row), dtxFiles: dtx };
 };
 
 export const getSimfileOwner = async (
@@ -512,6 +543,105 @@ export const deleteSimfile = async (db: D1Database, id: number): Promise<void> =
 	] as const);
 	const simfileResult = results[results.length - 1];
 	if (simfileResult.meta.changes === 0) throw new Error('Simfile not found');
+};
+
+// ---------------------------------------------------------------------------
+// Drive backup settings and source linkage (HPA-1191)
+// ---------------------------------------------------------------------------
+
+export const getDriveBackupSettings = async (
+	db: D1Database,
+	userId: string
+): Promise<DriveBackupSettingsRow | null> => {
+	const [row] = await createDrizzleDb(db)
+		.select()
+		.from(driveBackupSettings)
+		.where(eq(driveBackupSettings.userId, userId))
+		.limit(1);
+	return row ?? null;
+};
+
+/**
+ * Atomic settings write: a single upsert on the user primary key, so the
+ * account row id and backup root always land together (only ever called
+ * after live root validation succeeds).
+ */
+export const upsertDriveBackupSettings = async (
+	db: D1Database,
+	data: { userId: string; googleAccountRowId: string; backupRootFolderId: string }
+): Promise<DriveBackupSettingsRow> => {
+	const [result] = await createDrizzleDb(db)
+		.insert(driveBackupSettings)
+		.values({
+			userId: data.userId,
+			googleAccountRowId: data.googleAccountRowId,
+			backupRootFolderId: data.backupRootFolderId
+		})
+		.onConflictDoUpdate({
+			target: driveBackupSettings.userId,
+			set: {
+				googleAccountRowId: sql`excluded.google_account_row_id`,
+				backupRootFolderId: sql`excluded.backup_root_folder_id`
+			}
+		})
+		.returning();
+	if (!result) throw new Error('Failed to save Drive backup settings');
+	return result;
+};
+
+/**
+ * Owned-simfile backup source lookup for the dedicated owner operation.
+ * Returns null when the simfile does not exist or is not owned (callers
+ * distinguish via getSimfileOwner); the source id itself is null when the
+ * simfile is unlinked.
+ */
+export const getOwnedSimfileDriveSource = async (
+	db: D1Database,
+	simfileId: number,
+	userId: string
+): Promise<{ simfileId: number; googleDriveSourceFolderId: string | null } | null> => {
+	const [row] = await createDrizzleDb(db)
+		.select({
+			simfileId: simfiles.id,
+			googleDriveSourceFolderId: simfiles.googleDriveSourceFolderId
+		})
+		.from(simfiles)
+		.where(and(eq(simfiles.id, simfileId), eq(simfiles.userId, userId)))
+		.limit(1);
+	return row ?? null;
+};
+
+/**
+ * Batched owner lookup from backup source folder ids to simfile ids, for
+ * discovery results. Chunked at 99 ids per statement (userId bind leaves
+ * 99 of D1's 100 bound parameters).
+ */
+export const findSimfileIdsByDriveSourceFolderIds = async (
+	db: D1Database,
+	userId: string,
+	folderIds: string[]
+): Promise<Map<string, number>> => {
+	const result = new Map<string, number>();
+	const uniqueIds = [...new Set(folderIds)].filter((id) => id.length > 0);
+	if (uniqueIds.length === 0) return result;
+	const orm = createDrizzleDb(db);
+	const CHUNK_SIZE = 99;
+	for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+		const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+		const rows = await orm
+			.select({
+				id: simfiles.id,
+				googleDriveSourceFolderId: simfiles.googleDriveSourceFolderId
+			})
+			.from(simfiles)
+			.where(
+				and(eq(simfiles.userId, userId), inArray(simfiles.googleDriveSourceFolderId, chunk))
+			);
+		for (const row of rows) {
+			if (row.googleDriveSourceFolderId) result.set(row.googleDriveSourceFolderId, row.id);
+		}
+	}
+	return result;
 };
 
 // ---------------------------------------------------------------------------
@@ -1058,7 +1188,7 @@ export const listUserScoredSimfiles = async (
 		.map((id) => simfileById.get(id))
 		.filter((row): row is SimfileRow => !!row)
 		.map((row) => ({
-			...row,
+			...withoutDriveSource(row),
 			dtxFiles: dtxRows
 				.filter((d) => d.simfileId === row.id)
 				.map((d) => ({ id: d.id, level: d.level, label: d.label, r2Key: d.r2Key }))

@@ -32,8 +32,7 @@
 		"PUBLIC_ENABLE_BLOG_DOWNLOAD": "false",
 		"PUBLIC_SIMFILE_BUCKET_URL": "http://localhost:8787/local-r2",
 		"BGM_M4A_GENERATION_ENABLED": "false",
-		"DRIVE_BACKUP_CONSENT_ENABLED": "false",
-		"DRIVE_BACKUP_DEBUG_ENABLED": "false"
+		"DRIVE_BACKUP_CONSENT_ENABLED": "false"
 	},
 	"keep_vars": true,
 	"observability": {
@@ -109,8 +108,7 @@
 				"PUBLIC_ENABLE_BLOG_DOWNLOAD": "false",
 				"PUBLIC_SIMFILE_BUCKET_URL": "https://chart.hapadona.com",
 				"BGM_M4A_GENERATION_ENABLED": "true",
-				"DRIVE_BACKUP_CONSENT_ENABLED": "false",
-				"DRIVE_BACKUP_DEBUG_ENABLED": "false"
+				"DRIVE_BACKUP_CONSENT_ENABLED": "false"
 			},
 			"workflows": [
 				{
@@ -178,8 +176,7 @@
 				"PUBLIC_ENABLE_BLOG_DOWNLOAD": "false",
 				"PUBLIC_SIMFILE_BUCKET_URL": "https://pub-69ca40bf7a284843b562ff39a68b2e6e.r2.dev",
 				"BGM_M4A_GENERATION_ENABLED": "true",
-				"DRIVE_BACKUP_CONSENT_ENABLED": "false",
-				"DRIVE_BACKUP_DEBUG_ENABLED": "false"
+				"DRIVE_BACKUP_CONSENT_ENABLED": "false"
 			},
 			"workflows": [
 				{

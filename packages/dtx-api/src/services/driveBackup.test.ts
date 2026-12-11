@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+	getDriveFolder,
 	listAllDriveChildFolders,
+	parseDriveFolderIdOrUrl,
 	readDriveFileText,
+	resolveBackupPaths,
 	validateDriveAccess,
+	type DriveChildLister,
 	type DriveFetch
 } from './driveBackup';
 
@@ -179,5 +183,242 @@ describe('validateDriveAccess', () => {
 		const fetchOk: DriveFetch = async () => Response.json({ files: [] });
 		await expect(validateDriveAccess('token', fetchOk)).resolves.toBe('ok');
 		expect(vi).toBeDefined();
+	});
+});
+
+const folderFile = (id: string, name: string, extra: Partial<ReturnType<typeof file>> = {}) => ({
+	id,
+	name,
+	mimeType: 'application/vnd.google-apps.folder',
+	trashed: false,
+	...extra
+});
+
+describe('getDriveFolder', () => {
+	it('returns metadata with parents and requests the folder fields', async () => {
+		let captured = '';
+		const fetchImpl: DriveFetch = async (input) => {
+			captured = input;
+			return Response.json({
+				id: 'folder-1',
+				name: 'My Folder',
+				mimeType: 'application/vnd.google-apps.folder',
+				trashed: false,
+				parents: ['root-1']
+			});
+		};
+		await expect(getDriveFolder('token', 'folder 1', fetchImpl)).resolves.toEqual({
+			kind: 'ok',
+			folder: {
+				id: 'folder-1',
+				name: 'My Folder',
+				mimeType: 'application/vnd.google-apps.folder',
+				trashed: false,
+				parents: ['root-1']
+			}
+		});
+		expect(captured).toContain('/files/folder%201?');
+		expect(new URL(captured).searchParams.get('fields')).toContain('parents');
+	});
+
+	it('classifies 404 as not-found and keeps auth vs transient distinct', async () => {
+		const notFound: DriveFetch = async () => new Response('{}', { status: 404 });
+		await expect(getDriveFolder('token', 'gone', notFound)).resolves.toEqual({
+			kind: 'not-found'
+		});
+		const unauthorized: DriveFetch = async () => new Response('{}', { status: 401 });
+		await expect(getDriveFolder('token', 'f', unauthorized)).resolves.toEqual({
+			kind: 'unauthorized'
+		});
+		const insufficient: DriveFetch = async () =>
+			new Response(
+				JSON.stringify({ error: { errors: [{ reason: 'insufficientScopes' }] } }),
+				{
+					status: 403
+				}
+			);
+		await expect(getDriveFolder('token', 'f', insufficient)).resolves.toEqual({
+			kind: 'authorization-rejected'
+		});
+		const serverError: DriveFetch = async () => new Response('{}', { status: 503 });
+		await expect(getDriveFolder('token', 'f', serverError)).resolves.toEqual({
+			kind: 'unavailable'
+		});
+	});
+});
+
+describe('parseDriveFolderIdOrUrl', () => {
+	it('accepts bare ids and recognized Drive folder/file/open URLs', () => {
+		expect(parseDriveFolderIdOrUrl('1AbC_def-123')).toBe('1AbC_def-123');
+		expect(parseDriveFolderIdOrUrl('  1AbC_def-123  ')).toBe('1AbC_def-123');
+		expect(
+			parseDriveFolderIdOrUrl('https://drive.google.com/drive/folders/1AbC?usp=sharing')
+		).toBe('1AbC');
+		expect(parseDriveFolderIdOrUrl('https://drive.google.com/drive/u/0/folders/1AbC')).toBe(
+			'1AbC'
+		);
+		expect(
+			parseDriveFolderIdOrUrl('https://drive.google.com/file/d/1AbC/view?usp=sharing')
+		).toBe('1AbC');
+		expect(parseDriveFolderIdOrUrl('https://drive.google.com/open?id=1AbC')).toBe('1AbC');
+		expect(parseDriveFolderIdOrUrl('https://www.drive.google.com/drive/folders/1AbC')).toBe(
+			'1AbC'
+		);
+	});
+
+	it('rejects arbitrary hosts, http, credentialed and malformed inputs', () => {
+		expect(parseDriveFolderIdOrUrl('')).toBeNull();
+		expect(parseDriveFolderIdOrUrl('   ')).toBeNull();
+		expect(parseDriveFolderIdOrUrl('has spaces/here')).toBeNull();
+		expect(parseDriveFolderIdOrUrl('https://evil.example/drive/folders/1AbC')).toBeNull();
+		expect(parseDriveFolderIdOrUrl('http://drive.google.com/drive/folders/1AbC')).toBeNull();
+		expect(
+			parseDriveFolderIdOrUrl('https://user:pass@drive.google.com/drive/folders/1AbC')
+		).toBeNull();
+		expect(parseDriveFolderIdOrUrl('https://drive.google.com/drive/my-drive')).toBeNull();
+		expect(parseDriveFolderIdOrUrl('https://drive.google.com/drive/folders/')).toBeNull();
+		expect(parseDriveFolderIdOrUrl('folder/with/slashes')).toBeNull();
+	});
+});
+
+describe('resolveBackupPaths', () => {
+	const tree: Record<string, ReturnType<typeof folderFile>[]> = {
+		root: [
+			folderFile('artist-1', 'Artist One'),
+			folderFile('artist-2', 'Shared Prefix'),
+			file('a-file')
+		],
+		'artist-1': [folderFile('song-1', 'Song One'), folderFile('song-2', 'Song Two')],
+		'artist-2': [folderFile('song-3', 'Song Three')],
+		'song-1': []
+	};
+	const lister: DriveChildLister = async (folderId) => tree[folderId] ?? [];
+
+	it('resolves nested unique paths, preserving original names and ids', async () => {
+		await expect(
+			resolveBackupPaths(lister, 'root', ['Artist One/Song One', 'Shared Prefix/Song Three'])
+		).resolves.toEqual([
+			{
+				path: 'Artist One/Song One',
+				status: 'unique',
+				folderId: 'song-1',
+				folderName: 'Song One'
+			},
+			{
+				path: 'Shared Prefix/Song Three',
+				status: 'unique',
+				folderId: 'song-3',
+				folderName: 'Song Three'
+			}
+		]);
+	});
+
+	it('matches NFD folder names against NFC input segments (and vice versa)', async () => {
+		const nfdTree: Record<string, ReturnType<typeof folderFile>[]> = {
+			root: [folderFile('jp-1', 'がくせい'.normalize('NFD'))],
+			'jp-1': [folderFile('jp-2', '課題'.normalize('NFC'))]
+		};
+		const nfdLister: DriveChildLister = async (folderId) => nfdTree[folderId] ?? [];
+		const results = await resolveBackupPaths(nfdLister, 'root', [
+			`${'がくせい'.normalize('NFC')}/${'課題'.normalize('NFD')}`
+		]);
+		expect(results).toEqual([
+			{
+				path: `${'がくせい'.normalize('NFC')}/${'課題'.normalize('NFD')}`,
+				status: 'unique',
+				folderId: 'jp-2',
+				folderName: '課題'.normalize('NFC')
+			}
+		]);
+	});
+
+	it('reports NFC-equal duplicate siblings as ambiguous, never a match', async () => {
+		const dupTree: Record<string, ReturnType<typeof folderFile>[]> = {
+			root: [
+				folderFile('dup-nfc', 'Café'.normalize('NFC')),
+				folderFile('dup-nfd', 'Café'.normalize('NFD'))
+			]
+		};
+		const results = await resolveBackupPaths(
+			async (folderId) => dupTree[folderId] ?? [],
+			'root',
+			['Café'.normalize('NFC')]
+		);
+		expect(results).toEqual([
+			{
+				path: 'Café'.normalize('NFC'),
+				status: 'ambiguous',
+				candidates: [
+					{ folderId: 'dup-nfc', folderName: 'Café'.normalize('NFC') },
+					{ folderId: 'dup-nfd', folderName: 'Café'.normalize('NFD') }
+				]
+			}
+		]);
+	});
+
+	it('reports missing segments and never matches files, shortcuts, or trashed folders', async () => {
+		const blockedTree: Record<string, ReturnType<typeof folderFile>[]> = {
+			root: [
+				folderFile('trashed-1', 'Trashed', { trashed: true }),
+				folderFile('shortcut-1', 'Shortcut', {
+					mimeType: 'application/vnd.google-apps.shortcut'
+				}),
+				file('plain-file')
+			]
+		};
+		const results = await resolveBackupPaths(
+			async (folderId) => blockedTree[folderId] ?? [],
+			'root',
+			['Trashed', 'Shortcut', 'name-a-file', 'Artist One/Not There', 'Nowhere']
+		);
+		expect(results.map((r) => r.status)).toEqual([
+			'missing',
+			'missing',
+			'missing',
+			'missing',
+			'missing'
+		]);
+	});
+
+	it('rejects unsafe paths as invalid without listing', async () => {
+		const counting = vi.fn(lister);
+		const results = await resolveBackupPaths(counting, 'root', [
+			'',
+			'/absolute',
+			'Artist One/',
+			'Artist One//Song One',
+			'../escape',
+			'Artist One/../Song One',
+			'./here',
+			'Artist One/./Song One'
+		]);
+		expect(results.map((r) => r.status)).toEqual(Array(8).fill('invalid'));
+		expect(counting).not.toHaveBeenCalled();
+	});
+
+	it('dedupes shared prefix listings within one call', async () => {
+		const counting = vi.fn(lister);
+		await resolveBackupPaths(counting, 'root', [
+			'Artist One/Song One',
+			'Artist One/Song Two',
+			'Artist One/Song One'
+		]);
+		const listedIds = counting.mock.calls.map((call) => call[0]);
+		expect(listedIds.filter((id) => id === 'root')).toHaveLength(1);
+		expect(listedIds.filter((id) => id === 'artist-1')).toHaveLength(1);
+	});
+
+	it('is case-sensitive: differently-cased segments do not match', async () => {
+		const results = await resolveBackupPaths(lister, 'root', ['artist one/Song One']);
+		expect(results).toEqual([{ path: 'artist one/Song One', status: 'missing' }]);
+	});
+
+	it('propagates lister failures instead of reporting partial results', async () => {
+		const failing: DriveChildLister = async () => {
+			throw new Error('transport down');
+		};
+		await expect(resolveBackupPaths(failing, 'root', ['Artist One/Song One'])).rejects.toThrow(
+			'transport down'
+		);
 	});
 });

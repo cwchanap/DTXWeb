@@ -12,7 +12,15 @@ import { join } from 'node:path';
 import { getTableConfig, SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { SQL } from 'drizzle-orm';
 import type { D1Database } from '@cloudflare/workers-types';
-import { chartScores, dtxFiles, scores, simfileObjects, simfiles, userProfiles } from './schema';
+import {
+	chartScores,
+	driveBackupSettings,
+	dtxFiles,
+	scores,
+	simfileObjects,
+	simfiles,
+	userProfiles
+} from './schema';
 
 // Real D1 migration setup can exceed Vitest's defaults under full-suite load.
 vi.setConfig({ testTimeout: 20_000, hookTimeout: 30_000 });
@@ -244,6 +252,7 @@ type AppTable = Parameters<typeof getTableConfig>[0];
 const APP_TABLES: Record<string, AppTable> = {
 	chart_scores: chartScores,
 	dtx_files: dtxFiles,
+	drive_backup_settings: driveBackupSettings,
 	scores,
 	simfile_objects: simfileObjects,
 	simfiles,
@@ -394,4 +403,140 @@ describe('migrated schema parity: columns, defaults and foreign keys', () => {
 			);
 		}
 	);
+});
+
+// ---------------------------------------------------------------------------
+// HPA-1191 Task 1: partial unique index behavior + upgrade path. The index
+// parity above proves the predicate matches the Drizzle schema; these tests
+// prove the predicate is enforced (and NULLs exempt) on a real D1, on both
+// a fresh database (all migrations) and an upgraded pre-0010 database.
+// ---------------------------------------------------------------------------
+
+const DRIVE_MIGRATION = '0010_drive_backup_linkage.sql';
+
+const migrationStatements = (fileName: string): string[] =>
+	readFileSync(join(MIGRATIONS_DIR, fileName), 'utf8')
+		.split('\n')
+		.filter((line) => !line.trim().startsWith('--'))
+		.join('\n')
+		.split(';')
+		.map((statement) => statement.trim())
+		.filter((statement) => statement.length > 0);
+
+const insertSimfile = (target: D1Database, userId: string, sourceFolderId: string | null) =>
+	target
+		.prepare(
+			'INSERT INTO simfiles (title, artist, bpm, user_id, google_drive_source_folder_id) VALUES (?, ?, ?, ?, ?)'
+		)
+		.bind('Parity Song', 'Parity Artist', 120, userId, sourceFolderId)
+		.run();
+
+describe('drive backup source partial unique (fresh D1)', () => {
+	it('enforces (user_id, source) uniqueness only for non-NULL sources', async () => {
+		// Two NULL sources for the same user are fine (unlinked songs).
+		await insertSimfile(db, 'parity-owner', null);
+		await insertSimfile(db, 'parity-owner', null);
+		await insertSimfile(db, 'parity-owner', 'source-folder-1');
+		// Same folder for the same owner collides.
+		await expect(insertSimfile(db, 'parity-owner', 'source-folder-1')).rejects.toThrow();
+		// Same folder for a different owner is fine.
+		await insertSimfile(db, 'parity-other', 'source-folder-1');
+	});
+
+	it('drive_backup_settings stores exactly one row per user', async () => {
+		await db
+			.prepare(
+				'INSERT INTO drive_backup_settings (user_id, google_account_row_id, backup_root_folder_id) VALUES (?, ?, ?)'
+			)
+			.bind('parity-owner', 'acct-1', 'root-1')
+			.run();
+		await expect(
+			db
+				.prepare(
+					'INSERT INTO drive_backup_settings (user_id, google_account_row_id, backup_root_folder_id) VALUES (?, ?, ?)'
+				)
+				.bind('parity-owner', 'acct-2', 'root-2')
+				.run()
+		).rejects.toThrow();
+		const { results } = await db
+			.prepare(
+				'SELECT google_account_row_id, backup_root_folder_id FROM drive_backup_settings WHERE user_id = ?'
+			)
+			.bind('parity-owner')
+			.all<{ google_account_row_id: string; backup_root_folder_id: string }>();
+		expect(results).toEqual([
+			{ google_account_row_id: 'acct-1', backup_root_folder_id: 'root-1' }
+		]);
+	});
+});
+
+describe('drive backup migration upgrade (pre-0010 D1)', () => {
+	it('adds the column, table and partial index without disturbing existing rows', async () => {
+		const upgradeMf = new Miniflare({
+			modules: [
+				{
+					type: 'ESModule',
+					path: 'index.js',
+					contents: 'export default { async fetch() { return new Response("ok"); } }'
+				}
+			],
+			d1Databases: ['UPGRADE_DB']
+		});
+		try {
+			const upgradeDb = await upgradeMf.getD1Database('UPGRADE_DB');
+			const preMigrations = readdirSync(MIGRATIONS_DIR)
+				.filter(
+					(fileName) => /^\d{4}_.+\.sql$/.test(fileName) && fileName !== DRIVE_MIGRATION
+				)
+				.sort()
+				.flatMap(migrationStatements);
+			await upgradeDb.batch(preMigrations.map((statement) => upgradeDb.prepare(statement)));
+			await upgradeDb
+				.prepare('INSERT INTO simfiles (title, artist, bpm, user_id) VALUES (?, ?, ?, ?)')
+				.bind('Legacy Song', 'Legacy Artist', 98, 'upgrade-owner')
+				.run();
+
+			const before = await upgradeDb
+				.prepare(
+					"SELECT name FROM pragma_table_info('simfiles') WHERE name = 'google_drive_source_folder_id'"
+				)
+				.all();
+			expect(before.results).toEqual([]);
+
+			await upgradeDb.batch(
+				migrationStatements(DRIVE_MIGRATION).map((statement) =>
+					upgradeDb.prepare(statement)
+				)
+			);
+
+			const after = await upgradeDb
+				.prepare(
+					"SELECT name FROM pragma_table_info('simfiles') WHERE name = 'google_drive_source_folder_id'"
+				)
+				.all();
+			expect(after.results).toEqual([{ name: 'google_drive_source_folder_id' }]);
+			const settingsTable = await upgradeDb
+				.prepare(
+					"SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'drive_backup_settings'"
+				)
+				.all();
+			expect(settingsTable.results).toEqual([{ name: 'drive_backup_settings' }]);
+
+			// Pre-existing row survives with a NULL source, and the partial
+			// unique now applies.
+			const legacy = await upgradeDb
+				.prepare(
+					'SELECT title, google_drive_source_folder_id FROM simfiles WHERE user_id = ?'
+				)
+				.bind('upgrade-owner')
+				.first<{ title: string; google_drive_source_folder_id: string | null }>();
+			expect(legacy).toEqual({ title: 'Legacy Song', google_drive_source_folder_id: null });
+			await insertSimfile(upgradeDb, 'upgrade-owner', 'upgraded-source');
+			await expect(
+				insertSimfile(upgradeDb, 'upgrade-owner', 'upgraded-source')
+			).rejects.toThrow();
+		} finally {
+			await upgradeMf.dispose();
+		}
+	});
 });

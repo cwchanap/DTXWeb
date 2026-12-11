@@ -78,14 +78,12 @@ the API Worker rejects any direct Drive-scope request to
 the API var is exactly `"true"` — hiding the button is not the only
 defense. Gate matching normalizes joined scope strings (whitespace/
 comma tokens) and blocks every `auth/drive*` scope while gated off.
-The probe's debug list/read operations
-(`GET /drive-backup/probe?listFolderId=…` / `?readFileId=…`) are gated
-by a **separate** flag, `DRIVE_BACKUP_DEBUG_ENABLED` (also `"false"`
-everywhere): enabling consent never enables debug file reads — the
-debug flag must be enabled explicitly, in the isolated environment
-only, while debugging (and turned back off afterwards). The plain
-status probe stays available as-is. Deploying this code alone never
-exposes Drive consent or the debug operations.
+The Task 0 REST probe (`GET /drive-backup/probe`, including its
+debug list/read operations) was **removed** in Task 1 and consolidated
+into the owner-only GraphQL operations (`driveBackupStatus`,
+`setDriveBackupRoot`, `discoverBackupFolders`, `simfileDriveBackup`):
+listing is now root-scoped discovery only, and there is no debug file
+read endpoint. Deploying this code alone never exposes Drive consent.
 
 1. Deploy the encrypted-writers code to the isolated environment first.
    Confirm no older worker/preview sharing that D1 can still write
@@ -97,25 +95,21 @@ exposes Drive consent or the debug operations.
    and `PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED` (web Worker vars) to
    `"true"` for that environment and redeploy both Workers. Keep both
    `"false"` in production until production rollout is separately
-   authorized and step 2 has been repeated there. Consent alone does
-   not enable the probe's debug list/read operations: only when needed
-   for gate debugging in that same isolated environment, additionally
-   set `DRIVE_BACKUP_DEBUG_ENABLED` (API Worker vars) to `"true"` and
-   redeploy the API Worker; set it back to `"false"` when debugging is
-   done. Keep `DRIVE_BACKUP_DEBUG_ENABLED` `"false"` in production
-   always.
+   authorized and step 2 has been repeated there.
 4. Only then use Account → Enable/Reconnect Drive backup access. Fresh
    consent must return a refresh token; wrong-account/denied consent stays
    in setup/reconnect state (server verifies row by owner/provider/scope/
    refresh token and a live Drive request, never callback parameters).
-   The account page displays success only after the owner-only server
-   probe (`GET /drive-backup/probe`) returns `ready`; `?linked=google`
-   alone and Google-row existence are never treated as success. The probe
-   reports `ready` only after a live read-only Drive listing succeeds
-   with the resolved token; revoked grants (Drive 401/insufficient
+   The account page displays success only after the owner-only GraphQL
+   `driveBackupStatus` query reports a live-validated grant; `?linked=google`
+   alone and Google-row existence are never treated as success. The grant
+   is `READY`/`ROOT_REQUIRED` only after a live read-only Drive request
+   succeeds with the resolved token; revoked grants (Drive 401/insufficient
    permission, or token-endpoint `invalid_grant`) report
-   `reconnect-required`, while transient provider failures report
-   `unavailable`.
+   `RECONNECT_REQUIRED`, while transient provider failures report
+   `UNAVAILABLE`. `setDriveBackupRoot` then validates the chosen folder
+   live (folder MIME, not trashed, listable) before atomically saving
+   `drive_backup_settings`.
 
 ### One-time reset (reviewed SQL; same statement as
 
@@ -144,9 +138,9 @@ It does **not** revoke grants at Google; revoke separately (Google Account
 ### Reconnect procedure
 
 Account page → Reconnect Drive backup access → Google consent (prompt=
-consent, login hint = account email) → `GET /drive-backup/probe` (owner-only)
-reports `ready`. Revoked/denied/wrong-account consent leaves it at
-`setup-required`/`reconnect-required`.
+consent, login hint = account email) → GraphQL `driveBackupStatus` (owner-only) reports a
+live-validated grant. Revoked/denied/wrong-account consent leaves it at
+`SETUP_REQUIRED`/`RECONNECT_REQUIRED`.
 
 ## Live gate checklist (blocked — needs isolated test project + owner actions)
 
@@ -158,9 +152,8 @@ reports `ready`. Revoked/denied/wrong-account consent leaves it at
 - [ ] Deploy slice to isolated pre-prod D1; run reset + verify count 0; only then set
       `DRIVE_BACKUP_CONSENT_ENABLED=true` (API) and
       `PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED=true` (web) for pre-prod.
-      `DRIVE_BACKUP_DEBUG_ENABLED` stays `"false"` except while debugging
-      the isolated env (separate flag; consent alone never enables the
-      probe's debug list/read operations).
+      (The Task 0 debug probe endpoint and its `DRIVE_BACKUP_DEBUG_ENABLED`
+      flag were removed in Task 1; use the GraphQL operations above.)
 - [ ] Matching-email test account: fresh consent after reset; nested synced
       My Drive/Computers folder listing + file read; NFC/NFD name observation;
       forced access-token expiry with no session (refresh path); repeat normal

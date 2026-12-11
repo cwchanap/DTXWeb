@@ -1,0 +1,25 @@
+query DriveBackupStatus($accountId: ID) {
+	driveBackupStatus(accountId: $accountId) {
+		status
+		hasGoogleAccount
+		hasDriveReadonlyScope
+		hasRefreshToken
+		hasUsableAccessToken
+		googleAccountRowId
+		backupRootFolderId
+		backupRootFolderName
+	}
+}
+
+mutation SetDriveBackupRoot($accountId: ID!, $folderIdOrUrl: String!) {
+	setDriveBackupRoot(accountId: $accountId, folderIdOrUrl: $folderIdOrUrl) {
+		status
+		hasGoogleAccount
+		hasDriveReadonlyScope
+		hasRefreshToken
+		hasUsableAccessToken
+		googleAccountRowId
+		backupRootFolderId
+		backupRootFolderName
+	}
+}

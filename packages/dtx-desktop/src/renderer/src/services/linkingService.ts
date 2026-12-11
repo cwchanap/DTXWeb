@@ -20,13 +20,16 @@ const currentExpectedScope = (): { ownerId: string; workspacePath: string } => (
 	workspacePath: get(workspaceStore).path || ''
 });
 
-// Monotonic linking-request generation, bumped on every owner/workspace
-// switch (observed via store subscriptions, so a switch that lands and
-// returns inside one request window — A→B→A with identical values — is
-// still detected). Value-only scope comparisons pass that sequence;
-// generation comparisons do not. Requests capture the generation at
-// start and discard any response that is no longer the latest.
-let linkingGeneration = 0;
+// Two monotonic generations:
+// - scope generation: bumped on every owner/workspace switch (observed via
+//   store subscriptions, so a switch that lands and returns inside one
+//   request window — A→B→A with identical values — is still detected).
+//   Dependent writes use it to reject a superseded view.
+// - request generation: bumped on EVERY discovery/status request
+//   initiation, so overlapping same-scope requests are latest-wins.
+//   Read responses carrying a stale request generation are discarded.
+let scopeGeneration = 0;
+let requestGeneration = 0;
 const scopeKeyOf = (scope: { ownerId: string; workspacePath: string }): string =>
 	`${scope.ownerId}${String.fromCharCode(0)}${scope.workspacePath}`;
 let trackedScopeKey: string | null = null;
@@ -41,7 +44,7 @@ const noteLinkingScope = (): void => {
 	}
 	if (key !== trackedScopeKey) {
 		trackedScopeKey = key;
-		linkingGeneration += 1;
+		scopeGeneration += 1;
 	}
 };
 // Installed lazily on the first generation read: subscribing at module
@@ -56,16 +59,34 @@ const ensureScopeSubscriptions = (): void => {
 	scopeTracking = true;
 };
 
+/** Captures the current scope generation (write-flow stale-view guard). */
+export const captureScopeGeneration = (): number => {
+	ensureScopeSubscriptions();
+	noteLinkingScope();
+	return scopeGeneration;
+};
+
+export const isScopeGenerationCurrent = (generation: number): boolean => {
+	ensureScopeSubscriptions();
+	noteLinkingScope();
+	return generation === scopeGeneration;
+};
+
+/**
+ * Starts a read request and returns its per-request generation. Every
+ * discovery/status initiation bumps the counter; a response may commit
+ * only while its token is still the latest (see isLinkingRequestCurrent).
+ */
 export const captureLinkingGeneration = (): number => {
 	ensureScopeSubscriptions();
 	noteLinkingScope();
-	return linkingGeneration;
+	requestGeneration += 1;
+	return requestGeneration;
 };
 
-export const isLinkingGenerationCurrent = (generation: number): boolean => {
+export const isLinkingRequestCurrent = (generation: number): boolean => {
 	ensureScopeSubscriptions();
-	noteLinkingScope();
-	return generation === linkingGeneration;
+	return generation === requestGeneration;
 };
 
 const modelsById = (): Map<string, SimfileModel> => {
@@ -128,10 +149,10 @@ export const parseDriveFolderIdOrUrl = (input: string): string | null => {
  * before use), never authoritative identity.
  */
 export const linkingService = {
-	/** Current monotonic linking generation (see captureLinkingGeneration). */
-	captureGeneration: captureLinkingGeneration,
-	/** Whether a captured generation is still the latest (no switch since). */
-	isGenerationCurrent: isLinkingGenerationCurrent,
+	/** Current scope generation (bumped on owner/workspace switches). */
+	captureGeneration: captureScopeGeneration,
+	/** Whether a captured scope generation is still current. */
+	isGenerationCurrent: isScopeGenerationCurrent,
 
 	/** Loaded song folders (nodes with DTX files) anywhere in the tree. */
 	collectLoadedSongNodes: (nodes: TreeNode[]): TreeNode[] => {
@@ -209,8 +230,14 @@ export const linkingService = {
 		isCurrent: () => boolean
 	): Promise<DriveLinkCandidate[] | null> => {
 		if (nodes.length === 0) return [];
-		const generation = captureLinkingGeneration();
-		const stale = () => !isCurrent() || !isLinkingGenerationCurrent(generation);
+		// Per-request token: a newer same-scope discovery supersedes this
+		// one. Scope token: an A→B→A switch between checks also discards it.
+		const scopeToken = captureScopeGeneration();
+		const requestToken = captureLinkingGeneration();
+		const stale = () =>
+			!isCurrent() ||
+			!isScopeGenerationCurrent(scopeToken) ||
+			!isLinkingRequestCurrent(requestToken);
 		let results: DriveBackupDiscoveryResult[];
 		try {
 			results = await desktopHost.discoverBackupFolders(nodes.map((n) => n.path));
@@ -267,7 +294,7 @@ export const linkingService = {
 		// itself (an explicit relink of the device-linked song).
 		if (candidate.conflictSimfileId && simfileId !== candidate.conflictSimfileId) return false;
 		const isCurrent = options.isCurrent ?? (() => true);
-		const generation = captureLinkingGeneration();
+		const generation = captureScopeGeneration();
 		const expected = currentExpectedScope();
 		// The captured scope is re-verified after EVERY await: a native
 		// scope rejection (account/workspace switch while the server call
@@ -290,7 +317,7 @@ export const linkingService = {
 		}
 		// The server write landed, but the view/owner may have changed while
 		// it was pending: skip the native write and all store updates.
-		if (!isCurrent() || !scopeStillCurrent() || !isLinkingGenerationCurrent(generation))
+		if (!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation))
 			return false;
 		try {
 			await desktopHost.setWorkspaceSongLink(
@@ -303,7 +330,7 @@ export const linkingService = {
 			// A rejection after a scope switch (native expected-scope guard)
 			// is stale-view noise, not a disk failure: suppress it so no
 			// error/state surfaces under the new owner or view.
-			if (!isCurrent() || !scopeStillCurrent() || !isLinkingGenerationCurrent(generation))
+			if (!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation))
 				return false;
 			// Disk failure is surfaced distinctly from server-linked
 			// success: the server link exists (rediscovery restores it),
@@ -314,7 +341,7 @@ export const linkingService = {
 				'Drive backup link was saved on the server, but could not be saved on this device.'
 			);
 		}
-		if (!isCurrent() || !scopeStillCurrent() || !isLinkingGenerationCurrent(generation))
+		if (!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation))
 			return false;
 		workspaceStore.applySongLinkIds({ [candidate.path]: simfileId }, modelsById());
 		workspaceStore.removeDriveCandidate(candidate.path);
@@ -334,8 +361,8 @@ export const linkingService = {
 		const linked: string[] = [];
 		const failed: string[] = [];
 		let stopped = false;
-		const generation = captureLinkingGeneration();
-		const current = () => isCurrent() && isLinkingGenerationCurrent(generation);
+		const generation = captureScopeGeneration();
+		const current = () => isCurrent() && isScopeGenerationCurrent(generation);
 		for (const candidate of candidates) {
 			if (!linkingService.isBatchConfirmable(candidate)) continue;
 			if (!current()) {
@@ -370,7 +397,7 @@ export const linkingService = {
 	): Promise<boolean> => {
 		if (useServerLink && candidate.linkedSimfileId) {
 			const expected = currentExpectedScope();
-			const generation = captureLinkingGeneration();
+			const generation = captureScopeGeneration();
 			try {
 				await desktopHost.setWorkspaceSongLink(
 					candidate.path,
@@ -386,7 +413,7 @@ export const linkingService = {
 			if (
 				now.ownerId !== expected.ownerId ||
 				now.workspacePath !== expected.workspacePath ||
-				!isLinkingGenerationCurrent(generation)
+				!isScopeGenerationCurrent(generation)
 			) {
 				return false;
 			}
@@ -413,7 +440,8 @@ export const linkingService = {
 		nodes: TreeNode[],
 		isCurrent: () => boolean
 	): Promise<DriveRestoreCandidate[] | null> => {
-		const generation = captureLinkingGeneration();
+		const scopeToken = captureScopeGeneration();
+		const requestToken = captureLinkingGeneration();
 		const expected = currentExpectedScope();
 		const candidates: DriveRestoreCandidate[] = [];
 		for (const node of nodes) {
@@ -437,7 +465,13 @@ export const linkingService = {
 			} catch {
 				// Not owned (FORBIDDEN/NOT_FOUND): never offered for restore.
 			}
-			if (!isCurrent() || !isLinkingGenerationCurrent(generation)) return null;
+			// A newer collection or a scope switch discards this one.
+			if (
+				!isCurrent() ||
+				!isScopeGenerationCurrent(scopeToken) ||
+				!isLinkingRequestCurrent(requestToken)
+			)
+				return null;
 		}
 		return candidates;
 	},
@@ -453,13 +487,13 @@ export const linkingService = {
 		isCurrent: () => boolean = () => true
 	): Promise<{ linked: string[]; failed: string[]; stopped: boolean }> => {
 		const expected = currentExpectedScope();
-		const generation = captureLinkingGeneration();
+		const generation = captureScopeGeneration();
 		const scopeStillCurrent = () => {
 			const now = currentExpectedScope();
 			return (
 				now.ownerId === expected.ownerId &&
 				now.workspacePath === expected.workspacePath &&
-				isLinkingGenerationCurrent(generation)
+				isScopeGenerationCurrent(generation)
 			);
 		};
 		const linked: string[] = [];
@@ -536,7 +570,7 @@ export const linkingService = {
 		// Initiating scope, verified natively at removal time: a switch
 		// during the server unlink must not delete the new scope's entry.
 		const expected = currentExpectedScope();
-		const generation = captureLinkingGeneration();
+		const generation = captureScopeGeneration();
 		// Re-verified after EVERY await, before any store/tree update. The
 		// generation catches an A→B→A switch that restores the same values.
 		const scopeStillCurrent = () => {
@@ -544,7 +578,7 @@ export const linkingService = {
 			return (
 				now.ownerId === expected.ownerId &&
 				now.workspacePath === expected.workspacePath &&
-				isLinkingGenerationCurrent(generation)
+				isScopeGenerationCurrent(generation)
 			);
 		};
 		if (!options.localOnly) {

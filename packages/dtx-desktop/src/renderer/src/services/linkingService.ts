@@ -136,11 +136,15 @@ export const linkingService = {
 	 * `options.replace` carries explicit replacement intent for a
 	 * user-confirmed relink of a simfile that already has a (stale) source;
 	 * the server rejects a different-folder link without it.
+	 * `options.isCurrent` (view/owner generation) is rechecked after the
+	 * server write and again before the store updates: a switch while the
+	 * server request was pending must not produce the native device write
+	 * or any store mutation under the new context.
 	 */
 	confirmCandidate: async (
 		candidate: DriveLinkCandidate,
 		folderId: string | null = candidate.folderId,
-		options: { replace?: boolean } = {}
+		options: { replace?: boolean; isCurrent?: () => boolean } = {}
 	): Promise<boolean> => {
 		const simfileId = candidate.linkedSimfileId ?? candidate.candidateSimfileId;
 		if (!simfileId || !folderId) return false;
@@ -148,6 +152,7 @@ export const linkingService = {
 		// (resolveConflict), unless this confirmation is for the local id
 		// itself (an explicit relink of the device-linked song).
 		if (candidate.conflictSimfileId && simfileId !== candidate.conflictSimfileId) return false;
+		const isCurrent = options.isCurrent ?? (() => true);
 		try {
 			const result = await desktopHost.linkBackupFolder({
 				simfileId,
@@ -159,6 +164,9 @@ export const linkingService = {
 			console.warn('Drive backup link failed:', error);
 			return false;
 		}
+		// The server write landed, but the view/owner may have changed while
+		// it was pending: skip the native write and all store updates.
+		if (!isCurrent()) return false;
 		try {
 			await desktopHost.setWorkspaceSongLink(candidate.path, simfileId);
 		} catch (error) {
@@ -166,6 +174,7 @@ export const linkingService = {
 			// device persist must not undo a successful confirmation.
 			console.warn('Failed to persist device song link:', error);
 		}
+		if (!isCurrent()) return false;
 		workspaceStore.applySongLinkIds({ [candidate.path]: simfileId }, modelsById());
 		workspaceStore.removeDriveCandidate(candidate.path);
 		return true;
@@ -190,8 +199,16 @@ export const linkingService = {
 				stopped = true;
 				break;
 			}
-			const ok = await linkingService.confirmCandidate(candidate);
+			const ok = await linkingService.confirmCandidate(candidate, candidate.folderId, {
+				isCurrent
+			});
 			(ok ? linked : failed).push(candidate.path);
+			// A switch during this candidate's server request aborts the
+			// remainder (confirmCandidate already skipped its local writes).
+			if (!isCurrent()) {
+				stopped = true;
+				break;
+			}
 		}
 		return { linked, failed, stopped };
 	},
@@ -218,40 +235,49 @@ export const linkingService = {
 	},
 
 	/**
-	 * The single async unlink flow shared by WorkspaceTree and SongDetails:
-	 * clear the server source first; only on success drop the matching local
-	 * association (unless the user explicitly retains the R2-only device
-	 * link). On failure everything stays linked.
+	 * The single async unlink flow used by SongDetails: clear the server
+	 * source first; only on success drop the matching local association
+	 * (unless the user explicitly retains the R2-only device link).
+	 *
+	 * Returns the removal outcome so callers clear their own selection
+	 * state ONLY for 'removed'/'absent': 'changed' (a new association was
+	 * created mid-request) and 'failed' (server call or native removal
+	 * failed) preserve the local selection; 'retained' means the user
+	 * explicitly kept the R2-only device link.
 	 */
 	unlinkDriveFolder: async (
 		node: Pick<TreeNode, 'path' | 'linkedSimFileId'>,
 		options: { retainLocal?: boolean } = {}
-	): Promise<boolean> => {
+	): Promise<'removed' | 'absent' | 'changed' | 'failed' | 'retained'> => {
 		const simfileId = node.linkedSimFileId ? String(node.linkedSimFileId) : null;
-		if (!simfileId) return false;
+		if (!simfileId) return 'failed';
 		try {
 			await desktopHost.unlinkBackupFolder(simfileId);
 		} catch (error) {
 			console.warn('Drive backup unlink failed; local link retained:', error);
-			return false;
+			return 'failed';
 		}
-		if (!options.retainLocal) {
-			// Conditional native remove distinguishes three outcomes:
-			// 'removed' (matched entry deleted), 'absent' (no device entry —
-			// the link was server-restored, so reconcile the tree to the
-			// just-unlinked server state), and 'changed' (a new association
-			// was created mid-request; it must survive both layers).
-			let status = 'changed';
-			try {
-				status = await desktopHost.removeWorkspaceSongLink(node.path, simfileId);
-			} catch (error) {
-				console.warn('Failed to remove device song link:', error);
-			}
-			if (status === 'removed' || status === 'absent') {
-				workspaceStore.unlinkSimFileFromFolder(node.path, simfileId);
-			}
+		if (options.retainLocal) {
+			workspaceStore.removeDriveCandidate(node.path);
+			return 'retained';
+		}
+		// 'removed' (matched entry deleted) and 'absent' (no device entry —
+		// link was server-restored; reconcile tree to the just-unlinked
+		// server state) both clear the matching in-memory link. 'changed'
+		// preserves it; a native failure preserves everything.
+		let status: string;
+		try {
+			status = await desktopHost.removeWorkspaceSongLink(node.path, simfileId);
+		} catch (error) {
+			console.warn('Failed to remove device song link:', error);
+			return 'failed';
+		}
+		if (status === 'removed' || status === 'absent') {
+			workspaceStore.unlinkSimFileFromFolder(node.path, simfileId);
+			workspaceStore.removeDriveCandidate(node.path);
+			return status;
 		}
 		workspaceStore.removeDriveCandidate(node.path);
-		return true;
+		return 'changed';
 	}
 };

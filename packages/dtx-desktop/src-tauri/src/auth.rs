@@ -46,6 +46,10 @@ impl AuthSessionEpoch {
     pub(crate) fn user_id(&self) -> &str {
         &self.user_id
     }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 
 impl AuthState {
@@ -120,6 +124,37 @@ impl AuthState {
             ));
         }
         Ok(session.session_token.clone())
+    }
+
+    /// Token + epoch from ONE locked snapshot (see
+    /// `current_session_token_for_user`): discovery binds every chunk to
+    /// this pair and re-checks the generation between chunks.
+    pub(crate) async fn current_session_token_and_epoch(
+        &self,
+    ) -> Result<(String, AuthSessionEpoch)> {
+        let session = self.current_session.lock().await;
+        let session = session
+            .as_ref()
+            .ok_or_else(|| DesktopError::Message("No authenticated session".to_string()))?;
+        if session.session_token.trim().is_empty() || session.user.id.trim().is_empty() {
+            return Err(DesktopError::Message(
+                "No authenticated session".to_string(),
+            ));
+        }
+        Ok((
+            session.session_token.clone(),
+            AuthSessionEpoch {
+                user_id: session.user.id.trim().to_string(),
+                generation: self.session_generation.load(Ordering::SeqCst),
+            },
+        ))
+    }
+
+    /// Synchronous generation check for snapshot guards evaluated between
+    /// awaited chunks: every session change bumps the generation, so
+    /// equality proves no logout/login/switch landed since capture.
+    pub(crate) fn matches_generation(&self, generation: u64) -> bool {
+        self.session_generation.load(Ordering::SeqCst) == generation
     }
 
     /// Returns the authenticated Drumery user identifier from native state.

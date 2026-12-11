@@ -24,13 +24,22 @@ describe('findUnmappedPublishedMigrations', () => {
 		]);
 	});
 
-	it('ignores non-migration files in the published directory', () => {
+	it('rejects any unmapped top-level .sql file, numbered or not (Wrangler applies every *.sql)', () => {
 		expect(
 			findUnmappedPublishedMigrations([
 				...BASELINE_PUBLISHED_FILES,
 				...mappedPublished,
-				'README.md',
 				'notes.sql'
+			])
+		).toEqual(['notes.sql']);
+	});
+
+	it('ignores non-SQL files in the published directory', () => {
+		expect(
+			findUnmappedPublishedMigrations([
+				...BASELINE_PUBLISHED_FILES,
+				...mappedPublished,
+				'README.md'
 			])
 		).toEqual([]);
 	});

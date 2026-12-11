@@ -1,4 +1,4 @@
-import { and, eq, isNull, type Column, type SQL } from 'drizzle-orm';
+import { and, asc, eq, isNull, type Column, type SQL } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { decryptOAuthToken, setTokenUtil } from 'better-auth/oauth2';
 import * as authSchema from './schema';
@@ -88,6 +88,9 @@ export const hasDriveReadonlyScope = (scope: string | null | undefined): boolean
  * Selects the owner's existing Google account row (never a caller-supplied
  * user id). When `accountId` is given it must be that row; a wrong-account
  * selection resolves to null instead of falling back to another linked row.
+ * Without one, the earliest-created row wins (id tiebreak) so multi-row
+ * defaults are deterministic; callers with several rows should pass an
+ * explicit account id (the account page selector does).
  */
 export const selectOwnedGoogleAccount = async (
 	env: Env,
@@ -110,7 +113,8 @@ export const selectOwnedGoogleAccount = async (
 		.from(authSchema.account)
 		.where(
 			and(eq(authSchema.account.userId, userId), eq(authSchema.account.providerId, 'google'))
-		);
+		)
+		.orderBy(asc(authSchema.account.createdAt), asc(authSchema.account.id));
 	const row = accountId ? rows.find((candidate) => candidate.id === accountId) : rows[0];
 	return row ?? null;
 };

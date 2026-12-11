@@ -555,18 +555,23 @@ export const linkingService = {
 	 *
 	 * Returns the removal outcome so callers clear their own selection
 	 * state ONLY for 'removed'/'absent': 'changed' (a new association was
-	 * created mid-request) and 'failed' (server call or native removal
-	 * failed) preserve the local selection; 'retained' means the user
-	 * explicitly kept the R2-only device link; 'stale' means the
+	 * created mid-request) preserves the local selection; 'retained' means
+	 * the user explicitly kept the R2-only device link; 'stale' means the
 	 * owner/workspace switched (value- or generation-wise) while an await
 	 * was in flight — no store/tree state may change under the new view.
+	 * 'server-failed' (server unlink failed; local link untouched) and
+	 * 'device-failed' (server unlink succeeded; this device's entry could
+	 * not be updated/retained) are distinct so callers surface the right
+	 * failure and keep the selection either way.
 	 */
 	unlinkDriveFolder: async (
 		node: Pick<TreeNode, 'path' | 'linkedSimFileId'>,
 		options: { retainLocal?: boolean; localOnly?: boolean } = {}
-	): Promise<'removed' | 'absent' | 'changed' | 'failed' | 'retained' | 'stale'> => {
+	): Promise<
+		'removed' | 'absent' | 'changed' | 'server-failed' | 'device-failed' | 'retained' | 'stale'
+	> => {
 		const simfileId = node.linkedSimFileId ? String(node.linkedSimFileId) : null;
-		if (!simfileId) return 'failed';
+		if (!simfileId) return 'device-failed';
 		// Initiating scope, verified natively at removal time: a switch
 		// during the server unlink must not delete the new scope's entry.
 		const expected = currentExpectedScope();
@@ -587,7 +592,7 @@ export const linkingService = {
 			} catch (error) {
 				if (!scopeStillCurrent()) return 'stale';
 				console.warn('Drive backup unlink failed; local link retained:', error);
-				return 'failed';
+				return 'server-failed';
 			}
 			if (!scopeStillCurrent()) return 'stale';
 		}
@@ -608,7 +613,7 @@ export const linkingService = {
 			} catch (error) {
 				if (!scopeStillCurrent()) return 'stale';
 				console.warn('Failed to persist retained device song link:', error);
-				return 'failed';
+				return 'device-failed';
 			}
 			if (!scopeStillCurrent()) return 'stale';
 			if (retainStatus === 'changed') return 'changed';
@@ -630,7 +635,7 @@ export const linkingService = {
 		} catch (error) {
 			if (!scopeStillCurrent()) return 'stale';
 			console.warn('Failed to remove device song link:', error);
-			return 'failed';
+			return 'device-failed';
 		}
 		if (!scopeStillCurrent()) return 'stale';
 		if (status === 'removed' || status === 'absent') {

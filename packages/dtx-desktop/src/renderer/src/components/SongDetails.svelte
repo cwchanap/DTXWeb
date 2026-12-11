@@ -559,6 +559,13 @@
 		if (!targetPath || !simfileId) return;
 		const ownerAtStart = currentOwnerId;
 		const workspaceAtStart = currentWorkspacePath;
+		// Song-switch generation: A→B→A during the unlink must not clear or
+		// error the newly selected song's status panel.
+		const selectionToken = selectionGeneration;
+		const selectionStillCurrent = () =>
+			selectionGeneration === selectionToken &&
+			song.path === targetPath &&
+			String(song.linkedSimFileId) === simfileId;
 		// Server successfully confirmed there is no Drive source for this
 		// record (completed fetch returned null): the link is known R2-only,
 		// so removal is a direct native remove with no server unlink needed.
@@ -576,17 +583,24 @@
 				{ path: targetPath, linkedSimFileId: simfileId },
 				{ retainLocal: retainLocalOnUnlink, localOnly }
 			);
-			// Scope switched while the unlink was in flight: apply nothing
-			// (no error banner, no selection/state change) under the new owner.
+			// Scope or selection switched while the unlink was in flight:
+			// apply nothing (no error banner, no status/selection change)
+			// under the new owner, workspace, or song.
 			if (
 				outcome === 'stale' ||
 				currentOwnerId !== ownerAtStart ||
-				currentWorkspacePath !== workspaceAtStart
+				currentWorkspacePath !== workspaceAtStart ||
+				!selectionStillCurrent()
 			) {
 				return;
 			}
-			if (outcome === 'failed') {
-				driveBackupError = 'Drive backup unlink failed. Your link was kept.';
+			if (outcome === 'server-failed') {
+				driveBackupError = 'Drive backup unlink failed on the server. Your link was kept.';
+				return;
+			}
+			if (outcome === 'device-failed') {
+				driveBackupError =
+					'The Drive backup was removed, but this device’s link could not be updated.';
 				return;
 			}
 			driveBackup = null;

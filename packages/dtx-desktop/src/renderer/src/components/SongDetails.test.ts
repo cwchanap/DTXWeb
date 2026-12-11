@@ -3222,9 +3222,74 @@ describe('SongDetails – Drive backup panel', () => {
 		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
 		await fireEvent.click(unlinkBtn);
 		await waitFor(() => {
-			expect(screen.getByText(/unlink failed/i)).toBeInTheDocument();
+			expect(screen.getByText(/failed on the server/i)).toBeInTheDocument();
 		});
 		expect(mockDesktopHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
+	});
+
+	it('shows a distinct device failure when server unlink succeeded but the device update failed', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Backup Folder',
+			status: 'LINKED'
+		});
+		mockDesktopHost.unlinkBackupFolder.mockResolvedValue(true);
+		mockDesktopHost.removeWorkspaceSongLink.mockRejectedValue(new Error('disk full'));
+		render(SongDetails, { props: { song: linkedSong() } });
+		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
+		await fireEvent.click(unlinkBtn);
+		await waitFor(() => {
+			// Server success + device failure is not reported as a server
+			// failure; the selection/link stays visible for retry.
+			expect(screen.getByText(/device’s link could not be updated/i)).toBeInTheDocument();
+		});
+		expect(screen.queryByText(/failed on the server/i)).not.toBeInTheDocument();
+		expect(screen.getByRole('button', { name: /Unlink Drive backup/i })).toBeInTheDocument();
+	});
+
+	it('a song switch during unlink does not clear the newly selected song status', async () => {
+		const pendingUnlink = deferred<boolean>();
+		mockDesktopHost.unlinkBackupFolder.mockReturnValueOnce(pendingUnlink.promise);
+		mockDesktopHost.simfileDriveBackup.mockImplementation(async (id: string) =>
+			id === 'sim-2'
+				? {
+						simfileId: 'sim-2',
+						folderId: 'folder-b',
+						folderName: 'B Folder',
+						status: 'LINKED' as const
+					}
+				: {
+						simfileId: 'sim-1',
+						folderId: 'folder-a',
+						folderName: 'A Folder',
+						status: 'LINKED' as const
+					}
+		);
+		const songA = linkedSong();
+		const songB = makeNode('OtherSong', '/test/OtherSong', {
+			containsDtxFiles: true,
+			linkedSimFileId: 'sim-2',
+			linkedSimFile: makeLinkedSimFile() as never
+		});
+		const { rerender } = render(SongDetails, { props: { song: songA } });
+		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
+		await fireEvent.click(unlinkBtn);
+		await waitFor(() =>
+			expect(mockDesktopHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-1')
+		);
+
+		// Select song B while A's unlink is still pending: B's own status
+		// must remain visible after A's late outcome lands.
+		await rerender({ props: { song: songB } });
+		expect(await screen.findByText(/Linked to Drive backup folder/)).toBeInTheDocument();
+		pendingUnlink.resolve(true);
+		await tick();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(screen.getByText(/Linked to Drive backup folder/)).toBeInTheDocument();
+		expect(screen.queryByText(/failed on the server/i)).not.toBeInTheDocument();
+		expect(screen.queryByText(/could not be updated/i)).not.toBeInTheDocument();
 	});
 
 	it('shows STALE with relink for a moved/trashed backup folder', async () => {

@@ -68,11 +68,22 @@ describe('createAuth', () => {
 					cookiePrefix: env.AUTH_COOKIE_PREFIX,
 					crossSubDomainCookies: { enabled: true, domain: env.AUTH_COOKIE_DOMAIN }
 				}),
+				disabledPaths: ['/get-access-token', '/refresh-token'],
 				socialProviders: {
 					google: expect.objectContaining({
 						clientId: env.GOOGLE_AUTH_CLIENT_ID,
-						clientSecret: env.GOOGLE_AUTH_CLIENT_SECRET
+						clientSecret: env.GOOGLE_AUTH_CLIENT_SECRET,
+						accessType: 'offline'
 					})
+				},
+				account: {
+					encryptOAuthTokens: true,
+					updateAccountOnSignIn: false,
+					accountLinking: {
+						enabled: true,
+						disableImplicitLinking: true,
+						allowDifferentEmails: false
+					}
 				}
 			})
 		);

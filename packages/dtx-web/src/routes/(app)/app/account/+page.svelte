@@ -45,14 +45,22 @@
 		}
 	};
 
+	// Only this explicit Enable/Reconnect action requests the Drive scope,
+	// a fresh consent prompt, and a login hint; ordinary login stays
+	// identity-only. The hint is not authorization: the server re-checks the
+	// existing account row by owner/provider, scope, and refresh token.
 	const handleConnectGoogle = async (): Promise<void> => {
 		isConnecting = true;
 		error = '';
 		message = '';
 
 		try {
+			const email = user?.email;
 			const { error: linkError } = await authClient.linkSocial({
 				provider: 'google',
+				scopes: ['https://www.googleapis.com/auth/drive.readonly'],
+				additionalParams: { prompt: 'consent' },
+				loginHint: typeof email === 'string' ? email : undefined,
 				callbackURL: accountCallbackUrl('/app/account?linked=google'),
 				errorCallbackURL: accountCallbackUrl('/app/account')
 			});
@@ -150,16 +158,18 @@
 							{/if}
 						</div>
 
-						{#if !googleAccount}
-							<button
-								type="button"
-								onclick={handleConnectGoogle}
-								disabled={isConnecting}
-								class="connect-google-btn"
-							>
-								{isConnecting ? 'Connecting...' : 'Connect Google'}
-							</button>
-						{/if}
+						<button
+							type="button"
+							onclick={handleConnectGoogle}
+							disabled={isConnecting}
+							class="connect-google-btn"
+						>
+							{isConnecting
+								? 'Connecting...'
+								: googleAccount
+									? 'Reconnect Drive backup access'
+									: 'Enable Drive backup access'}
+						</button>
 					</div>
 				</div>
 			{/if}

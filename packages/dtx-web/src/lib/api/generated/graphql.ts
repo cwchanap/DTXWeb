@@ -58,6 +58,12 @@ export type SchemaDeleteResult = {
   partialDeletion?: Maybe<Scalars['Boolean']['output']>;
 };
 
+export type SchemaDriveBackupDiscoveryPage = {
+  backupRootFolderId: Scalars['ID']['output'];
+  googleAccountRowId: Scalars['ID']['output'];
+  results: Array<SchemaDriveBackupDiscoveryResult>;
+};
+
 export type SchemaDriveBackupDiscoveryResult = {
   candidates: Array<SchemaDriveFolderCandidate>;
   folderId?: Maybe<Scalars['ID']['output']>;
@@ -206,7 +212,7 @@ export type SchemaMutationUpsertUserProfileArgs = {
 };
 
 export type SchemaQuery = {
-  discoverBackupFolders: Array<SchemaDriveBackupDiscoveryResult>;
+  discoverBackupFolders: SchemaDriveBackupDiscoveryPage;
   driveBackupStatus: SchemaDriveBackupStatus;
   healthz: Scalars['String']['output'];
   me: SchemaUserProfile;

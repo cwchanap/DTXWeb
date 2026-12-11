@@ -363,7 +363,15 @@ function createWorkspaceStore() {
 				const treeStructure = state.treeStructure.map(clearNode);
 				if (!cleared) return state;
 				linkageCacheService.removeLinkage(folderPath);
-				return { ...state, treeStructure };
+				// The mounted selection must not keep the unlinked cloud
+				// identity either (its async status/model commits are also
+				// scope-guarded in SongDetails).
+				const selectedSong =
+					state.selectedSong?.path === folderPath &&
+					(!expectedSimfileId || state.selectedSong.linkedSimFileId === expectedSimfileId)
+						? { ...state.selectedSong, linkedSimFileId: null, linkedSimFile: null }
+						: state.selectedSong;
+				return { ...state, treeStructure, selectedSong };
 			});
 		},
 		setActiveSection: (section: ShellSection) =>

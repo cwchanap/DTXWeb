@@ -85,13 +85,17 @@ describe('linkage continuity across logout + different-user login', () => {
 		authStore.setUser({ id: 'user-a', email: 'a@example.com', name: 'A' });
 		workspaceStore.setPath('/ws');
 		workspaceStore.setTreeStructure([node]);
+		workspaceStore.selectSong(node);
 		linkageCacheService.saveLinkage(node.path, 'sim-a', modelA);
 
 		await authService.logout();
 
-		// In-memory links cleared, but the disposable v2 entry survives
-		// logout (candidate-only), and no native link was removed.
+		// In-memory links cleared — including the still-mounted selection's
+		// cloud identity — but the disposable v2 entry survives logout
+		// (candidate-only), and no native link was removed.
 		expect(get(workspaceStore).treeStructure[0].linkedSimFileId).toBeNull();
+		expect(get(workspaceStore).selectedSong?.linkedSimFileId).toBeNull();
+		expect(get(workspaceStore).selectedSong?.linkedSimFile).toBeNull();
 		expect(linkageCacheService.getLinkage(node.path)?.linkedSimFileId).toBe('sim-a');
 		expect(desktopHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
 

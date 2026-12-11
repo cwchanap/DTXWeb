@@ -71,6 +71,20 @@ const clearCloudLinkages = (): void => {
 
 		workspaceStore.setTreeStructure(clearLinkagesFromNodes(currentState.treeStructure));
 	}
+
+	// The selected song may stay mounted across logout, but its cloud
+	// identity must not: clear the linked id/model so no previous owner's
+	// data can be displayed (or keyed) under the next account.
+	if (
+		currentState?.selectedSong &&
+		(currentState.selectedSong.linkedSimFileId || currentState.selectedSong.linkedSimFile)
+	) {
+		workspaceStore.selectSong({
+			...currentState.selectedSong,
+			linkedSimFileId: null,
+			linkedSimFile: null
+		});
+	}
 };
 
 let authFlowGeneration = 0;

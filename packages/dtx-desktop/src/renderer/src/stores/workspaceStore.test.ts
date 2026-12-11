@@ -524,6 +524,19 @@ describe('workspaceStore', () => {
 			expect(state.treeStructure[0].linkedSimFile).toBeNull();
 		});
 
+		it('clears the selected song cloud identity on matching unlink only', () => {
+			const node = makeTreeNode('Song1', '/path/Song1');
+			workspaceStore.setTreeStructure([node]);
+			workspaceStore.linkSimFileToFolder('/path/Song1', makeSimFile(1));
+			workspaceStore.selectSong(get(workspaceStore).treeStructure[0]);
+
+			workspaceStore.unlinkSimFileFromFolder('/path/Song1', '1');
+
+			const state = get(workspaceStore);
+			expect(state.selectedSong?.linkedSimFileId).toBeNull();
+			expect(state.selectedSong?.linkedSimFile).toBeNull();
+		});
+
 		it('conditional unlink keeps a changed association', () => {
 			workspaceStore.setTreeStructure([makeTreeNode('Song1', '/path/Song1')]);
 			workspaceStore.linkSimFileToFolder('/path/Song1', makeSimFile(9));

@@ -3077,6 +3077,60 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 	});
 
+	it('discards late status and model responses after an account switch (no A data under B)', async () => {
+		const statusPending = deferred<{
+			simfileId: string;
+			folderId: string;
+			folderName: string;
+			status: 'LINKED';
+		}>();
+		const modelPending = deferred<{ success: boolean; cloudSongData: unknown }>();
+		mockDesktopHost.simfileDriveBackup.mockReturnValueOnce(statusPending.promise);
+		mockDesktopHost.fetchCloudSong.mockReturnValueOnce(modelPending.promise);
+		// ID-only link (no model yet) so BOTH the status fetch and the model
+		// fetch are in flight for account A.
+		const song = makeNode('TestSong', '/test/TestSong', {
+			containsDtxFiles: true,
+			linkedSimFileId: 'sim-1',
+			linkedSimFile: null
+		});
+		render(SongDetails, { props: { song } });
+		await waitFor(() => {
+			expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledWith('sim-1');
+			expect(mockDesktopHost.fetchCloudSong).toHaveBeenCalledWith('sim-1');
+		});
+
+		// Logout + login as a different account while A's requests pend.
+		authState = {
+			isAuthenticated: true,
+			isLoading: false,
+			user: { id: 'user-2' } as never,
+			error: null
+		};
+		notifyAuthListeners();
+		await tick();
+
+		statusPending.resolve({
+			simfileId: 'sim-1',
+			folderId: 'folder-a',
+			folderName: 'A-Only Folder',
+			status: 'LINKED'
+		});
+		modelPending.resolve({
+			success: true,
+			cloudSongData: { ...makeLinkedSimFile(), id: 'sim-1', title: 'A Model Song' }
+		});
+		await tick();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		// A's late responses must not render or write tree state under B.
+		expect(screen.queryByText(/Linked to Drive backup folder/)).not.toBeInTheDocument();
+		expect(workspaceStore.updateTreeNode).not.toHaveBeenCalledWith(
+			'/test/TestSong',
+			expect.objectContaining({ linkedSimFileId: 'sim-1' })
+		);
+	});
+
 	it('retains the local link when the server unlink fails', async () => {
 		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
 			simfileId: 'sim-1',

@@ -98,6 +98,7 @@ const initialWorkspaceState = {
 };
 let workspaceState = { ...initialWorkspaceState };
 const workspaceListeners: Array<(s: typeof workspaceState) => void> = [];
+const authListeners: Array<(s: typeof authState) => void> = [];
 
 vi.mock('../stores/workspaceStore', () => ({
 	workspaceStore: {
@@ -145,15 +146,24 @@ vi.mock('../stores/authStore', () => ({
 	authStore: {
 		subscribe: vi.fn((cb: (s: typeof authState) => void) => {
 			cb(authState);
-			return () => {};
+			authListeners.push(cb);
+			return () => {
+				const index = authListeners.indexOf(cb);
+				if (index >= 0) authListeners.splice(index, 1);
+			};
 		})
 	}
 }));
+
+const notifyAuthListeners = (): void => {
+	authListeners.forEach((cb) => cb(authState));
+};
 
 import SongDetails from './SongDetails.svelte';
 import SnippetHost from '../test/SnippetHost.svelte';
 import CloudSongAutocomplete from './CloudSongAutocomplete.svelte';
 import { workspaceStore } from '../stores/workspaceStore';
+import { pendingDeviceLinkStore } from '../stores/pendingDeviceLinkStore';
 import { editorMappingStore } from '../stores/editorMappingStore';
 import { ChartDetail } from '@dtx/common/components';
 import { googleDriveStore } from '../stores/googleDriveStore';
@@ -228,6 +238,8 @@ describe('SongDetails', () => {
 		messages = en;
 		workspaceState = { ...initialWorkspaceState };
 		workspaceListeners.length = 0;
+		authListeners.length = 0;
+		pendingDeviceLinkStore.reset();
 		authState = { isAuthenticated: false, isLoading: false, user: null, error: null };
 		vi.clearAllMocks();
 		vi.stubGlobal('crypto', {
@@ -3002,6 +3014,11 @@ describe('SongDetails', () => {
 
 describe('SongDetails – Drive backup panel', () => {
 	beforeEach(() => {
+		// Module-level pending store outlives component mounts by design;
+		// reset it between tests (this describe is a sibling of the main
+		// SongDetails describe, whose beforeEach does not run here).
+		pendingDeviceLinkStore.reset();
+		authListeners.length = 0;
 		authState = {
 			isAuthenticated: true,
 			isLoading: false,
@@ -3107,9 +3124,19 @@ describe('SongDetails – Drive backup panel', () => {
 				'sim-1'
 			);
 		});
-		// Changed mid-request: selection keeps its (new) association and the
-		// store link is not cleared.
-		expect(song.linkedSimFileId).toBe('sim-1');
+		// Changed mid-request: the SELECTION keeps its association. Assert on
+		// ID-derived UI, not the input object (the component clears by
+		// reassignment, so `song.linkedSimFileId` would read 'sim-1' either
+		// way): with the id still set, the backup panel renders its linked
+		// branch (retain choice + unlink button) and the linked-song header
+		// (Open Editor) stays mounted.
+		await waitFor(() => {
+			expect(
+				screen.getByRole('button', { name: /Unlink Drive backup/i })
+			).toBeInTheDocument();
+			expect(screen.getByRole('checkbox')).toBeInTheDocument();
+			expect(screen.getByRole('button', { name: /Open Editor/i })).toBeInTheDocument();
+		});
 		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
 	});
 
@@ -3126,13 +3153,21 @@ describe('SongDetails – Drive backup panel', () => {
 		render(SongDetails, { props: { song } });
 		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
 		await fireEvent.click(unlinkBtn);
-		// Absent reconciles: store link cleared (matching id) and the panel
-		// drops back to the not-linked state for the selection.
+		// Absent reconciles: store link cleared (matching id) and the
+		// SELECTION is cleared — proven by ID-derived UI disappearing, not
+		// the "not linked" text (that text also renders in the linked-id
+		// branch while the id remains set). Cleared selection: no unlink
+		// button / retain checkbox in the panel, no linked-song header.
 		await waitFor(() => {
 			expect(workspaceStore.unlinkSimFileFromFolder).toHaveBeenCalledWith(
 				'/test/TestSong',
 				'sim-1'
 			);
+			expect(
+				screen.queryByRole('button', { name: /Unlink Drive backup/i })
+			).not.toBeInTheDocument();
+			expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+			expect(screen.queryByRole('button', { name: /Open Editor/i })).not.toBeInTheDocument();
 			expect(screen.getByText(/Not linked to a Drive backup folder/)).toBeInTheDocument();
 		});
 	});
@@ -3550,5 +3585,180 @@ describe('SongDetails – Drive backup panel', () => {
 			mockHostInvoke.mock.calls.filter(([channel]) => channel === 'create-simfile-record')
 		).toHaveLength(1);
 		expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledTimes(2);
+	});
+
+	const saveViaChartDetail = async (): Promise<void> => {
+		const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+		await props?.$$events?.onSave?.({
+			detail: {
+				displayId: 42,
+				publishDate: '2024-01-01',
+				isPublished: false,
+				downloadUrl: '',
+				videoPreviewUrl: ''
+			}
+		});
+	};
+
+	const mockCreateFailingPersist = (simfileIdForPath: (path: string) => string): void => {
+		mockHostInvoke.mockImplementation(async (channel: string, data?: { songPath?: string }) => {
+			if (channel === 'get-next-display-id') return 42;
+			if (channel === 'parse-dtx-files') return { bpm: 120, artist: 'Artist', levels: [] };
+			if (channel === 'create-simfile-record') {
+				const simfileId = simfileIdForPath(String(data?.songPath ?? ''));
+				return {
+					success: true,
+					simfileId,
+					data: { ...makeLinkedSimFile(), id: Number(simfileId) }
+				};
+			}
+			return { files: [] };
+		});
+	};
+
+	it('pending recovery survives unmount/remount (close/reopen details)', async () => {
+		mockDesktopHost.setWorkspaceSongLink
+			.mockRejectedValueOnce(new Error('disk full'))
+			.mockResolvedValue(undefined);
+		mockCreateFailingPersist(() => '73');
+		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
+		const { unmount } = render(SongDetails, { props: { song } });
+		await saveViaChartDetail();
+		expect(
+			await screen.findByRole('button', { name: /Link existing song on this device/i })
+		).toBeInTheDocument();
+		// Closing details unmounts the component; reopening must recover the
+		// pending banner without a second server create.
+		unmount();
+		render(SongDetails, { props: { song } });
+		const retryBtn = await screen.findByRole('button', {
+			name: /Link existing song on this device/i
+		});
+		expect(
+			mockHostInvoke.mock.calls.filter(([channel]) => channel === 'create-simfile-record')
+		).toHaveLength(1);
+		await fireEvent.click(retryBtn);
+		await waitFor(() => {
+			expect(workspaceStore.linkSimFileToFolder).toHaveBeenCalledWith(
+				'/test/TestSong',
+				expect.objectContaining({ id: 73 })
+			);
+		});
+		expect(
+			mockHostInvoke.mock.calls.filter(([channel]) => channel === 'create-simfile-record')
+		).toHaveLength(1);
+		expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledTimes(2);
+	});
+
+	it('multiple pending songs: a second failure does not overwrite the first', async () => {
+		let persistCalls = 0;
+		mockDesktopHost.setWorkspaceSongLink.mockImplementation(async () => {
+			persistCalls += 1;
+			if (persistCalls <= 2) throw new Error('disk full');
+		});
+		mockCreateFailingPersist((path) => (path.includes('SongA') ? '73' : '74'));
+		const songA = makeNode('SongA', '/test/SongA', { containsDtxFiles: true });
+		const songB = makeNode('SongB', '/test/SongB', { containsDtxFiles: true });
+		const { rerender } = render(SongDetails, { props: { song: songA } });
+		await saveViaChartDetail();
+		expect(
+			await screen.findByRole('button', { name: /Link existing song on this device/i })
+		).toBeInTheDocument();
+		await rerender({ props: { song: songB } });
+		await saveViaChartDetail();
+		expect(
+			await screen.findByRole('button', { name: /Link existing song on this device/i })
+		).toBeInTheDocument();
+		// Back on SongA its pending entry survived SongB's failed create.
+		await rerender({ props: { song: songA } });
+		await fireEvent.click(
+			await screen.findByRole('button', { name: /Link existing song on this device/i })
+		);
+		await waitFor(() => {
+			expect(workspaceStore.linkSimFileToFolder).toHaveBeenCalledWith(
+				'/test/SongA',
+				expect.objectContaining({ id: 73 })
+			);
+		});
+		expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalledWith(
+			'/test/SongB',
+			expect.anything()
+		);
+		// SongB is still pending after SongA recovered.
+		await rerender({ props: { song: songB } });
+		expect(
+			await screen.findByRole('button', { name: /Link existing song on this device/i })
+		).toBeInTheDocument();
+		expect(
+			mockHostInvoke.mock.calls.filter(([channel]) => channel === 'create-simfile-record')
+		).toHaveLength(2);
+	});
+
+	it('pending recovery is hidden and not executed after an account switch (same song)', async () => {
+		mockDesktopHost.setWorkspaceSongLink
+			.mockRejectedValueOnce(new Error('disk full'))
+			.mockResolvedValue(undefined);
+		mockCreateFailingPersist(() => '73');
+		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
+		render(SongDetails, { props: { song } });
+		await saveViaChartDetail();
+		expect(
+			await screen.findByRole('button', { name: /Link existing song on this device/i })
+		).toBeInTheDocument();
+		expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledTimes(1);
+		// Switch account with the same song still selected.
+		authState = {
+			isAuthenticated: true,
+			isLoading: false,
+			user: { id: 'user-2' } as never,
+			error: null
+		};
+		notifyAuthListeners();
+		await waitFor(() => {
+			expect(
+				screen.queryByRole('button', { name: /Link existing song on this device/i })
+			).not.toBeInTheDocument();
+		});
+		// No cross-owner write of the previous owner's record happened.
+		expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledTimes(1);
+		expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalled();
+		// Switching back re-scopes the same pending entry (not deleted).
+		authState = {
+			isAuthenticated: true,
+			isLoading: false,
+			user: { id: 'user-1' } as never,
+			error: null
+		};
+		notifyAuthListeners();
+		expect(
+			await screen.findByRole('button', { name: /Link existing song on this device/i })
+		).toBeInTheDocument();
+	});
+
+	it('pending recovery is scoped to the workspace (hidden after a workspace switch)', async () => {
+		workspaceState = { ...workspaceState, path: '/ws-1' };
+		mockDesktopHost.setWorkspaceSongLink
+			.mockRejectedValueOnce(new Error('disk full'))
+			.mockResolvedValue(undefined);
+		mockCreateFailingPersist(() => '73');
+		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
+		render(SongDetails, { props: { song } });
+		await saveViaChartDetail();
+		expect(
+			await screen.findByRole('button', { name: /Link existing song on this device/i })
+		).toBeInTheDocument();
+		workspaceState = { ...workspaceState, path: '/ws-2' };
+		workspaceListeners.forEach((cb) => cb(workspaceState));
+		await waitFor(() => {
+			expect(
+				screen.queryByRole('button', { name: /Link existing song on this device/i })
+			).not.toBeInTheDocument();
+		});
+		expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledTimes(1);
+		workspaceState = { ...workspaceState, path: '/ws-1' };
+		workspaceListeners.forEach((cb) => cb(workspaceState));
+		expect(
+			await screen.findByRole('button', { name: /Link existing song on this device/i })
+		).toBeInTheDocument();
 	});
 });

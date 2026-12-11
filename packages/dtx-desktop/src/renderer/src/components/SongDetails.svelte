@@ -2,6 +2,10 @@
 	import { Music, X, Link, Search, Upload } from '@lucide/svelte';
 	import { _ } from 'svelte-i18n';
 	import { workspaceStore, type TreeNode } from '$lib/stores/workspaceStore';
+	import {
+		pendingDeviceLinkStore,
+		pendingDeviceLinkKey
+	} from '$lib/stores/pendingDeviceLinkStore';
 	import { settingsStore } from '$lib/stores/settingsStore';
 	import { editorMappingStore } from '$lib/stores/editorMappingStore';
 	import { authStore } from '$lib/stores/authStore';
@@ -334,14 +338,36 @@
 	// state can be shown instead of silently implying "unlinked".
 	// A server record created moments ago whose device-link write failed:
 	// retrying the create would duplicate the record, so recovery re-links
-	// THIS id instead (see handleRetryPendingDeviceLink).
-	let pendingDeviceLink = $state<{
-		path: string;
-		simfileId: string;
-		model: SimfileModel;
-		messageKey: 'googleDrive.songDetails.draftSaved' | 'googleDrive.songDetails.published';
-	} | null>(null);
-	let pendingDeviceLinkError = $state<string | null>(null);
+	// THIS id instead (see handleRetryPendingDeviceLink). Entries live in a
+	// module-level store keyed by owner + workspace + song path: they survive
+	// this component unmounting, several songs can be pending at once, and an
+	// account/workspace switch hides (never executes) another scope's entry.
+	const currentOwnerId = $derived($authStore.user?.id ? String($authStore.user.id) : '');
+	const currentWorkspacePath = $derived($workspaceStore.path || '');
+	const pendingDeviceLink = $derived(
+		$pendingDeviceLinkStore.get(
+			pendingDeviceLinkKey(currentOwnerId, currentWorkspacePath, song.path)
+		)
+	);
+
+	const recordPendingDeviceLink = (
+		ownerId: string,
+		workspacePath: string,
+		path: string,
+		simfileId: string,
+		model: SimfileModel,
+		messageKey: 'googleDrive.songDetails.draftSaved' | 'googleDrive.songDetails.published'
+	): void => {
+		pendingDeviceLinkStore.set({
+			ownerId,
+			workspacePath,
+			path,
+			simfileId,
+			model,
+			messageKey,
+			error: null
+		});
+	};
 	let driveBackup = $state<SimfileDriveBackupInfo | null>(null);
 	let driveBackupKey = $state<string | null>(null);
 	let driveBackupError = $state<string | null>(null);
@@ -372,17 +398,31 @@
 	const handleRetryPendingDeviceLink = async (): Promise<void> => {
 		const pending = pendingDeviceLink;
 		if (!pending) return;
+		// Execute recovery only in the scope that created the record: after
+		// an account/workspace switch this entry is hidden, and even a stale
+		// click must never write the previous owner's id for the new owner.
+		if (pending.ownerId !== currentOwnerId || pending.workspacePath !== currentWorkspacePath) {
+			return;
+		}
+		const pendingKey = pendingDeviceLinkKey(
+			pending.ownerId,
+			pending.workspacePath,
+			pending.path
+		);
 		const localActionKey = getLocalSongActionKey(song, $workspaceStore.path || '');
 		const localAction = beginLocalSongAction(localActionKey, 'create');
 		if (!localAction) return;
-		pendingDeviceLinkError = null;
+		pendingDeviceLinkStore.setError(pendingKey, null);
 		try {
 			if (!(await persistSongLink(pending.path, pending.simfileId))) {
-				pendingDeviceLinkError = 'The link on this device could not be saved. Try again.';
+				pendingDeviceLinkStore.setError(
+					pendingKey,
+					'The link on this device could not be saved. Try again.'
+				);
 				return;
 			}
 			workspaceStore.linkSimFileToFolder(pending.path, pending.model);
-			pendingDeviceLink = null;
+			pendingDeviceLinkStore.clear(pendingKey);
 			if (song.path === pending.path) {
 				song = {
 					...song,
@@ -530,10 +570,13 @@
 
 	const handleCreateLinkedDraftForFolder = (folderId: string | null): void => {
 		if (!folderId || !song.path) return;
-		// Already-created record awaiting device-link recovery: re-link it
-		// via the banner instead of creating a duplicate draft.
-		if (pendingDeviceLink && pendingDeviceLink.path === song.path) return;
+		// Already-created record awaiting device-link recovery (in this
+		// owner/workspace scope): re-link it via the banner instead of
+		// creating a duplicate draft.
+		if (pendingDeviceLink) return;
 		const targetPath = song.path;
+		const ownerId = currentOwnerId;
+		const workspacePath = currentWorkspacePath;
 		void runBackupAction(async () => {
 			await ensureParsedForCurrentSong(targetPath);
 			const result = await desktopHost.createLinkedDraft({
@@ -558,13 +601,14 @@
 			if (!(await persistSongLink(targetPath, newId))) {
 				// Keep the created id for recovery instead of throwing it
 				// away: a retry must re-link this record, not create another.
-				pendingDeviceLink = {
-					path: targetPath,
-					simfileId: newId,
+				recordPendingDeviceLink(
+					ownerId,
+					workspacePath,
+					targetPath,
+					newId,
 					model,
-					messageKey: 'googleDrive.songDetails.draftSaved'
-				};
-				pendingDeviceLinkError = null;
+					'googleDrive.songDetails.draftSaved'
+				);
 				return false;
 			}
 			workspaceStore.linkSimFileToFolder(targetPath, model);
@@ -692,12 +736,13 @@
 		const targetSong = song;
 		const targetPath = song.path;
 		const workspacePath = $workspaceStore.path || '';
+		const ownerId = currentOwnerId;
 		const localActionKey = getLocalSongActionKey(targetSong, workspacePath);
 		const primaryOutcomeKey = getPrimaryOutcomeKey(targetSong, workspacePath);
 		// A previous attempt already created the server record and only its
 		// device-link write failed: never create a second record — the
 		// recovery banner re-links the existing id.
-		if (pendingDeviceLink && pendingDeviceLink.path === targetPath) {
+		if (pendingDeviceLinkStore.getFor(ownerId, workspacePath, targetPath)) {
 			const outcome = {
 				id: ++primaryOutcomeSequence,
 				message:
@@ -774,15 +819,16 @@
 					// unlinked, and the created id is kept for the recovery
 					// action (a retry must not create a second record).
 					if (!(await persistSongLink(targetPath, savedSimfileId))) {
-						pendingDeviceLink = {
-							path: targetPath,
-							simfileId: savedSimfileId,
-							model: linkedSimfile,
-							messageKey: published
+						recordPendingDeviceLink(
+							ownerId,
+							workspacePath,
+							targetPath,
+							savedSimfileId,
+							linkedSimfile,
+							published
 								? 'googleDrive.songDetails.published'
 								: 'googleDrive.songDetails.draftSaved'
-						};
-						pendingDeviceLinkError = null;
+						);
 						return {
 							success: false,
 							error: 'Song saved on the server, but the link on this device could not be saved.'
@@ -1592,8 +1638,8 @@
 {#if pendingDeviceLink && pendingDeviceLink.path === song.path && pendingDeviceLink.simfileId !== song.linkedSimFileId && $authStore.isAuthenticated}
 	<div class="border-amber/40 bg-amber/10 m-4 space-y-2 rounded-lg border p-3">
 		<p class="text-amber text-sm">{$_('googleDrive.backup.deviceLinkFailed')}</p>
-		{#if pendingDeviceLinkError}
-			<p class="text-red text-sm">{pendingDeviceLinkError}</p>
+		{#if pendingDeviceLink.error}
+			<p class="text-red text-sm">{pendingDeviceLink.error}</p>
 		{/if}
 		<button
 			class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none disabled:opacity-50"

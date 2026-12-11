@@ -185,6 +185,50 @@ describe('linkingService discovery', () => {
 		expect(candidates.map((c) => linkingService.isBatchConfirmable(c))).toEqual([false, false]);
 	});
 
+	it('overlapping same-scope discoveries are latest-wins', async () => {
+		let resolveFirst!: (value: typeof rows) => void;
+		let resolveSecond!: (value: typeof rows) => void;
+		const rows = [result({ linkedSimfileId: 'sim-1' })];
+		mockHost.discoverBackupFolders
+			.mockReturnValueOnce(
+				new Promise<typeof rows>((resolve) => {
+					resolveFirst = resolve;
+				})
+			)
+			.mockReturnValueOnce(
+				new Promise<typeof rows>((resolve) => {
+					resolveSecond = resolve;
+				})
+			);
+		const node = makeNode({});
+		const first = linkingService.discoverCandidates([node], () => true);
+		const second = linkingService.discoverCandidates([node], () => true);
+		// Newer request completes first; its result is the one that applies.
+		resolveSecond(rows);
+		await expect(second).resolves.toHaveLength(1);
+		resolveFirst(rows);
+		// The older response is stale even though the scope never changed.
+		await expect(first).resolves.toBeNull();
+	});
+
+	it('an A→B→A switch discards the older request even with no new request', async () => {
+		let resolveRequest!: (value: typeof rows) => void;
+		const rows = [result({ linkedSimfileId: 'sim-1' })];
+		mockHost.discoverBackupFolders.mockReturnValueOnce(
+			new Promise<typeof rows>((resolve) => {
+				resolveRequest = resolve;
+			})
+		);
+		const pending = linkingService.discoverCandidates([makeNode({})], () => true);
+		// Leave and return to the same values while the request is pending.
+		mockScope.userId = 'user-2';
+		mockScope.emit();
+		mockScope.userId = 'user-1';
+		mockScope.emit();
+		resolveRequest(rows);
+		await expect(pending).resolves.toBeNull();
+	});
+
 	it('discoverCandidates owner-validates v2 candidates and drops wrong-account ids', async () => {
 		const node = makeNode({});
 		mockHost.discoverBackupFolders.mockResolvedValue([result()]);

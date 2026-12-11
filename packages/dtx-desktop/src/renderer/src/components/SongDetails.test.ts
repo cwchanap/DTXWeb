@@ -3079,6 +3079,60 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 	});
 
+	it('discards a stale null status lookup across an A→B→A switch (no bypass)', async () => {
+		const aFirst = deferred<null>();
+		const bLookup = deferred<null>();
+		const aLatest = deferred<{
+			simfileId: string;
+			folderId: string;
+			folderName: string;
+			status: 'LINKED';
+		}>();
+		mockDesktopHost.simfileDriveBackup
+			.mockReturnValueOnce(aFirst.promise)
+			.mockReturnValueOnce(bLookup.promise)
+			.mockReturnValueOnce(aLatest.promise);
+		const songA = linkedSong();
+		const songB = makeNode('OtherSong', '/test/OtherSong', {
+			containsDtxFiles: true,
+			linkedSimFileId: 'sim-2',
+			linkedSimFile: makeLinkedSimFile() as never
+		});
+		const { rerender } = render(SongDetails, { props: { song: songA } });
+		await waitFor(() =>
+			expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledWith('sim-1')
+		);
+		await rerender({ props: { song: songB } });
+		await waitFor(() =>
+			expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledWith('sim-2')
+		);
+		await rerender({ props: { song: songA } });
+		await waitFor(() => expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledTimes(3));
+
+		// The oldest A lookup resolves null while a newer A lookup is
+		// pending: it must not be recorded as confirmed-null (which would
+		// enable the direct-native server bypass).
+		aFirst.resolve(null);
+		await tick();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(
+			screen.queryByRole('button', { name: /Unlink Drive backup/i })
+		).not.toBeInTheDocument();
+
+		// The latest lookup applies and unlink uses the server path.
+		aLatest.resolve({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Backup Folder',
+			status: 'LINKED'
+		});
+		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
+		await fireEvent.click(unlinkBtn);
+		await waitFor(() => {
+			expect(mockDesktopHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-1');
+		});
+	});
+
 	it('shows LINKED folder and unlinks through the server flow, clearing local link on success', async () => {
 		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
 			simfileId: 'sim-1',

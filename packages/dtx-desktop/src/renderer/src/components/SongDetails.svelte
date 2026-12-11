@@ -377,6 +377,10 @@
 	let driveBackupError = $state<string | null>(null);
 	let retainLocalOnUnlink = $state(false);
 	let backupFetchKey = '';
+	// Monotonic per-request sequence: a newer status lookup (new selection,
+	// account, workspace, or A→B→A) supersedes any response still in flight,
+	// so a stale null can never be recorded as confirmed-null.
+	let statusRequestSeq = 0;
 	const backupCandidate = $derived(
 		$workspaceStore.driveCandidates?.find((c) => c.path === song.path)
 	);
@@ -489,6 +493,8 @@
 		const simfileId = song.linkedSimFileId ? String(song.linkedSimFileId) : null;
 		const path = song.path;
 		if (!key || !simfileId || !$authStore.isAuthenticated) {
+			// Invalidate any in-flight lookup before clearing the panel.
+			statusRequestSeq += 1;
 			driveBackup = null;
 			driveBackupKey = null;
 			driveBackupNullKey = null;
@@ -497,11 +503,13 @@
 		}
 		if (backupFetchKey === key) return;
 		backupFetchKey = key;
+		const requestSeq = ++statusRequestSeq;
 		// Initiating scope: every commit below is discarded when the
 		// owner/workspace changed while the request was in flight.
 		const requestOwnerId = currentOwnerId;
 		const requestWorkspacePath = currentWorkspacePath;
 		const stillScoped = () =>
+			statusRequestSeq === requestSeq &&
 			currentOwnerId === requestOwnerId &&
 			currentWorkspacePath === requestWorkspacePath &&
 			song.path === path &&

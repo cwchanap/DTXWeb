@@ -423,9 +423,10 @@ export const workspaceService = {
 		const snapshot = getWorkspaceSnapshot();
 		const userId = get(authStore).user?.id ?? null;
 		if (!userId || !snapshot.path) return;
-		// Monotonic linking generation: an A→B→A owner/workspace switch
-		// inside this request window discards the response even though
-		// every value comparison would pass again.
+		// Scope generation: an A→B→A owner/workspace switch inside this
+		// request window discards the response even though every value
+		// comparison would pass again. (Read-request latest-wins is handled
+		// inside discoverCandidates/collectRestoreCandidates.)
 		const linkingGeneration = linkingService.captureGeneration?.() ?? null;
 		const isCurrent = () =>
 			workspaceService.isTransitionCurrent(transition) &&

@@ -2969,9 +2969,9 @@ fn chunked_discovery_paths(workspace: &std::path::Path) -> Vec<String> {
     song_paths
 }
 
-fn discovery_request_count<'a>(
-    requests: &'a [wiremock::Request],
-) -> impl Iterator<Item = &'a wiremock::Request> {
+fn discovery_request_count(
+    requests: &[wiremock::Request],
+) -> impl Iterator<Item = &wiremock::Request> {
     requests.iter().filter(|request| {
         let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
         body.get("query")

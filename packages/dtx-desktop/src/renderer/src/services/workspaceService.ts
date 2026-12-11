@@ -34,6 +34,7 @@ const beginWorkspaceTransition = (): number => {
 	// A previous root/view's Drive candidates must never linger into the new
 	// view, where "Link all" could confirm songs the user is not looking at.
 	workspaceStore.clearDriveCandidates();
+	workspaceStore.setDriveRestoreCandidates([]);
 	return workspaceTransitionGeneration;
 };
 
@@ -492,14 +493,35 @@ export const workspaceService = {
 							return nowId === linkSnapshotByPath.get(candidate.path);
 						})
 					: discovered;
-				if (!candidates || !isCurrent()) {
-					// Failed discovery must not leave a previous view's
-					// confirmable list actionable in this view.
-					if (mode === 'replace' && isCurrent()) {
-						workspaceStore.clearDriveCandidates();
+				if (!candidates) {
+					// Discovery unavailable (e.g. gated off): failed discovery
+					// must not leave a previous view's confirmable list
+					// actionable, but previously-linked songs must not simply
+					// vanish on upgrades — offer the owner-validated restore
+					// step instead (preview + explicit confirm writes native
+					// song_links; collection itself writes nothing).
+					if (isCurrent()) {
+						if (mode === 'replace') {
+							workspaceStore.clearDriveCandidates();
+						}
+						void linkingService
+							.collectRestoreCandidates(
+								currentSongNodes.length > 0 ? currentSongNodes : songNodes,
+								isCurrent
+							)
+							.then((restore) => {
+								if (restore && isCurrent()) {
+									workspaceStore.setDriveRestoreCandidates(restore);
+								}
+							})
+							.catch(() => undefined);
 					}
 					return;
 				}
+				if (!isCurrent()) return;
+				// Discovery restored server links directly; any restore-step
+				// offer from a previous (gated-off) pass is now superseded.
+				workspaceStore.setDriveRestoreCandidates([]);
 
 				// A fresh tree load (initial/subworkspace view) replaces the
 				// candidate set; an expansion merges into it. Either way the

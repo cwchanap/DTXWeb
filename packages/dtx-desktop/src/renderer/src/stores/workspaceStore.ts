@@ -45,6 +45,19 @@ export interface DriveLinkCandidate {
 	conflictSimfileId: string | null;
 }
 
+/**
+ * One previously-linked song offered by the restore step (upgrade path):
+ * an owner-validated id that is not yet in native song_links. Nothing is
+ * written until the user confirms the restore preview.
+ */
+export interface DriveRestoreCandidate {
+	path: string;
+	name: string;
+	simfileId: string;
+	folderId: string | null;
+	folderName: string | null;
+}
+
 export interface WorkspaceState {
 	libraryView: LibraryView;
 	selectionRevision: number;
@@ -65,6 +78,7 @@ export interface WorkspaceState {
 	activeSection: ShellSection;
 	driveCandidates: DriveLinkCandidate[];
 	driveLoadedSongCount: number;
+	driveRestoreCandidates: DriveRestoreCandidate[];
 }
 
 export type GoogleDriveFields = {
@@ -88,7 +102,8 @@ const initialState: WorkspaceState = {
 	showNewSong: false,
 	activeSection: 'library',
 	driveCandidates: [],
-	driveLoadedSongCount: 0
+	driveLoadedSongCount: 0,
+	driveRestoreCandidates: []
 };
 
 // Helper function to update tree nodes recursively
@@ -188,6 +203,8 @@ function createWorkspaceStore() {
 			})),
 		clearDriveCandidates: () =>
 			update((state) => ({ ...state, driveCandidates: [], driveLoadedSongCount: 0 })),
+		setDriveRestoreCandidates: (candidates: DriveRestoreCandidate[]) =>
+			update((state) => ({ ...state, driveRestoreCandidates: candidates })),
 		removeDriveCandidate: (folderPath: string) =>
 			update((state) => ({
 				...state,
@@ -248,6 +265,7 @@ function createWorkspaceStore() {
 				libraryView: { ...initialState.libraryView },
 				driveCandidates: [],
 				driveLoadedSongCount: 0,
+				driveRestoreCandidates: [],
 				path: null,
 				rootId: null,
 				currentSubWorkspace: null,

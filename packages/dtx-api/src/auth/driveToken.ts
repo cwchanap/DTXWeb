@@ -294,34 +294,13 @@ const resolveDriveToken = async (
 	}
 };
 
-/**
- * Trusted server-only access-token resolution for the selected owned row
- * (local decrypt + conditional direct refresh; BA's writing
- * `getAccessToken` is not used on this path). The token is returned only
- * to Worker code and must never reach a response, log, or IPC payload.
- * Returns null when the row is not an owned Google row with the Drive scope
- * and a refresh token, or when no usable token can be resolved.
- */
-export const getDriveAccessToken = async (
-	env: Env,
-	userId: string,
-	accountId?: string,
-	deps: DriveTokenDeps = {}
-): Promise<string | null> => {
-	const row = await selectOwnedGoogleAccount(env, userId, accountId);
-	if (!row || !hasDriveReadonlyScope(row.scope) || !row.refreshToken) return null;
-	const resolution = await resolveDriveToken(env, userId, row, deps);
-	return resolution.kind === 'token' ? resolution.accessToken : null;
-};
-
 /** One Drive operation against a resolved token, classified for retry. */
 export type DriveOpResult<T> =
 	| { kind: 'ok'; value: T }
 	| { kind: 'unauthorized' }
 	| { kind: 'authorization-rejected' }
 	| { kind: 'unavailable' }
-	| { kind: 'incomplete' }
-	| { kind: 'too-large' };
+	| { kind: 'incomplete' };
 
 export type DriveRunResult<T> =
 	| { kind: 'ok'; value: T }
@@ -331,7 +310,6 @@ export type DriveRunResult<T> =
 			hasRefreshToken: boolean;
 	  }
 	| { kind: 'setup-required' }
-	| { kind: 'too-large' }
 	| { kind: 'unavailable' };
 
 /**
@@ -373,7 +351,6 @@ export const runWithDriveToken = async <T>(
 
 	const mapResult = (result: DriveOpResult<T>): DriveRunResult<T> => {
 		if (result.kind === 'ok') return result;
-		if (result.kind === 'too-large') return { kind: 'too-large' };
 		if (result.kind === 'authorization-rejected') {
 			return {
 				kind: 'reconnect-required',

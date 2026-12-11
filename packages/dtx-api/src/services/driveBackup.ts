@@ -22,16 +22,6 @@ export type DriveListResult =
 	| { kind: 'unauthorized' }
 	| { kind: 'unavailable' };
 
-export type DriveReadResult =
-	| { kind: 'ok'; text: string }
-	| { kind: 'too-large' }
-	| { kind: 'authorization-rejected' }
-	| { kind: 'unauthorized' }
-	| { kind: 'unavailable' };
-
-/** Hard cap on bytes buffered from a Drive file read (bounded stream read). */
-export const MAX_DRIVE_READ_BYTES = 64 * 1024;
-
 const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
 const AUTHORIZATION_REASONS = new Set(['insufficientFilePermissions', 'insufficientScopes']);
 
@@ -118,58 +108,6 @@ export const listAllDriveChildFolders = async (
 	// Page cap reached with more pages pending: never report partial
 	// contents as a complete listing.
 	return { kind: 'incomplete' };
-};
-
-/**
- * Small file-content read (`alt=media`) for the gate smoke test. Reads the
- * response as a bounded stream: buffering stops (and the body is cancelled)
- * as soon as `maxBytes` is exceeded, so a large Drive file cannot exhaust
- * Worker memory. Beyond the cap the result is an explicit `too-large`.
- */
-export const readDriveFileText = async (
-	accessToken: string,
-	fileId: string,
-	fetchImpl: DriveFetch = fetch,
-	maxBytes: number = MAX_DRIVE_READ_BYTES
-): Promise<DriveReadResult> => {
-	let response: Response;
-	try {
-		response = await fetchImpl(`${DRIVE_FILES_URL}/${encodeURIComponent(fileId)}?alt=media`, {
-			headers: { Authorization: `Bearer ${accessToken}` }
-		});
-	} catch {
-		return { kind: 'unavailable' };
-	}
-	const classification = await classifyErrorResponse(response);
-	if (classification !== 'ok') return { kind: classification };
-	if (!response.body) return { kind: 'unavailable' };
-	const reader = response.body.getReader();
-	const chunks: Uint8Array[] = [];
-	let total = 0;
-	try {
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			if (!value) continue;
-			total += value.byteLength;
-			if (total > maxBytes) {
-				await reader.cancel().catch(() => {});
-				return { kind: 'too-large' };
-			}
-			chunks.push(value);
-		}
-	} catch {
-		return { kind: 'unavailable' };
-	} finally {
-		reader.releaseLock();
-	}
-	const bytes = new Uint8Array(total);
-	let offset = 0;
-	for (const chunk of chunks) {
-		bytes.set(chunk, offset);
-		offset += chunk.byteLength;
-	}
-	return { kind: 'ok', text: new TextDecoder().decode(bytes) };
 };
 
 export const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';

@@ -46,9 +46,11 @@
 	// The explicit selection wins, then the live-validated status row,
 	// then the linked-accounts list — so a reconnected replacement
 	// account (new row id after the configured row was deleted) never
-	// leaves root selection hidden.
+	// leaves root selection hidden. NOTE: listAccounts entries carry both
+	// `id` (the database row id the API selects by) and `accountId` (the
+	// provider subject) — only `id` is a valid account selector value.
 	let rootAccountId = $derived(
-		selectedDriveAccountId ?? statusInfo?.googleAccountRowId ?? googleAccount?.accountId ?? null
+		selectedDriveAccountId ?? statusInfo?.googleAccountRowId ?? googleAccount?.id ?? null
 	);
 	let showRootForm = $derived(
 		driveConsentEnabled &&
@@ -95,11 +97,23 @@
 	// Verified grant state comes only from the owner-only GraphQL status
 	// operation — never from callback query parameters or account-row
 	// existence.
+	// Monotonic status-request sequence: rapid account selections can
+	// complete out of order, so only the latest request may apply its
+	// response (stale responses are discarded, never dropping the
+	// checking state owned by the latest request).
+	let driveStatusRequestSeq = 0;
+
 	const loadDriveStatus = async (afterCallback: boolean): Promise<void> => {
 		if (!driveConsentEnabled) return;
+		const requestSeq = ++driveStatusRequestSeq;
+		const requestedAccountId = selectedDriveAccountId;
+		// Hide the previous account's status/root form while checking —
+		// readiness is always re-derived for the selected account.
+		statusInfo = null;
 		isCheckingDrive = true;
 		try {
-			const info = await getDriveBackupStatus(selectedDriveAccountId ?? undefined);
+			const info = await getDriveBackupStatus(requestedAccountId ?? undefined);
+			if (requestSeq !== driveStatusRequestSeq) return;
 			statusInfo = info;
 			// An error signal (even alongside ?linked=google) takes
 			// precedence: never present callback success or overwrite the
@@ -116,6 +130,7 @@
 				}
 			}
 		} catch {
+			if (requestSeq !== driveStatusRequestSeq) return;
 			statusInfo = {
 				status: DriveBackupStatusValue.Unavailable,
 				hasGoogleAccount: false,
@@ -131,7 +146,7 @@
 					'Google account connected, but Drive backup access could not be verified. Use Enable/Reconnect to try again.';
 			}
 		} finally {
-			isCheckingDrive = false;
+			if (requestSeq === driveStatusRequestSeq) isCheckingDrive = false;
 		}
 	};
 
@@ -334,9 +349,9 @@
 										class="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:ring-2 focus:ring-cyan-400 focus:outline-none sm:w-auto"
 									>
 										<option value="">Default Google account</option>
-										{#each googleAccounts as account (account.accountId)}
-											<option value={account.accountId}>
-												Google …{account.accountId.slice(-4)}
+										{#each googleAccounts as account (account.id)}
+											<option value={account.id}>
+												Google …{account.id.slice(-4)}
 											</option>
 										{/each}
 									</select>

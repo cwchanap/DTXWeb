@@ -21,6 +21,11 @@ export type Env = {
 	// every environment; enabled only for the authorized isolated env after
 	// encrypted writers deploy and the credential reset is verified.
 	DRIVE_BACKUP_CONSENT_ENABLED?: 'true' | 'false';
+	// HPA-1191 debug-operation gate (probe list/read), SEPARATE from the
+	// consent flag above: enabling consent must not enable debug file
+	// access. Default off (absent = off) everywhere; enabled only in the
+	// authorized isolated env while debugging, per the runbook.
+	DRIVE_BACKUP_DEBUG_ENABLED?: 'true' | 'false';
 	BGM_M4A_GENERATION_ENABLED?: 'true' | 'false';
 	BGM_M4A_WORKFLOW?: Workflow<GenerateBgmM4aPayload>;
 	BGM_TRANSCODER?: DurableObjectNamespace;

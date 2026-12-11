@@ -842,7 +842,7 @@ describe('Task 0 dummy-provider OAuth slice (real D1 + adapter)', () => {
 		const cookie = await signIn(OWNER_EMAIL);
 		await linkGoogleWithDriveScope(cookie);
 		// Debug list/read operations require the explicitly enabled gate.
-		const enabledEnv = { ...env, DRIVE_BACKUP_CONSENT_ENABLED: 'true' as const };
+		const enabledEnv = { ...env, DRIVE_BACKUP_DEBUG_ENABLED: 'true' as const };
 		const probeRequest = (query: string) =>
 			new Request(`http://localhost:8787/drive-backup/probe?${query}`, {
 				headers: { cookie }
@@ -909,7 +909,7 @@ describe('Task 0 dummy-provider OAuth slice (real D1 + adapter)', () => {
 	it('probe route classifications: 401+revoked refresh reconnects, 403 reconnects, 500 unavailable', async () => {
 		const cookie = await signIn(OWNER_EMAIL);
 		await linkGoogleWithDriveScope(cookie);
-		const enabledEnv = { ...env, DRIVE_BACKUP_CONSENT_ENABLED: 'true' as const };
+		const enabledEnv = { ...env, DRIVE_BACKUP_DEBUG_ENABLED: 'true' as const };
 		const listRequest = () =>
 			new Request('http://localhost:8787/drive-backup/probe?listFolderId=root-folder', {
 				headers: { cookie }
@@ -946,6 +946,19 @@ describe('Task 0 dummy-provider OAuth slice (real D1 + adapter)', () => {
 			expect(response.status).toBe(403);
 		}
 
+		// Consent enabled alone does NOT enable debug operations: the
+		// separate debug flag is still required.
+		const consentOnlyEnv = { ...env, DRIVE_BACKUP_CONSENT_ENABLED: 'true' as const };
+		for (const query of ['listFolderId=root-folder', 'readFileId=file-1']) {
+			const response = await routeDriveBackupProbe(
+				new Request(`http://localhost:8787/drive-backup/probe?${query}`, {
+					headers: { cookie }
+				}),
+				consentOnlyEnv
+			);
+			expect(response.status).toBe(403);
+		}
+
 		// Plain status probe stays as-is while gated off.
 		const plain = await routeDriveBackupProbe(
 			new Request('http://localhost:8787/drive-backup/probe', { headers: { cookie } }),
@@ -958,7 +971,7 @@ describe('Task 0 dummy-provider OAuth slice (real D1 + adapter)', () => {
 	it('probe read reports too-large for an oversized file via the bounded stream', async () => {
 		const cookie = await signIn(OWNER_EMAIL);
 		await linkGoogleWithDriveScope(cookie);
-		const enabledEnv = { ...env, DRIVE_BACKUP_CONSENT_ENABLED: 'true' as const };
+		const enabledEnv = { ...env, DRIVE_BACKUP_DEBUG_ENABLED: 'true' as const };
 		const chunk = new TextEncoder().encode('x'.repeat(1024));
 		driveStubResponder = (url) => {
 			if (!url.includes('alt=media')) return Response.json({ files: [] });
@@ -984,6 +997,109 @@ describe('Task 0 dummy-provider OAuth slice (real D1 + adapter)', () => {
 		);
 		expect(response.status).toBe(200);
 		expect(((await response.json()) as { result: string }).result).toBe('too-large');
+	});
+
+	it('does not restore credentials when a reset lands during refresh of a token 4s from expiry', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		await linkGoogleWithDriveScope(cookie);
+		const row = await googleRow(OWNER_ID);
+		// Inside BA's five-second expiry window at check time: resolution
+		// must take the conditional direct refresh (never BA's writing
+		// getAccessToken), so a reset landing mid-refresh cannot be
+		// restored by a later unconditional persist.
+		await db
+			.prepare('UPDATE account SET access_token_expires_at = ? WHERE id = ?')
+			.bind(Date.now() + 4_000, row!.id)
+			.run();
+		tokenResponse = {
+			access_token: DUMMY_ACCESS_2,
+			token_type: 'Bearer',
+			expires_in: 3600
+		};
+		onTokenEndpoint = async () => {
+			await resetGoogleCredentials(db);
+		};
+		onProviderRefresh = async () => {
+			await resetGoogleCredentials(db);
+		};
+
+		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({
+			status: 'unavailable',
+			hasUsableAccessToken: false
+		});
+		const after = await googleRow(OWNER_ID);
+		expect(after!.access_token).toBeNull();
+		expect(after!.refresh_token).toBeNull();
+		expect(after!.scope).toBeNull();
+		// BA's provider refresh (its writing getAccessToken path) unused.
+		expect(refreshCalls).toEqual([]);
+	});
+
+	it('persists a second refresh after an initial expired-token refresh when Drive 401s the first refreshed token', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		await linkGoogleWithDriveScope(cookie);
+		const row = await googleRow(OWNER_ID);
+		// Expired token: resolution refreshes once and persists; Drive
+		// then 401s that first refreshed token, so the retry must refresh
+		// again guarded by the just-persisted snapshot (not the original).
+		await db
+			.prepare('UPDATE account SET access_token_expires_at = ? WHERE id = ?')
+			.bind(Date.now() - 60_000, row!.id)
+			.run();
+		let refreshAttempt = 0;
+		onTokenEndpoint = async () => {
+			refreshAttempt += 1;
+			tokenResponse = {
+				access_token: refreshAttempt === 1 ? DUMMY_ACCESS_2 : DUMMY_ACCESS_3,
+				token_type: 'Bearer',
+				expires_in: 3600
+			};
+		};
+		driveStatusQueue = [401];
+
+		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({
+			status: 'ready',
+			hasUsableAccessToken: true
+		});
+		expect(refreshAttempt).toBe(2);
+		expect(refreshCalls).toEqual([]);
+
+		// The second refresh persisted: BA now serves the second token.
+		const after = await googleRow(OWNER_ID);
+		expect(after!.access_token).not.toBe(DUMMY_ACCESS_3);
+		const tokens = await auth.api.getAccessToken({
+			body: { accountId: String(after!.id), userId: OWNER_ID }
+		});
+		expect(tokens?.accessToken).toBe(DUMMY_ACCESS_3);
+	});
+
+	it('requires reconnect when the retry refresh after an initial refresh is rejected', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		await linkGoogleWithDriveScope(cookie);
+		const row = await googleRow(OWNER_ID);
+		await db
+			.prepare('UPDATE account SET access_token_expires_at = ? WHERE id = ?')
+			.bind(Date.now() - 60_000, row!.id)
+			.run();
+		tokenResponse = {
+			access_token: DUMMY_ACCESS_2,
+			token_type: 'Bearer',
+			expires_in: 3600
+		};
+		let refreshAttempt = 0;
+		onTokenEndpoint = async () => {
+			refreshAttempt += 1;
+			if (refreshAttempt === 2) {
+				tokenStubError = { status: 400, body: { error: 'invalid_grant' } };
+			}
+		};
+		driveStatusQueue = [401];
+
+		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({
+			status: 'reconnect-required',
+			hasUsableAccessToken: false
+		});
+		expect(refreshAttempt).toBe(2);
 	});
 
 	it('reports setup-required before any Google link exists', async () => {

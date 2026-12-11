@@ -34,11 +34,12 @@ const parseMaxPages = (raw: string | null): number => {
  * - `?readFileId=<id>`: small file-text read (`alt=media`, truncated;
  *   oversized files surface as `too-large` via the bounded stream read).
  *
- * The list/read debug operations are gated by the same default-off
- * isolated-environment flag as Drive consent
- * (`DRIVE_BACKUP_CONSENT_ENABLED`): refused (403) in every environment
- * until the runbook authorizes enabling it there. The plain status
- * probe above stays available as-is.
+ * The list/read debug operations are gated by their OWN default-off
+ * isolated-environment flag (`DRIVE_BACKUP_DEBUG_ENABLED`), separate
+ * from Drive consent (`DRIVE_BACKUP_CONSENT_ENABLED`): enabling consent
+ * never enables debug file reads. Refused (403) in every environment
+ * until the runbook authorizes enabling the debug flag there. The
+ * plain status probe above stays available as-is.
  *
  * Operation results: `ok` | `setup-required` | `reconnect-required` |
  * `unavailable` | `too-large`, using the same live-validation +
@@ -48,7 +49,7 @@ export const routeDriveBackupProbe = async (request: Request, env: Env): Promise
 	const params = new URL(request.url).searchParams;
 	const listFolderId = params.get('listFolderId');
 	const readFileId = params.get('readFileId');
-	if ((listFolderId || readFileId) && env.DRIVE_BACKUP_CONSENT_ENABLED !== 'true') {
+	if ((listFolderId || readFileId) && env.DRIVE_BACKUP_DEBUG_ENABLED !== 'true') {
 		return json(
 			{ error: 'Drive backup debug operations are not enabled in this environment.' },
 			403

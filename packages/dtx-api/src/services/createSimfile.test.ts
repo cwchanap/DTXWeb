@@ -45,6 +45,7 @@ const baseRow = {
 	displayId: 1,
 	downloadUrl: null,
 	googleDriveFileId: null,
+	googleDriveSourceFolderId: null,
 	previewUrl: null,
 	r2PreviewKey: null,
 	videoPreviewUrl: null,

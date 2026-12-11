@@ -1,7 +1,8 @@
 // Verifies the app-only drizzle-kit snapshot (drizzle-app/) is in sync with
-// src/db/schema.ts and that the published 0009 SQL is exactly the generated
-// additive migration. The baseline 0000 SQL is generation metadata only and is
-// never applied; Wrangler remains the sole applier of d1-migrations.
+// src/db/schema.ts and that every published additive Wrangler migration is
+// exactly the generated additive SQL. The baseline 0000 SQL is generation
+// metadata only and is never applied; Wrangler remains the sole applier of
+// d1-migrations.
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -9,7 +10,19 @@ import { fileURLToPath } from 'node:url';
 
 const packageDir = resolve(fileURLToPath(new URL('..', import.meta.url)), '..');
 const outDir = join(packageDir, 'drizzle-app');
-const publishedPath = join(packageDir, 'd1-migrations', '0009_simfile_inventory.sql');
+const publishedDir = join(packageDir, 'd1-migrations');
+
+/**
+ * Explicit generated-prefix -> published-filename mapping. Every generated
+ * additive migration needs exactly one entry here, and every entry needs
+ * exactly one generated file and one published file whose normalized
+ * statements are identical. Extend this table (never edit old numbered
+ * SQL) when a later schema change generates another additive pair.
+ */
+const MIGRATION_MAPPING: { generatedPrefix: string; publishedFile: string }[] = [
+	{ generatedPrefix: '0001_', publishedFile: '0009_simfile_inventory.sql' },
+	{ generatedPrefix: '0002_', publishedFile: '0010_drive_backup_linkage.sql' }
+];
 
 class CheckFailure extends Error {}
 
@@ -33,6 +46,25 @@ const readMeta = (dir: string): Record<string, string> =>
 			.sort()
 			.map((name) => [name, readFileSync(join(dir, name), 'utf8')])
 	);
+
+/**
+ * Generic strict-additive allowlist for every published additive migration:
+ * CREATE TABLE, CREATE [UNIQUE] INDEX, and ALTER TABLE ... ADD [COLUMN]
+ * with exactly one bare nullable typed column (no NOT NULL, DEFAULT, or
+ * any other modifier). Anything else is rejected.
+ */
+const BARENullableColumn =
+	/^ALTER TABLE `[^`]+` ADD (?:COLUMN )?`[^`]+` [a-z][a-z0-9]*(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?$/i;
+
+const validateAdditive = (statements: string[], publishedFile: string): void => {
+	if (statements.length === 0) fail(`${publishedFile} contains no statements`);
+	for (const statement of statements) {
+		if (/^CREATE TABLE `[^`]+` \(/i.test(statement)) continue;
+		if (/^CREATE (?:UNIQUE )?INDEX `[^`]+` ON `[^`]+` \(/i.test(statement)) continue;
+		if (BARENullableColumn.test(statement)) continue;
+		fail(`${publishedFile} is not strictly additive; rejected statement: ${statement}`);
+	}
+};
 
 const run = (): void => {
 	// 1. Regenerate against a copy of the committed snapshot. Any new .sql file
@@ -77,78 +109,65 @@ const run = (): void => {
 		rmSync(tempDir, { recursive: true, force: true });
 	}
 
-	// 2. Every generated migration must be mapped. Only the 0000 baseline and
-	// the single published 0001 -> 0009 pair are allowed; an unpublished
-	// non-baseline migration means the numbered Wrangler SQL was skipped.
-	// shortcut: HPA-1045 publishes exactly one additive migration; extend this
-	// mapping when a later schema change generates another numbered pair.
+	// 2. Every generated migration must be mapped exactly once: one baseline
+	// (0000, generation metadata only) plus one mapping entry per additive
+	// generated file, each with its published Wrangler file present and
+	// statement-identical. No missing or unmapped pair is allowed.
 	const generatedSqlFiles = readdirSync(outDir)
 		.filter((name) => /^\d{4}_.+\.sql$/.test(name))
 		.sort();
 	const baselineFiles = generatedSqlFiles.filter((name) => /^0000_/.test(name));
-	const additiveFiles = generatedSqlFiles.filter((name) => /^0001_/.test(name));
+	if (baselineFiles.length !== 1) {
+		fail(
+			`expected exactly one generated baseline migration, found ${baselineFiles.join(', ') || 'none'}`
+		);
+	}
+	const mappedPrefixes = new Set<string>();
+	const mappedPublished = new Set<string>();
+	for (const { generatedPrefix, publishedFile } of MIGRATION_MAPPING) {
+		if (mappedPrefixes.has(generatedPrefix)) {
+			fail(`duplicate mapping for generated prefix ${generatedPrefix}`);
+		}
+		if (mappedPublished.has(publishedFile)) {
+			fail(`duplicate mapping for published file ${publishedFile}`);
+		}
+		mappedPrefixes.add(generatedPrefix);
+		mappedPublished.add(publishedFile);
+
+		const matches = generatedSqlFiles.filter((name) => name.startsWith(generatedPrefix));
+		if (matches.length !== 1) {
+			fail(
+				`expected exactly one generated migration for prefix ${generatedPrefix}, found ${matches.join(', ') || 'none'}`
+			);
+		}
+		const publishedPath = join(publishedDir, publishedFile);
+		let publishedSql: string;
+		try {
+			publishedSql = readFileSync(publishedPath, 'utf8');
+		} catch {
+			fail(`mapped published migration is missing: ${publishedFile}`);
+		}
+		const generatedStatements = toStatements(readFileSync(join(outDir, matches[0]), 'utf8'));
+		const publishedStatements = toStatements(publishedSql!);
+		if (JSON.stringify(generatedStatements) !== JSON.stringify(publishedStatements)) {
+			fail(`published ${publishedFile} does not match the generated SQL (${matches[0]})`);
+		}
+		// 3. The published migration must stay strictly additive.
+		validateAdditive(publishedStatements, publishedFile);
+		console.log(`PASS published ${publishedFile} matches generated SQL and is additive`);
+	}
 	const unmappedFiles = generatedSqlFiles.filter(
-		(name) => !/^0000_/.test(name) && !/^0001_/.test(name)
+		(name) =>
+			!/^0000_/.test(name) && ![...mappedPrefixes].some((prefix) => name.startsWith(prefix))
 	);
 	if (unmappedFiles.length > 0) {
 		fail(`unpublished generated migration(s): ${unmappedFiles.join(', ')}`);
-	}
-	if (baselineFiles.length !== 1) {
-		fail(
-			`expected exactly one generated baseline migration, found ${baselineFiles.join(', ')}`
-		);
-	}
-	if (additiveFiles.length !== 1) {
-		fail(
-			`expected exactly one generated additive migration, found ${additiveFiles.join(', ')}`
-		);
-	}
-	const generatedStatements = toStatements(readFileSync(join(outDir, additiveFiles[0]), 'utf8'));
-	const publishedStatements = toStatements(readFileSync(publishedPath, 'utf8'));
-	if (JSON.stringify(generatedStatements) !== JSON.stringify(publishedStatements)) {
-		fail('published 0009_simfile_inventory.sql does not match the generated additive SQL');
-	}
-
-	// 3. The published migration must stay strictly additive: exactly one new
-	// table, one index, and the two exact bare nullable columns. Comparing the
-	// full ALTER strings rejects NOT NULL/DEFAULT or any other clause that the
-	// generated SQL could also contain.
-	if (publishedStatements.length !== 4) {
-		fail(`expected 4 additive statements, found ${publishedStatements.length}`);
-	}
-	const createTables = publishedStatements.filter((statement) =>
-		statement.startsWith('CREATE TABLE')
-	);
-	const createIndexes = publishedStatements.filter((statement) =>
-		statement.startsWith('CREATE INDEX')
-	);
-	const alters = publishedStatements.filter((statement) => statement.startsWith('ALTER TABLE'));
-	if (
-		createTables.length !== 1 ||
-		!createTables[0].startsWith('CREATE TABLE `simfile_objects` (')
-	) {
-		fail(`expected one CREATE TABLE for simfile_objects, found ${createTables.join(' | ')}`);
-	}
-	const expectedIndex =
-		'CREATE INDEX `idx_simfile_objects_simfile_id` ON `simfile_objects` (`simfile_id`)';
-	if (createIndexes.length !== 1 || createIndexes[0] !== expectedIndex) {
-		fail(
-			`expected exact index statement "${expectedIndex}", found ${createIndexes.join(' | ')}`
-		);
-	}
-	const expectedAlters = [
-		'ALTER TABLE `dtx_files` ADD `r2_key` text',
-		'ALTER TABLE `simfiles` ADD `r2_preview_key` text'
-	];
-	if (JSON.stringify(alters) !== JSON.stringify(expectedAlters)) {
-		fail(`expected exactly ${expectedAlters.join(' and ')}, found ${alters.join(' | ')}`);
 	}
 };
 
 try {
 	run();
 	console.log('PASS app snapshot matches src/db/schema.ts (no generated migration)');
-	console.log('PASS published 0009_simfile_inventory.sql matches generated SQL and is additive');
 } catch (error) {
 	if (error instanceof CheckFailure) {
 		console.error(`FAIL ${error.message}`);

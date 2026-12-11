@@ -138,6 +138,7 @@ const resetSchema = async () => {
 			'dtx_files',
 			'simfile_objects',
 			'user_profiles',
+			'drive_backup_settings',
 			'simfiles',
 			'device_code',
 			'rate_limit',
@@ -202,7 +203,7 @@ const defaultChartScoreFields = {
 };
 
 describe('Google Drive file migration and owner-constrained update (real D1)', () => {
-	it('applies every numbered migration through 0009 once and starts the Drive ID as NULL', async () => {
+	it('applies every numbered migration through 0010 once and starts the Drive ID as NULL', async () => {
 		expect(MIGRATIONS.map((migration) => migration.fileName)).toEqual([
 			'0001_initial_schema.sql',
 			'0002_scores.sql',
@@ -212,14 +213,21 @@ describe('Google Drive file migration and owner-constrained update (real D1)', (
 			'0006_google_drive_file_id.sql',
 			'0007_score_semantics.sql',
 			'0008_better_auth.sql',
-			'0009_simfile_inventory.sql'
+			'0009_simfile_inventory.sql',
+			'0010_drive_backup_linkage.sql'
 		]);
 
 		const row = await db
-			.prepare('SELECT google_drive_file_id FROM simfiles WHERE id = ?')
+			.prepare(
+				'SELECT google_drive_file_id, google_drive_source_folder_id FROM simfiles WHERE id = ?'
+			)
 			.bind(1)
-			.first<{ google_drive_file_id: string | null }>();
+			.first<{
+				google_drive_file_id: string | null;
+				google_drive_source_folder_id: string | null;
+			}>();
 		expect(row?.google_drive_file_id).toBeNull();
+		expect(row?.google_drive_source_folder_id).toBeNull();
 	});
 
 	it('persists the Drive ID and download URL for the owner', async () => {

@@ -18,7 +18,6 @@ import { drizzle } from 'drizzle-orm/d1';
 import * as authSchema from './schema';
 import { createAuthOptions } from './options';
 import { DRIVE_READONLY_SCOPE, parseStoredScopes, probeDriveGrant } from './driveToken';
-import { routeDriveBackupProbe } from '../rest/driveBackupProbe';
 import { resetGoogleCredentials } from '../scripts/resetGoogleCredentials';
 import worker from '../index';
 
@@ -542,28 +541,6 @@ describe('Task 0 dummy-provider OAuth slice (real D1 + adapter)', () => {
 		expect(tokens?.accessToken).toBe(DUMMY_ACCESS_3);
 	});
 
-	it('owner-only probe route returns sanitized status and rejects anonymous calls', async () => {
-		const cookie = await signIn(OWNER_EMAIL);
-		await linkGoogleWithDriveScope(cookie);
-
-		const anonymous = await routeDriveBackupProbe(
-			new Request('http://localhost:8787/drive-backup/probe'),
-			env
-		);
-		expect(anonymous.status).toBe(401);
-
-		const response = await routeDriveBackupProbe(
-			new Request('http://localhost:8787/drive-backup/probe', { headers: { cookie } }),
-			env
-		);
-		expect(response.status).toBe(200);
-		const body = await response.text();
-		expect(JSON.parse(body)).toMatchObject({ status: 'ready', hasUsableAccessToken: true });
-		expect(body).not.toContain(DUMMY_ACCESS);
-		expect(body).not.toContain(DUMMY_REFRESH);
-		expect(body).not.toContain(DUMMY_ID_TOKEN);
-	});
-
 	it('classifies a revoked refresh grant as reconnect-required, not transient', async () => {
 		const cookie = await signIn(OWNER_EMAIL);
 		await linkGoogleWithDriveScope(cookie);
@@ -838,165 +815,17 @@ describe('Task 0 dummy-provider OAuth slice (real D1 + adapter)', () => {
 		expect(after!.id_token).toBe('reconnected-id-token');
 	});
 
-	it('probe route exercises bounded paged listing and small read through the trusted token path', async () => {
-		const cookie = await signIn(OWNER_EMAIL);
-		await linkGoogleWithDriveScope(cookie);
-		// Debug list/read operations require the explicitly enabled gate.
-		const enabledEnv = { ...env, DRIVE_BACKUP_DEBUG_ENABLED: 'true' as const };
-		const probeRequest = (query: string) =>
-			new Request(`http://localhost:8787/drive-backup/probe?${query}`, {
-				headers: { cookie }
-			});
-
-		// Paged listing across two pages.
-		driveStubResponder = (url) => {
-			const pageToken = new URL(url).searchParams.get('pageToken');
-			if (!pageToken) {
-				return Response.json({
-					files: [
-						{
-							id: 'f1',
-							name: 'One',
-							mimeType: 'application/vnd.google-apps.folder',
-							trashed: false
-						}
-					],
-					nextPageToken: 'page-2'
-				});
-			}
-			return Response.json({
-				files: [
-					{
-						id: 'f2',
-						name: 'Two',
-						mimeType: 'application/vnd.google-apps.folder',
-						trashed: false
-					}
-				]
-			});
-		};
-		const listed = await routeDriveBackupProbe(
-			probeRequest('listFolderId=root-folder'),
-			enabledEnv
+	it('the Task 0 debug probe endpoint is removed in favor of the real GraphQL operations', async () => {
+		const execCtx = {
+			waitUntil: vi.fn((promise: Promise<unknown>) => promise),
+			passThroughOnException: vi.fn()
+		} as unknown as ExecutionContext;
+		const response = await worker.fetch(
+			new Request('http://localhost:8787/drive-backup/probe?listFolderId=root-folder'),
+			env,
+			execCtx
 		);
-		expect(listed.status).toBe(200);
-		const listedBody = await listed.text();
-		const listedJson = JSON.parse(listedBody) as {
-			result: string;
-			files: { id: string }[];
-		};
-		expect(listedJson.result).toBe('ok');
-		expect(listedJson.files.map((f) => f.id)).toEqual(['f1', 'f2']);
-		expect(listedBody).not.toContain(DUMMY_ACCESS);
-		expect(listedBody).not.toContain(DUMMY_REFRESH);
-
-		// Page cap exceeded with a pending token: unavailable, never partial ok.
-		const capped = await routeDriveBackupProbe(
-			probeRequest('listFolderId=root-folder&maxPages=1'),
-			enabledEnv
-		);
-		expect(((await capped.json()) as { result: string }).result).toBe('unavailable');
-
-		// Small file read.
-		driveStubResponder = (url) =>
-			url.includes('alt=media') ? new Response('chart-bytes') : Response.json({ files: [] });
-		const read = await routeDriveBackupProbe(probeRequest('readFileId=file-1'), enabledEnv);
-		expect(read.status).toBe(200);
-		const readJson = (await read.json()) as { result: string; text: string };
-		expect(readJson).toMatchObject({ result: 'ok', text: 'chart-bytes' });
-	});
-
-	it('probe route classifications: 401+revoked refresh reconnects, 403 reconnects, 500 unavailable', async () => {
-		const cookie = await signIn(OWNER_EMAIL);
-		await linkGoogleWithDriveScope(cookie);
-		const enabledEnv = { ...env, DRIVE_BACKUP_DEBUG_ENABLED: 'true' as const };
-		const listRequest = () =>
-			new Request('http://localhost:8787/drive-backup/probe?listFolderId=root-folder', {
-				headers: { cookie }
-			});
-
-		driveStub = {
-			status: 403,
-			body: { error: { code: 403, errors: [{ reason: 'insufficientFilePermissions' }] } }
-		};
-		let response = await routeDriveBackupProbe(listRequest(), enabledEnv);
-		expect(((await response.json()) as { result: string }).result).toBe('reconnect-required');
-
-		driveStub = { status: 500, body: { error: { code: 500, message: 'backendError' } } };
-		response = await routeDriveBackupProbe(listRequest(), enabledEnv);
-		expect(((await response.json()) as { result: string }).result).toBe('unavailable');
-
-		driveStub = { status: 401, body: { error: { code: 401, message: 'Invalid Credentials' } } };
-		tokenStubError = { status: 400, body: { error: 'invalid_grant' } };
-		response = await routeDriveBackupProbe(listRequest(), enabledEnv);
-		expect(((await response.json()) as { result: string }).result).toBe('reconnect-required');
-	});
-
-	it('refuses probe list/read debug operations while the gate is off, plain probe unaffected', async () => {
-		const cookie = await signIn(OWNER_EMAIL);
-		await linkGoogleWithDriveScope(cookie);
-
-		for (const query of ['listFolderId=root-folder', 'readFileId=file-1']) {
-			const response = await routeDriveBackupProbe(
-				new Request(`http://localhost:8787/drive-backup/probe?${query}`, {
-					headers: { cookie }
-				}),
-				env
-			);
-			expect(response.status).toBe(403);
-		}
-
-		// Consent enabled alone does NOT enable debug operations: the
-		// separate debug flag is still required.
-		const consentOnlyEnv = { ...env, DRIVE_BACKUP_CONSENT_ENABLED: 'true' as const };
-		for (const query of ['listFolderId=root-folder', 'readFileId=file-1']) {
-			const response = await routeDriveBackupProbe(
-				new Request(`http://localhost:8787/drive-backup/probe?${query}`, {
-					headers: { cookie }
-				}),
-				consentOnlyEnv
-			);
-			expect(response.status).toBe(403);
-		}
-
-		// Plain status probe stays as-is while gated off.
-		const plain = await routeDriveBackupProbe(
-			new Request('http://localhost:8787/drive-backup/probe', { headers: { cookie } }),
-			env
-		);
-		expect(plain.status).toBe(200);
-		expect(((await plain.json()) as { status: string }).status).toBe('ready');
-	});
-
-	it('probe read reports too-large for an oversized file via the bounded stream', async () => {
-		const cookie = await signIn(OWNER_EMAIL);
-		await linkGoogleWithDriveScope(cookie);
-		const enabledEnv = { ...env, DRIVE_BACKUP_DEBUG_ENABLED: 'true' as const };
-		const chunk = new TextEncoder().encode('x'.repeat(1024));
-		driveStubResponder = (url) => {
-			if (!url.includes('alt=media')) return Response.json({ files: [] });
-			let sent = 0;
-			const body = new ReadableStream<Uint8Array>({
-				pull(controller) {
-					if (sent >= 80) {
-						controller.close();
-						return;
-					}
-					sent += 1;
-					controller.enqueue(chunk);
-				}
-			});
-			return new Response(body);
-		};
-
-		const response = await routeDriveBackupProbe(
-			new Request('http://localhost:8787/drive-backup/probe?readFileId=big-file', {
-				headers: { cookie }
-			}),
-			enabledEnv
-		);
-		expect(response.status).toBe(200);
-		expect(((await response.json()) as { result: string }).result).toBe('too-large');
+		expect(response.status).toBe(404);
 	});
 
 	it('does not restore credentials when a reset lands during refresh of a token 4s from expiry', async () => {

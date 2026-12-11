@@ -6,10 +6,16 @@
 	import { env } from '$env/dynamic/public';
 	import { authClient } from '$lib/auth/client';
 	import { safeAppRedirectPath, sanitizeGoogleAuthError } from '$lib/auth/google';
+	import {
+		DriveBackupStatusValue,
+		getDriveBackupStatus,
+		setDriveBackupRoot,
+		type DriveBackupStatusInfo
+	} from '$lib/api/driveBackup';
 
 	type ListAccountsResult = Awaited<ReturnType<typeof authClient.listAccounts>>;
 	type LinkedAccount = NonNullable<ListAccountsResult['data']>[number];
-	type DriveGrantStatus = 'ready' | 'setup-required' | 'reconnect-required' | 'unavailable';
+	type DriveStatusValue = DriveBackupStatusValue;
 
 	// Drive consent stays off by default in every environment. It is enabled
 	// only for the authorized isolated environment after encrypted writers
@@ -22,14 +28,26 @@
 
 	let accounts = $state<LinkedAccount[]>([]);
 	let isLoading = $state(true);
-	let driveStatus = $state<DriveGrantStatus | null>(null);
+	let statusInfo = $state<DriveBackupStatusInfo | null>(null);
 	// A denied/wrong-account callback must stay in setup/reconnect even if
-	// an older grant still probes ready — that grant is not this callback's
+	// an older grant still validates — that grant is not this callback's
 	// result.
 	let callbackFailed = $state(false);
-	let effectiveDriveStatus = $derived(callbackFailed ? 'reconnect-required' : driveStatus);
+	let effectiveDriveStatus = $derived<DriveStatusValue | null>(
+		callbackFailed ? DriveBackupStatusValue.ReconnectRequired : (statusInfo?.status ?? null)
+	);
+	let showRootForm = $derived(
+		driveConsentEnabled &&
+			!callbackFailed &&
+			(statusInfo?.status === DriveBackupStatusValue.Ready ||
+				statusInfo?.status === DriveBackupStatusValue.RootRequired ||
+				statusInfo?.status === DriveBackupStatusValue.RootInvalid) &&
+			Boolean(statusInfo?.googleAccountRowId)
+	);
 	let isCheckingDrive = $state(driveConsentEnabled);
 	let isConnecting = $state(false);
+	let isSavingRoot = $state(false);
+	let backupRootInput = $state('');
 	let error = $state('');
 	let message = $state('');
 
@@ -64,24 +82,23 @@
 	// a fresh consent prompt, and a login hint; ordinary login stays
 	// identity-only. The hint is not authorization: the server re-checks the
 	// existing account row by owner/provider, scope, and refresh token.
-	// Verified grant state comes only from the owner-only server probe —
-	// never from callback query parameters or account-row existence.
+	// Verified grant state comes only from the owner-only GraphQL status
+	// operation — never from callback query parameters or account-row
+	// existence.
 	const loadDriveStatus = async (afterCallback: boolean): Promise<void> => {
 		if (!driveConsentEnabled) return;
 		isCheckingDrive = true;
 		try {
-			const apiBase = (env.PUBLIC_DTX_API_URL ?? '').replace(/\/$/, '');
-			const response = await fetch(`${apiBase}/drive-backup/probe`, {
-				credentials: 'include'
-			});
-			if (!response.ok) throw new Error(`probe failed: ${response.status}`);
-			const probe = (await response.json()) as { status: DriveGrantStatus };
-			driveStatus = probe.status;
+			const info = await getDriveBackupStatus();
+			statusInfo = info;
 			// An error signal (even alongside ?linked=google) takes
 			// precedence: never present callback success or overwrite the
 			// sanitized callback error.
 			if (afterCallback && !callbackFailed) {
-				if (probe.status === 'ready') {
+				if (
+					info.status === DriveBackupStatusValue.Ready ||
+					info.status === DriveBackupStatusValue.RootRequired
+				) {
 					message = 'Drive backup access is enabled.';
 				} else {
 					error =
@@ -89,13 +106,47 @@
 				}
 			}
 		} catch {
-			driveStatus = 'unavailable';
+			statusInfo = {
+				status: DriveBackupStatusValue.Unavailable,
+				hasGoogleAccount: false,
+				hasDriveReadonlyScope: false,
+				hasRefreshToken: false,
+				hasUsableAccessToken: false,
+				googleAccountRowId: null,
+				backupRootFolderId: null,
+				backupRootFolderName: null
+			};
 			if (afterCallback && !callbackFailed) {
 				error =
 					'Google account connected, but Drive backup access could not be verified. Use Enable/Reconnect to try again.';
 			}
 		} finally {
 			isCheckingDrive = false;
+		}
+	};
+
+	const handleSaveBackupRoot = async (): Promise<void> => {
+		const accountId = statusInfo?.googleAccountRowId;
+		const folderIdOrUrl = backupRootInput.trim();
+		if (!accountId || !folderIdOrUrl || isSavingRoot) return;
+		isSavingRoot = true;
+		error = '';
+		message = '';
+		try {
+			const saved = await setDriveBackupRoot(accountId, folderIdOrUrl);
+			statusInfo = saved;
+			if (saved.status === DriveBackupStatusValue.Ready) {
+				backupRootInput = '';
+				message = 'Drive backup root saved.';
+			} else {
+				error =
+					'The backup root could not be saved. Check the folder ID or URL and that it belongs to the connected Google account.';
+			}
+		} catch {
+			error =
+				'The backup root could not be saved. Check the folder ID or URL and that it belongs to the connected Google account.';
+		} finally {
+			isSavingRoot = false;
 		}
 	};
 
@@ -221,20 +272,67 @@
 								<p class="text-sm text-slate-300">
 									Checking Drive backup access...
 								</p>
-							{:else if effectiveDriveStatus === 'ready'}
+							{:else if effectiveDriveStatus === DriveBackupStatusValue.Ready}
 								<p class="text-sm text-emerald-300">
 									Drive backup access is enabled
 								</p>
-							{:else if effectiveDriveStatus === 'reconnect-required'}
+								<p class="mt-1 text-sm text-slate-400">
+									Backup root: {statusInfo?.backupRootFolderName ??
+										statusInfo?.backupRootFolderId}
+								</p>
+							{:else if effectiveDriveStatus === DriveBackupStatusValue.RootRequired}
+								<p class="text-sm text-emerald-300">
+									Google Drive access is enabled — choose your backup root folder
+								</p>
+							{:else if effectiveDriveStatus === DriveBackupStatusValue.RootInvalid}
+								<p class="text-sm text-amber-300">
+									Your backup root folder is no longer available. Choose a new
+									backup root folder.
+								</p>
+							{:else if effectiveDriveStatus === DriveBackupStatusValue.ReconnectRequired}
 								<p class="text-sm text-amber-300">
 									Google is connected, but Drive backup access needs reconnect
 								</p>
-							{:else if effectiveDriveStatus === 'unavailable'}
+							{:else if effectiveDriveStatus === DriveBackupStatusValue.Unavailable}
 								<p class="text-sm text-slate-300">
 									Drive backup status is unavailable. Please try again.
 								</p>
 							{:else}
 								<p class="text-sm text-slate-400">Google is not connected</p>
+							{/if}
+
+							{#if showRootForm}
+								<form
+									class="mt-4 flex flex-col gap-2 sm:flex-row sm:items-end"
+									onsubmit={(event) => {
+										event.preventDefault();
+										void handleSaveBackupRoot();
+									}}
+								>
+									<div class="flex-1">
+										<label
+											for="backup-root-input"
+											class="text-sm text-slate-300"
+										>
+											Backup root folder ID or URL
+										</label>
+										<input
+											id="backup-root-input"
+											type="text"
+											bind:value={backupRootInput}
+											placeholder="https://drive.google.com/drive/folders/…"
+											class="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:ring-2 focus:ring-cyan-400 focus:outline-none"
+										/>
+									</div>
+									<button
+										type="submit"
+										disabled={isSavingRoot ||
+											backupRootInput.trim().length === 0}
+										class="connect-google-btn"
+									>
+										{isSavingRoot ? 'Saving...' : 'Save backup root'}
+									</button>
+								</form>
 							{/if}
 						</div>
 

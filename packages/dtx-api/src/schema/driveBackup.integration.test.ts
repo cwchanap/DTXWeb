@@ -916,6 +916,37 @@ const immutableSnapshot = async (simfileId: number): Promise<unknown> => {
 };
 
 describe('linkBackupFolder', () => {
+	it('refuses the dependent link write when credentials reset between token mint and write', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		// Expire the access token so resolution mints + persists a fresh
+		// one (bound to that conditional-update snapshot) before the
+		// ancestry walk; the reset then supersedes that grant mid-walk.
+		await db
+			.prepare('UPDATE account SET access_token_expires_at = ? WHERE id = ?')
+			.bind(Date.now() - 60_000, OWNER_ROW)
+			.run();
+		let reset = false;
+		driveFetchHook = async (url) => {
+			if (!reset && url.includes('/files/song-2')) {
+				reset = true;
+				await db
+					.prepare(
+						`UPDATE account SET access_token = NULL, refresh_token = NULL,
+						    scope = NULL, access_token_expires_at = NULL WHERE id = ?`
+					)
+					.bind(OWNER_ROW)
+					.run();
+			}
+		};
+
+		const result = await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'song-2', false);
+
+		expect(reset).toBe(true);
+		expect(result.errors?.[0]?.extensions?.code).toBe('UNAVAILABLE');
+		// Nothing persisted against the superseded grant.
+		expect((await simfileDbRow(unlinkedSongId)).google_drive_source_folder_id).toBeNull();
+	});
+
 	it('links an unlinked owned simfile and is idempotent for the same folder', async () => {
 		await setRoot(ctxFor(OWNER_ID), 'root-1');
 		const linked = await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'song-2', false);

@@ -26,7 +26,7 @@ export type DriveGrantProbe = {
  * lands mid-refresh changes some field here (even when it retains the
  * same refresh token), and must never be overwritten or reported ready.
  */
-type GoogleAccountRow = {
+export type GoogleAccountRow = {
 	id: string;
 	userId: string;
 	scope: string | null;
@@ -303,7 +303,19 @@ export type DriveOpResult<T> =
 	| { kind: 'incomplete' };
 
 export type DriveRunResult<T> =
-	| { kind: 'ok'; value: T }
+	| {
+			kind: 'ok';
+			value: T;
+			/**
+			 * Credential snapshot the minted token is bound to (the row
+			 * returned by the conditional refresh update, or the verified
+			 * selected row). Dependent writes (root save, link, draft) must
+			 * re-verify this snapshot immediately before writing via
+			 * `isGrantSnapshotCurrent` — a reset/reconnect landing after
+			 * the operation supersedes the grant and refuses the write.
+			 */
+			grantSnapshot: GoogleAccountRow;
+	  }
 	| {
 			kind: 'reconnect-required';
 			hasDriveReadonlyScope: boolean;
@@ -349,8 +361,11 @@ export const runWithDriveToken = async <T>(
 	}
 	if (resolution.kind === 'transient') return { kind: 'unavailable' };
 
-	const mapResult = (result: DriveOpResult<T>): DriveRunResult<T> => {
-		if (result.kind === 'ok') return result;
+	const mapResult = (
+		result: DriveOpResult<T>,
+		grantSnapshot: GoogleAccountRow
+	): DriveRunResult<T> => {
+		if (result.kind === 'ok') return { ...result, grantSnapshot };
 		if (result.kind === 'authorization-rejected') {
 			return {
 				kind: 'reconnect-required',
@@ -373,10 +388,10 @@ export const runWithDriveToken = async <T>(
 	const first = await operation(resolution.accessToken);
 	if (first.kind === 'ok') {
 		return (await snapshotStillCurrent(resolution.row))
-			? first
+			? { ...first, grantSnapshot: resolution.row }
 			: { kind: 'unavailable' as const };
 	}
-	if (first.kind !== 'unauthorized') return mapResult(first);
+	if (first.kind !== 'unauthorized') return mapResult(first, resolution.row);
 
 	// Guard the retry refresh with the snapshot resolution left behind
 	// (`resolution.row`): when resolution itself refreshed and persisted,
@@ -398,7 +413,23 @@ export const runWithDriveToken = async <T>(
 	if (second.kind === 'ok' && !(await snapshotStillCurrent(refreshed.row))) {
 		return { kind: 'unavailable' };
 	}
-	return mapResult(second);
+	return mapResult(second, refreshed.row);
+};
+
+/**
+ * Re-verifies a grant snapshot bound to a minted token: the owned row
+ * must still carry exactly that credential state. Dependent writes call
+ * this immediately before writing so a reset/reconnect landing after
+ * the Drive operation refuses the write instead of persisting against
+ * a superseded grant.
+ */
+export const isGrantSnapshotCurrent = async (
+	env: Env,
+	userId: string,
+	snapshot: GoogleAccountRow
+): Promise<boolean> => {
+	const current = await selectOwnedGoogleAccount(env, userId, snapshot.id);
+	return current !== null && sameCredentialSnapshot(snapshot, current);
 };
 
 /**

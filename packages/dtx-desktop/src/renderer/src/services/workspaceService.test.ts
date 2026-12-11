@@ -77,6 +77,7 @@ vi.mock('../stores/workspaceStore', () => ({
 		applySongLinkIds: vi.fn(),
 		setDriveCandidates: vi.fn(),
 		clearDriveCandidates: vi.fn(),
+		setDriveRestoreCandidates: vi.fn(),
 		reset: vi.fn()
 	}
 }));
@@ -108,7 +109,8 @@ vi.mock('./linkingService', () => ({
 			walk(nodes as unknown[]);
 			return out;
 		},
-		discoverCandidates: vi.fn().mockResolvedValue([])
+		discoverCandidates: vi.fn().mockResolvedValue([]),
+		collectRestoreCandidates: vi.fn().mockResolvedValue([])
 	}
 }));
 
@@ -117,6 +119,7 @@ describe('WorkspaceService', () => {
 		vi.clearAllMocks();
 		mockAuthState.user = null;
 		vi.mocked(linkingService.discoverCandidates).mockResolvedValue([]);
+		vi.mocked(linkingService.collectRestoreCandidates).mockResolvedValue([]);
 		host.readWorkspaceSongLinks.mockResolvedValue({});
 
 		host.listDirectories.mockResolvedValue([]);
@@ -723,6 +726,35 @@ describe('WorkspaceService', () => {
 
 			expect(host.readWorkspaceSongLinks).not.toHaveBeenCalled();
 			expect(linkingService.discoverCandidates).not.toHaveBeenCalled();
+		});
+
+		it('gated-off discovery (null) offers the owner-validated restore set instead', async () => {
+			mockAuthState.user = { id: 'user-1' };
+			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {
+				callback(loadedState);
+				return vi.fn();
+			});
+			vi.mocked(linkingService.discoverCandidates).mockResolvedValue(null);
+			const restoreCandidate = {
+				path: '/test/path/TestSong',
+				name: 'TestSong',
+				simfileId: 'sim-v2',
+				folderId: 'folder-1',
+				folderName: 'TestSong'
+			};
+			vi.mocked(linkingService.collectRestoreCandidates).mockResolvedValue([
+				restoreCandidate
+			] as never);
+
+			await workspaceService.loadTreeStructure();
+
+			await vi.waitFor(() => {
+				expect(workspaceStore.setDriveRestoreCandidates).toHaveBeenCalledWith([
+					restoreCandidate
+				]);
+			});
+			expect(linkingService.collectRestoreCandidates).toHaveBeenCalled();
+			expect(workspaceStore.setDriveCandidates).not.toHaveBeenCalled();
 		});
 
 		it('clears candidates for an empty view', async () => {

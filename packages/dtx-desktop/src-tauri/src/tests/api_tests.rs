@@ -2926,6 +2926,7 @@ async fn discover_guarded_aborts_before_second_chunk_when_snapshot_changes() {
         &song_paths,
         workspace.path(),
         Some(&guard),
+        None,
     )
     .await;
 
@@ -2938,4 +2939,187 @@ async fn discover_guarded_aborts_before_second_chunk_when_snapshot_changes() {
     );
     let requests = server.received_requests().await.expect("received requests");
     assert_eq!(requests.len(), 1);
+}
+
+/// Serves discovery echoes and a scripted sequence of server settings
+/// snapshots (last value repeats) to exercise the per-chunk settings guard.
+struct ChunkSettingsResponder {
+    roots: Mutex<Vec<String>>,
+}
+
+impl wiremock::Respond for ChunkSettingsResponder {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+        let query = body.get("query").and_then(Value::as_str).unwrap_or("");
+        if query.contains("driveBackupStatus") {
+            let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
+            let root = if roots.len() > 1 {
+                roots.remove(0)
+            } else {
+                roots.first().cloned().unwrap_or_default()
+            };
+            return ResponseTemplate::new(200).set_body_json(json!({
+                "data": { "driveBackupStatus": {
+                    "status": "READY",
+                    "hasGoogleAccount": true,
+                    "hasDriveReadonlyScope": true,
+                    "hasRefreshToken": true,
+                    "hasUsableAccessToken": true,
+                    "googleAccountRowId": "row-1",
+                    "backupRootFolderId": root,
+                    "backupRootFolderName": "Root"
+                }}
+            }));
+        }
+        let empty = Vec::new();
+        let paths = body
+            .pointer("/variables/paths")
+            .and_then(Value::as_array)
+            .unwrap_or(&empty);
+        let rows: Vec<Value> = paths
+            .iter()
+            .map(|path| {
+                json!({
+                    "path": path,
+                    "status": "UNIQUE",
+                    "folderId": "folder-1",
+                    "folderName": "Song",
+                    "linkedSimfileId": null,
+                    "candidates": []
+                })
+            })
+            .collect();
+        ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "discoverBackupFolders": rows }
+        }))
+    }
+}
+
+fn chunked_discovery_paths(workspace: &std::path::Path) -> Vec<String> {
+    let mut song_paths = Vec::new();
+    for index in 0..1005 {
+        let song = workspace.join(format!("Song{index}"));
+        fs::create_dir_all(&song).expect("song dir");
+        song_paths.push(song.to_str().expect("utf8").to_string());
+    }
+    song_paths
+}
+
+#[tokio::test]
+async fn discover_server_settings_change_between_chunks_rejects_mixed_results() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let song_paths = chunked_discovery_paths(workspace.path());
+    // First settings check (before the second chunk) already reports the
+    // new root: the mixed batch is aborted before the second chunk is sent.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ChunkSettingsResponder {
+            roots: Mutex::new(vec!["root-2".to_string()]),
+        })
+        .mount(&server)
+        .await;
+
+    let result = discover_backup_folders_impl_guarded(
+        &server.uri(),
+        "token-1",
+        &song_paths,
+        workspace.path(),
+        None,
+        Some(("row-1", "root-1")),
+    )
+    .await;
+
+    let error = result.expect_err("server settings change must abort discovery");
+    assert!(
+        error.to_string().contains("changed during discovery"),
+        "unexpected error: {error}"
+    );
+    let discovery_requests = server
+        .received_requests()
+        .await
+        .expect("received requests")
+        .iter()
+        .filter(|request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+            body.get("query")
+                .and_then(Value::as_str)
+                .is_some_and(|query| query.contains("discoverBackupFolders"))
+        })
+        .count();
+    assert_eq!(discovery_requests, 1);
+}
+
+#[tokio::test]
+async fn discover_server_settings_change_after_last_chunk_rejects_results() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let song_paths = chunked_discovery_paths(workspace.path());
+    // Both chunks run under root-1, then the settings change is detected
+    // by the post-batch recheck: the merged result set is rejected.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ChunkSettingsResponder {
+            roots: Mutex::new(vec!["root-1".to_string(), "root-2".to_string()]),
+        })
+        .mount(&server)
+        .await;
+
+    let result = discover_backup_folders_impl_guarded(
+        &server.uri(),
+        "token-1",
+        &song_paths,
+        workspace.path(),
+        None,
+        Some(("row-1", "root-1")),
+    )
+    .await;
+
+    let error = result.expect_err("post-batch settings change must reject mixed results");
+    assert!(
+        error.to_string().contains("changed during discovery"),
+        "unexpected error: {error}"
+    );
+    let discovery_requests = server
+        .received_requests()
+        .await
+        .expect("received requests")
+        .iter()
+        .filter(|request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+            body.get("query")
+                .and_then(Value::as_str)
+                .is_some_and(|query| query.contains("discoverBackupFolders"))
+        })
+        .count();
+    assert_eq!(discovery_requests, 2);
+}
+
+#[tokio::test]
+async fn discover_stable_server_settings_merges_all_chunks() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let song_paths = chunked_discovery_paths(workspace.path());
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ChunkSettingsResponder {
+            roots: Mutex::new(vec!["root-1".to_string()]),
+        })
+        .mount(&server)
+        .await;
+
+    let results = discover_backup_folders_impl_guarded(
+        &server.uri(),
+        "token-1",
+        &song_paths,
+        workspace.path(),
+        None,
+        Some(("row-1", "root-1")),
+    )
+    .await
+    .expect("stable settings merge");
+
+    assert_eq!(results.len(), 1005);
+    assert_eq!(results[0].path, "Song0");
+    assert_eq!(results[1004].path, "Song1004");
 }

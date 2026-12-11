@@ -346,11 +346,20 @@ pub(crate) async fn set_workspace_song_link_impl(
     Ok(())
 }
 
+/// Outcome of a conditional song-link removal, distinguishing the three
+/// cases the renderer must handle differently after a server unlink:
+/// `removed` (entry matched and was deleted), `absent` (no device entry —
+/// the link was server-restored, so the tree must reconcile to server
+/// state), and `changed` (the entry now points at a different simfile —
+/// created while the unlink was in flight; it must survive).
+pub(crate) const SONG_LINK_REMOVED: &str = "removed";
+pub(crate) const SONG_LINK_ABSENT: &str = "absent";
+pub(crate) const SONG_LINK_CHANGED: &str = "changed";
+
 /// Single-entry conditional removal under `preferences_write_lock`. When
 /// `expected_simfile_id` is given, the entry is removed only if it still
-/// points at that id — an association created while an unlink request was
-/// in flight must survive. Returns whether an entry was removed. Idempotent:
-/// removing an absent (or out-of-workspace) entry succeeds without writing.
+/// points at that id. Idempotent: an absent entry reports `absent` without
+/// writing.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn remove_workspace_song_link_impl(
     data_dir: Option<&Path>,
@@ -359,28 +368,31 @@ pub(crate) async fn remove_workspace_song_link_impl(
     root: &Path,
     song_path: &str,
     expected_simfile_id: Option<&str>,
-) -> Result<bool> {
+) -> Result<String> {
     let Ok(relative) = crate::api::relative_posix_path_within_workspace(song_path, root).await
     else {
-        return Ok(false);
+        return Ok(SONG_LINK_ABSENT.to_string());
     };
     let key = song_link_key(user_id, root, &relative);
     let _guard = lock_unpoisoned(preferences_write_lock());
     let path = resolve_write_path_from(data_dir, home)?;
     let mut prefs = read_preferences_from_dirs(data_dir, home);
-    if let Some(expected) = expected_simfile_id {
-        if prefs.song_links.get(&key).map(String::as_str) != Some(expected) {
-            return Ok(false);
+    match prefs.song_links.get(&key) {
+        None => return Ok(SONG_LINK_ABSENT.to_string()),
+        Some(current) => {
+            if let Some(expected) = expected_simfile_id {
+                if current != expected {
+                    return Ok(SONG_LINK_CHANGED.to_string());
+                }
+            }
         }
     }
-    if prefs.song_links.remove(&key).is_none() {
-        return Ok(false);
-    }
+    prefs.song_links.remove(&key);
     write_preferences_to(&path, &prefs)?;
     if data_dir.is_some() {
         try_remove_legacy(home);
     }
-    Ok(true)
+    Ok(SONG_LINK_REMOVED.to_string())
 }
 
 #[tauri::command]
@@ -438,7 +450,7 @@ pub async fn remove_workspace_song_link(
     expected_simfile_id: Option<String>,
     auth: tauri::State<'_, crate::auth::AuthState>,
     workspace: tauri::State<'_, crate::workspace::WorkspaceRootState>,
-) -> Result<bool> {
+) -> Result<String> {
     let user_id = auth
         .current_user_id()
         .await

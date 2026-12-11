@@ -502,8 +502,9 @@ describe('Workspace – Drive backup batch banner', () => {
 		await fireEvent.click(screen.getByRole('button', { name: /Review/i }));
 		expect(screen.queryByText(/Ghost/)).not.toBeInTheDocument();
 		await fireEvent.click(screen.getByRole('button', { name: /Link all/i }));
-		expect(linkingService.confirmCandidates).toHaveBeenCalledWith([
-			expect.objectContaining({ path: '/ws/SongA' })
-		]);
+		expect(linkingService.confirmCandidates).toHaveBeenCalledWith(
+			[expect.objectContaining({ path: '/ws/SongA' })],
+			expect.any(Function)
+		);
 	});
 });

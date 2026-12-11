@@ -148,7 +148,8 @@
 			"batchReview": "確認",
 			"batchLinkAll": "すべてリンク",
 			"batchCancel": "キャンセル",
-			"batchFailed": "{count} 件のリンクに失敗し、未リンクのまま保持されました。"
+			"batchFailed": "{count} 件のリンクに失敗し、未リンクのまま保持されました。",
+			"batchStopped": "ワークスペースまたはアカウントが変更されたためリンクを停止しました。残りの楽曲はリンクされていません。"
 		},
 		"songDetails": {
 			"upload": "ZIP を Google Drive にアップロード",

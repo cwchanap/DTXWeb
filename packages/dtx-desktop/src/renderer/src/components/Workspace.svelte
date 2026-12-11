@@ -7,6 +7,7 @@
 	import SubWorkspaceItem from './SubWorkspaceItem.svelte';
 	import WorkspaceBookmarksMenu from './WorkspaceBookmarksMenu.svelte';
 	import { linkingService } from '../services/linkingService';
+	import { authStore } from '../stores/authStore';
 	import type { DriveLinkCandidate } from '../stores/workspaceStore';
 	import { _ } from 'svelte-i18n';
 
@@ -57,9 +58,24 @@
 		if (batchBusy) return;
 		batchBusy = true;
 		batchError = null;
+		// Rechecked before every write inside the batch loop: if the owner
+		// or the viewed workspace/subworkspace changed mid-batch, remaining
+		// confirmations abort instead of writing unseen associations.
+		const capturedPath = workspacePath;
+		const capturedSubWorkspace = currentSubWorkspace;
+		const capturedUserId = $authStore.user?.id ?? null;
+		const isCurrent = () =>
+			workspacePath === capturedPath &&
+			currentSubWorkspace === capturedSubWorkspace &&
+			($authStore.user?.id ?? null) === capturedUserId;
 		try {
-			const { failed } = await linkingService.confirmCandidates(batchCandidates);
-			if (failed.length > 0) {
+			const { failed, stopped } = await linkingService.confirmCandidates(
+				batchCandidates,
+				isCurrent
+			);
+			if (stopped) {
+				batchError = $_('googleDrive.backup.batchStopped');
+			} else if (failed.length > 0) {
 				batchError = $_('googleDrive.backup.batchFailed', {
 					values: { count: String(failed.length) }
 				});

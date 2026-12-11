@@ -3010,7 +3010,7 @@ describe('SongDetails – Drive backup panel', () => {
 		};
 		mockDesktopHost.simfileDriveBackup.mockResolvedValue(null);
 		mockDesktopHost.setWorkspaceSongLink.mockResolvedValue(undefined);
-		mockDesktopHost.removeWorkspaceSongLink.mockResolvedValue(true);
+		mockDesktopHost.removeWorkspaceSongLink.mockResolvedValue('removed');
 		mockDesktopHost.unlinkBackupFolder.mockResolvedValue(true);
 		mockDesktopHost.linkBackupFolder.mockResolvedValue({ success: true });
 		mockDesktopHost.createLinkedDraft.mockResolvedValue({
@@ -3293,5 +3293,145 @@ describe('SongDetails – Drive backup panel', () => {
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalled();
 		expect(song.linkedSimFileId).toBeNull();
+	});
+	it('unique candidate + manual link with no source still offers unlink with retain choice', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue(null);
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-2',
+					folderName: 'TestSong',
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		};
+		render(SongDetails, { props: { song: linkedSong() } });
+		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
+		expect(screen.getByText(/Keep the catalog link on this device only/)).toBeInTheDocument();
+		await fireEvent.click(unlinkBtn);
+		await waitFor(() => {
+			expect(mockDesktopHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-1');
+			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'sim-1'
+			);
+		});
+	});
+
+	it('manual link captures its target: a selection change mid-persist does not relink the new song', async () => {
+		const persistDeferred = deferred<void>();
+		mockDesktopHost.setWorkspaceSongLink.mockReturnValue(persistDeferred.promise);
+		mockHostInvoke.mockImplementation(async (channel: string) => {
+			if (channel === 'fetch-cloud-song') {
+				return {
+					success: true,
+					cloudSongData: { ...makeLinkedSimFile(), id: 77, title: 'Linked Song' }
+				};
+			}
+			return { files: [] };
+		});
+		const songA = makeNode('SongA', '/test/SongA', { containsDtxFiles: true });
+		const songB = makeNode('SongB', '/test/SongB', { containsDtxFiles: true });
+		const { rerender } = render(SongDetails, { props: { song: songA } });
+		await waitFor(() => {
+			expect(vi.mocked(CloudSongAutocomplete).mock.calls.length).toBeGreaterThan(0);
+		});
+		const calls = vi.mocked(CloudSongAutocomplete).mock.calls;
+		const props = (calls[calls.length - 1]?.[1] ?? calls[calls.length - 1]?.[0]) as {
+			onselect?: (song: {
+				id: string;
+				title: string;
+				artist: string;
+				isPublished: boolean;
+			}) => void;
+		};
+		props?.onselect?.({
+			id: '77',
+			title: 'Linked Song',
+			artist: 'Cloud Artist',
+			isPublished: false
+		});
+		await waitFor(() => {
+			expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledWith('/test/SongA', '77');
+		});
+		// User selects another song while persistence is still pending.
+		await rerender({ props: { song: songB } });
+		persistDeferred.resolve(undefined);
+		await waitFor(() => {
+			expect(workspaceStore.linkSimFileToFolder).toHaveBeenCalledWith(
+				'/test/SongA',
+				expect.objectContaining({ id: 77 })
+			);
+		});
+		expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalledWith(
+			'/test/SongB',
+			expect.anything()
+		);
+		expect(songB.linkedSimFileId).toBeNull();
+	});
+
+	it('upload-create persist failure does not mark the song linked', async () => {
+		mockDesktopHost.setWorkspaceSongLink.mockRejectedValue(new Error('disk full'));
+		mockHostInvoke.mockImplementation(async (channel: string) => {
+			if (channel === 'get-next-display-id') return 42;
+			if (channel === 'parse-dtx-files') return { bpm: 120, artist: 'Artist', levels: [] };
+			if (channel === 'create-simfile-record') {
+				return { success: true, simfileId: '73', data: { ...makeLinkedSimFile(), id: 73 } };
+			}
+			return { files: [] };
+		});
+		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
+		render(SongDetails, { props: { song } });
+		const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+		await props?.$$events?.onSave?.({
+			detail: {
+				displayId: 42,
+				publishDate: '2024-01-01',
+				isPublished: false,
+				downloadUrl: '',
+				videoPreviewUrl: ''
+			}
+		});
+		expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledWith('/test/TestSong', '73');
+		expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalled();
+		expect(song.linkedSimFileId).toBeNull();
+	});
+
+	it('update persist failure surfaces and does not mark the song linked', async () => {
+		mockDesktopHost.setWorkspaceSongLink.mockRejectedValue(new Error('disk full'));
+		mockHostInvoke.mockImplementation(async (channel: string) => {
+			if (channel === 'update-simfile-record') {
+				return { success: true, data: { title: 'Fresh server title' } };
+			}
+			return { files: [] };
+		});
+		const song = makeNode('TestSong', '/test/TestSong', {
+			containsDtxFiles: true,
+			linkedSimFileId: '42',
+			linkedSimFile: makeLinkedSimFile() as never
+		});
+		render(SongDetails, { props: { song } });
+		const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+		await props?.$$events?.onSave?.({
+			detail: {
+				displayId: 5,
+				publishDate: '2024-06-15',
+				isPublished: true,
+				downloadUrl: '',
+				videoPreviewUrl: ''
+			}
+		});
+		expect(mockHostInvoke).toHaveBeenCalledWith(
+			'update-simfile-record',
+			expect.objectContaining({ simfileId: '42' })
+		);
+		expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalled();
 	});
 });

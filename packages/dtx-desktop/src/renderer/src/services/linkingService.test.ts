@@ -65,7 +65,7 @@ describe('linkingService discovery', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mockHost.setWorkspaceSongLink.mockResolvedValue(undefined);
-		mockHost.removeWorkspaceSongLink.mockResolvedValue(true);
+		mockHost.removeWorkspaceSongLink.mockResolvedValue('removed');
 	});
 
 	afterEach(() => {
@@ -251,7 +251,7 @@ describe('linkingService discovery', () => {
 			new Map()
 		);
 		const outcome = await linkingService.confirmCandidates(candidates);
-		expect(outcome).toEqual({ linked: ['/ws/SongA'], failed: [] });
+		expect(outcome).toEqual({ linked: ['/ws/SongA'], failed: [], stopped: false });
 		expect(mockHost.linkBackupFolder).toHaveBeenCalledTimes(1);
 	});
 
@@ -281,7 +281,7 @@ describe('linkingService discovery', () => {
 	it('race: association changed during unlink — conditional native remove=false keeps in-memory link', async () => {
 		mockHost.unlinkBackupFolder.mockResolvedValue(true);
 		// Native conditional remove reports the entry now points elsewhere.
-		mockHost.removeWorkspaceSongLink.mockResolvedValue(false);
+		mockHost.removeWorkspaceSongLink.mockResolvedValue('changed');
 		const ok = await linkingService.unlinkDriveFolder({
 			path: '/ws/SongA',
 			linkedSimFileId: 'sim-9'
@@ -289,6 +289,32 @@ describe('linkingService discovery', () => {
 		expect(ok).toBe(true);
 		expect(mockHost.removeWorkspaceSongLink).toHaveBeenCalledWith('/ws/SongA', 'sim-9');
 		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+	});
+
+	it('absent native entry (server-restored link) reconciles the tree after unlink', async () => {
+		mockHost.unlinkBackupFolder.mockResolvedValue(true);
+		mockHost.removeWorkspaceSongLink.mockResolvedValue('absent');
+		const ok = await linkingService.unlinkDriveFolder({
+			path: '/ws/SongA',
+			linkedSimFileId: 'sim-9'
+		});
+		expect(ok).toBe(true);
+		// Absent ≠ changed: the stale in-memory link is cleared (matching id).
+		expect(workspaceStore.unlinkSimFileFromFolder).toHaveBeenCalledWith('/ws/SongA', 'sim-9');
+	});
+
+	it('batch stops before the next write when view/owner changes mid-batch', async () => {
+		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
+		const nodes = [makeNode({}), makeNode({ name: 'B', path: '/ws/B' })];
+		const candidates = linkingService.buildCandidates(
+			nodes,
+			[result({ linkedSimfileId: 'sim-1' }), result({ path: 'B', linkedSimfileId: 'sim-2' })],
+			new Map()
+		);
+		const isCurrent = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+		const outcome = await linkingService.confirmCandidates(candidates, isCurrent);
+		expect(outcome).toEqual({ linked: ['/ws/SongA'], failed: [], stopped: true });
+		expect(mockHost.linkBackupFolder).toHaveBeenCalledTimes(1);
 	});
 
 	it('retainLocal keeps the R2-only device link after server unlink', async () => {

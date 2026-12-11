@@ -462,12 +462,12 @@ export const desktopHost = {
 		await invokeHost<void>('set_workspace_song_link', { songPath, simfileId }),
 
 	// Conditional remove: only deletes the entry when it still points at
-	// expectedSimfileId; resolves false when the association changed.
+	// expectedSimfileId. Resolves 'removed' | 'absent' | 'changed'.
 	removeWorkspaceSongLink: async (
 		songPath: string,
 		expectedSimfileId?: string
-	): Promise<boolean> =>
-		await invokeHost<boolean>('remove_workspace_song_link', {
+	): Promise<string> =>
+		await invokeHost<string>('remove_workspace_song_link', {
 			songPath,
 			expectedSimfileId: expectedSimfileId ?? null
 		}),

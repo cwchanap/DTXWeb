@@ -393,16 +393,22 @@ pub(crate) const SONG_LINK_CHANGED: &str = "changed";
 /// Single-entry conditional removal under `preferences_write_lock`. When
 /// `expected_simfile_id` is given, the entry is removed only if it still
 /// points at that id. Idempotent: an absent entry reports `absent` without
-/// writing.
+/// writing. The initiating expected owner/root are verified against the
+/// natively derived scope BEFORE anything is read or removed: a delayed
+/// remove landing after an account/workspace switch must never delete the
+/// new scope's entry (overlapping roots share relative path shapes).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn remove_workspace_song_link_impl(
     data_dir: Option<&Path>,
     home: Option<&Path>,
     user_id: &str,
     root: &Path,
+    expected_user_id: &str,
+    expected_root: &Path,
     song_path: &str,
     expected_simfile_id: Option<&str>,
 ) -> Result<String> {
+    ensure_expected_song_link_scope(user_id, root, expected_user_id, expected_root)?;
     let Ok(relative) = crate::api::relative_posix_path_within_workspace(song_path, root).await
     else {
         return Ok(SONG_LINK_ABSENT.to_string());
@@ -486,6 +492,8 @@ pub async fn set_workspace_song_link(
 pub async fn remove_workspace_song_link(
     song_path: String,
     expected_simfile_id: Option<String>,
+    expected_owner_id: String,
+    expected_workspace_root: String,
     auth: tauri::State<'_, crate::auth::AuthState>,
     workspace: tauri::State<'_, crate::workspace::WorkspaceRootState>,
 ) -> Result<String> {
@@ -501,6 +509,8 @@ pub async fn remove_workspace_song_link(
         home.as_deref(),
         &user_id,
         &root,
+        &expected_owner_id,
+        Path::new(&expected_workspace_root),
         &song_path,
         expected_simfile_id.as_deref(),
     )

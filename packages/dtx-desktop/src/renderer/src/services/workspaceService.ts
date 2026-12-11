@@ -465,10 +465,33 @@ export const workspaceService = {
 				const currentSongNodes = linkingService
 					.collectLoadedSongNodes(currentTree)
 					.filter((n) => paths.includes(n.path));
-				const candidates = await linkingService.discoverCandidates(
+				// Per-song link snapshot at discovery start: a link change
+				// landing while discovery is in flight (e.g. an unlink)
+				// invalidates that song's pending result below.
+				const linkSnapshotByPath = new Map(
+					currentSongNodes.map((n) => [
+						n.path,
+						n.linkedSimFileId ? String(n.linkedSimFileId) : null
+					])
+				);
+				const discovered = await linkingService.discoverCandidates(
 					currentSongNodes.length > 0 ? currentSongNodes : songNodes,
 					isCurrent
 				);
+				const candidates = discovered
+					? discovered.filter((candidate) => {
+							// Invalidate only on positive evidence of a link
+							// change: a snapshot entry whose current node now
+							// carries a different id (e.g. unlinked mid-flight).
+							if (!linkSnapshotByPath.has(candidate.path)) return true;
+							const now = linkingService
+								.collectLoadedSongNodes(get(workspaceStore).treeStructure)
+								.find((n) => n.path === candidate.path);
+							if (!now) return true;
+							const nowId = now.linkedSimFileId ? String(now.linkedSimFileId) : null;
+							return nowId === linkSnapshotByPath.get(candidate.path);
+						})
+					: discovered;
 				if (!candidates || !isCurrent()) {
 					// Failed discovery must not leave a previous view's
 					// confirmable list actionable in this view.

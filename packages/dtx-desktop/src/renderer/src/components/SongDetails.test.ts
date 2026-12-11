@@ -3088,6 +3088,54 @@ describe('SongDetails – Drive backup panel', () => {
 		expect(await screen.findByText(/no longer available/i)).toBeInTheDocument();
 	});
 
+	it('unlink outcome changed preserves the selected song; absent clears it', async () => {
+		mockDesktopHost.unlinkBackupFolder.mockResolvedValue(true);
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Backup Folder',
+			status: 'LINKED'
+		});
+		mockDesktopHost.removeWorkspaceSongLink.mockResolvedValue('changed');
+		const song = linkedSong();
+		render(SongDetails, { props: { song } });
+		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
+		await fireEvent.click(unlinkBtn);
+		await waitFor(() => {
+			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'sim-1'
+			);
+		});
+		// Changed mid-request: selection keeps its (new) association and the
+		// store link is not cleared.
+		expect(song.linkedSimFileId).toBe('sim-1');
+		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+	});
+
+	it('unlink outcome absent clears the selected song', async () => {
+		mockDesktopHost.unlinkBackupFolder.mockResolvedValue(true);
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Backup Folder',
+			status: 'LINKED'
+		});
+		mockDesktopHost.removeWorkspaceSongLink.mockResolvedValue('absent');
+		const song = linkedSong();
+		render(SongDetails, { props: { song } });
+		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
+		await fireEvent.click(unlinkBtn);
+		// Absent reconciles: store link cleared (matching id) and the panel
+		// drops back to the not-linked state for the selection.
+		await waitFor(() => {
+			expect(workspaceStore.unlinkSimFileFromFolder).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'sim-1'
+			);
+			expect(screen.getByText(/Not linked to a Drive backup folder/)).toBeInTheDocument();
+		});
+	});
 	it('creates a metadata-only linked draft for an exact folder with no candidate', async () => {
 		workspaceState = {
 			...workspaceState,
@@ -3377,13 +3425,18 @@ describe('SongDetails – Drive backup panel', () => {
 		expect(songB.linkedSimFileId).toBeNull();
 	});
 
-	it('upload-create persist failure does not mark the song linked', async () => {
+	it('upload-create persist failure displays the error AND preview warnings, and does not mark linked', async () => {
 		mockDesktopHost.setWorkspaceSongLink.mockRejectedValue(new Error('disk full'));
 		mockHostInvoke.mockImplementation(async (channel: string) => {
 			if (channel === 'get-next-display-id') return 42;
 			if (channel === 'parse-dtx-files') return { bpm: 120, artist: 'Artist', levels: [] };
 			if (channel === 'create-simfile-record') {
-				return { success: true, simfileId: '73', data: { ...makeLinkedSimFile(), id: 73 } };
+				return {
+					success: true,
+					simfileId: '73',
+					data: { ...makeLinkedSimFile(), id: 73 },
+					warnings: ['Preview image: file not found']
+				};
 			}
 			return { files: [] };
 		});
@@ -3402,6 +3455,16 @@ describe('SongDetails – Drive backup panel', () => {
 		expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledWith('/test/TestSong', '73');
 		expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalled();
 		expect(song.linkedSimFileId).toBeNull();
+		// Preview warning survived the persist-failure return...
+		expect(await screen.findByText('Preview image: file not found')).toBeInTheDocument();
+		// ...and the persist error is displayed (via the desktop_info snippet).
+		const statusProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+		const { container: statusContainer } = render(SnippetHost, {
+			props: { content: statusProps?.desktop_info as never }
+		});
+		await waitFor(() => {
+			expect(statusContainer.textContent).toContain('could not be saved');
+		});
 	});
 
 	it('update persist failure surfaces and does not mark the song linked', async () => {
@@ -3433,5 +3496,59 @@ describe('SongDetails – Drive backup panel', () => {
 			expect.objectContaining({ simfileId: '42' })
 		);
 		expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalled();
+		// The persist failure is displayed to the user, not only logged.
+		const statusProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+		const { container: statusContainer } = render(SnippetHost, {
+			props: { content: statusProps?.desktop_info as never }
+		});
+		await waitFor(() => {
+			expect(statusContainer.textContent).toContain('could not be saved');
+		});
+	});
+
+	it('device-write failure recovery links the SAME created record (no second server create)', async () => {
+		mockDesktopHost.setWorkspaceSongLink
+			.mockRejectedValueOnce(new Error('disk full'))
+			.mockResolvedValue(undefined);
+		mockHostInvoke.mockImplementation(async (channel: string) => {
+			if (channel === 'get-next-display-id') return 42;
+			if (channel === 'parse-dtx-files') return { bpm: 120, artist: 'Artist', levels: [] };
+			if (channel === 'create-simfile-record') {
+				return { success: true, simfileId: '73', data: { ...makeLinkedSimFile(), id: 73 } };
+			}
+			return { files: [] };
+		});
+		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
+		render(SongDetails, { props: { song } });
+		const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+		await props?.$$events?.onSave?.({
+			detail: {
+				displayId: 42,
+				publishDate: '2024-01-01',
+				isPublished: false,
+				downloadUrl: '',
+				videoPreviewUrl: ''
+			}
+		});
+		expect(song.linkedSimFileId).toBeNull();
+		const retryBtn = await screen.findByRole('button', {
+			name: /Link existing song on this device/i
+		});
+		await fireEvent.click(retryBtn);
+		await waitFor(() => {
+			expect(workspaceStore.linkSimFileToFolder).toHaveBeenCalledWith(
+				'/test/TestSong',
+				expect.objectContaining({ id: 73 })
+			);
+		});
+		// Recovery consumed the pending state (banner unmounts).
+		expect(
+			screen.queryByRole('button', { name: /Link existing song on this device/i })
+		).not.toBeInTheDocument();
+		// Exactly ONE server create happened; recovery only re-persisted.
+		expect(
+			mockHostInvoke.mock.calls.filter(([channel]) => channel === 'create-simfile-record')
+		).toHaveLength(1);
+		expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledTimes(2);
 	});
 });

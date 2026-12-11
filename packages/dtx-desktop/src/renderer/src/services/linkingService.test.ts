@@ -261,7 +261,7 @@ describe('linkingService discovery', () => {
 			path: '/ws/SongA',
 			linkedSimFileId: 'sim-9'
 		});
-		expect(ok).toBe(true);
+		expect(ok).toBe('removed');
 		expect(mockHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-9');
 		expect(mockHost.removeWorkspaceSongLink).toHaveBeenCalledWith('/ws/SongA', 'sim-9');
 		expect(workspaceStore.unlinkSimFileFromFolder).toHaveBeenCalledWith('/ws/SongA', 'sim-9');
@@ -273,12 +273,12 @@ describe('linkingService discovery', () => {
 			path: '/ws/SongA',
 			linkedSimFileId: 'sim-9'
 		});
-		expect(ok).toBe(false);
+		expect(ok).toBe('failed');
 		expect(mockHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
 		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
 	});
 
-	it('race: association changed during unlink — conditional native remove=false keeps in-memory link', async () => {
+	it('race: association changed during unlink — outcome changed keeps in-memory link', async () => {
 		mockHost.unlinkBackupFolder.mockResolvedValue(true);
 		// Native conditional remove reports the entry now points elsewhere.
 		mockHost.removeWorkspaceSongLink.mockResolvedValue('changed');
@@ -286,7 +286,7 @@ describe('linkingService discovery', () => {
 			path: '/ws/SongA',
 			linkedSimFileId: 'sim-9'
 		});
-		expect(ok).toBe(true);
+		expect(ok).toBe('changed');
 		expect(mockHost.removeWorkspaceSongLink).toHaveBeenCalledWith('/ws/SongA', 'sim-9');
 		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
 	});
@@ -298,12 +298,12 @@ describe('linkingService discovery', () => {
 			path: '/ws/SongA',
 			linkedSimFileId: 'sim-9'
 		});
-		expect(ok).toBe(true);
+		expect(ok).toBe('absent');
 		// Absent ≠ changed: the stale in-memory link is cleared (matching id).
 		expect(workspaceStore.unlinkSimFileFromFolder).toHaveBeenCalledWith('/ws/SongA', 'sim-9');
 	});
 
-	it('batch stops before the next write when view/owner changes mid-batch', async () => {
+	it('batch stops when the guard goes stale during the first candidate', async () => {
 		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
 		const nodes = [makeNode({}), makeNode({ name: 'B', path: '/ws/B' })];
 		const candidates = linkingService.buildCandidates(
@@ -311,9 +311,41 @@ describe('linkingService discovery', () => {
 			[result({ linkedSimfileId: 'sim-1' }), result({ path: 'B', linkedSimfileId: 'sim-2' })],
 			new Map()
 		);
+		// True for the loop-top check, false from then on: the first
+		// candidate's post-server-write guard rejects its local writes.
 		const isCurrent = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
 		const outcome = await linkingService.confirmCandidates(candidates, isCurrent);
-		expect(outcome).toEqual({ linked: ['/ws/SongA'], failed: [], stopped: true });
+		expect(outcome).toEqual({ linked: [], failed: ['/ws/SongA'], stopped: true });
+		expect(mockHost.linkBackupFolder).toHaveBeenCalledTimes(1);
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+	});
+
+	it('batch: switch DURING a pending server request → no native write, no store update, stops', async () => {
+		let resolveLink!: (value: { success: boolean }) => void;
+		mockHost.linkBackupFolder.mockReturnValue(
+			new Promise((resolve) => {
+				resolveLink = resolve;
+			})
+		);
+		const nodes = [makeNode({}), makeNode({ name: 'B', path: '/ws/B' })];
+		const candidates = linkingService.buildCandidates(
+			nodes,
+			[result({ linkedSimfileId: 'sim-1' }), result({ path: 'B', linkedSimfileId: 'sim-2' })],
+			new Map()
+		);
+		let current = true;
+		const batch = linkingService.confirmCandidates(candidates, () => current);
+		// Server request for the first candidate is now pending; flip context.
+		await vi.waitFor(() => expect(mockHost.linkBackupFolder).toHaveBeenCalledTimes(1));
+		current = false;
+		resolveLink({ success: true });
+		const outcome = await batch;
+		expect(outcome.stopped).toBe(true);
+		expect(outcome.linked).toEqual([]);
+		// The stale candidate produced NEITHER the native write NOR store
+		// updates, and the second candidate was never attempted.
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
 		expect(mockHost.linkBackupFolder).toHaveBeenCalledTimes(1);
 	});
 
@@ -323,7 +355,7 @@ describe('linkingService discovery', () => {
 			{ path: '/ws/SongA', linkedSimFileId: 'sim-9' },
 			{ retainLocal: true }
 		);
-		expect(ok).toBe(true);
+		expect(ok).toBe('retained');
 		expect(mockHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
 		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
 		expect(workspaceStore.removeDriveCandidate).toHaveBeenCalledWith('/ws/SongA');

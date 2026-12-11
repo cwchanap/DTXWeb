@@ -149,7 +149,9 @@
 			"batchLinkAll": "Link all",
 			"batchCancel": "Cancel",
 			"batchFailed": "{count} link(s) failed and were kept unlinked.",
-			"batchStopped": "Linking stopped because the workspace or account changed. Remaining songs were not linked."
+			"batchStopped": "Linking stopped because the workspace or account changed. Remaining songs were not linked.",
+			"deviceLinkFailed": "This song was saved on the server, but the link on this device could not be saved. Link the existing song instead of creating it again.",
+			"retryDeviceLink": "Link existing song on this device"
 		},
 		"songDetails": {
 			"upload": "Upload ZIP to Drive",

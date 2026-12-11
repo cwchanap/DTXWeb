@@ -801,11 +801,17 @@ const requireOwnedSimfileSource = async (
  * after the live walk so a mid-flight root/account change surfaces as
  * CONFLICT instead of being acted on.
  */
+const isGuardFailure = (error: unknown, fragment: string): boolean =>
+	error instanceof Error && error.message.includes(fragment);
+
 const validateLinkedSourceFolder = async (
 	ctx: Ctx,
 	userId: string,
 	sourceFolderId: string
-): Promise<{ folderName: string | null }> => {
+): Promise<{
+	folderName: string | null;
+	settingsGuard: { userId: string; googleAccountRowId: string; backupRootFolderId: string };
+}> => {
 	const settings = await getDriveBackupSettings(ctx.db, userId);
 	if (!settings) {
 		throw driveOpError('Drive backup root is not configured', 'SETUP_REQUIRED');
@@ -835,7 +841,16 @@ const validateLinkedSourceFolder = async (
 			'BAD_USER_INPUT'
 		);
 	}
-	return { folderName: validated.folderName };
+	return {
+		folderName: validated.folderName,
+		// Snapshot the write must still match (fix round 1): the conditional
+		// update/insert re-checks this exact account+root at write time.
+		settingsGuard: {
+			userId,
+			googleAccountRowId: settings.googleAccountRowId,
+			backupRootFolderId: settings.backupRootFolderId
+		}
+	};
 };
 
 const linkedInfo = (
@@ -896,12 +911,35 @@ builder.mutationField('linkBackupFolder', (t) =>
 			}
 
 			// Idempotent same-folder link still proves current-root readiness.
-			const { folderName } = await validateLinkedSourceFolder(ctx, userId, folderId);
+			const { folderName, settingsGuard } = await validateLinkedSourceFolder(
+				ctx,
+				userId,
+				folderId
+			);
 
 			if (currentSource !== folderId) {
 				try {
-					await setSimfileDriveSource(ctx.db, numeric, userId, folderId);
+					// Conditional write (fix round 1): only lands while the source
+					// still equals the value read above AND the validated
+					// settings snapshot is still current — a concurrent link or
+					// settings change between validation and write surfaces as
+					// CONFLICT instead of silently overwriting.
+					await setSimfileDriveSource(ctx.db, numeric, userId, folderId, {
+						expectedSourceFolderId: currentSource,
+						settings: settingsGuard
+					});
 				} catch (error) {
+					if (isGuardFailure(error, 'Drive backup configuration changed')) {
+						throw driveOpError(
+							'Drive backup configuration changed during link; retry',
+							'CONFLICT'
+						);
+					}
+					if (isGuardFailure(error, 'Drive backup source changed')) {
+						throw sourceConflictError(
+							'Simfile backup link changed during link; reload and retry'
+						);
+					}
 					if (isDriveSourceUniqueViolation(error)) {
 						// Lost a concurrent link race: name the owned holder if any.
 						const holders = await findSimfileIdsByDriveSourceFolderIds(ctx.db, userId, [
@@ -937,8 +975,21 @@ builder.mutationField('unlinkBackupFolder', (t) =>
 			// the folder moved, was trashed, or the root/account changed.
 			// Clearing the source is idempotent and touches nothing else;
 			// success reads back as null (no backup linked), like the query.
-			await requireOwnedSimfileSource(ctx, numeric, userId);
-			await setSimfileDriveSource(ctx.db, numeric, userId, null);
+			const owned = await requireOwnedSimfileSource(ctx, numeric, userId);
+			try {
+				// Conditional on the source value just read: a concurrent link
+				// landing between read and write is a CONFLICT, not cleared.
+				await setSimfileDriveSource(ctx.db, numeric, userId, null, {
+					expectedSourceFolderId: owned.googleDriveSourceFolderId
+				});
+			} catch (error) {
+				if (isGuardFailure(error, 'Drive backup source changed')) {
+					throw sourceConflictError(
+						'Simfile backup link changed during unlink; reload and retry'
+					);
+				}
+				throw error;
+			}
 			return null;
 		}
 	})
@@ -968,7 +1019,7 @@ builder.mutationField('createLinkedDraft', (t) =>
 				throw driveOpError('Invalid bpm', 'BAD_USER_INPUT');
 			}
 			const userId = ctx.user!.id;
-			await validateLinkedSourceFolder(ctx, userId, folderId);
+			const { settingsGuard } = await validateLinkedSourceFolder(ctx, userId, folderId);
 
 			let created: Awaited<ReturnType<typeof createSimfileWithDtx>>;
 			try {
@@ -983,6 +1034,9 @@ builder.mutationField('createLinkedDraft', (t) =>
 					downloadUrl: null,
 					previewUrl: null,
 					videoPreviewUrl: null,
+					// Fix round 1: the initial insert only lands while the
+					// validated settings snapshot is still current.
+					driveBackupSettingsGuard: settingsGuard,
 					googleDriveSourceFolderId: folderId,
 					dtxFiles: (args.dtxFiles ?? []).map((f) => ({
 						label: f.label,
@@ -991,6 +1045,12 @@ builder.mutationField('createLinkedDraft', (t) =>
 					}))
 				});
 			} catch (error) {
+				if (isGuardFailure(error, 'Drive backup configuration changed')) {
+					throw driveOpError(
+						'Drive backup configuration changed during draft creation; retry',
+						'CONFLICT'
+					);
+				}
 				if (isDriveSourceUniqueViolation(error)) {
 					// A rolled-back draft (or a pre-existing holder) is never
 					// reported as success; the caller reloads/discovers and

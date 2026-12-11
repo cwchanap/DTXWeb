@@ -2775,3 +2775,90 @@ fn account_drive_settings_url_is_fixed_account_route_without_token() {
     assert_eq!(url, "https://dtx.example.com/app/account");
     assert!(!url.contains("token"));
 }
+
+/// Echoes one UNIQUE discovery row per requested path, so chunk-count and
+/// ordering assertions work for batches of any size.
+struct EchoDiscoveryResponder;
+
+impl wiremock::Respond for EchoDiscoveryResponder {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+        let empty = Vec::new();
+        let paths = body
+            .pointer("/variables/paths")
+            .and_then(Value::as_array)
+            .unwrap_or(&empty);
+        let rows: Vec<Value> = paths
+            .iter()
+            .map(|path| {
+                json!({
+                    "path": path,
+                    "status": "UNIQUE",
+                    "folderId": "folder-1",
+                    "folderName": "Song",
+                    "linkedSimfileId": null,
+                    "candidates": []
+                })
+            })
+            .collect();
+        ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "discoverBackupFolders": rows }
+        }))
+    }
+}
+
+#[tokio::test]
+async fn discover_chunks_batches_above_api_limit_and_merges_in_input_order() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let mut song_paths = Vec::new();
+    for index in 0..1005 {
+        let song = workspace.path().join(format!("Song{index}"));
+        fs::create_dir_all(&song).expect("song dir");
+        song_paths.push(song.to_str().expect("utf8").to_string());
+    }
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(EchoDiscoveryResponder)
+        .mount(&server)
+        .await;
+
+    let results =
+        discover_backup_folders_impl(&server.uri(), "token-1", &song_paths, workspace.path())
+            .await
+            .expect("discovery across chunks");
+
+    // Ordered merge across the chunk boundary (1000-path API limit).
+    assert_eq!(results.len(), 1005);
+    assert_eq!(results[0].path, "Song0");
+    assert_eq!(results[999].path, "Song999");
+    assert_eq!(results[1000].path, "Song1000");
+    assert_eq!(results[1004].path, "Song1004");
+    for (index, result) in results.iter().enumerate() {
+        assert_eq!(result.path, format!("Song{index}"));
+        assert_eq!(result.status, "UNIQUE");
+    }
+
+    // Exactly two GraphQL requests: 1000 paths, then the remaining 5 — and
+    // neither carries absolute workspace paths.
+    let requests = server.received_requests().await.expect("received requests");
+    assert_eq!(requests.len(), 2);
+    let first: Value = serde_json::from_slice(&requests[0].body).expect("first body");
+    let second: Value = serde_json::from_slice(&requests[1].body).expect("second body");
+    assert_eq!(
+        first["variables"]["paths"].as_array().expect("paths").len(),
+        1000
+    );
+    assert_eq!(
+        second["variables"]["paths"]
+            .as_array()
+            .expect("paths")
+            .len(),
+        5
+    );
+    let workspace_string = workspace.path().to_str().expect("utf8");
+    for request in &requests {
+        assert!(!String::from_utf8_lossy(&request.body).contains(workspace_string));
+    }
+}

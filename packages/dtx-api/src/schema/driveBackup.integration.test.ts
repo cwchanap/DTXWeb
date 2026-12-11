@@ -13,7 +13,38 @@ import { join } from 'node:path';
 import { setTokenUtil } from 'better-auth/oauth2';
 import type { D1Database } from '@cloudflare/workers-types';
 import { makeCtx, makeEnv, runQuery } from './simfileTestHarness';
-import { getDriveBackupSettings, getSimfile, upsertDriveBackupSettings } from '../db/queries';
+import {
+	createSimfile,
+	getDriveBackupSettings,
+	getSimfile,
+	setSimfileDriveSource,
+	upsertDriveBackupSettings
+} from '../db/queries';
+
+// Fix round 1 rollback test hook: when armed, the next real chart insert
+// pauses (so a concurrent link can observe the half-created draft row) and
+// then fails, exercising createSimfileWithDtx's rollback on real D1.
+const chartInsertHook = vi.hoisted(() => ({
+	hook: null as null | (() => Promise<void>)
+}));
+vi.mock('../db/queries', async () => {
+	const actual = await vi.importActual<typeof import('../db/queries')>('../db/queries');
+	return {
+		...actual,
+		createDtxFiles: async (
+			db: Parameters<typeof actual.createDtxFiles>[0],
+			files: Parameters<typeof actual.createDtxFiles>[1]
+		) => {
+			if (chartInsertHook.hook) {
+				const hook = chartInsertHook.hook;
+				chartInsertHook.hook = null;
+				await hook();
+				throw new Error('forced chart insert failure');
+			}
+			return actual.createDtxFiles(db, files);
+		}
+	};
+});
 import { DRIVE_READONLY_SCOPE } from '../auth/driveToken';
 import type { Ctx } from '../context';
 import type { Env } from '../env';
@@ -254,6 +285,7 @@ const insertSimfile = async (
 
 const seedAll = async (): Promise<void> => {
 	driveFetchHook = null;
+	chartInsertHook.hook = null;
 	await db.batch([
 		db.prepare('DELETE FROM drive_backup_settings'),
 		db.prepare('DELETE FROM simfiles'),
@@ -1052,7 +1084,7 @@ describe('createLinkedDraft', () => {
 		);
 	});
 
-	it('duplicate zero-chart draft is a structured CONFLICT with rollback, then retry succeeds after unlink', async () => {
+	it('duplicate zero-chart draft is a structured CONFLICT creating no row, then retry succeeds after unlink', async () => {
 		await setRoot(ctxFor(OWNER_ID), 'root-1');
 		const first = await createDraft(ctxFor(OWNER_ID), {
 			title: 'First Draft',
@@ -1168,5 +1200,227 @@ describe('createLinkedDraft', () => {
 		});
 		expect(smuggled.errors?.length).toBeGreaterThan(0);
 		expect((await simfileDbRow(draftId)).google_drive_source_folder_id).toBe('song-2');
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Fix round 1: conditional writes, settings-snapshot guard, real rollback.
+// ---------------------------------------------------------------------------
+
+describe('conditional source writes', () => {
+	it('two concurrent links: the loser gets CONFLICT and never overwrites the winner', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		// Pause the first link inside its Drive validation (after it read the
+		// unlinked source), let a second link to a different folder complete,
+		// then release the first — its conditional update must lose.
+		let releaseGate!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			releaseGate = resolve;
+		});
+		let entered = false;
+		driveFetchHook = async (url) => {
+			if (!entered && url.includes('/files/song-2')) {
+				entered = true;
+				await gate;
+			}
+		};
+		const first = linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'song-2', false);
+		await vi.waitFor(() => expect(entered).toBe(true), { timeout: 15_000, interval: 50 });
+
+		const second = await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'dup-nfd', false);
+		expect(second.errors).toBeUndefined();
+		expect(second.data?.linkBackupFolder).toMatchObject({
+			folderId: 'dup-nfd',
+			status: 'LINKED'
+		});
+
+		releaseGate();
+		const firstResult = await first;
+		expect(firstResult.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect((await simfileDbRow(unlinkedSongId)).google_drive_source_folder_id).toBe('dup-nfd');
+	});
+
+	it('settings change between validation and write: CONFLICT and nothing written (link and draft)', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		let changed = false;
+		driveFetchHook = async (url) => {
+			if (!changed && url.includes('/files/song-2')) {
+				changed = true;
+				await upsertDriveBackupSettings(db, {
+					userId: OWNER_ID,
+					googleAccountRowId: OWNER_ROW,
+					backupRootFolderId: 'root-2'
+				});
+			}
+		};
+		const link = await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'song-2', false);
+		expect(changed).toBe(true);
+		expect(link.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect((await simfileDbRow(unlinkedSongId)).google_drive_source_folder_id).toBeNull();
+
+		// Same race on the draft path, against the now-current root-2: the
+		// folder validated under root-1 settings must not be attached.
+		changed = false;
+		driveFetchHook = async (url) => {
+			if (!changed && url.includes('/files/song-2')) {
+				changed = true;
+				// Settings flip back mid-validation; the write-time guard and
+				// the post-walk recheck both see a snapshot mismatch vs the
+				// validation start (root-2) — CONFLICT, no row.
+				await upsertDriveBackupSettings(db, {
+					userId: OWNER_ID,
+					googleAccountRowId: OWNER_ROW,
+					backupRootFolderId: 'root-1'
+				});
+			}
+		};
+		const countBefore = await simfileCount();
+		const draft = await createDraft(ctxFor(OWNER_ID), {
+			title: 'Raced Draft',
+			bpm: 120,
+			folderId: 'song-2',
+			dtxFiles: []
+		});
+		// The recheck after the walk already rejects this; either way the
+		// outcome is CONFLICT with no row created.
+		expect(draft.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect(await simfileCount()).toBe(countBefore);
+	});
+
+	it('queries-level guards reject stale source and stale settings snapshots without writing', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		// Stale expected source: linkedSong is on song-1, not unlinked.
+		await expect(
+			setSimfileDriveSource(db, linkedSongId, OWNER_ID, 'song-2', {
+				expectedSourceFolderId: null
+			})
+		).rejects.toThrow('Drive backup source changed');
+		expect((await simfileDbRow(linkedSongId)).google_drive_source_folder_id).toBe('song-1');
+
+		// Stale settings snapshot: current root is root-1, guard says root-2.
+		await expect(
+			setSimfileDriveSource(db, unlinkedSongId, OWNER_ID, 'song-2', {
+				expectedSourceFolderId: null,
+				settings: {
+					userId: OWNER_ID,
+					googleAccountRowId: OWNER_ROW,
+					backupRootFolderId: 'root-2'
+				}
+			})
+		).rejects.toThrow('Drive backup configuration changed');
+		expect((await simfileDbRow(unlinkedSongId)).google_drive_source_folder_id).toBeNull();
+
+		// Matching snapshot + expected source succeeds.
+		const updated = await setSimfileDriveSource(db, unlinkedSongId, OWNER_ID, 'song-2', {
+			expectedSourceFolderId: null,
+			settings: {
+				userId: OWNER_ID,
+				googleAccountRowId: OWNER_ROW,
+				backupRootFolderId: 'root-1'
+			}
+		});
+		expect(updated.googleDriveSourceFolderId).toBe('song-2');
+
+		// Guarded draft insert: stale snapshot creates no row; current one does.
+		const countBefore = await simfileCount();
+		await expect(
+			createSimfile(db, {
+				title: 'Guarded',
+				artist: 'A',
+				bpm: 120,
+				userId: OWNER_ID,
+				googleDriveSourceFolderId: 'dup-nfd',
+				driveBackupSettingsGuard: {
+					userId: OWNER_ID,
+					googleAccountRowId: OWNER_ROW,
+					backupRootFolderId: 'root-2'
+				}
+			})
+		).rejects.toThrow('Drive backup configuration changed');
+		expect(await simfileCount()).toBe(countBefore);
+
+		const created = await createSimfile(db, {
+			title: 'Guarded',
+			artist: 'A',
+			bpm: 120,
+			userId: OWNER_ID,
+			googleDriveSourceFolderId: 'dup-nfd',
+			driveBackupSettingsGuard: {
+				userId: OWNER_ID,
+				googleAccountRowId: OWNER_ROW,
+				backupRootFolderId: 'root-1'
+			}
+		});
+		expect(created.googleDriveSourceFolderId).toBe('dup-nfd');
+		expect(await simfileCount()).toBe(countBefore + 1);
+	});
+});
+
+describe('draft rollback-and-retry (real failure after insert)', () => {
+	it('chart-insert failure rolls back the draft row, a concurrent link conflicts against the half-row, and retry succeeds', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		const countBefore = await simfileCount();
+
+		let draftIdDuringWindow: number | null = null;
+		const concurrentLinkBox: { result: Awaited<ReturnType<typeof runQuery>> | null } = {
+			result: null
+		};
+		chartInsertHook.hook = async () => {
+			// The draft simfile row (with source attached) already exists; its
+			// charts do not. A competing link to the same folder must see the
+			// holder and CONFLICT — never succeed against the half-row.
+			const row = await db
+				.prepare(
+					"SELECT id FROM simfiles WHERE google_drive_source_folder_id = 'song-2' AND user_id = ?"
+				)
+				.bind(OWNER_ID)
+				.first<{ id: number }>();
+			draftIdDuringWindow = row?.id ?? null;
+			concurrentLinkBox.result = await linkFolder(
+				ctxFor(OWNER_ID),
+				unlinkedSongId,
+				'song-2',
+				false
+			);
+		};
+
+		const draft = await createDraft(ctxFor(OWNER_ID), {
+			title: 'Rolled Back Draft',
+			artist: 'A',
+			bpm: 140,
+			folderId: 'song-2',
+			dtxFiles: [{ label: 'BSC', level: 5.5, fileName: 'basic.dtx' }]
+		});
+		expect(draft.errors?.length).toBeGreaterThan(0);
+		expect(draftIdDuringWindow).not.toBeNull();
+		expect(concurrentLinkBox.result?.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect(concurrentLinkBox.result?.errors?.[0]?.extensions?.existingSimfileId).toBe(
+			String(draftIdDuringWindow)
+		);
+
+		// Rolled back: no partial row, and the competing link did not steal it.
+		expect(await simfileCount()).toBe(countBefore);
+		const leftover = await db
+			.prepare("SELECT id FROM simfiles WHERE google_drive_source_folder_id = 'song-2'")
+			.first();
+		expect(leftover).toBeNull();
+		expect((await simfileDbRow(unlinkedSongId)).google_drive_source_folder_id).toBeNull();
+
+		// Retry after rollback succeeds end-to-end (chart row included).
+		const retry = await createDraft(ctxFor(OWNER_ID), {
+			title: 'Rolled Back Draft',
+			artist: 'A',
+			bpm: 140,
+			folderId: 'song-2',
+			dtxFiles: [{ label: 'BSC', level: 5.5, fileName: 'basic.dtx' }]
+		});
+		expect(retry.errors).toBeUndefined();
+		const retryId = Number((retry.data?.createLinkedDraft as Record<string, unknown>).id);
+		expect((await simfileDbRow(retryId)).google_drive_source_folder_id).toBe('song-2');
+		const charts = await db
+			.prepare('SELECT r2_key FROM dtx_files WHERE simfile_id = ?')
+			.bind(retryId)
+			.all<{ r2_key: string }>();
+		expect(charts.results).toEqual([{ r2_key: `${retryId}/basic.dtx` }]);
 	});
 });

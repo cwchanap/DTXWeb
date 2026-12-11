@@ -283,7 +283,11 @@
 			// pre-existing one. Only a verifiably-known baseline (status
 			// for this exact row) is stored; otherwise no attribution.
 			try {
-				if (rootAccountId && statusInfo?.googleAccountRowId === rootAccountId) {
+				if (
+					rootAccountId &&
+					statusInfo &&
+					statusInfo.googleAccountRowId === rootAccountId
+				) {
 					sessionStorage.setItem(
 						DRIVE_FINGERPRINT_KEY,
 						JSON.stringify({

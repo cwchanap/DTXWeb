@@ -625,18 +625,21 @@ describe('desktopHost', () => {
 		vi.mocked(runtime.invoke)
 			.mockResolvedValueOnce({ '/songs/SongA': '42' })
 			.mockResolvedValueOnce(undefined)
-			.mockResolvedValueOnce(undefined);
+			.mockResolvedValueOnce(false);
 
 		await expect(desktopHost.readWorkspaceSongLinks(['/songs/SongA'])).resolves.toEqual({
 			'/songs/SongA': '42'
 		});
 		await desktopHost.setWorkspaceSongLink('/songs/SongA', '42');
-		await desktopHost.removeWorkspaceSongLink('/songs/SongA');
+		// Conditional remove reports whether the expected entry was removed.
+		await expect(desktopHost.removeWorkspaceSongLink('/songs/SongA', '42')).resolves.toBe(
+			false
+		);
 
 		expect(runtime.invoke.mock.calls).toEqual([
 			['read_workspace_song_links', { songPaths: ['/songs/SongA'] }],
 			['set_workspace_song_link', { songPath: '/songs/SongA', simfileId: '42' }],
-			['remove_workspace_song_link', { songPath: '/songs/SongA' }]
+			['remove_workspace_song_link', { songPath: '/songs/SongA', expectedSimfileId: '42' }]
 		]);
 		for (const [, payload] of runtime.invoke.mock.calls) {
 			const keys = Object.keys((payload ?? {}) as Record<string, unknown>);

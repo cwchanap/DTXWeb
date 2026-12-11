@@ -436,7 +436,7 @@ describe('Workspace – filterTreeNodes edge cases', () => {
 });
 
 describe('Workspace – Drive backup batch banner', () => {
-	it('shows loaded-song batch summary and confirms only on Link all', async () => {
+	it('gates Link all behind the preview and only offers paths in the current tree', async () => {
 		const { linkingService } = await import('../services/linkingService');
 		const song = {
 			name: 'SongA',
@@ -476,14 +476,31 @@ describe('Workspace – Drive backup batch banner', () => {
 					candidates: [],
 					candidateSimfileId: null,
 					conflictSimfileId: null
+				},
+				{
+					// Stale candidate from a previous view: path absent from the
+					// current tree, must never be offered or confirmed here.
+					path: '/ws/Ghost',
+					name: 'Ghost',
+					status: 'UNIQUE',
+					folderId: 'folder-ghost',
+					folderName: 'Ghost',
+					linkedSimfileId: 'sim-ghost',
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
 				}
 			]
 		});
 		render(Workspace);
-		// Banner counts only the confirmable exact match, labelled against
-		// loaded songs (5), not a whole-library claim.
+		// Banner counts only the confirmable exact match in the current tree,
+		// labelled against loaded songs (5), not a whole-library claim.
 		expect(screen.getByText(/1.*5.*loaded/i)).toBeInTheDocument();
+		// No writes possible before reviewing the preview.
+		expect(screen.queryByRole('button', { name: /Link all/i })).not.toBeInTheDocument();
 		expect(linkingService.confirmCandidates).not.toHaveBeenCalled();
+		await fireEvent.click(screen.getByRole('button', { name: /Review/i }));
+		expect(screen.queryByText(/Ghost/)).not.toBeInTheDocument();
 		await fireEvent.click(screen.getByRole('button', { name: /Link all/i }));
 		expect(linkingService.confirmCandidates).toHaveBeenCalledWith([
 			expect.objectContaining({ path: '/ws/SongA' })

@@ -31,6 +31,9 @@ const beginWorkspaceTransition = (): number => {
 	subWorkspaceRequest += 1;
 	treeRequest += 1;
 	invalidateExpansionRequests();
+	// A previous root/view's Drive candidates must never linger into the new
+	// view, where "Link all" could confirm songs the user is not looking at.
+	workspaceStore.clearDriveCandidates();
 	return workspaceTransitionGeneration;
 };
 
@@ -376,6 +379,7 @@ export const workspaceService = {
 			if (!snapshot.path) {
 				if (canCommit()) {
 					workspaceStore.setTreeStructure([]);
+					workspaceStore.clearDriveCandidates();
 				}
 				return;
 			}
@@ -424,7 +428,11 @@ export const workspaceService = {
 			get(authStore).user?.id === userId;
 
 		const songNodes = linkingService.collectLoadedSongNodes(nodes);
-		if (songNodes.length === 0) return;
+		if (songNodes.length === 0) {
+			// Empty view (e.g. an empty subworkspace): no stale candidates.
+			if (mode === 'replace') workspaceStore.clearDriveCandidates();
+			return;
+		}
 		const paths = songNodes.map((n) => n.path);
 
 		void (async () => {
@@ -461,7 +469,14 @@ export const workspaceService = {
 					currentSongNodes.length > 0 ? currentSongNodes : songNodes,
 					isCurrent
 				);
-				if (!candidates || !isCurrent()) return;
+				if (!candidates || !isCurrent()) {
+					// Failed discovery must not leave a previous view's
+					// confirmable list actionable in this view.
+					if (mode === 'replace' && isCurrent()) {
+						workspaceStore.clearDriveCandidates();
+					}
+					return;
+				}
 
 				// A fresh tree load (initial/subworkspace view) replaces the
 				// candidate set; an expansion merges into it. Either way the

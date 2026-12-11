@@ -147,6 +147,7 @@
 			"batchSummary": "{matches} exact matches among {loaded} loaded songs",
 			"batchReview": "Review",
 			"batchLinkAll": "Link all",
+			"batchCancel": "Cancel",
 			"batchFailed": "{count} link(s) failed and were kept unlinked."
 		},
 		"songDetails": {

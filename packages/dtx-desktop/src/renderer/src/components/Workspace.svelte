@@ -44,6 +44,9 @@
 				.map((n) => [n.path, n.linkedSimFileId ? String(n.linkedSimFileId) : null])
 		);
 		return driveCandidates.filter((candidate) => {
+			// Only songs in the CURRENT loaded tree are eligible — a stale
+			// candidate from a previous view must never be batch-confirmed.
+			if (!linkedByPath.has(candidate.path)) return false;
 			if (!linkingService.isBatchConfirmable(candidate)) return false;
 			const targetId = candidate.linkedSimfileId ?? candidate.candidateSimfileId;
 			return linkedByPath.get(candidate.path) !== targetId;
@@ -270,15 +273,6 @@
 						>
 							{$_('googleDrive.backup.batchReview')}
 						</button>
-						<button
-							class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none disabled:opacity-50"
-							onclick={handleConfirmBatch}
-							disabled={batchBusy}
-						>
-							{batchBusy
-								? $_('googleDrive.backup.working')
-								: $_('googleDrive.backup.batchLinkAll')}
-						</button>
 					</div>
 				</div>
 				{#if batchError}
@@ -293,6 +287,24 @@
 						{/each}
 					</ul>
 					<p class="text-dim mt-2 text-xs">{$_('googleDrive.backup.pendingSync')}</p>
+					<div class="mt-2 flex gap-2">
+						<button
+							class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none disabled:opacity-50"
+							onclick={handleConfirmBatch}
+							disabled={batchBusy}
+						>
+							{batchBusy
+								? $_('googleDrive.backup.working')
+								: $_('googleDrive.backup.batchLinkAll')}
+						</button>
+						<button
+							class="border-hairline rounded-lg border px-3 py-1.5 text-sm focus:outline-none"
+							onclick={() => (showBatchPreview = false)}
+							disabled={batchBusy}
+						>
+							{$_('googleDrive.backup.batchCancel')}
+						</button>
+					</div>
 				{/if}
 			</div>
 		{/if}

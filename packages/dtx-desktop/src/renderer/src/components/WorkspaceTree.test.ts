@@ -12,15 +12,8 @@ vi.mock('../services/workspaceService', () => ({
 	}
 }));
 
-vi.mock('../services/linkingService', () => ({
-	linkingService: {
-		unlinkDriveFolder: vi.fn().mockResolvedValue(true)
-	}
-}));
-
 import WorkspaceTree from './WorkspaceTree.svelte';
 import { workspaceService } from '../services/workspaceService';
-import { linkingService } from '../services/linkingService';
 
 const makeNode = (overrides: Partial<TreeNode> = {}): TreeNode => ({
 	name: 'Test Folder',
@@ -43,8 +36,6 @@ describe('WorkspaceTree', () => {
 		vi.mocked(workspaceService.expandTreeNode).mockReset();
 		vi.mocked(workspaceService.expandTreeNode).mockResolvedValue(undefined);
 		vi.mocked(workspaceService.selectSong).mockReset();
-		vi.mocked(linkingService.unlinkDriveFolder).mockReset();
-		vi.mocked(linkingService.unlinkDriveFolder).mockResolvedValue(true);
 	});
 
 	afterEach(() => {
@@ -117,49 +108,13 @@ describe('WorkspaceTree', () => {
 		expect(screen.queryByText('Linked')).not.toBeInTheDocument();
 	});
 
-	it('shows unlink button when node has linkedSimFileId', () => {
+	it('shows no inline unlink button for linked nodes (unlink lives in SongDetails)', () => {
 		const nodes = [makeNode({ containsDtxFiles: true, linkedSimFileId: 'sim-123' })];
-		render(WorkspaceTree, { props: { nodes } });
-		expect(
-			screen.getByRole('button', { name: /Unlink folder from cloud simFile/i })
-		).toBeInTheDocument();
-	});
-
-	it('does not show unlink button when node has no linkedSimFileId', () => {
-		const nodes = [makeNode({ containsDtxFiles: true, linkedSimFileId: null })];
 		render(WorkspaceTree, { props: { nodes } });
 		expect(
 			screen.queryByRole('button', { name: /Unlink folder from cloud simFile/i })
 		).not.toBeInTheDocument();
-	});
-
-	it('routes inline unlink through the shared async server unlink flow', async () => {
-		const nodes = [
-			makeNode({ path: '/song', containsDtxFiles: true, linkedSimFileId: 'sim-123' })
-		];
-		render(WorkspaceTree, { props: { nodes } });
-		const unlinkBtn = screen.getByRole('button', {
-			name: /Unlink folder from cloud simFile/i
-		});
-		await fireEvent.click(unlinkBtn);
-		expect(linkingService.unlinkDriveFolder).toHaveBeenCalledWith(nodes[0]);
-	});
-
-	it('keeps the linked indicator when the inline unlink flow fails', async () => {
-		vi.mocked(linkingService.unlinkDriveFolder).mockResolvedValue(false);
-		const consoleSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-		const nodes = [
-			makeNode({ path: '/song', containsDtxFiles: true, linkedSimFileId: 'sim-123' })
-		];
-		render(WorkspaceTree, { props: { nodes } });
-		const unlinkBtn = screen.getByRole('button', {
-			name: /Unlink folder from cloud simFile/i
-		});
-		await fireEvent.click(unlinkBtn);
-		await waitFor(() => expect(consoleSpy).toHaveBeenCalled());
-		// The node still reports its link: the flow retains it on failure.
 		expect(screen.getByText('Linked')).toBeInTheDocument();
-		consoleSpy.mockRestore();
 	});
 
 	it('renders children of expanded folder', () => {

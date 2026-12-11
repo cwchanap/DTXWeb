@@ -708,13 +708,27 @@ async fn song_link_remove_is_single_entry_and_idempotent() {
         .await
         .unwrap();
 
-    remove_workspace_song_link_impl(Some(data.path()), None, "user-a", &root, &a)
-        .await
-        .unwrap();
-    // Deliberate remove again: idempotent success.
-    remove_workspace_song_link_impl(Some(data.path()), None, "user-a", &root, &a)
-        .await
-        .unwrap();
+    assert!(remove_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        &a,
+        Some("sim-a")
+    )
+    .await
+    .unwrap());
+    // Deliberate remove again: idempotent, reports nothing removed.
+    assert!(!remove_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        &a,
+        Some("sim-a")
+    )
+    .await
+    .unwrap());
 
     let read = read_workspace_song_links_impl(
         Some(data.path()),
@@ -749,9 +763,16 @@ async fn song_link_outside_root_is_rejected_on_set_and_skipped_on_read() {
     .await
     .is_err());
     // Remove/read of an outside path are harmless no-ops.
-    remove_workspace_song_link_impl(Some(data.path()), None, "user-a", &root, &outside_string)
-        .await
-        .unwrap();
+    assert!(!remove_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        &outside_string,
+        None
+    )
+    .await
+    .unwrap());
     let read =
         read_workspace_song_links_impl(Some(data.path()), None, "user-a", &root, &[outside_string])
             .await
@@ -886,4 +907,99 @@ fn song_link_concurrent_layout_and_entry_writes_lose_no_entries() {
         "concurrent song-link entries were lost: {:?}",
         prefs.song_links.keys().collect::<Vec<_>>()
     );
+}
+
+#[tokio::test]
+async fn song_link_conditional_remove_only_removes_the_expected_id() {
+    let data = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    fs::create_dir_all(root.path().join("SongA")).unwrap();
+    let root = canonical_dir(root.path());
+    let song = root.join("SongA").to_string_lossy().into_owned();
+
+    set_workspace_song_link_impl(Some(data.path()), None, "user-a", &root, &song, "sim-old")
+        .await
+        .unwrap();
+    // While an unlink of sim-old is pending, a NEW association (sim-new) is
+    // created for the same path. The conditional remove for sim-old must
+    // leave sim-new untouched.
+    set_workspace_song_link_impl(Some(data.path()), None, "user-a", &root, &song, "sim-new")
+        .await
+        .unwrap();
+    assert!(!remove_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        &song,
+        Some("sim-old")
+    )
+    .await
+    .unwrap());
+    let read = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        std::slice::from_ref(&song),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read.get(&song).map(String::as_str), Some("sim-new"));
+
+    // Removing with the current expected id succeeds.
+    assert!(remove_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        &song,
+        Some("sim-new")
+    )
+    .await
+    .unwrap());
+}
+
+// The scoped read must take the same preferences_write_lock as the writers:
+// while the lock is held, a read blocks; it proceeds once released.
+#[allow(clippy::await_holding_lock)]
+#[test]
+fn song_link_scoped_read_waits_for_preferences_write_lock() {
+    let data = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    fs::create_dir_all(root.path().join("SongA")).unwrap();
+    let root = canonical_dir(root.path());
+    let song = root.join("SongA").to_string_lossy().into_owned();
+    let data_path = data.path().to_path_buf();
+
+    let guard = lock_unpoisoned(preferences_write_lock());
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let reader = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime
+            .block_on(read_workspace_song_links_impl(
+                Some(&data_path),
+                None,
+                "user-a",
+                &root,
+                std::slice::from_ref(&song),
+            ))
+            .unwrap();
+        done_tx.send(()).unwrap();
+    });
+    started_rx.recv().unwrap();
+    // The read cannot complete while the write lock is held.
+    assert!(
+        done_rx
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_err(),
+        "scoped read completed while preferences_write_lock was held"
+    );
+    drop(guard);
+    done_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("scoped read should complete after lock release");
+    reader.join().unwrap();
 }

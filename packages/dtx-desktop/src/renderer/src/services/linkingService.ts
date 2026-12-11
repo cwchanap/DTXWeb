@@ -131,10 +131,16 @@ export const linkingService = {
 		return candidates;
 	},
 
-	/** Explicitly links one confirmed candidate through the server. */
+	/**
+	 * Explicitly links one confirmed candidate through the server.
+	 * `options.replace` carries explicit replacement intent for a
+	 * user-confirmed relink of a simfile that already has a (stale) source;
+	 * the server rejects a different-folder link without it.
+	 */
 	confirmCandidate: async (
 		candidate: DriveLinkCandidate,
-		folderId: string | null = candidate.folderId
+		folderId: string | null = candidate.folderId,
+		options: { replace?: boolean } = {}
 	): Promise<boolean> => {
 		const simfileId = candidate.linkedSimfileId ?? candidate.candidateSimfileId;
 		if (!simfileId || !folderId) return false;
@@ -146,7 +152,7 @@ export const linkingService = {
 			const result = await desktopHost.linkBackupFolder({
 				simfileId,
 				folderId,
-				replace: false
+				replace: options.replace ?? false
 			});
 			if (!result.success) return false;
 		} catch (error) {
@@ -219,12 +225,18 @@ export const linkingService = {
 			return false;
 		}
 		if (!options.retainLocal) {
+			// Conditional native remove + matching in-memory clear: if the
+			// association changed while the server call was pending, the new
+			// entry must survive both layers.
+			let removed = false;
 			try {
-				await desktopHost.removeWorkspaceSongLink(node.path);
+				removed = await desktopHost.removeWorkspaceSongLink(node.path, simfileId);
 			} catch (error) {
 				console.warn('Failed to remove device song link:', error);
 			}
-			workspaceStore.unlinkSimFileFromFolder(node.path);
+			if (removed) {
+				workspaceStore.unlinkSimFileFromFolder(node.path, simfileId);
+			}
 		}
 		workspaceStore.removeDriveCandidate(node.path);
 		return true;

@@ -510,6 +510,30 @@ describe('workspaceStore', () => {
 
 			expect(linkageCacheService.removeLinkage).toHaveBeenCalledWith('/path/Song1');
 		});
+
+		it('changing the id without a loaded model clears the previous song model', () => {
+			workspaceStore.setTreeStructure([makeTreeNode('Song1', '/path/Song1')]);
+			workspaceStore.linkSimFileToFolder('/path/Song1', makeSimFile(1));
+
+			// Conflict resolution applies a different server id with no
+			// fetched model: the old song's metadata must not be retained.
+			workspaceStore.applySongLinkIds({ '/path/Song1': '2' }, new Map());
+
+			const state = get(workspaceStore);
+			expect(state.treeStructure[0].linkedSimFileId).toBe('2');
+			expect(state.treeStructure[0].linkedSimFile).toBeNull();
+		});
+
+		it('conditional unlink keeps a changed association', () => {
+			workspaceStore.setTreeStructure([makeTreeNode('Song1', '/path/Song1')]);
+			workspaceStore.linkSimFileToFolder('/path/Song1', makeSimFile(9));
+
+			workspaceStore.unlinkSimFileFromFolder('/path/Song1', 'sim-old');
+
+			const state = get(workspaceStore);
+			expect(state.treeStructure[0].linkedSimFileId).toBe('9');
+			expect(linkageCacheService.removeLinkage).not.toHaveBeenCalledWith('/path/Song1');
+		});
 	});
 
 	describe('reset', () => {

@@ -295,7 +295,13 @@ pub(crate) async fn read_workspace_song_links_impl(
     root: &Path,
     song_paths: &[String],
 ) -> Result<HashMap<String, String>> {
-    let prefs = read_preferences_from_dirs(data_dir, home);
+    // Same write lock as the RMW writers: a concurrent set/remove must not
+    // land between the read and the caller's use of the snapshot (the lock
+    // is released before the per-path canonicalize awaits below).
+    let prefs = {
+        let _guard = lock_unpoisoned(preferences_write_lock());
+        read_preferences_from_dirs(data_dir, home)
+    };
     let mut result = HashMap::new();
     for song_path in song_paths {
         let Ok(relative) = crate::api::relative_posix_path_within_workspace(song_path, root).await
@@ -340,8 +346,11 @@ pub(crate) async fn set_workspace_song_link_impl(
     Ok(())
 }
 
-/// Single-entry removal under `preferences_write_lock`. Idempotent: removing
-/// an absent (or out-of-workspace) entry succeeds without writing.
+/// Single-entry conditional removal under `preferences_write_lock`. When
+/// `expected_simfile_id` is given, the entry is removed only if it still
+/// points at that id — an association created while an unlink request was
+/// in flight must survive. Returns whether an entry was removed. Idempotent:
+/// removing an absent (or out-of-workspace) entry succeeds without writing.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn remove_workspace_song_link_impl(
     data_dir: Option<&Path>,
@@ -349,23 +358,29 @@ pub(crate) async fn remove_workspace_song_link_impl(
     user_id: &str,
     root: &Path,
     song_path: &str,
-) -> Result<()> {
+    expected_simfile_id: Option<&str>,
+) -> Result<bool> {
     let Ok(relative) = crate::api::relative_posix_path_within_workspace(song_path, root).await
     else {
-        return Ok(());
+        return Ok(false);
     };
     let key = song_link_key(user_id, root, &relative);
     let _guard = lock_unpoisoned(preferences_write_lock());
     let path = resolve_write_path_from(data_dir, home)?;
     let mut prefs = read_preferences_from_dirs(data_dir, home);
+    if let Some(expected) = expected_simfile_id {
+        if prefs.song_links.get(&key).map(String::as_str) != Some(expected) {
+            return Ok(false);
+        }
+    }
     if prefs.song_links.remove(&key).is_none() {
-        return Ok(());
+        return Ok(false);
     }
     write_preferences_to(&path, &prefs)?;
     if data_dir.is_some() {
         try_remove_legacy(home);
     }
-    Ok(())
+    Ok(true)
 }
 
 #[tauri::command]
@@ -420,9 +435,10 @@ pub async fn set_workspace_song_link(
 #[tauri::command]
 pub async fn remove_workspace_song_link(
     song_path: String,
+    expected_simfile_id: Option<String>,
     auth: tauri::State<'_, crate::auth::AuthState>,
     workspace: tauri::State<'_, crate::workspace::WorkspaceRootState>,
-) -> Result<()> {
+) -> Result<bool> {
     let user_id = auth
         .current_user_id()
         .await
@@ -436,6 +452,7 @@ pub async fn remove_workspace_song_link(
         &user_id,
         &root,
         &song_path,
+        expected_simfile_id.as_deref(),
     )
     .await
 }

@@ -3010,7 +3010,7 @@ describe('SongDetails – Drive backup panel', () => {
 		};
 		mockDesktopHost.simfileDriveBackup.mockResolvedValue(null);
 		mockDesktopHost.setWorkspaceSongLink.mockResolvedValue(undefined);
-		mockDesktopHost.removeWorkspaceSongLink.mockResolvedValue(undefined);
+		mockDesktopHost.removeWorkspaceSongLink.mockResolvedValue(true);
 		mockDesktopHost.unlinkBackupFolder.mockResolvedValue(true);
 		mockDesktopHost.linkBackupFolder.mockResolvedValue({ success: true });
 		mockDesktopHost.createLinkedDraft.mockResolvedValue({
@@ -3053,7 +3053,10 @@ describe('SongDetails – Drive backup panel', () => {
 		await fireEvent.click(unlinkBtn);
 		await waitFor(() => {
 			expect(mockDesktopHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-1');
-			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalledWith('/test/TestSong');
+			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'sim-1'
+			);
 		});
 	});
 
@@ -3123,5 +3126,172 @@ describe('SongDetails – Drive backup panel', () => {
 			'/test/TestSong',
 			'sim-new'
 		);
+	});
+	it('shows the conflict before LINKED status and resolves with the server link', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Mine',
+			status: 'LINKED'
+		});
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-2',
+					folderName: 'Theirs',
+					linkedSimfileId: 'sim-other',
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: 'sim-1'
+				}
+			]
+		};
+		render(SongDetails, { props: { song: linkedSong() } });
+		expect(await screen.findByText(/linked to a different song/i)).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: /Use the server link/i }));
+		await waitFor(() => {
+			expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'sim-other'
+			);
+		});
+	});
+
+	it('conflict keep-device choice dismisses without writing the server id', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Mine',
+			status: 'LINKED'
+		});
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-2',
+					folderName: 'Theirs',
+					linkedSimfileId: 'sim-other',
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: 'sim-1'
+				}
+			]
+		};
+		render(SongDetails, { props: { song: linkedSong() } });
+		await fireEvent.click(
+			await screen.findByRole('button', { name: /Keep this device's link/i })
+		);
+		await waitFor(() => {
+			expect(workspaceStore.removeDriveCandidate).toHaveBeenCalledWith('/test/TestSong');
+		});
+		expect(mockDesktopHost.setWorkspaceSongLink).not.toHaveBeenCalledWith(
+			'/test/TestSong',
+			'sim-other'
+		);
+	});
+
+	it('stale relink sends explicit replace:true against the server contract', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-old',
+			folderName: 'Old Folder',
+			status: 'STALE'
+		});
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-2',
+					folderName: 'TestSong',
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		};
+		render(SongDetails, { props: { song: linkedSong() } });
+		await fireEvent.click(
+			await screen.findByRole('button', { name: /Relink to this folder/i })
+		);
+		await waitFor(() => {
+			expect(mockDesktopHost.linkBackupFolder).toHaveBeenCalledWith({
+				simfileId: 'sim-1',
+				folderId: 'folder-2',
+				replace: true
+			});
+		});
+	});
+
+	it('shows backup status for a known id even when the path is missing', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Backup Folder',
+			status: 'LINKED'
+		});
+		const song = makeNode('TestSong', '', {
+			containsDtxFiles: true,
+			linkedSimFileId: 'sim-1',
+			linkedSimFile: makeLinkedSimFile() as never
+		});
+		render(SongDetails, { props: { song } });
+		expect(await screen.findByText(/Linked to Drive backup folder/i)).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: /Unlink Drive backup/i })).toBeDisabled();
+	});
+
+	it('manual link surfaces a persist failure and does not mark the song linked', async () => {
+		mockDesktopHost.setWorkspaceSongLink.mockRejectedValue(new Error('disk full'));
+		mockHostInvoke.mockImplementation(async (channel: string) => {
+			if (channel === 'fetch-cloud-song') {
+				return {
+					success: true,
+					cloudSongData: { ...makeLinkedSimFile(), id: 77, title: 'Linked Song' }
+				};
+			}
+			return { files: [] };
+		});
+		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
+		render(SongDetails, { props: { song } });
+		await waitFor(() => {
+			expect(vi.mocked(CloudSongAutocomplete).mock.calls.length).toBeGreaterThan(0);
+		});
+		const calls = vi.mocked(CloudSongAutocomplete).mock.calls;
+		const props = (calls[calls.length - 1]?.[1] ?? calls[calls.length - 1]?.[0]) as {
+			onselect?: (song: {
+				id: string;
+				title: string;
+				artist: string;
+				isPublished: boolean;
+			}) => void;
+		};
+		props?.onselect?.({
+			id: '77',
+			title: 'Linked Song',
+			artist: 'Cloud Artist',
+			isPublished: false
+		});
+		await waitFor(() => {
+			expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'77'
+			);
+		});
+		// Persist failed: no durable-link success is presented — the store is
+		// never linked and the node keeps no linked id. (The error text lives
+		// in a ChartDetail snippet the mock does not render.)
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalled();
+		expect(song.linkedSimFileId).toBeNull();
 	});
 });

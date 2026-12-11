@@ -68,7 +68,9 @@ describe('/app/account page', () => {
 			expect(authClientMock.listAccounts).toHaveBeenCalledOnce();
 			expect(screen.getByText('owner@example.com')).toBeInTheDocument();
 			expect(screen.getByText('Google is not connected')).toBeInTheDocument();
-			expect(screen.getByRole('button', { name: 'Connect Google' })).toBeInTheDocument();
+			expect(
+				screen.getByRole('button', { name: 'Enable Drive backup access' })
+			).toBeInTheDocument();
 		});
 	});
 
@@ -83,18 +85,23 @@ describe('/app/account page', () => {
 		await vi.waitFor(() => {
 			expect(screen.getByText('Google is connected')).toBeInTheDocument();
 		});
-		expect(screen.queryByRole('button', { name: 'Connect Google' })).not.toBeInTheDocument();
+		expect(
+			screen.getByRole('button', { name: 'Reconnect Drive backup access' })
+		).toBeInTheDocument();
 	});
 
 	it('starts explicit Google linking with success and error callback paths', async () => {
 		render(AccountPage, { props: makeData() });
 
-		const button = await screen.findByRole('button', { name: 'Connect Google' });
+		const button = await screen.findByRole('button', { name: 'Enable Drive backup access' });
 		await fireEvent.click(button);
 
 		await vi.waitFor(() => {
 			expect(authClientMock.linkSocial).toHaveBeenCalledWith({
 				provider: 'google',
+				scopes: ['https://www.googleapis.com/auth/drive.readonly'],
+				additionalParams: { prompt: 'consent' },
+				loginHint: 'owner@example.com',
 				callbackURL: 'http://localhost/app/account?linked=google',
 				errorCallbackURL: 'http://localhost/app/account'
 			});
@@ -108,7 +115,9 @@ describe('/app/account page', () => {
 		});
 		render(AccountPage, { props: makeData() });
 
-		await fireEvent.click(await screen.findByRole('button', { name: 'Connect Google' }));
+		await fireEvent.click(
+			await screen.findByRole('button', { name: 'Enable Drive backup access' })
+		);
 
 		await vi.waitFor(() => {
 			expect(
@@ -141,12 +150,15 @@ describe('/app/account page', () => {
 		});
 		render(AccountPage, { props: makeData() });
 
-		const button = await screen.findByRole('button', { name: 'Connect Google' });
+		const button = await screen.findByRole('button', { name: 'Enable Drive backup access' });
 		await fireEvent.click(button);
 
 		await vi.waitFor(() => {
 			expect(authClientMock.linkSocial).toHaveBeenCalledWith({
 				provider: 'google',
+				scopes: ['https://www.googleapis.com/auth/drive.readonly'],
+				additionalParams: { prompt: 'consent' },
+				loginHint: 'owner@example.com',
 				callbackURL: 'http://localhost/app/account?linked=google',
 				errorCallbackURL: 'http://localhost/app/account'
 			});

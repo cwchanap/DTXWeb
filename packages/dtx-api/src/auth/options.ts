@@ -24,9 +24,12 @@ export const createAuthOptions = (config: AuthConfig): BetterAuthOptions => {
 			enabled: true,
 			disableSignUp: true
 		},
-		// Token-returning HTTP routes stay disabled; trusted server code calls
-		// auth.api.getAccessToken({ body: { accountId, userId } }) instead.
-		disabledPaths: ['/get-access-token', '/refresh-token'],
+		// Token-returning routes stay disabled, and so does /account-info:
+		// Better Auth 1.7.29 shares the same unconditional refresh writer
+		// between /get-access-token and /account-info, so the latter would
+		// restore cleared/overwritten credentials. No app caller uses it;
+		// trusted server code resolves Drive tokens locally instead.
+		disabledPaths: ['/get-access-token', '/refresh-token', '/account-info'],
 		socialProviders: {
 			google: {
 				clientId: config.googleClientId,

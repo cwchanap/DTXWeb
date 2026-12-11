@@ -735,6 +735,13 @@ describe('restore step (upgrade path)', () => {
 		mockScope.userId = 'user-1';
 		mockScope.path = '/ws';
 		mockHost.setWorkspaceSongLink.mockResolvedValue(undefined);
+		// Default ownership validation succeeds for restore confirms.
+		mockHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-a',
+			folderId: 'folder-a',
+			folderName: 'Folder A',
+			status: 'SETUP_REQUIRED'
+		});
 	});
 
 	it('collect offers exactly the owner-validated v2 ids (device ids skipped)', async () => {
@@ -836,7 +843,28 @@ describe('restore step (upgrade path)', () => {
 		expect(outcome.failed).toEqual(['/ws/A']);
 		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
 		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
-		// The stale offer is not kept in the next account's store either.
+		// Zero writes; the stale offer set is cleared (never repopulated).
+		expect(workspaceStore.setDriveRestoreCandidates).toHaveBeenCalledWith([]);
+	});
+
+	it('drops offers the current account no longer owns (batch revalidation)', async () => {
+		mockHost.simfileDriveBackup.mockRejectedValue(new Error('FORBIDDEN'));
+		const outcome = await linkingService.confirmRestoreCandidates([
+			{
+				path: '/ws/A',
+				name: 'A',
+				simfileId: 'sim-a',
+				folderId: null,
+				folderName: null,
+				ownerId: 'user-1',
+				workspacePath: '/ws'
+			}
+		]);
+		expect(outcome.linked).toEqual([]);
+		expect(outcome.failed).toEqual(['/ws/A']);
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		// The unowned offer is dropped, not re-offered.
 		expect(workspaceStore.setDriveRestoreCandidates).toHaveBeenCalledWith([]);
 	});
 
@@ -899,6 +927,8 @@ describe('restore step (upgrade path)', () => {
 		expect(outcome.stopped).toBe(true);
 		expect(outcome.linked).toEqual([]);
 		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		// Conditional final update: nothing is repopulated after the switch.
+		expect(workspaceStore.setDriveRestoreCandidates).not.toHaveBeenCalled();
 	});
 });
 

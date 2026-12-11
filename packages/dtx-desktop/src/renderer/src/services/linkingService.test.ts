@@ -5,12 +5,22 @@ import { desktopHost } from './desktopHost';
 import { linkageCacheService } from './linkageCacheService';
 import type { DriveBackupDiscoveryResult } from '$lib/lib/generated/native-api-contracts';
 
-const mockScope = vi.hoisted(() => ({ userId: 'user-1', path: '/ws' }));
+const mockScope = vi.hoisted(() => {
+	const listeners: Array<() => void> = [];
+	return {
+		userId: 'user-1',
+		path: '/ws',
+		listeners,
+		emit: () => listeners.forEach((fire) => fire())
+	};
+});
 
 vi.mock('../stores/workspaceStore', () => ({
 	workspaceStore: {
 		subscribe: vi.fn((cb: (s: { path: string }) => void) => {
-			cb({ path: mockScope.path });
+			const fire = () => cb({ path: mockScope.path });
+			fire();
+			mockScope.listeners.push(fire);
 			return vi.fn();
 		}),
 		applySongLinkIds: vi.fn(),
@@ -25,7 +35,9 @@ vi.mock('../stores/workspaceStore', () => ({
 vi.mock('../stores/authStore', () => ({
 	authStore: {
 		subscribe: vi.fn((cb: (s: { user: { id: string } | null }) => void) => {
-			cb({ user: { id: mockScope.userId } });
+			const fire = () => cb({ user: { id: mockScope.userId } });
+			fire();
+			mockScope.listeners.push(fire);
 			return vi.fn();
 		})
 	}
@@ -213,6 +225,50 @@ describe('linkingService discovery', () => {
 		const pending = linkingService.discoverCandidates([makeNode({})], () => current);
 		current = false;
 		expect(await pending).toBeNull();
+	});
+
+	it('discoverCandidates discards an A→B→A response (identical values, superseded generation)', async () => {
+		let resolveDiscovery: (rows: DriveBackupDiscoveryResult[]) => void = () => {};
+		mockHost.discoverBackupFolders.mockReturnValue(
+			new Promise((resolve) => {
+				resolveDiscovery = resolve;
+			})
+		);
+		const pending = linkingService.discoverCandidates([makeNode({})], () => true);
+		// Switch to another owner/workspace and back while in flight:
+		// every value comparison passes again, the generation must not.
+		mockScope.userId = 'user-2';
+		mockScope.path = '/ws-b';
+		mockScope.emit();
+		mockScope.userId = 'user-1';
+		mockScope.path = '/ws';
+		mockScope.emit();
+		resolveDiscovery([result({ linkedSimfileId: 'sim-1' })]);
+		expect(await pending).toBeNull();
+	});
+
+	it('confirmCandidates stops an A→B→A batch mid-flight and writes nothing locally', async () => {
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({})],
+			[result({ linkedSimfileId: 'sim-9' })],
+			new Map()
+		);
+		let resolveLink: (value: { success: boolean }) => void = () => {};
+		mockHost.linkBackupFolder.mockReturnValue(
+			new Promise((resolve) => {
+				resolveLink = resolve;
+			})
+		);
+		const batch = linkingService.confirmCandidates([candidate], () => true);
+		mockScope.path = '/ws-b';
+		mockScope.emit();
+		mockScope.path = '/ws';
+		mockScope.emit();
+		resolveLink({ success: true });
+		const outcome = await batch;
+		expect(outcome.stopped).toBe(true);
+		expect(outcome.linked).toEqual([]);
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
 	});
 
 	it('explicit confirmation links via the server then persists the device link', async () => {

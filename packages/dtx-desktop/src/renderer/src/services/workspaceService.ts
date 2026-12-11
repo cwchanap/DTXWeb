@@ -423,10 +423,16 @@ export const workspaceService = {
 		const snapshot = getWorkspaceSnapshot();
 		const userId = get(authStore).user?.id ?? null;
 		if (!userId || !snapshot.path) return;
+		// Monotonic linking generation: an A→B→A owner/workspace switch
+		// inside this request window discards the response even though
+		// every value comparison would pass again.
+		const linkingGeneration = linkingService.captureGeneration?.() ?? null;
 		const isCurrent = () =>
 			workspaceService.isTransitionCurrent(transition) &&
 			isWorkspaceSnapshotCurrent(snapshot) &&
-			get(authStore).user?.id === userId;
+			get(authStore).user?.id === userId &&
+			(linkingGeneration === null ||
+				linkingService.isGenerationCurrent?.(linkingGeneration) !== false);
 
 		const songNodes = linkingService.collectLoadedSongNodes(nodes);
 		if (songNodes.length === 0) {

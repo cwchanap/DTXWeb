@@ -20,6 +20,36 @@ const currentExpectedScope = (): { ownerId: string; workspacePath: string } => (
 	workspacePath: get(workspaceStore).path || ''
 });
 
+// Monotonic linking-request generation, bumped on every owner/workspace
+// switch (observed via store subscriptions, so a switch that lands and
+// returns inside one request window — A→B→A with identical values — is
+// still detected). Value-only scope comparisons pass that sequence;
+// generation comparisons do not. Requests capture the generation at
+// start and discard any response that is no longer the latest.
+let linkingGeneration = 0;
+const scopeKeyOf = (scope: { ownerId: string; workspacePath: string }): string =>
+	`${scope.ownerId}${String.fromCharCode(0)}${scope.workspacePath}`;
+let trackedScopeKey = scopeKeyOf(currentExpectedScope());
+const noteLinkingScope = (): void => {
+	const key = scopeKeyOf(currentExpectedScope());
+	if (key !== trackedScopeKey) {
+		trackedScopeKey = key;
+		linkingGeneration += 1;
+	}
+};
+authStore.subscribe(noteLinkingScope);
+workspaceStore.subscribe(noteLinkingScope);
+
+export const captureLinkingGeneration = (): number => {
+	noteLinkingScope();
+	return linkingGeneration;
+};
+
+export const isLinkingGenerationCurrent = (generation: number): boolean => {
+	noteLinkingScope();
+	return generation === linkingGeneration;
+};
+
 const modelsById = (): Map<string, SimfileModel> => {
 	const map = new Map<string, SimfileModel>();
 	for (const simFile of get(simFileStore).userSimFiles) {
@@ -80,6 +110,11 @@ export const parseDriveFolderIdOrUrl = (input: string): string | null => {
  * before use), never authoritative identity.
  */
 export const linkingService = {
+	/** Current monotonic linking generation (see captureLinkingGeneration). */
+	captureGeneration: captureLinkingGeneration,
+	/** Whether a captured generation is still the latest (no switch since). */
+	isGenerationCurrent: isLinkingGenerationCurrent,
+
 	/** Loaded song folders (nodes with DTX files) anywhere in the tree. */
 	collectLoadedSongNodes: (nodes: TreeNode[]): TreeNode[] => {
 		const result: TreeNode[] = [];
@@ -156,6 +191,8 @@ export const linkingService = {
 		isCurrent: () => boolean
 	): Promise<DriveLinkCandidate[] | null> => {
 		if (nodes.length === 0) return [];
+		const generation = captureLinkingGeneration();
+		const stale = () => !isCurrent() || !isLinkingGenerationCurrent(generation);
 		let results: DriveBackupDiscoveryResult[];
 		try {
 			results = await desktopHost.discoverBackupFolders(nodes.map((n) => n.path));
@@ -163,7 +200,7 @@ export const linkingService = {
 			console.warn('Drive backup discovery unavailable:', error);
 			return null;
 		}
-		if (!isCurrent()) return null;
+		if (stale()) return null;
 
 		const v2CandidateIdByPath = new Map<string, string>();
 		for (const node of nodes) {
@@ -185,7 +222,7 @@ export const linkingService = {
 			} catch {
 				candidate.candidateSimfileId = null;
 			}
-			if (!isCurrent()) return null;
+			if (stale()) return null;
 		}
 		return candidates;
 	},
@@ -212,6 +249,7 @@ export const linkingService = {
 		// itself (an explicit relink of the device-linked song).
 		if (candidate.conflictSimfileId && simfileId !== candidate.conflictSimfileId) return false;
 		const isCurrent = options.isCurrent ?? (() => true);
+		const generation = captureLinkingGeneration();
 		const expected = currentExpectedScope();
 		// The captured scope is re-verified after EVERY await: a native
 		// scope rejection (account/workspace switch while the server call
@@ -234,7 +272,8 @@ export const linkingService = {
 		}
 		// The server write landed, but the view/owner may have changed while
 		// it was pending: skip the native write and all store updates.
-		if (!isCurrent() || !scopeStillCurrent()) return false;
+		if (!isCurrent() || !scopeStillCurrent() || !isLinkingGenerationCurrent(generation))
+			return false;
 		try {
 			await desktopHost.setWorkspaceSongLink(
 				candidate.path,
@@ -252,7 +291,8 @@ export const linkingService = {
 				'Drive backup link was saved on the server, but could not be saved on this device.'
 			);
 		}
-		if (!isCurrent() || !scopeStillCurrent()) return false;
+		if (!isCurrent() || !scopeStillCurrent() || !isLinkingGenerationCurrent(generation))
+			return false;
 		workspaceStore.applySongLinkIds({ [candidate.path]: simfileId }, modelsById());
 		workspaceStore.removeDriveCandidate(candidate.path);
 		return true;
@@ -271,16 +311,18 @@ export const linkingService = {
 		const linked: string[] = [];
 		const failed: string[] = [];
 		let stopped = false;
+		const generation = captureLinkingGeneration();
+		const current = () => isCurrent() && isLinkingGenerationCurrent(generation);
 		for (const candidate of candidates) {
 			if (!linkingService.isBatchConfirmable(candidate)) continue;
-			if (!isCurrent()) {
+			if (!current()) {
 				stopped = true;
 				break;
 			}
 			let ok = false;
 			try {
 				ok = await linkingService.confirmCandidate(candidate, candidate.folderId, {
-					isCurrent
+					isCurrent: current
 				});
 			} catch {
 				// Device-persist failure surfaced distinctly: the candidate
@@ -290,7 +332,7 @@ export const linkingService = {
 			(ok ? linked : failed).push(candidate.path);
 			// A switch during this candidate's server request aborts the
 			// remainder (confirmCandidate already skipped its local writes).
-			if (!isCurrent()) {
+			if (!current()) {
 				stopped = true;
 				break;
 			}
@@ -343,6 +385,7 @@ export const linkingService = {
 		nodes: TreeNode[],
 		isCurrent: () => boolean
 	): Promise<DriveRestoreCandidate[] | null> => {
+		const generation = captureLinkingGeneration();
 		const candidates: DriveRestoreCandidate[] = [];
 		for (const node of nodes) {
 			if (node.linkedSimFileId) continue;
@@ -361,7 +404,7 @@ export const linkingService = {
 			} catch {
 				// Not owned (FORBIDDEN/NOT_FOUND): never offered for restore.
 			}
-			if (!isCurrent()) return null;
+			if (!isCurrent() || !isLinkingGenerationCurrent(generation)) return null;
 		}
 		return candidates;
 	},
@@ -377,9 +420,14 @@ export const linkingService = {
 		isCurrent: () => boolean = () => true
 	): Promise<{ linked: string[]; failed: string[]; stopped: boolean }> => {
 		const expected = currentExpectedScope();
+		const generation = captureLinkingGeneration();
 		const scopeStillCurrent = () => {
 			const now = currentExpectedScope();
-			return now.ownerId === expected.ownerId && now.workspacePath === expected.workspacePath;
+			return (
+				now.ownerId === expected.ownerId &&
+				now.workspacePath === expected.workspacePath &&
+				isLinkingGenerationCurrent(generation)
+			);
 		};
 		const linked: string[] = [];
 		const failed: string[] = [];

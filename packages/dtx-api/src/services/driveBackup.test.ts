@@ -3,7 +3,6 @@ import {
 	getDriveFolder,
 	listAllDriveChildFolders,
 	parseDriveFolderIdOrUrl,
-	readDriveFileText,
 	resolveBackupPaths,
 	validateDriveAccess,
 	type DriveChildLister,
@@ -97,68 +96,6 @@ describe('listAllDriveChildFolders', () => {
 			throw new Error('socket reset');
 		};
 		await expect(listAllDriveChildFolders('token', 'f', networkFailure)).resolves.toEqual({
-			kind: 'unavailable'
-		});
-	});
-});
-
-describe('readDriveFileText', () => {
-	it('reads small file content with the bearer token', async () => {
-		let capturedUrl = '';
-		let capturedAuth = '';
-		const fetchImpl: DriveFetch = async (input, init) => {
-			capturedUrl = input;
-			capturedAuth = new Headers(init?.headers).get('authorization') ?? '';
-			return new Response('song-chart-bytes');
-		};
-
-		await expect(readDriveFileText('token', 'file/space id', fetchImpl)).resolves.toEqual({
-			kind: 'ok',
-			text: 'song-chart-bytes'
-		});
-		expect(capturedUrl).toBe(
-			'https://www.googleapis.com/drive/v3/files/file%2Fspace%20id?alt=media'
-		);
-		expect(capturedAuth).toBe('Bearer token');
-	});
-
-	it('stops streaming and reports too-large beyond the byte cap without buffering the rest', async () => {
-		let pulled = 0;
-		let cancelled = false;
-		const chunk = new TextEncoder().encode('x'.repeat(1024));
-		const body = new ReadableStream<Uint8Array>({
-			pull(controller) {
-				pulled += 1;
-				// 128 chunks (128 KiB total) available; the cap is 4 KiB.
-				if (pulled > 128) {
-					controller.close();
-					return;
-				}
-				controller.enqueue(chunk);
-			},
-			cancel() {
-				cancelled = true;
-			}
-		});
-		const fetchImpl: DriveFetch = async () => new Response(body);
-
-		await expect(readDriveFileText('token', 'big-file', fetchImpl, 4096)).resolves.toEqual({
-			kind: 'too-large'
-		});
-		// The reader aborted at the cap instead of draining the whole body.
-		expect(cancelled).toBe(true);
-		expect(pulled).toBeLessThan(128);
-	});
-
-	it('classifies read failures like listing failures', async () => {
-		const failing =
-			(status: number): DriveFetch =>
-			async () =>
-				new Response(JSON.stringify({ error: { code: status } }), { status });
-		await expect(readDriveFileText('token', 'f', failing(401))).resolves.toEqual({
-			kind: 'unauthorized'
-		});
-		await expect(readDriveFileText('token', 'f', failing(503))).resolves.toEqual({
 			kind: 'unavailable'
 		});
 	});

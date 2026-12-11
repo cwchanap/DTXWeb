@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { setTokenUtil } from 'better-auth/oauth2';
 import type { D1Database } from '@cloudflare/workers-types';
 import { makeCtx, makeEnv, runQuery } from './simfileTestHarness';
-import { getDriveBackupSettings, getSimfile } from '../db/queries';
+import { getDriveBackupSettings, getSimfile, upsertDriveBackupSettings } from '../db/queries';
 import { DRIVE_READONLY_SCOPE } from '../auth/driveToken';
 import type { Ctx } from '../context';
 import type { Env } from '../env';
@@ -46,6 +46,7 @@ let env: Env;
 let encryptedAccess = '';
 let encryptedRefresh = '';
 let driveEntries = new Map<string, DriveEntry>();
+let driveFetchHook: ((url: string) => Promise<void>) | null = null;
 let linkedSongId = 0;
 let unlinkedSongId = 0;
 let movedSongId = 0;
@@ -60,6 +61,7 @@ const driveFetch = async (input: string): Promise<Response> => {
 	if (url.startsWith('https://oauth2.googleapis.com/token')) {
 		return Response.json({ access_token: 'refreshed-dummy-access', expires_in: 3600 });
 	}
+	if (driveFetchHook) await driveFetchHook(url);
 	const parsed = new URL(url);
 	const parts = parsed.pathname.split('/').filter(Boolean);
 	// /drive/v3/files[/<id>]
@@ -237,6 +239,7 @@ const insertSimfile = async (
 };
 
 const seedAll = async (): Promise<void> => {
+	driveFetchHook = null;
 	await db.batch([
 		db.prepare('DELETE FROM drive_backup_settings'),
 		db.prepare('DELETE FROM simfiles'),
@@ -367,6 +370,45 @@ describe('driveBackupStatus', () => {
 		});
 	});
 
+	it('deleted configured account: reconnection surfaces the replacement row and can save a new root', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		// The configured Google row is deleted; the user reconnects and
+		// gets a brand-new row id.
+		await db.prepare('DELETE FROM account WHERE id = ?').bind(OWNER_ROW).run();
+		await insertGoogleAccount('google-row-owner-2', OWNER_ID, `openid ${DRIVE_READONLY_SCOPE}`);
+
+		const status = await runQuery(ctxFor(OWNER_ID), {
+			query: `{ driveBackupStatus { ${STATUS_FIELDS} } }`
+		});
+		expect(status.errors).toBeUndefined();
+		expect(status.data?.driveBackupStatus).toMatchObject({
+			status: 'ROOT_REQUIRED',
+			googleAccountRowId: 'google-row-owner-2',
+			backupRootFolderId: null,
+			hasUsableAccessToken: true
+		});
+
+		// An explicit deleted account id still gets no silent fallback.
+		const explicit = await runQuery(ctxFor(OWNER_ID), {
+			query: `{ driveBackupStatus(accountId: "${OWNER_ROW}") { ${STATUS_FIELDS} } }`
+		});
+		expect(explicit.data?.driveBackupStatus).toMatchObject({
+			status: 'SETUP_REQUIRED',
+			googleAccountRowId: null
+		});
+
+		// The replacement account can save a root, updating the settings row.
+		const saved = await setRoot(ctxFor(OWNER_ID), 'root-1', 'google-row-owner-2');
+		expect(saved.data?.setDriveBackupRoot).toMatchObject({
+			status: 'READY',
+			googleAccountRowId: 'google-row-owner-2'
+		});
+		await expect(getDriveBackupSettings(db, OWNER_ID)).resolves.toMatchObject({
+			googleAccountRowId: 'google-row-owner-2',
+			backupRootFolderId: 'root-1'
+		});
+	});
+
 	it('a wrong-owner explicit accountId resolves to SETUP_REQUIRED without fallback', async () => {
 		const result = await runQuery(ctxFor(OWNER_ID), {
 			query: `{ driveBackupStatus(accountId: "${OTHER_ROW}") { ${STATUS_FIELDS} } }`
@@ -492,6 +534,16 @@ describe('discoverBackupFolders', () => {
 		expect(linked).not.toHaveProperty('googleDriveSourceFolderId');
 	});
 
+	it('rejects discovery with ROOT_INVALID when the saved root was trashed after saving', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		driveEntries.get('root-1')!.trashed = true;
+		const result = await runQuery(ctxFor(OWNER_ID), {
+			query: `{ discoverBackupFolders(paths: ["Artist One/Song One"]) { ${DISCOVER_FIELDS} } }`
+		});
+		expect(result.errors?.[0]?.extensions?.code).toBe('ROOT_INVALID');
+		expect(result.data?.discoverBackupFolders ?? null).toBeNull();
+	});
+
 	it('fails with SETUP_REQUIRED before a root is configured', async () => {
 		const result = await runQuery(ctxFor(OWNER_ID), {
 			query: `{ discoverBackupFolders(paths: ["Artist One/Song One"]) { ${DISCOVER_FIELDS} } }`
@@ -556,6 +608,26 @@ describe('simfileDriveBackup', () => {
 			folderId: 'song-1',
 			status: 'STALE'
 		});
+	});
+
+	it('reports CONFLICT instead of LINKED when settings change during the Drive walk', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		let changed = false;
+		driveFetchHook = async (url) => {
+			if (!changed && url.includes('/files/song-1')) {
+				changed = true;
+				await upsertDriveBackupSettings(db, {
+					userId: OWNER_ID,
+					googleAccountRowId: OWNER_ROW,
+					backupRootFolderId: 'root-2'
+				});
+			}
+		};
+		const result = await runQuery(ctxFor(OWNER_ID), {
+			query: `{ simfileDriveBackup(simfileId: "${linkedSongId}") { ${FIELDS} } }`
+		});
+		expect(changed).toBe(true);
+		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
 	});
 
 	it('does not leak the folder to a non-owner and distinguishes missing simfiles', async () => {

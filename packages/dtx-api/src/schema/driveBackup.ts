@@ -226,9 +226,17 @@ const computeDriveBackupStatus = async (
 	const settings = await getDriveBackupSettings(ctx.db, userId);
 	// An explicit account scopes the probe to that owned row (no silent
 	// fallback); without one, the configured account (if any) wins, then
-	// the owner's first Google row — the pre-root consent state.
+	// the owner's first Google row — the pre-root consent state. If the
+	// configured row was deleted (e.g. the user reconnected and got a new
+	// row), fall back to the owner's current row so status surfaces its id
+	// and the replacement root can be saved; the stale settings row simply
+	// no longer matches (`settingsForRow` below), yielding ROOT_REQUIRED
+	// for the replacement account instead of an unrecoverable setup state.
 	const selectedAccountId = accountIdArg ?? settings?.googleAccountRowId;
-	const row = await selectOwnedGoogleAccount(ctx.env, userId, selectedAccountId);
+	let row = await selectOwnedGoogleAccount(ctx.env, userId, selectedAccountId);
+	if (!row && !accountIdArg && settings) {
+		row = await selectOwnedGoogleAccount(ctx.env, userId, undefined);
+	}
 	if (!row) {
 		return {
 			status: 'SETUP_REQUIRED',
@@ -479,12 +487,24 @@ builder.queryField('discoverBackupFolders', (t) =>
 			if (!settings) {
 				throw driveOpError('Drive backup root is not configured', 'SETUP_REQUIRED');
 			}
+			type DiscoveryOutcome =
+				| { outcome: 'resolutions'; resolutions: BackupPathResolution[] }
+				| { outcome: 'root-invalid' };
 			const run = await runWithDriveToken(
 				ctx.env,
 				userId,
 				settings.googleAccountRowId,
 				{},
-				async (token): Promise<DriveOpResult<BackupPathResolution[]>> => {
+				async (token): Promise<DriveOpResult<DiscoveryOutcome>> => {
+					// Validate the configured root live first (same check as
+					// status/root selection) — a trashed/missing/non-folder
+					// root must reject the configuration, never silently
+					// resolve paths against a stored id.
+					const rootCheck = await checkConfiguredRoot(token, settings.backupRootFolderId);
+					if (rootCheck.kind !== 'ok') return { kind: rootCheck.kind };
+					if (rootCheck.value.state === 'invalid') {
+						return { kind: 'ok', value: { outcome: 'root-invalid' } };
+					}
 					try {
 						const resolutions = await resolveBackupPaths(
 							async (folderId): Promise<DriveFileSummary[]> => {
@@ -499,7 +519,7 @@ builder.queryField('discoverBackupFolders', (t) =>
 							settings.backupRootFolderId,
 							paths
 						);
-						return { kind: 'ok', value: resolutions };
+						return { kind: 'ok', value: { outcome: 'resolutions', resolutions } };
 					} catch (error) {
 						if (error instanceof DriveListFailure) {
 							return {
@@ -510,8 +530,15 @@ builder.queryField('discoverBackupFolders', (t) =>
 					}
 				}
 			);
-			const resolutions: BackupPathResolution[] =
+			const outcome: DiscoveryOutcome =
 				run.kind === 'ok' ? run.value : throwForRunFailure(run.kind, 'discovery');
+			if (outcome.outcome === 'root-invalid') {
+				throw driveOpError(
+					'Configured Drive backup root is no longer available; choose a new backup root',
+					'ROOT_INVALID'
+				);
+			}
+			const resolutions = outcome.resolutions;
 
 			// Recheck live current settings before using the results: a
 			// root/account change mid-discovery invalidates them.
@@ -688,6 +715,20 @@ builder.queryField('simfileDriveBackup', (t) =>
 			const run = await runWithDriveToken(ctx.env, userId, row.id, {}, (token) =>
 				checkSourceAncestry(token, folderId, settings.backupRootFolderId)
 			);
+			// Recheck live current settings before reporting readiness: a
+			// root/account change landed while the ancestry walk ran must
+			// not surface LINKED (or any status) for the old configuration.
+			const currentSettings = await getDriveBackupSettings(ctx.db, userId);
+			if (
+				!currentSettings ||
+				currentSettings.googleAccountRowId !== settings.googleAccountRowId ||
+				currentSettings.backupRootFolderId !== settings.backupRootFolderId
+			) {
+				throw driveOpError(
+					'Drive backup configuration changed during the status check; retry',
+					'CONFLICT'
+				);
+			}
 			if (run.kind === 'ok') {
 				return info(run.value.valid ? 'LINKED' : 'STALE', run.value.folderName);
 			}

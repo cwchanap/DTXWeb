@@ -4,6 +4,7 @@ import './healthz';
 import './user';
 import './simfile';
 import './score';
+import './driveBackup';
 import { createContext } from '../context';
 import type { Env } from '../env';
 

@@ -5,7 +5,6 @@ import { routeDownloadBulk } from './rest/downloadBulk';
 import { routeUpload } from './rest/upload';
 import { routeSetDef } from './rest/setDef';
 import { routeLocalR2 } from './rest/localR2';
-import { routeDriveBackupProbe } from './rest/driveBackupProbe';
 import { handlePreflight, withCors } from './lib/cors';
 import { createAuth } from './auth/auth';
 import type { Env } from './env';
@@ -87,16 +86,6 @@ export default {
 			if (gated) return withCors(gated, request, env);
 			const response = await createAuth(env).handler(request);
 			return withCors(response, request, env);
-		}
-
-		if (url.pathname === '/drive-backup/probe') {
-			return request.method === 'GET'
-				? withCors(
-						await safeRoute(() => routeDriveBackupProbe(request, env), url.pathname),
-						request,
-						env
-					)
-				: withCors(methodNotAllowed('GET'), request, env);
 		}
 
 		if (url.pathname === '/healthz') {

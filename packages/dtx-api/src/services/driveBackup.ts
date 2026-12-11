@@ -1,7 +1,8 @@
 /**
- * Minimal read-only Google Drive client for the Task 0 gate slice (Task 1
- * expands this into status/root validation and folder discovery). Tokens
- * are supplied by trusted Worker code only and never logged or returned.
+ * Minimal read-only Google Drive client (Task 0 gate helpers, expanded in
+ * Task 1 with folder metadata, Drive URL/ID parsing, and the pure backup
+ * path resolver). Tokens are supplied by trusted Worker code only and
+ * never logged or returned.
  */
 export type DriveValidation = 'ok' | 'authorization-rejected' | 'unauthorized' | 'unavailable';
 
@@ -169,6 +170,203 @@ export const readDriveFileText = async (
 		offset += chunk.byteLength;
 	}
 	return { kind: 'ok', text: new TextDecoder().decode(bytes) };
+};
+
+export const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
+export const DRIVE_SHORTCUT_MIME = 'application/vnd.google-apps.shortcut';
+
+export type DriveFolderSummary = DriveFileSummary & { parents?: string[] };
+
+export type DriveFolderResult =
+	| { kind: 'ok'; folder: DriveFolderSummary }
+	| { kind: 'not-found' }
+	| { kind: 'authorization-rejected' }
+	| { kind: 'unauthorized' }
+	| { kind: 'unavailable' };
+
+export const isDriveFolder = (file: Pick<DriveFileSummary, 'mimeType' | 'trashed'>): boolean =>
+	file.mimeType === DRIVE_FOLDER_MIME && !file.trashed;
+
+/**
+ * Fetch one file's metadata (`getFolder`): id, name, MIME type, trashed
+ * flag and parents — enough for root validation and ancestry walks. A 404
+ * is its own `not-found` kind (moved/deleted/foreign id) rather than a
+ * transient failure; everything else keeps the shared classification.
+ */
+export const getDriveFolder = async (
+	accessToken: string,
+	fileId: string,
+	fetchImpl: DriveFetch = fetch
+): Promise<DriveFolderResult> => {
+	let response: Response;
+	try {
+		const params = new URLSearchParams({ fields: 'id,name,mimeType,trashed,parents' });
+		response = await fetchImpl(
+			`${DRIVE_FILES_URL}/${encodeURIComponent(fileId)}?${params.toString()}`,
+			{ headers: { Authorization: `Bearer ${accessToken}` } }
+		);
+	} catch {
+		return { kind: 'unavailable' };
+	}
+	if (response.status === 404) return { kind: 'not-found' };
+	const classification = await classifyErrorResponse(response);
+	if (classification !== 'ok') return { kind: classification };
+	const body = (await response.json().catch(() => null)) as DriveFolderSummary | null;
+	if (!body || typeof body.id !== 'string' || !body.id) return { kind: 'unavailable' };
+	return {
+		kind: 'ok',
+		folder: {
+			id: body.id,
+			name: typeof body.name === 'string' ? body.name : '',
+			mimeType: typeof body.mimeType === 'string' ? body.mimeType : '',
+			trashed: body.trashed === true,
+			parents: Array.isArray(body.parents)
+				? body.parents.filter((parent): parent is string => typeof parent === 'string')
+				: undefined
+		}
+	};
+};
+
+const DRIVE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+const DRIVE_HOSTS = new Set(['drive.google.com', 'www.drive.google.com']);
+
+/**
+ * Parses a user-supplied folder ID or recognized Google Drive URL into a
+ * bare folder ID. Pure string handling — no URL is ever fetched. Accepts
+ * bare IDs and https drive.google.com URLs carrying the ID in a
+ * `/folders/<id>`, `/d/<id>`, or `?id=<id>` position (folder links, file
+ * links, open/uc links); everything else (non-Google hosts, http,
+ * credentials, unknown shapes) resolves to null.
+ */
+export const parseDriveFolderIdOrUrl = (input: string): string | null => {
+	const trimmed = input.trim();
+	if (!trimmed || trimmed.length > 2048 || /\s/.test(trimmed)) return null;
+	if (DRIVE_ID_PATTERN.test(trimmed)) return trimmed;
+	if (!trimmed.startsWith('https://')) return null;
+	let url: URL;
+	try {
+		url = new URL(trimmed);
+	} catch {
+		return null;
+	}
+	if (url.username || url.password || !DRIVE_HOSTS.has(url.hostname)) return null;
+	const segments = url.pathname
+		.split('/')
+		.filter((segment) => segment.length > 0)
+		.map((segment) => {
+			try {
+				return decodeURIComponent(segment);
+			} catch {
+				return segment;
+			}
+		});
+	for (let i = 0; i < segments.length - 1; i += 1) {
+		if (segments[i] === 'folders' || segments[i] === 'd') {
+			const candidate = segments[i + 1];
+			return DRIVE_ID_PATTERN.test(candidate) ? candidate : null;
+		}
+	}
+	const queryId = url.searchParams.get('id');
+	if (queryId && DRIVE_ID_PATTERN.test(queryId)) return queryId;
+	return null;
+};
+
+/** Fetches direct children of one folder through the injected lister. */
+export type DriveChildLister = (folderId: string) => Promise<DriveFileSummary[]>;
+
+export type BackupPathResolution =
+	| { path: string; status: 'unique'; folderId: string; folderName: string }
+	| { path: string; status: 'ambiguous'; candidates: { folderId: string; folderName: string }[] }
+	| { path: string; status: 'missing' }
+	| { path: string; status: 'invalid' };
+
+/**
+ * Splits a relative backup path into segments, rejecting unsafe shapes:
+ * empty paths/segments (leading/trailing/double slashes), `.`/`..`
+ * segments, and NUL bytes. Backslashes are ordinary name characters (the
+ * desktop sends POSIX separators), never traversal.
+ */
+const parseBackupPath = (path: string): string[] | null => {
+	if (
+		typeof path !== 'string' ||
+		path.length === 0 ||
+		path.length > 2048 ||
+		path.includes('\0')
+	) {
+		return null;
+	}
+	const segments = path.split('/');
+	if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+		return null;
+	}
+	return segments;
+};
+
+/**
+ * Pure backup-path resolver: walks `paths` (relative to `rootId`) through
+ * the injected child-folder lister and reports, per path, a unique folder,
+ * ambiguous NFC-equal siblings, a missing segment, or an invalid path.
+ * Segment equality is exact after Unicode NFC normalization on both sides
+ * (Japanese/macOS NFD names match composed input) — no case folding, no
+ * fuzzy/title matching, no silent name rewriting: original folder names
+ * and IDs are preserved in results. Shortcuts and non-folder/trashed
+ * children never match and are never descended into. Child listings are
+ * cached per folder for the duration of the call (request-local prefix
+ * dedup): shared prefixes are listed once. Lister failures propagate to
+ * the caller for classification; nothing is ever written.
+ */
+export const resolveBackupPaths = async (
+	listChildFolders: DriveChildLister,
+	rootId: string,
+	paths: string[]
+): Promise<BackupPathResolution[]> => {
+	const listingCache = new Map<string, Promise<DriveFileSummary[]>>();
+	const listOnce = (folderId: string): Promise<DriveFileSummary[]> => {
+		const cached = listingCache.get(folderId);
+		if (cached) return cached;
+		const pending = listChildFolders(folderId).then((files) => files.filter(isDriveFolder));
+		listingCache.set(folderId, pending);
+		return pending;
+	};
+
+	const results: BackupPathResolution[] = [];
+	for (const path of paths) {
+		const segments = parseBackupPath(path);
+		if (!segments) {
+			results.push({ path, status: 'invalid' });
+			continue;
+		}
+		let currentId = rootId;
+		let currentName = '';
+		let resolution: BackupPathResolution | null = null;
+		for (const segment of segments) {
+			const wanted = segment.normalize('NFC');
+			const matches = (await listOnce(currentId)).filter(
+				(child) => child.name.normalize('NFC') === wanted
+			);
+			if (matches.length === 0) {
+				resolution = { path, status: 'missing' };
+				break;
+			}
+			if (matches.length > 1) {
+				resolution = {
+					path,
+					status: 'ambiguous',
+					candidates: matches.map((match) => ({
+						folderId: match.id,
+						folderName: match.name
+					}))
+				};
+				break;
+			}
+			currentId = matches[0].id;
+			currentName = matches[0].name;
+		}
+		results.push(
+			resolution ?? { path, status: 'unique', folderId: currentId, folderName: currentName }
+		);
+	}
+	return results;
 };
 
 /**

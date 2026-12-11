@@ -21,6 +21,10 @@ export const simfiles = sqliteTable(
 		displayId: integer('display_id'),
 		downloadUrl: text('download_url'),
 		googleDriveFileId: text('google_drive_file_id'),
+		// Private HPA-1191 backup linkage: owner-only dedicated operations
+		// only; omitted from SimfileWithDtxFiles/SimfileUpdate and all
+		// public/general catalog projections.
+		googleDriveSourceFolderId: text('google_drive_source_folder_id'),
 		previewUrl: text('preview_url'),
 		r2PreviewKey: text('r2_preview_key'),
 		videoPreviewUrl: text('video_preview_url'),
@@ -37,9 +41,25 @@ export const simfiles = sqliteTable(
 	(table) => ({
 		userIdIdx: index('idx_simfiles_user_id').on(table.userId),
 		isPublishedIdx: index('idx_simfiles_is_published').on(table.isPublished),
-		publishDateIdx: index('idx_simfiles_publish_date').on(table.publishDate)
+		publishDateIdx: index('idx_simfiles_publish_date').on(table.publishDate),
+		// One catalog row per (owner, backup source folder); NULL sources
+		// (unlinked songs) never collide.
+		userDriveSourceUniqueIdx: uniqueIndex('idx_simfiles_user_drive_source')
+			.on(table.userId, table.googleDriveSourceFolderId)
+			.where(sql`${table.googleDriveSourceFolderId} IS NOT NULL`)
 	})
 );
+
+/**
+ * Per-user Drive backup configuration (HPA-1191). Written atomically only
+ * by a successful setDriveBackupRoot validation — never after an OAuth
+ * callback alone. No tokens or account copies live here.
+ */
+export const driveBackupSettings = sqliteTable('drive_backup_settings', {
+	userId: text('user_id').primaryKey(),
+	googleAccountRowId: text('google_account_row_id').notNull(),
+	backupRootFolderId: text('backup_root_folder_id').notNull()
+});
 
 export const dtxFiles = sqliteTable(
 	'dtx_files',

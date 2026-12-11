@@ -28,19 +28,35 @@ const webEnvMock = vi.hoisted(() => ({
 	PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED: 'true'
 }));
 
-const probeMock = vi.hoisted(() => ({
-	body: {
-		status: 'setup-required',
+const statusMock = vi.hoisted(() => ({
+	info: {
+		status: 'SETUP_REQUIRED',
 		hasGoogleAccount: false,
 		hasDriveReadonlyScope: false,
 		hasRefreshToken: false,
-		hasUsableAccessToken: false
+		hasUsableAccessToken: false,
+		googleAccountRowId: null,
+		backupRootFolderId: null,
+		backupRootFolderName: null
 	} as Record<string, unknown>,
-	fetch: vi.fn()
+	get: vi.fn(),
+	setRoot: vi.fn()
 }));
 
 vi.mock('$env/dynamic/public', () => ({ env: webEnvMock }));
 vi.mock('$lib/auth/client', () => ({ authClient: authClientMock }));
+vi.mock('$lib/api/driveBackup', () => ({
+	getDriveBackupStatus: statusMock.get,
+	setDriveBackupRoot: statusMock.setRoot,
+	DriveBackupStatusValue: {
+		Ready: 'READY',
+		ReconnectRequired: 'RECONNECT_REQUIRED',
+		RootInvalid: 'ROOT_INVALID',
+		RootRequired: 'ROOT_REQUIRED',
+		SetupRequired: 'SETUP_REQUIRED',
+		Unavailable: 'UNAVAILABLE'
+	}
+}));
 vi.mock('@lucide/svelte');
 
 import AccountPage from './+page.svelte';
@@ -60,15 +76,18 @@ describe('/app/account page', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		webEnvMock.PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED = 'true';
-		probeMock.body = {
-			status: 'setup-required',
+		statusMock.info = {
+			status: 'SETUP_REQUIRED',
 			hasGoogleAccount: false,
 			hasDriveReadonlyScope: false,
 			hasRefreshToken: false,
-			hasUsableAccessToken: false
+			hasUsableAccessToken: false,
+			googleAccountRowId: null,
+			backupRootFolderId: null,
+			backupRootFolderName: null
 		};
-		probeMock.fetch.mockImplementation(async () => Response.json(probeMock.body));
-		vi.stubGlobal('fetch', probeMock.fetch);
+		statusMock.get.mockImplementation(async () => statusMock.info);
+		statusMock.setRoot.mockResolvedValue(statusMock.info);
 		pageMock.url = new URL('http://localhost/app/account');
 		authClientMock.listAccounts.mockResolvedValue({ data: [], error: null });
 		authClientMock.linkSocial.mockResolvedValue({ data: {}, error: null });
@@ -80,7 +99,6 @@ describe('/app/account page', () => {
 	});
 
 	afterEach(() => {
-		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
 		Object.defineProperty(window, 'location', {
 			value: originalLocation,
@@ -102,17 +120,20 @@ describe('/app/account page', () => {
 		});
 	});
 
-	it('shows verified Drive access from the server probe, not account-row existence', async () => {
+	it('shows verified Drive access from the server status query, not account-row existence', async () => {
 		authClientMock.listAccounts.mockResolvedValueOnce({
 			data: [{ providerId: 'google', accountId: 'google-user-id' }],
 			error: null
 		});
-		probeMock.body = {
-			status: 'ready',
+		statusMock.info = {
+			status: 'READY',
 			hasGoogleAccount: true,
 			hasDriveReadonlyScope: true,
 			hasRefreshToken: true,
-			hasUsableAccessToken: true
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'google-row-1',
+			backupRootFolderId: 'root-1',
+			backupRootFolderName: 'Backup Root'
 		};
 
 		render(AccountPage, { props: makeData() });
@@ -219,14 +240,17 @@ describe('/app/account page', () => {
 		});
 	});
 
-	it('shows callback success only after the server probe verifies the grant', async () => {
+	it('shows callback success only after the server status query verifies the grant', async () => {
 		pageMock.url = new URL('http://localhost/app/account?linked=google');
-		probeMock.body = {
-			status: 'ready',
+		statusMock.info = {
+			status: 'READY',
 			hasGoogleAccount: true,
 			hasDriveReadonlyScope: true,
 			hasRefreshToken: true,
-			hasUsableAccessToken: true
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'google-row-1',
+			backupRootFolderId: 'root-1',
+			backupRootFolderName: 'Backup Root'
 		};
 		render(AccountPage, { props: makeData() });
 
@@ -234,16 +258,13 @@ describe('/app/account page', () => {
 			expect(screen.getByText('Drive backup access is enabled.')).toBeInTheDocument();
 			expect(screen.getByText('Drive backup access is enabled')).toBeInTheDocument();
 		});
-		expect(probeMock.fetch).toHaveBeenCalledWith(
-			'http://localhost:8787/drive-backup/probe',
-			expect.objectContaining({ credentials: 'include' })
-		);
+		expect(statusMock.get).toHaveBeenCalled();
 	});
 
 	it('keeps the user in reconnect state after callback when the Drive scope is missing', async () => {
 		pageMock.url = new URL('http://localhost/app/account?linked=google');
-		probeMock.body = {
-			status: 'reconnect-required',
+		statusMock.info = {
+			status: 'RECONNECT_REQUIRED',
 			hasGoogleAccount: true,
 			hasDriveReadonlyScope: false,
 			hasRefreshToken: true,
@@ -264,8 +285,8 @@ describe('/app/account page', () => {
 
 	it('keeps the user in reconnect state after callback when the refresh token is missing', async () => {
 		pageMock.url = new URL('http://localhost/app/account?linked=google');
-		probeMock.body = {
-			status: 'reconnect-required',
+		statusMock.info = {
+			status: 'RECONNECT_REQUIRED',
 			hasGoogleAccount: true,
 			hasDriveReadonlyScope: true,
 			hasRefreshToken: false,
@@ -281,10 +302,10 @@ describe('/app/account page', () => {
 		expect(screen.queryByText('Drive backup access is enabled.')).not.toBeInTheDocument();
 	});
 
-	it('stays in setup state after callback when the probe reports a wrong/missing account', async () => {
+	it('stays in setup state after callback when the status query reports a wrong/missing account', async () => {
 		pageMock.url = new URL('http://localhost/app/account?linked=google');
-		probeMock.body = {
-			status: 'setup-required',
+		statusMock.info = {
+			status: 'SETUP_REQUIRED',
 			hasGoogleAccount: false,
 			hasDriveReadonlyScope: false,
 			hasRefreshToken: false,
@@ -299,14 +320,17 @@ describe('/app/account page', () => {
 		expect(screen.getByText(/Drive backup access is not ready/)).toBeInTheDocument();
 	});
 
-	it('stays in reconnect state after a denied callback even when a previous grant probes ready', async () => {
+	it('stays in reconnect state after a denied callback even when a previous grant validates ready', async () => {
 		pageMock.url = new URL('http://localhost/app/account?error=access_denied');
-		probeMock.body = {
-			status: 'ready',
+		statusMock.info = {
+			status: 'READY',
 			hasGoogleAccount: true,
 			hasDriveReadonlyScope: true,
 			hasRefreshToken: true,
-			hasUsableAccessToken: true
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'google-row-1',
+			backupRootFolderId: 'root-1',
+			backupRootFolderName: 'Backup Root'
 		};
 		render(AccountPage, { props: makeData() });
 
@@ -320,20 +344,23 @@ describe('/app/account page', () => {
 		expect(
 			screen.getByText('Google authentication failed. Please try again.')
 		).toBeInTheDocument();
-		// The probe still re-verifies server-side before settling state.
-		expect(probeMock.fetch).toHaveBeenCalled();
+		// The status query still re-verifies server-side before settling state.
+		expect(statusMock.get).toHaveBeenCalled();
 	});
 
-	it('stays in reconnect state after a wrong-account callback even when a previous grant probes ready', async () => {
+	it('stays in reconnect state after a wrong-account callback even when a previous grant validates ready', async () => {
 		pageMock.url = new URL(
 			'http://localhost/app/account?error=account_already_linked_to_different_user'
 		);
-		probeMock.body = {
-			status: 'ready',
+		statusMock.info = {
+			status: 'READY',
 			hasGoogleAccount: true,
 			hasDriveReadonlyScope: true,
 			hasRefreshToken: true,
-			hasUsableAccessToken: true
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'google-row-1',
+			backupRootFolderId: 'root-1',
+			backupRootFolderName: 'Backup Root'
 		};
 		render(AccountPage, { props: makeData() });
 
@@ -355,12 +382,15 @@ describe('/app/account page', () => {
 
 	it('error takes precedence over linked when both params are present (combined callback)', async () => {
 		pageMock.url = new URL('http://localhost/app/account?linked=google&error=access_denied');
-		probeMock.body = {
-			status: 'ready',
+		statusMock.info = {
+			status: 'READY',
 			hasGoogleAccount: true,
 			hasDriveReadonlyScope: true,
 			hasRefreshToken: true,
-			hasUsableAccessToken: true
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'google-row-1',
+			backupRootFolderId: 'root-1',
+			backupRootFolderName: 'Backup Root'
 		};
 		render(AccountPage, { props: makeData() });
 
@@ -380,12 +410,15 @@ describe('/app/account page', () => {
 		pageMock.url = new URL(
 			'http://localhost/app/account?linked=google&error_description=&error=access_denied'
 		);
-		probeMock.body = {
-			status: 'ready',
+		statusMock.info = {
+			status: 'READY',
 			hasGoogleAccount: true,
 			hasDriveReadonlyScope: true,
 			hasRefreshToken: true,
-			hasUsableAccessToken: true
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'google-row-1',
+			backupRootFolderId: 'root-1',
+			backupRootFolderName: 'Backup Root'
 		};
 		render(AccountPage, { props: makeData() });
 
@@ -401,6 +434,64 @@ describe('/app/account page', () => {
 		).toBeInTheDocument();
 	});
 
+	it('offers root selection after a live grant and saves the chosen folder', async () => {
+		statusMock.info = {
+			status: 'ROOT_REQUIRED',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'google-row-1',
+			backupRootFolderId: null,
+			backupRootFolderName: null
+		};
+		statusMock.setRoot.mockResolvedValueOnce({
+			...statusMock.info,
+			status: 'READY',
+			backupRootFolderId: 'root-1',
+			backupRootFolderName: 'Backup Root'
+		});
+		render(AccountPage, { props: makeData() });
+
+		const input = await screen.findByLabelText('Backup root folder ID or URL');
+		await fireEvent.input(input, {
+			target: { value: 'https://drive.google.com/drive/folders/root-1' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Save backup root' }));
+
+		await vi.waitFor(() => {
+			expect(statusMock.setRoot).toHaveBeenCalledWith(
+				'google-row-1',
+				'https://drive.google.com/drive/folders/root-1'
+			);
+			expect(screen.getByText('Drive backup root saved.')).toBeInTheDocument();
+			expect(screen.getByText('Backup root: Backup Root')).toBeInTheDocument();
+		});
+	});
+
+	it('shows a generic error when saving the backup root fails validation', async () => {
+		statusMock.info = {
+			status: 'ROOT_REQUIRED',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'google-row-1',
+			backupRootFolderId: null,
+			backupRootFolderName: null
+		};
+		statusMock.setRoot.mockRejectedValueOnce(new Error('BAD_USER_INPUT'));
+		render(AccountPage, { props: makeData() });
+
+		const input = await screen.findByLabelText('Backup root folder ID or URL');
+		await fireEvent.input(input, { target: { value: 'no-such-folder' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save backup root' }));
+
+		await vi.waitFor(() => {
+			expect(screen.getByText(/backup root could not be saved/)).toBeInTheDocument();
+		});
+	});
+
 	it('does not expose Drive consent when the environment gate is off', async () => {
 		webEnvMock.PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED = 'false';
 		render(AccountPage, { props: makeData() });
@@ -413,6 +504,6 @@ describe('/app/account page', () => {
 		expect(
 			screen.queryByRole('button', { name: 'Enable Drive backup access' })
 		).not.toBeInTheDocument();
-		expect(probeMock.fetch).not.toHaveBeenCalled();
+		expect(statusMock.get).not.toHaveBeenCalled();
 	});
 });

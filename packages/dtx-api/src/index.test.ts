@@ -248,51 +248,21 @@ describe('worker fetch router', () => {
 		expect(authMocks.handler).toHaveBeenCalled();
 	});
 
-	it('refuses probe list/read debug operations at the router while the gate is off', async () => {
-		for (const query of ['listFolderId=root-folder', 'readFileId=file-1']) {
-			const refused = await worker.fetch(
-				new Request(`https://api.test/drive-backup/probe?${query}`, {
+	it('does not expose the removed Task 0 debug probe endpoint at the router', async () => {
+		// The REST probe (including its list/read debug operations) was
+		// consolidated into the owner-only GraphQL Drive backup operations
+		// in Task 1; the old path is gone in every environment.
+		for (const suffix of ['', '?listFolderId=root-folder', '?readFileId=file-1']) {
+			const response = await worker.fetch(
+				new Request(`https://api.test/drive-backup/probe${suffix}`, {
 					method: 'GET',
 					headers: { Origin: 'http://localhost:5173' }
 				}),
-				makeEnv(),
+				makeEnv({ DRIVE_BACKUP_CONSENT_ENABLED: 'true' }),
 				makeExecutionCtx()
 			);
-			expect(refused.status).toBe(403);
+			expect(response.status).toBe(404);
 		}
-
-		// Consent enabled alone does not enable debug operations.
-		const consentOnly = await worker.fetch(
-			new Request('https://api.test/drive-backup/probe?listFolderId=root-folder', {
-				method: 'GET',
-				headers: { Origin: 'http://localhost:5173' }
-			}),
-			makeEnv({ DRIVE_BACKUP_CONSENT_ENABLED: 'true' }),
-			makeExecutionCtx()
-		);
-		expect(consentOnly.status).toBe(403);
-
-		// Debug flag enabled: the gate passes and the route runs (401 anon).
-		const allowed = await worker.fetch(
-			new Request('https://api.test/drive-backup/probe?listFolderId=root-folder', {
-				method: 'GET',
-				headers: { Origin: 'http://localhost:5173' }
-			}),
-			makeEnv({ DRIVE_BACKUP_DEBUG_ENABLED: 'true' }),
-			makeExecutionCtx()
-		);
-		expect(allowed.status).toBe(401);
-
-		// Plain status probe is not gated by the debug flag (401 anon here).
-		const plain = await worker.fetch(
-			new Request('https://api.test/drive-backup/probe', {
-				method: 'GET',
-				headers: { Origin: 'http://localhost:5173' }
-			}),
-			makeEnv(),
-			makeExecutionCtx()
-		);
-		expect(plain.status).toBe(401);
 	});
 
 	it('keeps unrelated GraphQL routing outside Better Auth', async () => {

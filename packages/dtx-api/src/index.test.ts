@@ -261,13 +261,24 @@ describe('worker fetch router', () => {
 			expect(refused.status).toBe(403);
 		}
 
-		// Enabled: the gate passes and the owner-only route runs (401 anon).
-		const allowed = await worker.fetch(
+		// Consent enabled alone does not enable debug operations.
+		const consentOnly = await worker.fetch(
 			new Request('https://api.test/drive-backup/probe?listFolderId=root-folder', {
 				method: 'GET',
 				headers: { Origin: 'http://localhost:5173' }
 			}),
 			makeEnv({ DRIVE_BACKUP_CONSENT_ENABLED: 'true' }),
+			makeExecutionCtx()
+		);
+		expect(consentOnly.status).toBe(403);
+
+		// Debug flag enabled: the gate passes and the route runs (401 anon).
+		const allowed = await worker.fetch(
+			new Request('https://api.test/drive-backup/probe?listFolderId=root-folder', {
+				method: 'GET',
+				headers: { Origin: 'http://localhost:5173' }
+			}),
+			makeEnv({ DRIVE_BACKUP_DEBUG_ENABLED: 'true' }),
 			makeExecutionCtx()
 		);
 		expect(allowed.status).toBe(401);

@@ -42,11 +42,15 @@ the design's pinned references (`account.ts`, `link-account.ts`, `utils.ts`):
 - **idToken exception:** 1.7.29 link-account writes `idToken` directly —
   it is not encrypted by the flag. It is not a Drive credential; never log
   or use it for Drive. The reset below clears legacy idTokens.
-- Trusted server calls use
-  `auth.api.getAccessToken({ body: { accountId, userId } })` with no
-  request/session headers (`src/auth/driveToken.ts`); the row is first
+- Trusted server-side Drive token resolution (`src/auth/driveToken.ts`)
+  never calls BA's writing `getAccessToken` for Drive tokens: the row is
   selected by authenticated owner + provider `google` + Drive scope +
-  non-null refresh token. No browser/desktop token route exists.
+  non-null refresh token, expiry is decided locally on that snapshot
+  (BA's five-second rule), unexpired tokens are decrypted read-only via
+  BA's `decryptOAuthToken` util, and refreshes go straight to Google's
+  token endpoint, persisted only through a conditional update requiring
+  the full selected credential snapshot to still match. No
+  browser/desktop token route exists.
 - Audit of other responses: `/list-accounts` strips token fields
   (`parseAccountOutput`); `/account-info` requires a session and returns
   provider profile only (no tokens). No custom token-returning endpoint.
@@ -74,10 +78,14 @@ the API Worker rejects any direct Drive-scope request to
 the API var is exactly `"true"` — hiding the button is not the only
 defense. Gate matching normalizes joined scope strings (whitespace/
 comma tokens) and blocks every `auth/drive*` scope while gated off.
-The same flag also gates the probe's debug list/read operations
-(`GET /drive-backup/probe?listFolderId=…` / `?readFileId=…`, refused
-403 while off); the plain status probe stays available. Deploying
-this code alone never exposes Drive consent or the debug operations.
+The probe's debug list/read operations
+(`GET /drive-backup/probe?listFolderId=…` / `?readFileId=…`) are gated
+by a **separate** flag, `DRIVE_BACKUP_DEBUG_ENABLED` (also `"false"`
+everywhere): enabling consent never enables debug file reads — the
+debug flag must be enabled explicitly, in the isolated environment
+only, while debugging (and turned back off afterwards). The plain
+status probe stays available as-is. Deploying this code alone never
+exposes Drive consent or the debug operations.
 
 1. Deploy the encrypted-writers code to the isolated environment first.
    Confirm no older worker/preview sharing that D1 can still write
@@ -89,7 +97,13 @@ this code alone never exposes Drive consent or the debug operations.
    and `PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED` (web Worker vars) to
    `"true"` for that environment and redeploy both Workers. Keep both
    `"false"` in production until production rollout is separately
-   authorized and step 2 has been repeated there.
+   authorized and step 2 has been repeated there. Consent alone does
+   not enable the probe's debug list/read operations: only when needed
+   for gate debugging in that same isolated environment, additionally
+   set `DRIVE_BACKUP_DEBUG_ENABLED` (API Worker vars) to `"true"` and
+   redeploy the API Worker; set it back to `"false"` when debugging is
+   done. Keep `DRIVE_BACKUP_DEBUG_ENABLED` `"false"` in production
+   always.
 4. Only then use Account → Enable/Reconnect Drive backup access. Fresh
    consent must return a refresh token; wrong-account/denied consent stays
    in setup/reconnect state (server verifies row by owner/provider/scope/
@@ -144,6 +158,9 @@ reports `ready`. Revoked/denied/wrong-account consent leaves it at
 - [ ] Deploy slice to isolated pre-prod D1; run reset + verify count 0; only then set
       `DRIVE_BACKUP_CONSENT_ENABLED=true` (API) and
       `PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED=true` (web) for pre-prod.
+      `DRIVE_BACKUP_DEBUG_ENABLED` stays `"false"` except while debugging
+      the isolated env (separate flag; consent alone never enables the
+      probe's debug list/read operations).
 - [ ] Matching-email test account: fresh consent after reset; nested synced
       My Drive/Computers folder listing + file read; NFC/NFD name observation;
       forced access-token expiry with no session (refresh path); repeat normal

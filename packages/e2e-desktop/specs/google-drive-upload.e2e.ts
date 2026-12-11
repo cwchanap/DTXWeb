@@ -151,7 +151,12 @@ const openAuthenticatedLinkedSong = async ({
 		}
 	);
 	// Identity via durable native song_links, read by the app on tree load.
-	await seedWorkspaceSongLink(fixture.songFolder, String(simfileId));
+	await seedWorkspaceSongLink(
+		fixture.songFolder,
+		String(simfileId),
+		e2eUserId,
+		fixture.workspaceRoot
+	);
 	await browser.refresh();
 	await waitForUiDisplayed('input[placeholder="Search songs and folders..."]', {
 		timeoutMsg: 'Expected the authenticated E2E workspace to restore'

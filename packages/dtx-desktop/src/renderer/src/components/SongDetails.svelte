@@ -382,14 +382,31 @@
 
 	// Awaited: manual links must not present as durably saved until the
 	// native device-link write actually succeeds. Resolves false on failure.
-	const persistSongLink = async (path: string, simfileId: string): Promise<boolean> => {
+	// The expected scope is captured by the caller before its awaited work
+	// (defaults: the scope at persist entry) and enforced natively against
+	// the derived AuthState/WorkspaceRootState. The post-await revalidation
+	// covers a switch landing while the write was in flight: even a write
+	// that landed under the expected scope reports false once the current
+	// scope differs, so callers make no UI/store updates under the new
+	// scope (create-flow recovery stays recorded under the expected scope).
+	const persistSongLink = async (
+		path: string,
+		simfileId: string,
+		expectedOwnerId: string = currentOwnerId,
+		expectedWorkspacePath: string = currentWorkspacePath
+	): Promise<boolean> => {
 		try {
-			await desktopHost.setWorkspaceSongLink(path, simfileId);
-			return true;
+			await desktopHost.setWorkspaceSongLink(
+				path,
+				simfileId,
+				expectedOwnerId,
+				expectedWorkspacePath
+			);
 		} catch (error) {
 			console.warn('Failed to persist device song link:', error);
 			return false;
 		}
+		return expectedOwnerId === currentOwnerId && expectedWorkspacePath === currentWorkspacePath;
 	};
 
 	// Recovery for a just-created record whose device-link write failed:
@@ -414,7 +431,22 @@
 		if (!localAction) return;
 		pendingDeviceLinkStore.setError(pendingKey, null);
 		try {
-			if (!(await persistSongLink(pending.path, pending.simfileId))) {
+			const persisted = await persistSongLink(
+				pending.path,
+				pending.simfileId,
+				pending.ownerId,
+				pending.workspacePath
+			);
+			// Scope switched while the persist was in flight: leave the
+			// pending entry intact for its own scope (never clear it, never
+			// apply its model to the new scope's tree/selection here).
+			if (
+				pending.ownerId !== currentOwnerId ||
+				pending.workspacePath !== currentWorkspacePath
+			) {
+				return;
+			}
+			if (!persisted) {
 				pendingDeviceLinkStore.setError(
 					pendingKey,
 					'The link on this device could not be saved. Try again.'
@@ -579,6 +611,18 @@
 		const workspacePath = currentWorkspacePath;
 		void runBackupAction(async () => {
 			await ensureParsedForCurrentSong(targetPath);
+			// Guard immediately before the server create: the identity at
+			// this point is the one the request executes under. A switch
+			// during parsing aborts the create instead of creating the
+			// record ambiguously (under either account); pending recovery
+			// below is bound to this post-parse identity.
+			const createOwnerId = currentOwnerId;
+			const createWorkspacePath = currentWorkspacePath;
+			if (createOwnerId !== ownerId || createWorkspacePath !== workspacePath) {
+				throw new Error(
+					'Account or workspace changed while preparing this song. Nothing was created; please try again.'
+				);
+			}
 			const result = await desktopHost.createLinkedDraft({
 				title: String(song.songTitle || song.name || ''),
 				artist: String(parsedLocalData.artist || ''),
@@ -598,12 +642,13 @@
 			}
 			const model = result.data as unknown as SimfileModel;
 			const newId = result.simfileId || String(model.id);
-			if (!(await persistSongLink(targetPath, newId))) {
+			if (!(await persistSongLink(targetPath, newId, createOwnerId, createWorkspacePath))) {
 				// Keep the created id for recovery instead of throwing it
 				// away: a retry must re-link this record, not create another.
+				// Bound to the identity the server request actually used.
 				recordPendingDeviceLink(
-					ownerId,
-					workspacePath,
+					createOwnerId,
+					createWorkspacePath,
 					targetPath,
 					newId,
 					model,
@@ -792,6 +837,20 @@
 
 			const outcome = await googleDriveService.saveAndUpload({
 				save: async () => {
+					// Guard immediately before the server create (after the
+					// parse await above): the identity at this point is the
+					// one the request executes under. A switch during
+					// parsing aborts the create instead of creating the
+					// record ambiguously (under either account); pending
+					// recovery below is bound to this post-parse identity.
+					const createOwnerId = currentOwnerId;
+					const createWorkspacePath = currentWorkspacePath;
+					if (createOwnerId !== ownerId || createWorkspacePath !== workspacePath) {
+						return {
+							success: false,
+							error: 'Account or workspace changed while preparing this song. Nothing was created; please try again.'
+						};
+					}
 					const result = await desktopHost.createSimfileRecord(simfileData);
 					if (!result.success || !result.data) {
 						return {
@@ -818,10 +877,17 @@
 					// On failure the save reports failure, the node stays
 					// unlinked, and the created id is kept for the recovery
 					// action (a retry must not create a second record).
-					if (!(await persistSongLink(targetPath, savedSimfileId))) {
+					if (
+						!(await persistSongLink(
+							targetPath,
+							savedSimfileId,
+							createOwnerId,
+							createWorkspacePath
+						))
+					) {
 						recordPendingDeviceLink(
-							ownerId,
-							workspacePath,
+							createOwnerId,
+							createWorkspacePath,
 							targetPath,
 							savedSimfileId,
 							linkedSimfile,

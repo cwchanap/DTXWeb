@@ -67,8 +67,9 @@ pub struct Preferences {
     /// (R2-only) catalog links, keyed by
     /// `"{userId}\u{1f}{canonicalRoot}\u{1f}{posixRelativePath}"`. The owner
     /// and root are derived natively from `AuthState`/`WorkspaceRootState`;
-    /// the renderer never supplies them. Empty by default so older
-    /// preferences files load cleanly.
+    /// the renderer-supplied expected owner/root on writes are compared
+    /// against that derived scope only, never used as identity. Empty by
+    /// default so older preferences files load cleanly.
     #[serde(default)]
     pub song_links: HashMap<String, String>,
 }
@@ -318,18 +319,51 @@ pub(crate) async fn read_workspace_song_links_impl(
     Ok(result)
 }
 
+/// Refuses a song-link write when the natively derived scope no longer
+/// matches the scope the renderer captured before its awaited work. The
+/// expected values are comparison-only: identity always comes from
+/// `AuthState`/`WorkspaceRootState`, so a delayed IPC invocation landing
+/// after an account/workspace switch fails instead of writing the entry
+/// under the new scope.
+fn ensure_expected_song_link_scope(
+    derived_user_id: &str,
+    derived_root: &Path,
+    expected_user_id: &str,
+    expected_root: &Path,
+) -> Result<()> {
+    let mismatch = || {
+        DesktopError::Message(
+            "Song link was not saved because the account or workspace changed".to_string(),
+        )
+    };
+    if derived_user_id != expected_user_id {
+        return Err(mismatch());
+    }
+    let expected =
+        crate::filesystem::canonicalize_path_sync(expected_root).map_err(|_| mismatch())?;
+    if expected != derived_root {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
 /// Single-entry read-modify-write under `preferences_write_lock`: sets only
 /// this (user, root, relative path) entry, preserving layout, score_links,
-/// and every other workspace's song_links.
+/// and every other workspace's song_links. `expected_user_id`/
+/// `expected_root` must match the derived scope or the write is refused
+/// before anything is persisted.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn set_workspace_song_link_impl(
     data_dir: Option<&Path>,
     home: Option<&Path>,
     user_id: &str,
     root: &Path,
+    expected_user_id: &str,
+    expected_root: &Path,
     song_path: &str,
     simfile_id: &str,
 ) -> Result<()> {
+    ensure_expected_song_link_scope(user_id, root, expected_user_id, expected_root)?;
     if simfile_id.trim().is_empty() {
         return Err(DesktopError::Message("simfileId is required".to_string()));
     }
@@ -423,6 +457,8 @@ pub async fn read_workspace_song_links(
 pub async fn set_workspace_song_link(
     song_path: String,
     simfile_id: String,
+    expected_owner_id: String,
+    expected_workspace_root: String,
     auth: tauri::State<'_, crate::auth::AuthState>,
     workspace: tauri::State<'_, crate::workspace::WorkspaceRootState>,
 ) -> Result<()> {
@@ -438,6 +474,8 @@ pub async fn set_workspace_song_link(
         home.as_deref(),
         &user_id,
         &root,
+        &expected_owner_id,
+        Path::new(&expected_workspace_root),
         &song_path,
         &simfile_id,
     )

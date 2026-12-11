@@ -20,6 +20,44 @@ import { createAuthOptions } from './options';
 import { DRIVE_READONLY_SCOPE, parseStoredScopes, probeDriveGrant } from './driveToken';
 import { routeDriveBackupProbe } from '../rest/driveBackupProbe';
 import { resetGoogleCredentials } from '../scripts/resetGoogleCredentials';
+import worker from '../index';
+
+vi.mock('cloudflare:workers', () => {
+	class WorkerEntrypoint {
+		protected ctx: unknown;
+		protected env: unknown;
+		constructor(ctx: unknown, env: unknown) {
+			this.ctx = ctx;
+			this.env = env;
+		}
+	}
+	class DurableObject {
+		protected ctx: unknown;
+		protected env: unknown;
+		constructor(ctx: unknown, env: unknown) {
+			this.ctx = ctx;
+			this.env = env;
+		}
+	}
+	class WorkflowEntrypoint {
+		protected ctx: unknown;
+		protected env: unknown;
+		constructor(ctx: unknown, env: unknown) {
+			this.ctx = ctx;
+			this.env = env;
+		}
+	}
+	return { WorkerEntrypoint, DurableObject, WorkflowEntrypoint };
+});
+
+vi.mock('cloudflare:workflows', () => ({
+	NonRetryableError: class NonRetryableError extends Error {
+		constructor(message: string, name = 'NonRetryableError') {
+			super(message);
+			this.name = name;
+		}
+	}
+}));
 import type { Env } from '../env';
 import type { D1Database } from '@cloudflare/workers-types';
 
@@ -60,6 +98,8 @@ let tokenResponse: Record<string, unknown>;
 let refreshCalls: string[] = [];
 let driveStub: { status: number; body: unknown } = { status: 200, body: { files: [] } };
 let tokenStubError: { status: number; body: unknown } | null = null;
+let driveStatusQueue: number[] = [];
+let tokenEndpointCalls = 0;
 
 const makeTestAuth = () => {
 	const options = createAuthOptions({
@@ -251,6 +291,7 @@ beforeAll(async () => {
 		const url =
 			typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
 		if (url === 'https://oauth2.googleapis.com/token') {
+			tokenEndpointCalls += 1;
 			return tokenStubError
 				? new Response(JSON.stringify(tokenStubError.body), {
 						status: tokenStubError.status
@@ -258,7 +299,9 @@ beforeAll(async () => {
 				: Response.json(tokenResponse);
 		}
 		if (url.startsWith('https://www.googleapis.com/drive/v3/files')) {
-			return new Response(JSON.stringify(driveStub.body), { status: driveStub.status });
+			const status =
+				driveStatusQueue.length > 0 ? driveStatusQueue.shift()! : driveStub.status;
+			return new Response(JSON.stringify(driveStub.body), { status });
 		}
 		throw new Error(`Unexpected fetch in dummy-provider test: ${url}`);
 	});
@@ -273,6 +316,8 @@ beforeEach(async () => {
 	refreshCalls = [];
 	driveStub = { status: 200, body: { files: [] } };
 	tokenStubError = null;
+	driveStatusQueue = [];
+	tokenEndpointCalls = 0;
 	tokenResponse = {
 		access_token: DUMMY_ACCESS,
 		refresh_token: DUMMY_REFRESH,
@@ -569,6 +614,83 @@ describe('Task 0 dummy-provider OAuth slice (real D1 + adapter)', () => {
 		driveStub = { status: 500, body: { error: { code: 500, message: 'backendError' } } };
 		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({
 			status: 'unavailable',
+			hasUsableAccessToken: false
+		});
+	});
+
+	it('refuses a direct Drive-scope link-social request at the Worker boundary while gated off', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		const execCtx = {
+			waitUntil: vi.fn((promise: Promise<unknown>) => promise),
+			passThroughOnException: vi.fn()
+		} as unknown as ExecutionContext;
+		const driveLinkRequest = () =>
+			new Request('http://localhost:8787/api/auth/link-social', {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json',
+					origin: 'http://localhost:5173',
+					cookie
+				},
+				body: JSON.stringify({
+					provider: 'google',
+					scopes: [DRIVE_READONLY_SCOPE],
+					additionalParams: { prompt: 'consent' },
+					callbackURL: 'http://localhost:5173/app/account?linked=google',
+					errorCallbackURL: 'http://localhost:5173/app/account'
+				})
+			});
+
+		// Gate off (default env has no DRIVE_BACKUP_CONSENT_ENABLED): refused
+		// before Better Auth, and no Google account row is created.
+		const refused = await worker.fetch(driveLinkRequest(), env, execCtx);
+		expect(refused.status).toBe(403);
+		expect(await googleRow(OWNER_ID)).toBeNull();
+
+		// Gate explicitly on: the same request reaches Better Auth.
+		const enabledEnv = { ...env, DRIVE_BACKUP_CONSENT_ENABLED: 'true' as const };
+		const allowed = await worker.fetch(driveLinkRequest(), enabledEnv, execCtx);
+		expect(allowed.status).toBe(200);
+		const { url } = (await allowed.json()) as { url: string };
+		expect(new URL(url).searchParams.get('scope') ?? '').toContain(DRIVE_READONLY_SCOPE);
+	});
+
+	it('retries once with a refreshed token after Drive rejects the cached access token (401)', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		await linkGoogleWithDriveScope(cookie);
+		// Cached access token is unexpired, so BA returns it without refresh;
+		// Drive rejects it once (401), then accepts the refreshed token.
+		tokenResponse = {
+			access_token: DUMMY_ACCESS_2,
+			token_type: 'Bearer',
+			expires_in: 3600
+		};
+		driveStatusQueue = [401];
+		const callsBefore = tokenEndpointCalls;
+
+		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({
+			status: 'ready',
+			hasUsableAccessToken: true
+		});
+		expect(tokenEndpointCalls).toBeGreaterThan(callsBefore);
+
+		// The refreshed token was persisted encrypted and is now served by BA.
+		const row = await googleRow(OWNER_ID);
+		expect(row!.access_token).not.toBe(DUMMY_ACCESS_2);
+		const tokens = await auth.api.getAccessToken({
+			body: { accountId: String(row!.id), userId: OWNER_ID }
+		});
+		expect(tokens?.accessToken).toBe(DUMMY_ACCESS_2);
+	});
+
+	it('requires reconnect when Drive 401s and the refresh grant is rejected', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		await linkGoogleWithDriveScope(cookie);
+		driveStub = { status: 401, body: { error: { code: 401, message: 'Invalid Credentials' } } };
+		tokenStubError = { status: 400, body: { error: 'invalid_grant' } };
+
+		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({
+			status: 'reconnect-required',
 			hasUsableAccessToken: false
 		});
 	});

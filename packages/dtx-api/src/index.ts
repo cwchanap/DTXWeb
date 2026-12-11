@@ -8,6 +8,7 @@ import { routeLocalR2 } from './rest/localR2';
 import { routeDriveBackupProbe } from './rest/driveBackupProbe';
 import { handlePreflight, withCors } from './lib/cors';
 import { createAuth } from './auth/auth';
+import { DRIVE_READONLY_SCOPE } from './auth/driveToken';
 import type { Env } from './env';
 
 export { BgmTranscoderContainer } from './containers/bgmTranscoder';
@@ -28,6 +29,32 @@ const internalError = () =>
 		headers: { 'content-type': 'application/json' }
 	});
 
+/**
+ * Server-side Drive-consent gate (HPA-1191): an authenticated caller must
+ * not be able to request the Drive scope directly through the auth API
+ * while the isolated-environment gate is off. Default off everywhere;
+ * only the authorized isolated env enables it after the credential reset
+ * is verified (see runbook). Identity-only link/sign-in is unaffected.
+ */
+const DRIVE_CONSENT_PATHS = new Set(['/api/auth/link-social', '/api/auth/sign-in/social']);
+
+const driveConsentGateResponse = async (request: Request, env: Env): Promise<Response | null> => {
+	if (env.DRIVE_BACKUP_CONSENT_ENABLED === 'true') return null;
+	const { pathname } = new URL(request.url);
+	if (request.method !== 'POST' || !DRIVE_CONSENT_PATHS.has(pathname)) return null;
+	let scopes: unknown;
+	try {
+		scopes = ((await request.clone().json()) as { scopes?: unknown }).scopes;
+	} catch {
+		return null;
+	}
+	if (!Array.isArray(scopes) || !scopes.includes(DRIVE_READONLY_SCOPE)) return null;
+	return new Response(
+		JSON.stringify({ error: 'Drive backup access is not enabled in this environment.' }),
+		{ status: 403, headers: { 'content-type': 'application/json' } }
+	);
+};
+
 const safeRoute = async (fn: () => Promise<Response>, path: string): Promise<Response> => {
 	try {
 		return await fn();
@@ -45,6 +72,8 @@ export default {
 		const url = new URL(request.url);
 
 		if (url.pathname.startsWith('/api/auth/') && ['GET', 'POST'].includes(request.method)) {
+			const gated = await driveConsentGateResponse(request, env);
+			if (gated) return withCors(gated, request, env);
 			const response = await createAuth(env).handler(request);
 			return withCors(response, request, env);
 		}

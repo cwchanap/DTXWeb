@@ -725,6 +725,32 @@ describe('WorkspaceService', () => {
 			expect(linkingService.discoverCandidates).not.toHaveBeenCalled();
 		});
 
+		it('clears candidates for an empty view', async () => {
+			mockAuthState.user = { id: 'user-1' };
+			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {
+				callback({ ...loadedState, treeStructure: [] });
+				return vi.fn();
+			});
+			host.loadTreeStructure.mockResolvedValue([]);
+
+			await workspaceService.loadTreeStructure();
+
+			expect(workspaceStore.clearDriveCandidates).toHaveBeenCalled();
+		});
+
+		it('clears candidates when discovery fails in a fresh view', async () => {
+			mockAuthState.user = { id: 'user-1' };
+			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {
+				callback(loadedState);
+				return vi.fn();
+			});
+			vi.mocked(linkingService.discoverCandidates).mockResolvedValue(null);
+
+			await workspaceService.loadTreeStructure();
+			await vi.waitFor(() => expect(workspaceStore.clearDriveCandidates).toHaveBeenCalled());
+			expect(workspaceStore.setDriveCandidates).not.toHaveBeenCalled();
+		});
+
 		it('drops discovery results after an owner switch mid-flight', async () => {
 			mockAuthState.user = { id: 'user-1' };
 			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {

@@ -65,7 +65,7 @@ describe('linkingService discovery', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mockHost.setWorkspaceSongLink.mockResolvedValue(undefined);
-		mockHost.removeWorkspaceSongLink.mockResolvedValue(undefined);
+		mockHost.removeWorkspaceSongLink.mockResolvedValue(true);
 	});
 
 	afterEach(() => {
@@ -221,6 +221,24 @@ describe('linkingService discovery', () => {
 		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
 	});
 
+	it('explicit relink passes replace:true to the server contract', async () => {
+		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({ linkedSimFileId: 'sim-9' })],
+			[result({ folderId: 'folder-new', linkedSimfileId: 'sim-9' })],
+			new Map()
+		);
+		const stale = { ...candidate, conflictSimfileId: 'sim-9' };
+		expect(await linkingService.confirmCandidate(stale, 'folder-new', { replace: true })).toBe(
+			true
+		);
+		expect(mockHost.linkBackupFolder).toHaveBeenCalledWith({
+			simfileId: 'sim-9',
+			folderId: 'folder-new',
+			replace: true
+		});
+	});
+
 	it('confirmCandidates only confirms batch-confirmable rows', async () => {
 		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
 		const nodes = [makeNode({}), makeNode({ name: 'B', path: '/ws/B' })];
@@ -245,8 +263,8 @@ describe('linkingService discovery', () => {
 		});
 		expect(ok).toBe(true);
 		expect(mockHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-9');
-		expect(mockHost.removeWorkspaceSongLink).toHaveBeenCalledWith('/ws/SongA');
-		expect(workspaceStore.unlinkSimFileFromFolder).toHaveBeenCalledWith('/ws/SongA');
+		expect(mockHost.removeWorkspaceSongLink).toHaveBeenCalledWith('/ws/SongA', 'sim-9');
+		expect(workspaceStore.unlinkSimFileFromFolder).toHaveBeenCalledWith('/ws/SongA', 'sim-9');
 	});
 
 	it('failed unlink retains the local link untouched', async () => {
@@ -257,6 +275,19 @@ describe('linkingService discovery', () => {
 		});
 		expect(ok).toBe(false);
 		expect(mockHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+	});
+
+	it('race: association changed during unlink — conditional native remove=false keeps in-memory link', async () => {
+		mockHost.unlinkBackupFolder.mockResolvedValue(true);
+		// Native conditional remove reports the entry now points elsewhere.
+		mockHost.removeWorkspaceSongLink.mockResolvedValue(false);
+		const ok = await linkingService.unlinkDriveFolder({
+			path: '/ws/SongA',
+			linkedSimFileId: 'sim-9'
+		});
+		expect(ok).toBe(true);
+		expect(mockHost.removeWorkspaceSongLink).toHaveBeenCalledWith('/ws/SongA', 'sim-9');
 		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
 	});
 

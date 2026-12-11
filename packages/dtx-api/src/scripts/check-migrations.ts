@@ -19,10 +19,40 @@ const publishedDir = join(packageDir, 'd1-migrations');
  * statements are identical. Extend this table (never edit old numbered
  * SQL) when a later schema change generates another additive pair.
  */
-const MIGRATION_MAPPING: { generatedPrefix: string; publishedFile: string }[] = [
+export const MIGRATION_MAPPING: { generatedPrefix: string; publishedFile: string }[] = [
 	{ generatedPrefix: '0001_', publishedFile: '0009_simfile_inventory.sql' },
 	{ generatedPrefix: '0002_', publishedFile: '0010_drive_backup_linkage.sql' }
 ];
+
+/**
+ * Historical published migrations that predate the mapping table. These
+ * are the ONLY exempt published files: every later numbered Wrangler SQL
+ * file must appear exactly once in MIGRATION_MAPPING.
+ */
+export const BASELINE_PUBLISHED_FILES: ReadonlySet<string> = new Set([
+	'0001_initial_schema.sql',
+	'0002_scores.sql',
+	'0003_chart_scores_user_updated_index.sql',
+	'0004_normalize_legacy_dtx_file_levels.sql',
+	'0005_fix_level_decoding_formula.sql',
+	'0006_google_drive_file_id.sql',
+	'0007_score_semantics.sql',
+	'0008_better_auth.sql'
+]);
+
+/**
+ * Published numbered SQL files with no mapping entry (and not an exempt
+ * historical baseline). A new Wrangler migration that was never mapped to
+ * a generated drizzle-kit file must fail the check instead of slipping
+ * past it uninspected.
+ */
+export const findUnmappedPublishedMigrations = (publishedFiles: string[]): string[] => {
+	const mappedPublished = new Set(MIGRATION_MAPPING.map((entry) => entry.publishedFile));
+	return publishedFiles
+		.filter((name) => /^\d{4}_.+\.sql$/.test(name))
+		.filter((name) => !BASELINE_PUBLISHED_FILES.has(name) && !mappedPublished.has(name))
+		.sort();
+};
 
 class CheckFailure extends Error {}
 
@@ -163,16 +193,35 @@ const run = (): void => {
 	if (unmappedFiles.length > 0) {
 		fail(`unpublished generated migration(s): ${unmappedFiles.join(', ')}`);
 	}
+
+	// Symmetric direction: every later published Wrangler migration must
+	// be mapped (historical baselines above are explicitly exempt).
+	const publishedFiles = readdirSync(publishedDir)
+		.filter((name) => /^\d{4}_.+\.sql$/.test(name))
+		.sort();
+	const unmappedPublished = findUnmappedPublishedMigrations(publishedFiles);
+	if (unmappedPublished.length > 0) {
+		fail(`unmapped published migration(s): ${unmappedPublished.join(', ')}`);
+	}
 };
 
-try {
-	run();
-	console.log('PASS app snapshot matches src/db/schema.ts (no generated migration)');
-} catch (error) {
-	if (error instanceof CheckFailure) {
-		console.error(`FAIL ${error.message}`);
-		process.exitCode = 1;
-	} else {
-		throw error;
+// Run only as a script (`bun run src/scripts/check-migrations.ts`), so unit
+// tests can import the pure mapping helpers without triggering a full check.
+const entryArg = process.argv[1] ?? '';
+const isMainEntry =
+	(import.meta as { main?: boolean }).main === true ||
+	/(^|[\\/])check-migrations\.ts$/.test(entryArg);
+
+if (isMainEntry) {
+	try {
+		run();
+		console.log('PASS app snapshot matches src/db/schema.ts (no generated migration)');
+	} catch (error) {
+		if (error instanceof CheckFailure) {
+			console.error(`FAIL ${error.message}`);
+			process.exitCode = 1;
+		} else {
+			throw error;
+		}
 	}
 }

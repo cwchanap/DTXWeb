@@ -469,6 +469,40 @@ describe('/app/account page', () => {
 		});
 	});
 
+	it('falls back to the linked accounts list row id when status carries none (reconnected replacement)', async () => {
+		authClientMock.listAccounts.mockResolvedValueOnce({
+			data: [{ providerId: 'google', accountId: 'google-row-from-list' }],
+			error: null
+		});
+		statusMock.info = {
+			status: 'ROOT_REQUIRED',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true,
+			googleAccountRowId: null,
+			backupRootFolderId: null,
+			backupRootFolderName: null
+		};
+		statusMock.setRoot.mockResolvedValueOnce({
+			...statusMock.info,
+			status: 'READY',
+			googleAccountRowId: 'google-row-from-list',
+			backupRootFolderId: 'root-1',
+			backupRootFolderName: 'Backup Root'
+		});
+		render(AccountPage, { props: makeData() });
+
+		const input = await screen.findByLabelText('Backup root folder ID or URL');
+		await fireEvent.input(input, { target: { value: 'root-1' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save backup root' }));
+
+		await vi.waitFor(() => {
+			expect(statusMock.setRoot).toHaveBeenCalledWith('google-row-from-list', 'root-1');
+			expect(screen.getByText('Drive backup root saved.')).toBeInTheDocument();
+		});
+	});
+
 	it('shows a generic error when saving the backup root fails validation', async () => {
 		statusMock.info = {
 			status: 'ROOT_REQUIRED',

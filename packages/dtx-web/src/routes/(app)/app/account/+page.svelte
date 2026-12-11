@@ -36,13 +36,22 @@
 	let effectiveDriveStatus = $derived<DriveStatusValue | null>(
 		callbackFailed ? DriveBackupStatusValue.ReconnectRequired : (statusInfo?.status ?? null)
 	);
+	let googleAccount = $derived(
+		accounts.find((account) => account.providerId === 'google') ?? null
+	);
+	// The live-validated status row wins; the linked-accounts list is only
+	// a fallback so a reconnected replacement account (new row id after
+	// the configured row was deleted) never leaves root selection hidden.
+	let rootAccountId = $derived(
+		statusInfo?.googleAccountRowId ?? googleAccount?.accountId ?? null
+	);
 	let showRootForm = $derived(
 		driveConsentEnabled &&
 			!callbackFailed &&
 			(statusInfo?.status === DriveBackupStatusValue.Ready ||
 				statusInfo?.status === DriveBackupStatusValue.RootRequired ||
 				statusInfo?.status === DriveBackupStatusValue.RootInvalid) &&
-			Boolean(statusInfo?.googleAccountRowId)
+			Boolean(rootAccountId)
 	);
 	let isCheckingDrive = $state(driveConsentEnabled);
 	let isConnecting = $state(false);
@@ -50,10 +59,6 @@
 	let backupRootInput = $state('');
 	let error = $state('');
 	let message = $state('');
-
-	let googleAccount = $derived(
-		accounts.find((account) => account.providerId === 'google') ?? null
-	);
 
 	const accountCallbackUrl = (path: string): string =>
 		new URL(safeAppRedirectPath(path), window.location.origin).toString();
@@ -126,7 +131,7 @@
 	};
 
 	const handleSaveBackupRoot = async (): Promise<void> => {
-		const accountId = statusInfo?.googleAccountRowId;
+		const accountId = rootAccountId;
 		const folderIdOrUrl = backupRootInput.trim();
 		if (!accountId || !folderIdOrUrl || isSavingRoot) return;
 		isSavingRoot = true;

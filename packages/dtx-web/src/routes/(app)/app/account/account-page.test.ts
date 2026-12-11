@@ -706,6 +706,149 @@ describe('/app/account page', () => {
 		});
 	});
 
+	it('Enable carries the selected row id as a callback hint', async () => {
+		authClientMock.listAccounts.mockResolvedValueOnce({
+			data: [
+				{ id: 'row-a', accountId: 'subject-a', providerId: 'google' },
+				{ id: 'row-b', accountId: 'subject-b', providerId: 'google' }
+			],
+			error: null
+		});
+		statusMock.info = {
+			status: 'ROOT_REQUIRED',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'row-b',
+			backupRootFolderId: null,
+			backupRootFolderName: null
+		};
+		render(AccountPage, { props: makeData() });
+
+		const select = await screen.findByLabelText('Google account for Drive backup');
+		await fireEvent.change(select, { target: { value: 'row-b' } });
+		await fireEvent.click(
+			await screen.findByRole('button', { name: 'Reconnect Drive backup access' })
+		);
+
+		await vi.waitFor(() => {
+			expect(authClientMock.linkSocial).toHaveBeenCalledWith(
+				expect.objectContaining({
+					callbackURL: 'http://localhost/app/account?linked=google&driveAccountId=row-b'
+				})
+			);
+		});
+	});
+
+	it('callback hint B with A granted shows no false success', async () => {
+		pageMock.url = new URL('http://localhost/app/account?linked=google&driveAccountId=row-b');
+		authClientMock.listAccounts.mockResolvedValueOnce({
+			data: [
+				{ id: 'row-a', accountId: 'subject-a', providerId: 'google' },
+				{ id: 'row-b', accountId: 'subject-b', providerId: 'google' }
+			],
+			error: null
+		});
+		// Server (mocked) returns account A's ready grant, not hinted B's.
+		statusMock.get.mockResolvedValue({
+			status: 'READY',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'row-a',
+			backupRootFolderId: 'root-a',
+			backupRootFolderName: 'A Root'
+		});
+		render(AccountPage, { props: makeData() });
+
+		await vi.waitFor(() => {
+			expect(screen.getByText(/Drive backup access is not ready/)).toBeInTheDocument();
+		});
+		expect(statusMock.get).toHaveBeenCalledWith('row-b');
+		expect(screen.queryByText('Drive backup access is enabled.')).not.toBeInTheDocument();
+		expect(screen.queryByText('Backup root: A Root')).not.toBeInTheDocument();
+	});
+
+	it('callback hint matching the verified row shows attributed success', async () => {
+		pageMock.url = new URL('http://localhost/app/account?linked=google&driveAccountId=row-a');
+		authClientMock.listAccounts.mockResolvedValueOnce({
+			data: [{ id: 'row-a', accountId: 'subject-a', providerId: 'google' }],
+			error: null
+		});
+		statusMock.info = {
+			status: 'READY',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'row-a',
+			backupRootFolderId: 'root-a',
+			backupRootFolderName: 'A Root'
+		};
+		render(AccountPage, { props: makeData() });
+
+		await vi.waitFor(() => {
+			expect(screen.getByText('Drive backup access is enabled.')).toBeInTheDocument();
+		});
+		expect(statusMock.get).toHaveBeenCalledWith('row-a');
+	});
+
+	it('discards a root-save result when the account selection switches mid-save', async () => {
+		authClientMock.listAccounts.mockResolvedValueOnce({
+			data: [
+				{ id: 'row-a', accountId: 'subject-a', providerId: 'google' },
+				{ id: 'row-b', accountId: 'subject-b', providerId: 'google' }
+			],
+			error: null
+		});
+		const infoFor = (rowId: string) => ({
+			status: 'ROOT_REQUIRED',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true,
+			googleAccountRowId: rowId,
+			backupRootFolderId: null,
+			backupRootFolderName: null
+		});
+		statusMock.get.mockImplementation(async (accountId?: string) =>
+			accountId === 'row-b' ? infoFor('row-b') : infoFor('row-a')
+		);
+		let resolveSave: (info: ReturnType<typeof infoFor>) => void = () => {};
+		statusMock.setRoot.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					resolveSave = resolve;
+				})
+		);
+		render(AccountPage, { props: makeData() });
+
+		const input = await screen.findByLabelText('Backup root folder ID or URL');
+		await fireEvent.input(input, { target: { value: 'root-a' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save backup root' }));
+		await vi.waitFor(() => expect(statusMock.setRoot).toHaveBeenCalledWith('row-a', 'root-a'));
+
+		// Switch selection while A's save is in flight, then let it land.
+		const select = await screen.findByLabelText('Google account for Drive backup');
+		await fireEvent.change(select, { target: { value: 'row-b' } });
+		resolveSave({
+			...infoFor('row-a'),
+			status: 'READY',
+			backupRootFolderId: 'root-a',
+			backupRootFolderName: 'A Root'
+		} as never);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		// A's result is discarded: no success banner, no A root under B.
+		await vi.waitFor(() => {
+			expect(screen.getByText(/choose your backup root folder/)).toBeInTheDocument();
+		});
+		expect(screen.queryByText('Drive backup root saved.')).not.toBeInTheDocument();
+		expect(screen.queryByText('Backup root: A Root')).not.toBeInTheDocument();
+	});
+
 	it('identity callback restores the connected message while the gate is off', async () => {
 		webEnvMock.PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED = 'false';
 		pageMock.url = new URL('http://localhost/app/account?linked=google');

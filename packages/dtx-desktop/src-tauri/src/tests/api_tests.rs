@@ -2720,10 +2720,14 @@ async fn discover_sends_relative_paths_only_and_marks_outside_invalid() {
             json!({ "variables": { "paths": ["Artist/Song"] } }),
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "data": { "discoverBackupFolders": [{
-                "path": "Artist/Song", "status": "UNIQUE", "folderId": "song-1",
-                "folderName": "Song", "linkedSimfileId": null, "candidates": []
-            }] }
+            "data": { "discoverBackupFolders": {
+                "googleAccountRowId": "row-1",
+                "backupRootFolderId": "root-1",
+                "results": [{
+                    "path": "Artist/Song", "status": "UNIQUE", "folderId": "song-1",
+                    "folderName": "Song", "linkedSimfileId": null, "candidates": []
+                }]
+            } }
         })))
         .mount(&server)
         .await;
@@ -2777,33 +2781,45 @@ fn account_drive_settings_url_is_fixed_account_route_without_token() {
 }
 
 /// Echoes one UNIQUE discovery row per requested path, so chunk-count and
-/// ordering assertions work for batches of any size.
+/// ordering assertions work for batches of any size. Each response carries
+/// the server account/root snapshot the chunk was computed against.
 struct EchoDiscoveryResponder;
+
+fn discovery_page(account: &str, root: &str, paths: &[Value]) -> Value {
+    let rows: Vec<Value> = paths
+        .iter()
+        .map(|path| {
+            json!({
+                "path": path,
+                "status": "UNIQUE",
+                "folderId": "folder-1",
+                "folderName": "Song",
+                "linkedSimfileId": null,
+                "candidates": []
+            })
+        })
+        .collect();
+    json!({
+        "data": { "discoverBackupFolders": {
+            "googleAccountRowId": account,
+            "backupRootFolderId": root,
+            "results": rows
+        }}
+    })
+}
+
+fn requested_paths(request: &wiremock::Request) -> Vec<Value> {
+    let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+    body.pointer("/variables/paths")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
 
 impl wiremock::Respond for EchoDiscoveryResponder {
     fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
-        let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
-        let empty = Vec::new();
-        let paths = body
-            .pointer("/variables/paths")
-            .and_then(Value::as_array)
-            .unwrap_or(&empty);
-        let rows: Vec<Value> = paths
-            .iter()
-            .map(|path| {
-                json!({
-                    "path": path,
-                    "status": "UNIQUE",
-                    "folderId": "folder-1",
-                    "folderName": "Song",
-                    "linkedSimfileId": null,
-                    "candidates": []
-                })
-            })
-            .collect();
-        ResponseTemplate::new(200).set_body_json(json!({
-            "data": { "discoverBackupFolders": rows }
-        }))
+        let paths = requested_paths(request);
+        ResponseTemplate::new(200).set_body_json(discovery_page("row-1", "root-1", &paths))
     }
 }
 
@@ -2844,26 +2860,17 @@ async fn discover_chunks_batches_above_api_limit_and_merges_in_input_order() {
     // neither carries absolute workspace paths.
     let requests = server.received_requests().await.expect("received requests");
     assert_eq!(requests.len(), 2);
-    let first: Value = serde_json::from_slice(&requests[0].body).expect("first body");
-    let second: Value = serde_json::from_slice(&requests[1].body).expect("second body");
-    assert_eq!(
-        first["variables"]["paths"].as_array().expect("paths").len(),
-        1000
-    );
-    assert_eq!(
-        second["variables"]["paths"]
-            .as_array()
-            .expect("paths")
-            .len(),
-        5
-    );
+    let first = requested_paths(&requests[0]);
+    let second = requested_paths(&requests[1]);
+    assert_eq!(first.len(), 1000);
+    assert_eq!(second.len(), 5);
     let workspace_string = workspace.path().to_str().expect("utf8");
     for request in &requests {
         assert!(!String::from_utf8_lossy(&request.body).contains(workspace_string));
     }
 }
 
-/// Flips the snapshot guard on the first response, simulating an
+/// Flips the local snapshot guard on the first response, simulating an
 /// account/workspace switch landing between discovery chunks.
 struct FlipGuardResponder {
     flipped: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -2873,28 +2880,8 @@ impl wiremock::Respond for FlipGuardResponder {
     fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
         self.flipped
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
-        let empty = Vec::new();
-        let paths = body
-            .pointer("/variables/paths")
-            .and_then(Value::as_array)
-            .unwrap_or(&empty);
-        let rows: Vec<Value> = paths
-            .iter()
-            .map(|path| {
-                json!({
-                    "path": path,
-                    "status": "UNIQUE",
-                    "folderId": "folder-1",
-                    "folderName": "Song",
-                    "linkedSimfileId": null,
-                    "candidates": []
-                })
-            })
-            .collect();
-        ResponseTemplate::new(200).set_body_json(json!({
-            "data": { "discoverBackupFolders": rows }
-        }))
+        let paths = requested_paths(request);
+        ResponseTemplate::new(200).set_body_json(discovery_page("row-1", "root-1", &paths))
     }
 }
 
@@ -2941,57 +2928,34 @@ async fn discover_guarded_aborts_before_second_chunk_when_snapshot_changes() {
     assert_eq!(requests.len(), 1);
 }
 
-/// Serves discovery echoes and a scripted sequence of server settings
-/// snapshots (last value repeats) to exercise the per-chunk settings guard.
-struct ChunkSettingsResponder {
-    roots: Mutex<Vec<String>>,
+/// Serves discovery pages with a scripted server account/root snapshot per
+/// chunk (the last value repeats); optionally omits the snapshot fields.
+struct ChunkSnapshotResponder {
+    snapshots: Mutex<Vec<(String, String)>>,
+    include_snapshot: bool,
 }
 
-impl wiremock::Respond for ChunkSettingsResponder {
+impl wiremock::Respond for ChunkSnapshotResponder {
     fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
-        let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
-        let query = body.get("query").and_then(Value::as_str).unwrap_or("");
-        if query.contains("driveBackupStatus") {
-            let mut roots = self.roots.lock().unwrap_or_else(|e| e.into_inner());
-            let root = if roots.len() > 1 {
-                roots.remove(0)
-            } else {
-                roots.first().cloned().unwrap_or_default()
-            };
-            return ResponseTemplate::new(200).set_body_json(json!({
-                "data": { "driveBackupStatus": {
-                    "status": "READY",
-                    "hasGoogleAccount": true,
-                    "hasDriveReadonlyScope": true,
-                    "hasRefreshToken": true,
-                    "hasUsableAccessToken": true,
-                    "googleAccountRowId": "row-1",
-                    "backupRootFolderId": root,
-                    "backupRootFolderName": "Root"
-                }}
-            }));
+        let paths = requested_paths(request);
+        let mut snapshots = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
+        let (account, root) = if snapshots.len() > 1 {
+            snapshots.remove(0)
+        } else {
+            snapshots.first().cloned().unwrap_or_default()
+        };
+        let mut page = discovery_page(&account, &root, &paths);
+        if !self.include_snapshot {
+            page["data"]["discoverBackupFolders"]
+                .as_object_mut()
+                .expect("page object")
+                .remove("googleAccountRowId");
+            page["data"]["discoverBackupFolders"]
+                .as_object_mut()
+                .expect("page object")
+                .remove("backupRootFolderId");
         }
-        let empty = Vec::new();
-        let paths = body
-            .pointer("/variables/paths")
-            .and_then(Value::as_array)
-            .unwrap_or(&empty);
-        let rows: Vec<Value> = paths
-            .iter()
-            .map(|path| {
-                json!({
-                    "path": path,
-                    "status": "UNIQUE",
-                    "folderId": "folder-1",
-                    "folderName": "Song",
-                    "linkedSimfileId": null,
-                    "candidates": []
-                })
-            })
-            .collect();
-        ResponseTemplate::new(200).set_body_json(json!({
-            "data": { "discoverBackupFolders": rows }
-        }))
+        ResponseTemplate::new(200).set_body_json(page)
     }
 }
 
@@ -3005,17 +2969,65 @@ fn chunked_discovery_paths(workspace: &std::path::Path) -> Vec<String> {
     song_paths
 }
 
+fn discovery_request_count<'a>(
+    requests: &'a [wiremock::Request],
+) -> impl Iterator<Item = &'a wiremock::Request> {
+    requests.iter().filter(|request| {
+        let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+        body.get("query")
+            .and_then(Value::as_str)
+            .is_some_and(|query| query.contains("discoverBackupFolders"))
+    })
+}
+
 #[tokio::test]
-async fn discover_server_settings_change_between_chunks_rejects_mixed_results() {
+async fn discover_server_snapshot_flip_between_chunks_rejects_mixed_results() {
     let workspace = tempfile::tempdir().expect("workspace");
     let song_paths = chunked_discovery_paths(workspace.path());
-    // First settings check (before the second chunk) already reports the
-    // new root: the mixed batch is aborted before the second chunk is sent.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/graphql"))
-        .respond_with(ChunkSettingsResponder {
-            roots: Mutex::new(vec!["root-2".to_string()]),
+        .respond_with(ChunkSnapshotResponder {
+            snapshots: Mutex::new(vec![
+                ("row-1".to_string(), "root-1".to_string()),
+                ("row-1".to_string(), "root-2".to_string()),
+            ]),
+            include_snapshot: true,
+        })
+        .mount(&server)
+        .await;
+
+    // No expected snapshot passed: the first chunk's server snapshot is the
+    // reference; the second chunk mismatches it and the merge is rejected.
+    let result = discover_backup_folders_impl_guarded(
+        &server.uri(),
+        "token-1",
+        &song_paths,
+        workspace.path(),
+        None,
+        None,
+    )
+    .await;
+
+    let error = result.expect_err("server snapshot flip must reject mixed results");
+    assert!(
+        error.to_string().contains("changed during discovery"),
+        "unexpected error: {error}"
+    );
+    let requests = server.received_requests().await.expect("received requests");
+    assert_eq!(discovery_request_count(&requests).count(), 2);
+}
+
+#[tokio::test]
+async fn discover_explicit_expected_snapshot_mismatch_rejects_first_chunk() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let song_paths = chunked_discovery_paths(workspace.path());
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ChunkSnapshotResponder {
+            snapshots: Mutex::new(vec![("row-1".to_string(), "root-2".to_string())]),
+            include_snapshot: true,
         })
         .mount(&server)
         .await;
@@ -3030,37 +3042,25 @@ async fn discover_server_settings_change_between_chunks_rejects_mixed_results() 
     )
     .await;
 
-    let error = result.expect_err("server settings change must abort discovery");
+    let error = result.expect_err("expected snapshot mismatch must abort");
     assert!(
         error.to_string().contains("changed during discovery"),
         "unexpected error: {error}"
     );
-    let discovery_requests = server
-        .received_requests()
-        .await
-        .expect("received requests")
-        .iter()
-        .filter(|request| {
-            let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
-            body.get("query")
-                .and_then(Value::as_str)
-                .is_some_and(|query| query.contains("discoverBackupFolders"))
-        })
-        .count();
-    assert_eq!(discovery_requests, 1);
+    let requests = server.received_requests().await.expect("received requests");
+    assert_eq!(discovery_request_count(&requests).count(), 1);
 }
 
 #[tokio::test]
-async fn discover_server_settings_change_after_last_chunk_rejects_results() {
+async fn discover_missing_server_snapshot_is_a_mismatch_not_a_disabled_guard() {
     let workspace = tempfile::tempdir().expect("workspace");
     let song_paths = chunked_discovery_paths(workspace.path());
-    // Both chunks run under root-1, then the settings change is detected
-    // by the post-batch recheck: the merged result set is rejected.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/graphql"))
-        .respond_with(ChunkSettingsResponder {
-            roots: Mutex::new(vec!["root-1".to_string(), "root-2".to_string()]),
+        .respond_with(ChunkSnapshotResponder {
+            snapshots: Mutex::new(vec![("row-1".to_string(), "root-1".to_string())]),
+            include_snapshot: false,
         })
         .mount(&server)
         .await;
@@ -3071,39 +3071,29 @@ async fn discover_server_settings_change_after_last_chunk_rejects_results() {
         &song_paths,
         workspace.path(),
         None,
-        Some(("row-1", "root-1")),
+        None,
     )
     .await;
 
-    let error = result.expect_err("post-batch settings change must reject mixed results");
+    let error = result.expect_err("missing snapshot must abort discovery");
     assert!(
-        error.to_string().contains("changed during discovery"),
+        error.to_string().contains("unavailable during discovery"),
         "unexpected error: {error}"
     );
-    let discovery_requests = server
-        .received_requests()
-        .await
-        .expect("received requests")
-        .iter()
-        .filter(|request| {
-            let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
-            body.get("query")
-                .and_then(Value::as_str)
-                .is_some_and(|query| query.contains("discoverBackupFolders"))
-        })
-        .count();
-    assert_eq!(discovery_requests, 2);
+    let requests = server.received_requests().await.expect("received requests");
+    assert_eq!(discovery_request_count(&requests).count(), 1);
 }
 
 #[tokio::test]
-async fn discover_stable_server_settings_merges_all_chunks() {
+async fn discover_stable_server_snapshot_merges_all_chunks() {
     let workspace = tempfile::tempdir().expect("workspace");
     let song_paths = chunked_discovery_paths(workspace.path());
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/graphql"))
-        .respond_with(ChunkSettingsResponder {
-            roots: Mutex::new(vec!["root-1".to_string()]),
+        .respond_with(ChunkSnapshotResponder {
+            snapshots: Mutex::new(vec![("row-1".to_string(), "root-1".to_string())]),
+            include_snapshot: true,
         })
         .mount(&server)
         .await;
@@ -3114,10 +3104,10 @@ async fn discover_stable_server_settings_merges_all_chunks() {
         &song_paths,
         workspace.path(),
         None,
-        Some(("row-1", "root-1")),
+        None,
     )
     .await
-    .expect("stable settings merge");
+    .expect("stable snapshot merge");
 
     assert_eq!(results.len(), 1005);
     assert_eq!(results[0].path, "Song0");

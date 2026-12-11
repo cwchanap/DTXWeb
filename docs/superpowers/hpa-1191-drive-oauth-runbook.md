@@ -64,16 +64,34 @@ the design's pinned references (`account.ts`, `link-account.ts`, `utils.ts`):
 
 ## Rollout order (isolated environment only; production separately authorized)
 
+Drive consent is **gated off by default in every environment**:
+`PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED` is `"false"` in wrangler.jsonc for
+local, production, and pre-prod, and the account page renders no consent
+action (and runs no probe) unless it is exactly `"true"`. Deploying this
+code alone never exposes Drive consent.
+
 1. Deploy the encrypted-writers code to the isolated environment first.
    Confirm no older worker/preview sharing that D1 can still write
    plaintext tokens (list Workers Builds previews for the env).
 2. Run the one-time Google credential reset (below) and verify the
-   sanitized remaining-credential count is 0. Do **not** expose the Drive
-   consent button to testers before this completes.
-3. Only then use Account → Enable/Reconnect Drive backup access. Fresh
+   sanitized remaining-credential count is 0.
+3. Only after step 2 is verified, enable consent for that isolated
+   environment: set `PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED` to `"true"` in
+   that environment's web Worker vars and redeploy the web Worker. Keep
+   it `"false"` in production until production rollout is separately
+   authorized and step 2 has been repeated there.
+4. Only then use Account → Enable/Reconnect Drive backup access. Fresh
    consent must return a refresh token; wrong-account/denied consent stays
    in setup/reconnect state (server verifies row by owner/provider/scope/
-   refresh token, never callback parameters).
+   refresh token and a live Drive request, never callback parameters).
+   The account page displays success only after the owner-only server
+   probe (`GET /drive-backup/probe`) returns `ready`; `?linked=google`
+   alone and Google-row existence are never treated as success. The probe
+   reports `ready` only after a live read-only Drive listing succeeds
+   with the resolved token; revoked grants (Drive 401/insufficient
+   permission, or token-endpoint `invalid_grant`) report
+   `reconnect-required`, while transient provider failures report
+   `unavailable`.
 
 ### One-time reset (reviewed SQL; same statement as
 
@@ -113,7 +131,8 @@ reports `ready`. Revoked/denied/wrong-account consent leaves it at
       publishing status, client/redirect in this file.
 - [ ] Set per-env `BETTER_AUTH_SECRET` + test `GOOGLE_AUTH_CLIENT_SECRET`
       Worker secrets; confirm no older previews share the isolated D1.
-- [ ] Deploy slice to isolated pre-prod D1; run reset + verify count 0.
+- [ ] Deploy slice to isolated pre-prod D1; run reset + verify count 0;
+      only then set `PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED=true` for pre-prod web.
 - [ ] Matching-email test account: fresh consent after reset; nested synced
       My Drive/Computers folder listing + file read; NFC/NFD name observation;
       forced access-token expiry with no session (refresh path); repeat normal

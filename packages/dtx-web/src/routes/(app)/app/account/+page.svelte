@@ -3,17 +3,27 @@
 	import { page } from '$app/stores';
 	import { replaceState } from '$app/navigation';
 	import { AlertCircle, CheckCircle2, Loader } from '@lucide/svelte';
+	import { env } from '$env/dynamic/public';
 	import { authClient } from '$lib/auth/client';
 	import { safeAppRedirectPath, sanitizeGoogleAuthError } from '$lib/auth/google';
 
 	type ListAccountsResult = Awaited<ReturnType<typeof authClient.listAccounts>>;
 	type LinkedAccount = NonNullable<ListAccountsResult['data']>[number];
+	type DriveGrantStatus = 'ready' | 'setup-required' | 'reconnect-required' | 'unavailable';
+
+	// Drive consent stays off by default in every environment. It is enabled
+	// only for the authorized isolated environment after encrypted writers
+	// are deployed and the one-time credential reset has been verified
+	// (see docs/superpowers/hpa-1191-drive-oauth-runbook.md).
+	const driveConsentEnabled = env.PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED === 'true';
 
 	let { data } = $props();
 	let { user } = $derived(data);
 
 	let accounts = $state<LinkedAccount[]>([]);
 	let isLoading = $state(true);
+	let driveStatus = $state<DriveGrantStatus | null>(null);
+	let isCheckingDrive = $state(driveConsentEnabled);
 	let isConnecting = $state(false);
 	let error = $state('');
 	let message = $state('');
@@ -49,7 +59,40 @@
 	// a fresh consent prompt, and a login hint; ordinary login stays
 	// identity-only. The hint is not authorization: the server re-checks the
 	// existing account row by owner/provider, scope, and refresh token.
+	// Verified grant state comes only from the owner-only server probe —
+	// never from callback query parameters or account-row existence.
+	const loadDriveStatus = async (afterCallback: boolean): Promise<void> => {
+		if (!driveConsentEnabled) return;
+		isCheckingDrive = true;
+		try {
+			const apiBase = (env.PUBLIC_DTX_API_URL ?? '').replace(/\/$/, '');
+			const response = await fetch(`${apiBase}/drive-backup/probe`, {
+				credentials: 'include'
+			});
+			if (!response.ok) throw new Error(`probe failed: ${response.status}`);
+			const probe = (await response.json()) as { status: DriveGrantStatus };
+			driveStatus = probe.status;
+			if (afterCallback) {
+				if (probe.status === 'ready') {
+					message = 'Drive backup access is enabled.';
+				} else {
+					error =
+						'Google account connected, but Drive backup access is not ready. Use Enable/Reconnect to try again.';
+				}
+			}
+		} catch {
+			driveStatus = 'unavailable';
+			if (afterCallback) {
+				error =
+					'Google account connected, but Drive backup access could not be verified. Use Enable/Reconnect to try again.';
+			}
+		} finally {
+			isCheckingDrive = false;
+		}
+	};
+
 	const handleConnectGoogle = async (): Promise<void> => {
+		if (!driveConsentEnabled) return;
 		isConnecting = true;
 		error = '';
 		message = '';
@@ -80,9 +123,8 @@
 
 	onMount(() => {
 		const params = $page.url.searchParams;
-		if (params.get('linked') === 'google') {
-			message = 'Google account connected.';
-		} else {
+		const afterCallback = params.get('linked') === 'google';
+		if (!afterCallback) {
 			const callbackError = params.get('error_description') ?? params.get('error');
 			if (callbackError) {
 				error = sanitizeGoogleAuthError(callbackError);
@@ -101,6 +143,7 @@
 		}
 
 		loadAccounts();
+		void loadDriveStatus(afterCallback);
 	});
 </script>
 
@@ -151,25 +194,45 @@
 					<div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
 						<div>
 							<p class="font-medium">Google</p>
-							{#if googleAccount}
-								<p class="text-sm text-emerald-300">Google is connected</p>
+							{#if !driveConsentEnabled}
+								<p class="text-sm text-slate-400">
+									Drive backup access is not enabled in this environment.
+								</p>
+							{:else if isCheckingDrive}
+								<p class="text-sm text-slate-300">
+									Checking Drive backup access...
+								</p>
+							{:else if driveStatus === 'ready'}
+								<p class="text-sm text-emerald-300">
+									Drive backup access is enabled
+								</p>
+							{:else if driveStatus === 'reconnect-required'}
+								<p class="text-sm text-amber-300">
+									Google is connected, but Drive backup access needs reconnect
+								</p>
+							{:else if driveStatus === 'unavailable'}
+								<p class="text-sm text-slate-300">
+									Drive backup status is unavailable. Please try again.
+								</p>
 							{:else}
 								<p class="text-sm text-slate-400">Google is not connected</p>
 							{/if}
 						</div>
 
-						<button
-							type="button"
-							onclick={handleConnectGoogle}
-							disabled={isConnecting}
-							class="connect-google-btn"
-						>
-							{isConnecting
-								? 'Connecting...'
-								: googleAccount
-									? 'Reconnect Drive backup access'
-									: 'Enable Drive backup access'}
-						</button>
+						{#if driveConsentEnabled}
+							<button
+								type="button"
+								onclick={handleConnectGoogle}
+								disabled={isConnecting}
+								class="connect-google-btn"
+							>
+								{isConnecting
+									? 'Connecting...'
+									: googleAccount
+										? 'Reconnect Drive backup access'
+										: 'Enable Drive backup access'}
+							</button>
+						{/if}
 					</div>
 				</div>
 			{/if}

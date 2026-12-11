@@ -74,6 +74,7 @@ const { mockDesktopHost, mockHostInvoke } = vi.hoisted(() => {
 			removeWorkspaceSongLink: vi.fn().mockResolvedValue(undefined),
 			readWorkspaceSongLinks: vi.fn().mockResolvedValue({}),
 			openAccountDriveSettings: vi.fn().mockResolvedValue(undefined),
+			openExternalUrl: vi.fn().mockResolvedValue(undefined),
 			getDriveBackupStatus: vi.fn()
 		}
 	};
@@ -3229,6 +3230,132 @@ describe('SongDetails – Drive backup panel', () => {
 			expect(screen.getByText(/Not linked to a Drive backup folder/)).toBeInTheDocument();
 		});
 	});
+	it('ambiguous folder attaches to the CURRENT record when one is selected', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue(null);
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'AMBIGUOUS',
+					folderId: null,
+					folderName: null,
+					linkedSimfileId: null,
+					candidates: [
+						{ folderId: 'f-a', folderName: 'Folder A', linkedSimfileId: 'sim-other' },
+						{ folderId: 'f-b', folderName: 'Folder B', linkedSimfileId: null }
+					],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		};
+		render(SongDetails, { props: { song: linkedSong() } });
+
+		const linkButtons = await screen.findAllByRole('button', { name: /Link folder/i });
+		await fireEvent.click(linkButtons[0]);
+
+		await waitFor(() => {
+			expect(mockDesktopHost.linkBackupFolder).toHaveBeenCalledWith({
+				simfileId: 'sim-1',
+				folderId: 'f-a',
+				replace: false
+			});
+		});
+	});
+
+	it('stale record relinks to an explicitly chosen ambiguous folder with replace intent', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-old',
+			folderName: 'Old Folder',
+			status: 'STALE'
+		});
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'AMBIGUOUS',
+					folderId: null,
+					folderName: null,
+					linkedSimfileId: null,
+					candidates: [
+						{ folderId: 'f-a', folderName: 'Folder A', linkedSimfileId: null },
+						{ folderId: 'f-b', folderName: 'Folder B', linkedSimfileId: null }
+					],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		};
+		render(SongDetails, { props: { song: linkedSong() } });
+
+		const relinkButtons = await screen.findAllByRole('button', {
+			name: /Relink to this folder/i
+		});
+		await fireEvent.click(relinkButtons[1]);
+
+		await waitFor(() => {
+			expect(mockDesktopHost.linkBackupFolder).toHaveBeenCalledWith({
+				simfileId: 'sim-1',
+				folderId: 'f-b',
+				replace: true
+			});
+		});
+	});
+
+	it('manual folder ID/URL links the selected record and opens the validated folder', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue(null);
+		render(SongDetails, { props: { song: linkedSong() } });
+
+		const input = await screen.findByLabelText('Backup folder ID or URL');
+		const linkBtn = screen.getByRole('button', { name: 'Link by folder ID/URL' });
+		// Invalid entry: link/open stay disabled.
+		await fireEvent.input(input, { target: { value: 'not a folder!!' } });
+		expect(linkBtn).toBeDisabled();
+
+		await fireEvent.input(input, {
+			target: { value: 'https://drive.google.com/drive/folders/manual-1?usp=sharing' }
+		});
+		expect(linkBtn).not.toBeDisabled();
+		await fireEvent.click(screen.getByRole('button', { name: 'Open backup folder' }));
+		expect(mockDesktopHost.openExternalUrl).toHaveBeenCalledWith(
+			'https://drive.google.com/drive/folders/manual-1'
+		);
+
+		await fireEvent.click(linkBtn);
+		await waitFor(() => {
+			expect(mockDesktopHost.linkBackupFolder).toHaveBeenCalledWith({
+				simfileId: 'sim-1',
+				folderId: 'manual-1',
+				replace: false
+			});
+		});
+	});
+
+	it('linked backup folder opens in Drive via the validated opener', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Backup Folder',
+			status: 'LINKED'
+		});
+		render(SongDetails, { props: { song: linkedSong() } });
+
+		// Wait for the LINKED branch (its Open button) before querying —
+		// the always-present manual Open button matches from first render.
+		await screen.findByText(/Linked to Drive backup folder/);
+		const openButtons = await screen.findAllByRole('button', { name: /Open backup folder/i });
+		await fireEvent.click(openButtons[0]);
+
+		expect(mockDesktopHost.openExternalUrl).toHaveBeenCalledWith(
+			'https://drive.google.com/drive/folders/folder-1'
+		);
+	});
+
 	it('creates a metadata-only linked draft for an exact folder with no candidate', async () => {
 		workspaceState = {
 			...workspaceState,

@@ -151,7 +151,13 @@
 			"batchFailed": "{count} link(s) failed and were kept unlinked.",
 			"batchStopped": "Linking stopped because the workspace or account changed. Remaining songs were not linked.",
 			"deviceLinkFailed": "This song was saved on the server, but the link on this device could not be saved. Link the existing song instead of creating it again.",
-			"retryDeviceLink": "Link existing song on this device"
+			"retryDeviceLink": "Link existing song on this device",
+			"restoreSummary": "Restore {count} previously linked songs",
+			"restoreConfirm": "Restore links",
+			"restoreFailed": "{count} restore(s) failed and remain unlinked.",
+			"openFolder": "Open backup folder",
+			"manualFolder": "Backup folder ID or URL",
+			"manualLink": "Link by folder ID/URL"
 		},
 		"songDetails": {
 			"upload": "Upload ZIP to Drive",

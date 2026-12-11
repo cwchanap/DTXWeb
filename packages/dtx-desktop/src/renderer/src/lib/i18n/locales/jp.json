@@ -151,7 +151,13 @@
 			"batchFailed": "{count} 件のリンクに失敗し、未リンクのまま保持されました。",
 			"batchStopped": "ワークスペースまたはアカウントが変更されたためリンクを停止しました。残りの楽曲はリンクされていません。",
 			"deviceLinkFailed": "この楽曲はサーバーに保存されましたが、このデバイスでのリンクを保存できませんでした。再作成せず、既存の楽曲をリンクしてください。",
-			"retryDeviceLink": "既存の楽曲をこのデバイスにリンク"
+			"retryDeviceLink": "既存の楽曲をこのデバイスにリンク",
+			"restoreSummary": "以前リンクした {count} 曲を復元",
+			"restoreConfirm": "リンクを復元",
+			"restoreFailed": "{count} 件の復元に失敗し、未リンクのまま保持されました。",
+			"openFolder": "バックアップフォルダを開く",
+			"manualFolder": "バックアップフォルダの ID または URL",
+			"manualLink": "フォルダ ID/URL でリンク"
 		},
 		"songDetails": {
 			"upload": "ZIP を Google Drive にアップロード",

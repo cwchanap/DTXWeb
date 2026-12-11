@@ -19,7 +19,8 @@ vi.mock('../stores/workspaceStore', () => {
 		showNewSong: false,
 		activeSection: 'library' as ShellSection,
 		driveCandidates: [] as Array<Record<string, unknown>>,
-		driveLoadedSongCount: 0
+		driveLoadedSongCount: 0,
+		driveRestoreCandidates: [] as Array<Record<string, unknown>>
 	};
 	const listeners: Array<(s: typeof state) => void> = [];
 
@@ -48,7 +49,8 @@ vi.mock('../stores/workspaceStore', () => {
 					showNewSong: false,
 					activeSection: 'library',
 					driveCandidates: [],
-					driveLoadedSongCount: 0
+					driveLoadedSongCount: 0,
+					driveRestoreCandidates: []
 				};
 				listeners.forEach((cb) => cb(state));
 			},
@@ -80,7 +82,10 @@ vi.mock('../services/linkingService', () => ({
 			c.conflictSimfileId === null &&
 			!!c.folderId &&
 			!!(c.linkedSimfileId ?? c.candidateSimfileId),
-		confirmCandidates: vi.fn().mockResolvedValue({ linked: [], failed: [] })
+		confirmCandidates: vi.fn().mockResolvedValue({ linked: [], failed: [] }),
+		confirmRestoreCandidates: vi
+			.fn()
+			.mockResolvedValue({ linked: [], failed: [], stopped: false })
 	}
 }));
 
@@ -504,6 +509,57 @@ describe('Workspace – Drive backup batch banner', () => {
 		await fireEvent.click(screen.getByRole('button', { name: /Link all/i }));
 		expect(linkingService.confirmCandidates).toHaveBeenCalledWith(
 			[expect.objectContaining({ path: '/ws/SongA' })],
+			expect.any(Function)
+		);
+	});
+
+	it('restore step previews validated candidates and confirms only on explicit action', async () => {
+		const { linkingService } = await import('../services/linkingService');
+		const song = {
+			name: 'SongA',
+			path: '/ws/SongA',
+			isExpanded: false,
+			isLoading: false,
+			children: [],
+			hasChildren: false,
+			containsDtxFiles: true,
+			songTitle: null,
+			linkedSimFileId: null,
+			linkedSimFile: null
+		};
+		vi.mocked(workspaceStore).setState({
+			path: '/ws',
+			treeStructure: [song],
+			driveCandidates: [],
+			driveRestoreCandidates: [
+				{
+					path: '/ws/SongA',
+					name: 'SongA',
+					simfileId: 'sim-1',
+					folderId: 'folder-1',
+					folderName: 'SongA'
+				},
+				{
+					// Stale offer from a previous view: not in the loaded tree.
+					path: '/ws/Ghost',
+					name: 'Ghost',
+					simfileId: 'sim-ghost',
+					folderId: 'folder-ghost',
+					folderName: 'Ghost'
+				}
+			]
+		});
+		render(Workspace);
+
+		expect(screen.getByText(/Restore 1 previously linked songs/i)).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: /Restore links/i })).not.toBeInTheDocument();
+		expect(linkingService.confirmRestoreCandidates).not.toHaveBeenCalled();
+
+		await fireEvent.click(screen.getByRole('button', { name: /Review/i }));
+		expect(screen.queryByText(/Ghost/)).not.toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: /Restore links/i }));
+		expect(linkingService.confirmRestoreCandidates).toHaveBeenCalledWith(
+			[expect.objectContaining({ path: '/ws/SongA', simfileId: 'sim-1' })],
 			expect.any(Function)
 		);
 	});

@@ -1,5 +1,10 @@
 import { get } from 'svelte/store';
-import { workspaceStore, type DriveLinkCandidate, type TreeNode } from '../stores/workspaceStore';
+import {
+	workspaceStore,
+	type DriveLinkCandidate,
+	type DriveRestoreCandidate,
+	type TreeNode
+} from '../stores/workspaceStore';
 import { authStore } from '../stores/authStore';
 import { simFileStore } from '../stores/simFileStore';
 import { linkageCacheService } from './linkageCacheService';
@@ -21,6 +26,48 @@ const modelsById = (): Map<string, SimfileModel> => {
 		map.set(String(simFile.id), simFile);
 	}
 	return map;
+};
+
+const DRIVE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+const DRIVE_HOSTS = new Set(['drive.google.com', 'www.drive.google.com']);
+
+/**
+ * Parses a user-supplied Drive folder ID or recognized Drive URL into a
+ * bare folder ID (same shapes the API accepts). Pure string handling —
+ * nothing is fetched. Returns null for anything else, so manual-link and
+ * open actions only ever act on a validated ID.
+ */
+export const parseDriveFolderIdOrUrl = (input: string): string | null => {
+	const trimmed = input.trim();
+	if (!trimmed || trimmed.length > 2048 || /\s/.test(trimmed)) return null;
+	if (DRIVE_ID_PATTERN.test(trimmed)) return trimmed;
+	if (!trimmed.startsWith('https://')) return null;
+	let url: URL;
+	try {
+		url = new URL(trimmed);
+	} catch {
+		return null;
+	}
+	if (url.username || url.password || !DRIVE_HOSTS.has(url.hostname)) return null;
+	const segments = url.pathname
+		.split('/')
+		.filter((segment) => segment.length > 0)
+		.map((segment) => {
+			try {
+				return decodeURIComponent(segment);
+			} catch {
+				return segment;
+			}
+		});
+	for (let i = 0; i < segments.length - 1; i += 1) {
+		if (segments[i] === 'folders' || segments[i] === 'd') {
+			const candidate = segments[i + 1];
+			return DRIVE_ID_PATTERN.test(candidate) ? candidate : null;
+		}
+	}
+	const queryId = url.searchParams.get('id');
+	if (queryId && DRIVE_ID_PATTERN.test(queryId)) return queryId;
+	return null;
 };
 
 /**
@@ -280,6 +327,95 @@ export const linkingService = {
 		}
 		workspaceStore.removeDriveCandidate(candidate.path);
 		return true;
+	},
+
+	/**
+	 * Upgrade restore step, collection phase: previously-linked songs whose
+	 * link exists only as a disposable v2-cache id (native song_links is
+	 * empty on upgraded installs, and discovery may be gated off). Each id
+	 * is validated as owned through simfileDriveBackup — an ownership-only
+	 * check that succeeds without a live Drive grant/root readiness — and
+	 * only validated ids are offered. Durable device ids already applied
+	 * to the node take precedence and are never re-offered. Writes nothing.
+	 * Returns null when the scope went stale mid-validation.
+	 */
+	collectRestoreCandidates: async (
+		nodes: TreeNode[],
+		isCurrent: () => boolean
+	): Promise<DriveRestoreCandidate[] | null> => {
+		const candidates: DriveRestoreCandidate[] = [];
+		for (const node of nodes) {
+			if (node.linkedSimFileId) continue;
+			const cached = linkageCacheService.getLinkage(node.path);
+			const simfileId = cached?.linkedSimFileId ? String(cached.linkedSimFileId) : null;
+			if (!simfileId) continue;
+			try {
+				const info = await desktopHost.simfileDriveBackup(simfileId);
+				candidates.push({
+					path: node.path,
+					name: node.name,
+					simfileId,
+					folderId: info?.folderId ?? null,
+					folderName: info?.folderName ?? null
+				});
+			} catch {
+				// Not owned (FORBIDDEN/NOT_FOUND): never offered for restore.
+			}
+			if (!isCurrent()) return null;
+		}
+		return candidates;
+	},
+
+	/**
+	 * Restore confirm phase: writes each validated id into native
+	 * song_links (scoped, expected-scope checked) and applies it to the
+	 * tree. Scope is re-verified after every persist; a switch stops the
+	 * batch and leaves the not-yet-restored candidates offered.
+	 */
+	confirmRestoreCandidates: async (
+		candidates: DriveRestoreCandidate[],
+		isCurrent: () => boolean = () => true
+	): Promise<{ linked: string[]; failed: string[]; stopped: boolean }> => {
+		const expected = currentExpectedScope();
+		const scopeStillCurrent = () => {
+			const now = currentExpectedScope();
+			return now.ownerId === expected.ownerId && now.workspacePath === expected.workspacePath;
+		};
+		const linked: string[] = [];
+		const failed: string[] = [];
+		let stopped = false;
+		for (const candidate of candidates) {
+			if (!isCurrent() || !scopeStillCurrent()) {
+				stopped = true;
+				break;
+			}
+			try {
+				await desktopHost.setWorkspaceSongLink(
+					candidate.path,
+					candidate.simfileId,
+					expected.ownerId,
+					expected.workspacePath
+				);
+			} catch (error) {
+				console.warn('Failed to restore device song link:', error);
+				failed.push(candidate.path);
+				continue;
+			}
+			if (!isCurrent() || !scopeStillCurrent()) {
+				stopped = true;
+				break;
+			}
+			workspaceStore.applySongLinkIds(
+				{ [candidate.path]: candidate.simfileId },
+				modelsById()
+			);
+			linked.push(candidate.path);
+		}
+		// Keep only what was not restored on offer (failed/stopped rows).
+		workspaceStore.setDriveRestoreCandidates(
+			candidates.filter((c) => !linked.includes(c.path))
+		);
+		return { linked, failed, stopped };
 	},
 
 	/**

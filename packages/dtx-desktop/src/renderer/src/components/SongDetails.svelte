@@ -22,7 +22,7 @@
 		SimfileDriveBackupInfo,
 		UpdateSimfileRecordInput
 	} from '$lib/lib/generated/native-api-contracts';
-	import { linkingService } from '$lib/services/linkingService';
+	import { linkingService, parseDriveFolderIdOrUrl } from '$lib/services/linkingService';
 	import { googleDriveService, type SongSaveOutcome } from '$lib/services/googleDriveService';
 	import {
 		getActiveGoogleDriveOperationForSimfile,
@@ -604,7 +604,9 @@
 	const handleBackupLinkToFolder = (folderId: string | null): void => {
 		const candidate = backupCandidate;
 		const simfileId = song.linkedSimFileId ? String(song.linkedSimFileId) : null;
-		if (!candidate || !folderId) return;
+		// Selected-record links (ambiguous choices, manual folder ID) need
+		// no discovery candidate: the current record's id is the target.
+		if (!folderId || (!candidate && !simfileId)) return;
 		const targetPath = song.path;
 		const ownerAtStart = currentOwnerId;
 		const workspaceAtStart = currentWorkspacePath;
@@ -614,8 +616,20 @@
 			// simfile already has a (stale) source, the user-confirmed relink
 			// must carry explicit replacement intent or the server rejects it.
 			const effective = simfileId
-				? { ...candidate, linkedSimfileId: simfileId, candidateSimfileId: null }
-				: candidate;
+				? candidate
+					? { ...candidate, linkedSimfileId: simfileId, candidateSimfileId: null }
+					: {
+							path: targetPath,
+							name: song.name,
+							status: 'UNIQUE',
+							folderId,
+							folderName: null,
+							linkedSimfileId: simfileId,
+							candidates: [],
+							candidateSimfileId: null,
+							conflictSimfileId: null
+						}
+				: candidate!;
 			const replace = !!simfileId && driveBackup !== null;
 			const ok = await linkingService.confirmCandidate(effective, folderId, {
 				replace,
@@ -626,14 +640,14 @@
 			});
 			if (
 				ok &&
-				song.path === candidate.path &&
+				song.path === targetPath &&
 				currentOwnerId === ownerAtStart &&
 				currentWorkspacePath === workspaceAtStart
 			) {
 				driveBackup = {
 					simfileId: effective.linkedSimfileId ?? effective.candidateSimfileId ?? '',
 					folderId,
-					folderName: candidate.folderName,
+					folderName: effective.folderName ?? candidate?.folderName ?? null,
 					status: 'LINKED'
 				};
 				driveBackupKey = backupFetchCurrentKey;
@@ -714,6 +728,32 @@
 			workspaceStore.removeDriveCandidate(targetPath);
 			return true;
 		});
+	};
+
+	// Manual folder-ID/URL entry: validated with the same parser the API
+	// accepts, then either linked to the selected record (explicit replace
+	// intent preserved inside handleBackupLinkToFolder), used to create a
+	// draft when no record exists yet, or opened in Drive.
+	let manualFolderInput = $state('');
+	const manualFolderId = $derived(parseDriveFolderIdOrUrl(manualFolderInput));
+
+	const openDriveFolder = (folderIdInput: string): void => {
+		const folderId = parseDriveFolderIdOrUrl(folderIdInput);
+		if (!folderId) return;
+		void desktopHost
+			.openExternalUrl(`https://drive.google.com/drive/folders/${folderId}`)
+			.catch((error) => {
+				console.warn('Failed to open Drive backup folder:', error);
+			});
+	};
+
+	const handleManualFolderLink = (): void => {
+		if (!manualFolderId) return;
+		if (song.linkedSimFileId) {
+			handleBackupLinkToFolder(manualFolderId);
+		} else {
+			handleCreateLinkedDraftForFolder(manualFolderId);
+		}
 	};
 
 	const handleOpenAccountDriveSettings = (): void => {
@@ -1643,8 +1683,33 @@
 					>
 						{$_('googleDrive.backup.relink')}
 					</button>
+				{:else if backupCandidate?.status === 'AMBIGUOUS'}
+					<!-- Stale record with ambiguous matches: relink THIS record
+						to an explicitly chosen candidate folder. -->
+					<p class="text-yellow text-sm">{$_('googleDrive.backup.ambiguous')}</p>
+					<div class="space-y-1">
+						{#each backupCandidate.candidates as option (option.folderId)}
+							<div class="flex flex-wrap items-center gap-2">
+								<span class="text-hi text-sm">
+									{option.folderName ?? option.folderId}
+								</span>
+								<button
+									class="bg-magenta rounded-lg px-2 py-1 text-xs font-medium text-[#16001a] hover:opacity-90 focus:outline-none"
+									onclick={() => handleBackupLinkToFolder(option.folderId)}
+								>
+									{$_('googleDrive.backup.relink')}
+								</button>
+							</div>
+						{/each}
+					</div>
 				{/if}
 			{/if}
+			<button
+				class="border-hairline rounded-lg border px-3 py-1.5 text-sm focus:outline-none"
+				onclick={() => openDriveFolder(driveBackup.folderId)}
+			>
+				{$_('googleDrive.backup.openFolder')}
+			</button>
 			<label class="text-dim flex items-center gap-2 text-xs">
 				<input type="checkbox" bind:checked={retainLocalOnUnlink} />
 				{$_('googleDrive.backup.retainLocal')}
@@ -1708,7 +1773,15 @@
 				{#each backupCandidate.candidates as option (option.folderId)}
 					<div class="flex flex-wrap items-center gap-2">
 						<span class="text-hi text-sm">{option.folderName ?? option.folderId}</span>
-						{#if option.linkedSimfileId}
+						{#if song.linkedSimFileId}
+							<!-- Attach this ambiguous folder to the CURRENT record. -->
+							<button
+								class="border-hairline rounded-lg border px-2 py-1 text-xs focus:outline-none"
+								onclick={() => handleBackupLinkToFolder(option.folderId)}
+							>
+								{$_('googleDrive.backup.linkFolder')}
+							</button>
+						{:else if option.linkedSimfileId}
 							<button
 								class="border-hairline rounded-lg border px-2 py-1 text-xs focus:outline-none"
 								onclick={() =>
@@ -1755,6 +1828,36 @@
 			<p class="text-dim text-sm">{$_('googleDrive.backup.notLinked')}</p>
 			<p class="text-dim text-xs">{$_('googleDrive.backup.pendingSync')}</p>
 		{/if}
+
+		<!-- Manual folder ID/URL: validated before any link/open action. -->
+		<div class="flex flex-wrap items-end gap-2">
+			<div class="min-w-48 flex-1">
+				<label for="manual-drive-folder-input" class="text-dim text-xs">
+					{$_('googleDrive.backup.manualFolder')}
+				</label>
+				<input
+					id="manual-drive-folder-input"
+					type="text"
+					bind:value={manualFolderInput}
+					placeholder="https://drive.google.com/drive/folders/…"
+					class="border-hairline bg-surface-2 text-hi mt-1 w-full rounded-md border px-2 py-1.5 text-sm focus:outline-none"
+				/>
+			</div>
+			<button
+				class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+				onclick={handleManualFolderLink}
+				disabled={!manualFolderId}
+			>
+				{$_('googleDrive.backup.manualLink')}
+			</button>
+			<button
+				class="border-hairline rounded-lg border px-3 py-1.5 text-sm focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+				onclick={() => manualFolderId && openDriveFolder(manualFolderId)}
+				disabled={!manualFolderId}
+			>
+				{$_('googleDrive.backup.openFolder')}
+			</button>
+		</div>
 	</section>
 {/if}
 

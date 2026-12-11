@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { linkingService } from './linkingService';
+import { linkingService, parseDriveFolderIdOrUrl } from './linkingService';
 import { workspaceStore, type TreeNode } from '../stores/workspaceStore';
 import { desktopHost } from './desktopHost';
 import { linkageCacheService } from './linkageCacheService';
@@ -17,7 +17,8 @@ vi.mock('../stores/workspaceStore', () => ({
 		removeDriveCandidate: vi.fn(),
 		unlinkSimFileFromFolder: vi.fn(),
 		setDriveCandidates: vi.fn(),
-		clearDriveCandidates: vi.fn()
+		clearDriveCandidates: vi.fn(),
+		setDriveRestoreCandidates: vi.fn()
 	}
 }));
 
@@ -528,6 +529,128 @@ describe('linkingService discovery', () => {
 			{ '/ws/SongA': 'sim-server' },
 			expect.any(Map)
 		);
+	});
+});
+
+describe('parseDriveFolderIdOrUrl (manual entry validation)', () => {
+	it('accepts bare ids and recognized Drive folder URLs', () => {
+		expect(parseDriveFolderIdOrUrl('folder-1')).toBe('folder-1');
+		expect(parseDriveFolderIdOrUrl('https://drive.google.com/drive/folders/folder-1')).toBe(
+			'folder-1'
+		);
+		expect(
+			parseDriveFolderIdOrUrl('https://drive.google.com/drive/folders/folder-1?usp=sharing')
+		).toBe('folder-1');
+		expect(parseDriveFolderIdOrUrl('https://www.drive.google.com/file/d/folder-9/view')).toBe(
+			'folder-9'
+		);
+		expect(parseDriveFolderIdOrUrl('https://drive.google.com/open?id=folder-7')).toBe(
+			'folder-7'
+		);
+	});
+
+	it('rejects non-Google, insecure, spaced, and malformed values', () => {
+		expect(parseDriveFolderIdOrUrl('https://evil.example/drive/folders/folder-1')).toBeNull();
+		expect(
+			parseDriveFolderIdOrUrl('http://drive.google.com/drive/folders/folder-1')
+		).toBeNull();
+		expect(parseDriveFolderIdOrUrl('not a folder!!')).toBeNull();
+		expect(parseDriveFolderIdOrUrl('')).toBeNull();
+		expect(parseDriveFolderIdOrUrl('https://drive.google.com/drive/folders/')).toBeNull();
+	});
+});
+
+describe('restore step (upgrade path)', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mockScope.userId = 'user-1';
+		mockScope.path = '/ws';
+		mockHost.setWorkspaceSongLink.mockResolvedValue(undefined);
+	});
+
+	it('collect offers exactly the owner-validated v2 ids (device ids skipped)', async () => {
+		const v2 = new Map([
+			['/ws/A', 'sim-a'],
+			['/ws/B', 'sim-foreign'],
+			['/ws/D', 'sim-d-v2']
+		]);
+		vi.spyOn(linkageCacheService, 'getLinkage').mockImplementation((path: string) =>
+			v2.has(path)
+				? ({
+						linkedSimFileId: v2.get(path),
+						linkedAt: '2026-01-01T00:00:00.000Z',
+						cloudSongData: { id: v2.get(path) }
+					} as never)
+				: null
+		);
+		mockHost.simfileDriveBackup.mockImplementation(async (id: string) => {
+			if (id === 'sim-a') {
+				return {
+					simfileId: 'sim-a',
+					folderId: 'folder-a',
+					folderName: 'Folder A',
+					status: 'SETUP_REQUIRED'
+				};
+			}
+			throw new Error('FORBIDDEN');
+		});
+		const nodes = [
+			makeNode({ name: 'A', path: '/ws/A' }),
+			makeNode({ name: 'B', path: '/ws/B' }),
+			makeNode({ name: 'C', path: '/ws/C' }),
+			makeNode({ name: 'D', path: '/ws/D', linkedSimFileId: 'sim-d' })
+		];
+
+		const candidates = await linkingService.collectRestoreCandidates(nodes, () => true);
+
+		expect(candidates).toEqual([
+			{
+				path: '/ws/A',
+				name: 'A',
+				simfileId: 'sim-a',
+				folderId: 'folder-a',
+				folderName: 'Folder A'
+			}
+		]);
+		// Device-linked D never reaches validation with either id.
+		expect(mockHost.simfileDriveBackup).not.toHaveBeenCalledWith('sim-d');
+		expect(mockHost.simfileDriveBackup).not.toHaveBeenCalledWith('sim-d-v2');
+		// Collection writes nothing.
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+	});
+
+	it('confirm writes native links under the initiating scope and applies them', async () => {
+		const outcome = await linkingService.confirmRestoreCandidates([
+			{ path: '/ws/A', name: 'A', simfileId: 'sim-a', folderId: 'folder-a', folderName: 'A' }
+		]);
+		expect(outcome).toEqual({ linked: ['/ws/A'], failed: [], stopped: false });
+		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/A',
+			'sim-a',
+			'user-1',
+			'/ws'
+		);
+		expect(workspaceStore.applySongLinkIds).toHaveBeenCalledWith(
+			{ '/ws/A': 'sim-a' },
+			expect.any(Map)
+		);
+		expect(workspaceStore.setDriveRestoreCandidates).toHaveBeenCalledWith([]);
+	});
+
+	it('confirm stops without applying when the scope switches during persist', async () => {
+		mockHost.setWorkspaceSongLink.mockImplementation(async () => {
+			mockScope.userId = 'user-2';
+		});
+		const outcome = await linkingService.confirmRestoreCandidates(
+			[
+				{ path: '/ws/A', name: 'A', simfileId: 'sim-a', folderId: null, folderName: null },
+				{ path: '/ws/B', name: 'B', simfileId: 'sim-b', folderId: null, folderName: null }
+			],
+			() => mockScope.userId === 'user-1'
+		);
+		expect(outcome.stopped).toBe(true);
+		expect(outcome.linked).toEqual([]);
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
 	});
 });
 

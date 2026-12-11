@@ -1219,9 +1219,17 @@ pub(crate) async fn create_linked_draft_impl(
 pub async fn create_linked_draft(
     app: AppHandle,
     draft: CreateLinkedDraftInput,
+    expected_owner_id: String,
 ) -> Result<CreateLinkedDraftResult> {
     let base_url = api_base_url_from_env()?;
-    let token = current_session_token(&app.state::<AuthState>()).await?;
+    // Atomically bind the bearer to the expected owner from the same
+    // native session snapshot: a switch between the renderer invoke and
+    // token acquisition refuses here instead of creating under the new
+    // account while pending recovery stays bound to the old one.
+    let token = app
+        .state::<AuthState>()
+        .current_session_token_for_user(&expected_owner_id)
+        .await?;
     create_linked_draft_impl(&base_url, &token, draft).await
 }
 

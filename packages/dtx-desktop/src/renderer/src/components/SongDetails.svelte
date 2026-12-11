@@ -610,6 +610,9 @@
 		const targetPath = song.path;
 		const ownerAtStart = currentOwnerId;
 		const workspaceAtStart = currentWorkspacePath;
+		// Song-switch generation: A→B→A within one request must not pass
+		// the value-only path/owner/workspace checks below.
+		const selectionToken = selectionGeneration;
 		void runBackupAction(async () => {
 			// Relink/replace uses the known catalog id explicitly; a plain
 			// candidate confirm uses the server/v2 candidate id. When this
@@ -634,12 +637,14 @@
 			const ok = await linkingService.confirmCandidate(effective, folderId, {
 				replace,
 				isCurrent: () =>
+					selectionGeneration === selectionToken &&
 					currentOwnerId === ownerAtStart &&
 					currentWorkspacePath === workspaceAtStart &&
 					song.path === targetPath
 			});
 			if (
 				ok &&
+				selectionGeneration === selectionToken &&
 				song.path === targetPath &&
 				currentOwnerId === ownerAtStart &&
 				currentWorkspacePath === workspaceAtStart

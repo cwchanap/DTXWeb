@@ -17,6 +17,10 @@ export type Env = {
 	GRAPHIQL: 'true' | 'false';
 	CORS_ALLOWED_ORIGINS: string;
 	PUBLIC_ENABLE_BLOG_DOWNLOAD: 'true' | 'false';
+	// HPA-1191 server-side Drive-consent gate. Default off (absent = off) in
+	// every environment; enabled only for the authorized isolated env after
+	// encrypted writers deploy and the credential reset is verified.
+	DRIVE_BACKUP_CONSENT_ENABLED?: 'true' | 'false';
 	BGM_M4A_GENERATION_ENABLED?: 'true' | 'false';
 	BGM_M4A_WORKFLOW?: Workflow<GenerateBgmM4aPayload>;
 	BGM_TRANSCODER?: DurableObjectNamespace;

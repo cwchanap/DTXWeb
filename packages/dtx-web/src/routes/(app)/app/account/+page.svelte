@@ -23,6 +23,11 @@
 	let accounts = $state<LinkedAccount[]>([]);
 	let isLoading = $state(true);
 	let driveStatus = $state<DriveGrantStatus | null>(null);
+	// A denied/wrong-account callback must stay in setup/reconnect even if
+	// an older grant still probes ready — that grant is not this callback's
+	// result.
+	let callbackFailed = $state(false);
+	let effectiveDriveStatus = $derived(callbackFailed ? 'reconnect-required' : driveStatus);
 	let isCheckingDrive = $state(driveConsentEnabled);
 	let isConnecting = $state(false);
 	let error = $state('');
@@ -124,11 +129,10 @@
 	onMount(() => {
 		const params = $page.url.searchParams;
 		const afterCallback = params.get('linked') === 'google';
-		if (!afterCallback) {
-			const callbackError = params.get('error_description') ?? params.get('error');
-			if (callbackError) {
-				error = sanitizeGoogleAuthError(callbackError);
-			}
+		const callbackError = params.get('error_description') ?? params.get('error');
+		if (callbackError) {
+			callbackFailed = true;
+			error = sanitizeGoogleAuthError(callbackError);
 		}
 
 		if (params.has('linked') || params.has('error') || params.has('error_description')) {
@@ -202,15 +206,15 @@
 								<p class="text-sm text-slate-300">
 									Checking Drive backup access...
 								</p>
-							{:else if driveStatus === 'ready'}
+							{:else if effectiveDriveStatus === 'ready'}
 								<p class="text-sm text-emerald-300">
 									Drive backup access is enabled
 								</p>
-							{:else if driveStatus === 'reconnect-required'}
+							{:else if effectiveDriveStatus === 'reconnect-required'}
 								<p class="text-sm text-amber-300">
 									Google is connected, but Drive backup access needs reconnect
 								</p>
-							{:else if driveStatus === 'unavailable'}
+							{:else if effectiveDriveStatus === 'unavailable'}
 								<p class="text-sm text-slate-300">
 									Drive backup status is unavailable. Please try again.
 								</p>

@@ -781,6 +781,46 @@ describe('WorkspaceService', () => {
 
 			expect(workspaceStore.setDriveCandidates).not.toHaveBeenCalled();
 		});
+
+		it('invalidates a pending per-song result when its link changes mid-discovery (pre-unlink)', async () => {
+			mockAuthState.user = { id: 'user-1' };
+			const linkedNode = { ...songNode, linkedSimFileId: 'sim-device' };
+			const state = { ...loadedState, treeStructure: [linkedNode] };
+			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {
+				callback(state);
+				return vi.fn();
+			});
+			const deferred = createDeferred<unknown[]>();
+			vi.mocked(linkingService.discoverCandidates).mockReturnValue(deferred.promise as never);
+
+			await workspaceService.loadTreeStructure();
+			await vi.waitFor(() => expect(linkingService.discoverCandidates).toHaveBeenCalled());
+
+			// The user unlinks while discovery is still in flight.
+			linkedNode.linkedSimFileId = null;
+			deferred.resolve([
+				{
+					path: '/test/path/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-1',
+					folderName: 'TestSong',
+					linkedSimfileId: 'sim-device',
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]);
+			await flushPromises();
+
+			// The stale pre-unlink result applies nothing: no restore of the
+			// unlinked id, and the candidate is dropped from the batch.
+			expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalledWith(
+				{ '/test/path/TestSong': 'sim-device' },
+				expect.any(Map)
+			);
+			expect(workspaceStore.setDriveCandidates).toHaveBeenCalledWith([], 1);
+		});
 	});
 
 	describe('expandTreeNode', () => {

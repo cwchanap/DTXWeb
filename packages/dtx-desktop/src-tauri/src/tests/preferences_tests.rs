@@ -736,6 +736,8 @@ async fn song_link_remove_is_single_entry_and_idempotent() {
             None,
             "user-a",
             &root,
+            "user-a",
+            &root,
             &a,
             Some("sim-a")
         )
@@ -748,6 +750,8 @@ async fn song_link_remove_is_single_entry_and_idempotent() {
         remove_workspace_song_link_impl(
             Some(data.path()),
             None,
+            "user-a",
+            &root,
             "user-a",
             &root,
             &a,
@@ -797,6 +801,8 @@ async fn song_link_outside_root_is_rejected_on_set_and_skipped_on_read() {
         remove_workspace_song_link_impl(
             Some(data.path()),
             None,
+            "user-a",
+            &root,
             "user-a",
             &root,
             &outside_string,
@@ -987,6 +993,8 @@ async fn song_link_conditional_remove_only_removes_the_expected_id() {
             None,
             "user-a",
             &root,
+            "user-a",
+            &root,
             &song,
             Some("sim-old")
         )
@@ -1012,6 +1020,8 @@ async fn song_link_conditional_remove_only_removes_the_expected_id() {
             None,
             "user-a",
             &root,
+            "user-a",
+            &root,
             &song,
             Some("sim-new")
         )
@@ -1027,6 +1037,8 @@ async fn song_link_conditional_remove_only_removes_the_expected_id() {
             None,
             "user-a",
             &root,
+            "user-a",
+            &root,
             &song,
             Some("sim-new")
         )
@@ -1034,6 +1046,95 @@ async fn song_link_conditional_remove_only_removes_the_expected_id() {
         .unwrap(),
         SONG_LINK_ABSENT
     );
+}
+
+#[tokio::test]
+async fn song_link_remove_refuses_mismatched_expected_scope_and_preserves_new_scope() {
+    let data = TempDir::new().unwrap();
+    let root_a = TempDir::new().unwrap();
+    let root_b = TempDir::new().unwrap();
+    fs::create_dir_all(root_a.path().join("SongA")).unwrap();
+    fs::create_dir_all(root_b.path().join("SongA")).unwrap();
+    let root_a = canonical_dir(root_a.path());
+    let root_b = canonical_dir(root_b.path());
+    let song_a = root_a.join("SongA").to_string_lossy().into_owned();
+    let song_b = root_b.join("SongA").to_string_lossy().into_owned();
+
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root_a,
+        "user-a",
+        &root_a,
+        &song_a,
+        "sim-a",
+    )
+    .await
+    .unwrap();
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-b",
+        &root_b,
+        "user-b",
+        &root_b,
+        &song_b,
+        "sim-b",
+    )
+    .await
+    .unwrap();
+
+    // A delayed remove captured under user-a/root-a lands after the switch
+    // to user-b/root-b: refused before touching preferences, and the new
+    // scope's entry (same relative path shape under the other root) is
+    // intact — as is the initiating scope's entry.
+    assert!(remove_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-b",
+        &root_b,
+        "user-a",
+        &root_a,
+        &song_b,
+        Some("sim-b"),
+    )
+    .await
+    .is_err());
+    // Same owner, wrong root is likewise refused.
+    assert!(remove_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-b",
+        &root_b,
+        "user-b",
+        &root_a,
+        &song_b,
+        Some("sim-b"),
+    )
+    .await
+    .is_err());
+
+    let read_b = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-b",
+        &root_b,
+        std::slice::from_ref(&song_b),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read_b.get(&song_b).map(String::as_str), Some("sim-b"));
+    let read_a = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root_a,
+        std::slice::from_ref(&song_a),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read_a.get(&song_a).map(String::as_str), Some("sim-a"));
 }
 
 // The scoped read must take the same preferences_write_lock as the writers:

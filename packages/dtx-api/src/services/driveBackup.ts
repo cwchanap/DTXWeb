@@ -23,9 +23,13 @@ export type DriveListResult =
 
 export type DriveReadResult =
 	| { kind: 'ok'; text: string }
+	| { kind: 'too-large' }
 	| { kind: 'authorization-rejected' }
 	| { kind: 'unauthorized' }
 	| { kind: 'unavailable' };
+
+/** Hard cap on bytes buffered from a Drive file read (bounded stream read). */
+export const MAX_DRIVE_READ_BYTES = 64 * 1024;
 
 const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
 const AUTHORIZATION_REASONS = new Set(['insufficientFilePermissions', 'insufficientScopes']);
@@ -115,11 +119,17 @@ export const listAllDriveChildFolders = async (
 	return { kind: 'incomplete' };
 };
 
-/** Small file-content read (`alt=media`) for the gate smoke test. */
+/**
+ * Small file-content read (`alt=media`) for the gate smoke test. Reads the
+ * response as a bounded stream: buffering stops (and the body is cancelled)
+ * as soon as `maxBytes` is exceeded, so a large Drive file cannot exhaust
+ * Worker memory. Beyond the cap the result is an explicit `too-large`.
+ */
 export const readDriveFileText = async (
 	accessToken: string,
 	fileId: string,
-	fetchImpl: DriveFetch = fetch
+	fetchImpl: DriveFetch = fetch,
+	maxBytes: number = MAX_DRIVE_READ_BYTES
 ): Promise<DriveReadResult> => {
 	let response: Response;
 	try {
@@ -131,7 +141,34 @@ export const readDriveFileText = async (
 	}
 	const classification = await classifyErrorResponse(response);
 	if (classification !== 'ok') return { kind: classification };
-	return { kind: 'ok', text: await response.text() };
+	if (!response.body) return { kind: 'unavailable' };
+	const reader = response.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value) continue;
+			total += value.byteLength;
+			if (total > maxBytes) {
+				await reader.cancel().catch(() => {});
+				return { kind: 'too-large' };
+			}
+			chunks.push(value);
+		}
+	} catch {
+		return { kind: 'unavailable' };
+	} finally {
+		reader.releaseLock();
+	}
+	const bytes = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		bytes.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return { kind: 'ok', text: new TextDecoder().decode(bytes) };
 };
 
 /**

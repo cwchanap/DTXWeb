@@ -376,6 +376,31 @@ describe('/app/account page', () => {
 		).toBeInTheDocument();
 	});
 
+	it('treats linked plus access_denied as failed when error_description is empty', async () => {
+		pageMock.url = new URL(
+			'http://localhost/app/account?linked=google&error_description=&error=access_denied'
+		);
+		probeMock.body = {
+			status: 'ready',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true
+		};
+		render(AccountPage, { props: makeData() });
+
+		await vi.waitFor(() => {
+			expect(
+				screen.getByText(/Google is connected, but Drive backup access needs reconnect/)
+			).toBeInTheDocument();
+		});
+		expect(screen.queryByText('Drive backup access is enabled.')).not.toBeInTheDocument();
+		expect(screen.queryByText('Drive backup access is enabled')).not.toBeInTheDocument();
+		expect(
+			screen.getByText('Google authentication failed. Please try again.')
+		).toBeInTheDocument();
+	});
+
 	it('does not expose Drive consent when the environment gate is off', async () => {
 		webEnvMock.PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED = 'false';
 		render(AccountPage, { props: makeData() });

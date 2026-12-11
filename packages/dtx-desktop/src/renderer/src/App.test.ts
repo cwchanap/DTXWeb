@@ -15,6 +15,7 @@ const mockBookmarkStore = vi.hoisted(() => ({
 const mockWorkspaceService = vi.hoisted(() => ({
 	loadSubWorkspaces: vi.fn(),
 	loadTreeStructure: vi.fn(),
+	refreshDriveLinks: vi.fn(),
 	getTransitionGeneration: vi.fn(() => 0),
 	isTransitionCurrent: vi.fn(() => true),
 	disposeOperations: vi.fn()
@@ -47,12 +48,6 @@ vi.mock('./services/simFileService', () => ({
 	simFileService: {
 		fetchUserSimFiles: vi.fn(),
 		clearCache: vi.fn()
-	}
-}));
-
-vi.mock('./services/linkingService', () => ({
-	linkingService: {
-		autoLinkSimFilesToFolders: vi.fn()
 	}
 }));
 
@@ -360,9 +355,8 @@ describe('App lifecycle', () => {
 		});
 	});
 
-	it('triggers auto-linking when simfiles and tree structure both have data', async () => {
+	it('refreshes Drive discovery (never auto-links) when simfiles load', async () => {
 		const { simFileService } = await import('./services/simFileService');
-		const { linkingService } = await import('./services/linkingService');
 		const simfileData = [{ id: 1, title: 'Song A', artist: 'Artist', bpm: 120 }];
 		vi.mocked(simFileService.fetchUserSimFiles).mockResolvedValue({
 			data: simfileData as any,
@@ -394,10 +388,7 @@ describe('App lifecycle', () => {
 		authStore.setUser({ id: '1', email: 'test@test.com' });
 
 		await waitFor(() => {
-			expect(vi.mocked(linkingService.autoLinkSimFilesToFolders)).toHaveBeenCalledWith(
-				simfileData,
-				expect.any(Array)
-			);
+			expect(mockWorkspaceService.refreshDriveLinks).toHaveBeenCalledOnce();
 		});
 	});
 

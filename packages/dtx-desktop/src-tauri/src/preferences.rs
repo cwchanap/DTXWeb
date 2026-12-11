@@ -63,6 +63,14 @@ pub struct Preferences {
     /// without this field load cleanly.
     #[serde(default)]
     pub score_links: HashMap<String, String>,
+    /// Workspace song folder → cloud-simfile-id mappings for manual
+    /// (R2-only) catalog links, keyed by
+    /// `"{userId}\u{1f}{canonicalRoot}\u{1f}{posixRelativePath}"`. The owner
+    /// and root are derived natively from `AuthState`/`WorkspaceRootState`;
+    /// the renderer never supplies them. Empty by default so older
+    /// preferences files load cleanly.
+    #[serde(default)]
+    pub song_links: HashMap<String, String>,
 }
 
 impl Default for Preferences {
@@ -71,8 +79,20 @@ impl Default for Preferences {
             detail_pane_width: default_detail_pane_width(),
             detail_pane_visible: default_detail_pane_visible(),
             score_links: HashMap::new(),
+            song_links: HashMap::new(),
         }
     }
+}
+
+/// Composite key scoping a song link to one owner + one trusted workspace
+/// root + one root-relative POSIX song path. The unit-separator delimiter
+/// cannot appear in user ids, canonical paths, or POSIX relative paths
+/// produced by `relative_posix_path_within_workspace`.
+fn song_link_key(user_id: &str, root: &Path, relative_posix: &str) -> String {
+    format!(
+        "{user_id}\u{1f}{}\u{1f}{relative_posix}",
+        root.to_string_lossy()
+    )
 }
 
 fn clamp_width(width: f64) -> f64 {
@@ -204,6 +224,9 @@ pub fn write_preferences(prefs: Preferences) -> Result<()> {
     if merged.score_links.is_empty() {
         merged.score_links = existing.score_links;
     }
+    if merged.song_links.is_empty() {
+        merged.song_links = existing.song_links;
+    }
     write_preferences_to(&path, &merged)?;
     // Migration: if the write went to the new path, best-effort remove the
     // legacy ~/.dtxweb/preferences.json so the next read doesn't see a stale
@@ -250,6 +273,171 @@ pub fn write_score_song_links(links: HashMap<String, String>) -> Result<()> {
         try_remove_legacy(home.as_deref());
     }
     Ok(())
+}
+
+fn read_preferences_from_dirs(data_dir: Option<&Path>, home: Option<&Path>) -> Preferences {
+    match resolve_read_path_from(data_dir, home) {
+        Some(path) => read_preferences_from(&path),
+        None => Preferences::default(),
+    }
+}
+
+/// Scoped read of manual workspace song links for the given local song
+/// paths. Each path is canonicalized inside the trusted root natively and
+/// looked up by its (user, root, relative-path) key; paths that fail
+/// containment are silently skipped. Returns a map keyed by the exact
+/// renderer-supplied path so hydration needs no renderer substring math.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn read_workspace_song_links_impl(
+    data_dir: Option<&Path>,
+    home: Option<&Path>,
+    user_id: &str,
+    root: &Path,
+    song_paths: &[String],
+) -> Result<HashMap<String, String>> {
+    let prefs = read_preferences_from_dirs(data_dir, home);
+    let mut result = HashMap::new();
+    for song_path in song_paths {
+        let Ok(relative) = crate::api::relative_posix_path_within_workspace(song_path, root).await
+        else {
+            continue;
+        };
+        if let Some(simfile_id) = prefs
+            .song_links
+            .get(&song_link_key(user_id, root, &relative))
+        {
+            result.insert(song_path.clone(), simfile_id.clone());
+        }
+    }
+    Ok(result)
+}
+
+/// Single-entry read-modify-write under `preferences_write_lock`: sets only
+/// this (user, root, relative path) entry, preserving layout, score_links,
+/// and every other workspace's song_links.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn set_workspace_song_link_impl(
+    data_dir: Option<&Path>,
+    home: Option<&Path>,
+    user_id: &str,
+    root: &Path,
+    song_path: &str,
+    simfile_id: &str,
+) -> Result<()> {
+    if simfile_id.trim().is_empty() {
+        return Err(DesktopError::Message("simfileId is required".to_string()));
+    }
+    let relative = crate::api::relative_posix_path_within_workspace(song_path, root).await?;
+    let key = song_link_key(user_id, root, &relative);
+    let _guard = lock_unpoisoned(preferences_write_lock());
+    let path = resolve_write_path_from(data_dir, home)?;
+    let mut prefs = read_preferences_from_dirs(data_dir, home);
+    prefs.song_links.insert(key, simfile_id.to_string());
+    write_preferences_to(&path, &prefs)?;
+    if data_dir.is_some() {
+        try_remove_legacy(home);
+    }
+    Ok(())
+}
+
+/// Single-entry removal under `preferences_write_lock`. Idempotent: removing
+/// an absent (or out-of-workspace) entry succeeds without writing.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn remove_workspace_song_link_impl(
+    data_dir: Option<&Path>,
+    home: Option<&Path>,
+    user_id: &str,
+    root: &Path,
+    song_path: &str,
+) -> Result<()> {
+    let Ok(relative) = crate::api::relative_posix_path_within_workspace(song_path, root).await
+    else {
+        return Ok(());
+    };
+    let key = song_link_key(user_id, root, &relative);
+    let _guard = lock_unpoisoned(preferences_write_lock());
+    let path = resolve_write_path_from(data_dir, home)?;
+    let mut prefs = read_preferences_from_dirs(data_dir, home);
+    if prefs.song_links.remove(&key).is_none() {
+        return Ok(());
+    }
+    write_preferences_to(&path, &prefs)?;
+    if data_dir.is_some() {
+        try_remove_legacy(home);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn read_workspace_song_links(
+    song_paths: Vec<String>,
+    auth: tauri::State<'_, crate::auth::AuthState>,
+    workspace: tauri::State<'_, crate::workspace::WorkspaceRootState>,
+) -> Result<HashMap<String, String>> {
+    // Opportunistic hydration while signed out (or without a root) yields an
+    // empty map rather than an error: the renderer calls this on every tree
+    // load, including before session restore settles.
+    let (Some(user_id), Some(root)) = (auth.current_user_id().await, workspace.current_optional())
+    else {
+        return Ok(HashMap::new());
+    };
+    let (data_dir, home) = resolve_dirs();
+    read_workspace_song_links_impl(
+        data_dir.as_deref(),
+        home.as_deref(),
+        &user_id,
+        &root,
+        &song_paths,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn set_workspace_song_link(
+    song_path: String,
+    simfile_id: String,
+    auth: tauri::State<'_, crate::auth::AuthState>,
+    workspace: tauri::State<'_, crate::workspace::WorkspaceRootState>,
+) -> Result<()> {
+    let user_id = auth
+        .current_user_id()
+        .await
+        .filter(|user_id| !user_id.is_empty())
+        .ok_or_else(|| DesktopError::Message("No authenticated session".to_string()))?;
+    let root = workspace.current()?;
+    let (data_dir, home) = resolve_dirs();
+    set_workspace_song_link_impl(
+        data_dir.as_deref(),
+        home.as_deref(),
+        &user_id,
+        &root,
+        &song_path,
+        &simfile_id,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn remove_workspace_song_link(
+    song_path: String,
+    auth: tauri::State<'_, crate::auth::AuthState>,
+    workspace: tauri::State<'_, crate::workspace::WorkspaceRootState>,
+) -> Result<()> {
+    let user_id = auth
+        .current_user_id()
+        .await
+        .filter(|user_id| !user_id.is_empty())
+        .ok_or_else(|| DesktopError::Message("No authenticated session".to_string()))?;
+    let root = workspace.current()?;
+    let (data_dir, home) = resolve_dirs();
+    remove_workspace_song_link_impl(
+        data_dir.as_deref(),
+        home.as_deref(),
+        &user_id,
+        &root,
+        &song_path,
+    )
+    .await
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ vi.mock('../services/workspaceService', () => ({
 
 vi.mock('../services/linkingService', () => ({
 	linkingService: {
-		unlinkSimFileFromFolder: vi.fn()
+		unlinkDriveFolder: vi.fn().mockResolvedValue(true)
 	}
 }));
 
@@ -43,7 +43,8 @@ describe('WorkspaceTree', () => {
 		vi.mocked(workspaceService.expandTreeNode).mockReset();
 		vi.mocked(workspaceService.expandTreeNode).mockResolvedValue(undefined);
 		vi.mocked(workspaceService.selectSong).mockReset();
-		vi.mocked(linkingService.unlinkSimFileFromFolder).mockReset();
+		vi.mocked(linkingService.unlinkDriveFolder).mockReset();
+		vi.mocked(linkingService.unlinkDriveFolder).mockResolvedValue(true);
 	});
 
 	afterEach(() => {
@@ -132,7 +133,7 @@ describe('WorkspaceTree', () => {
 		).not.toBeInTheDocument();
 	});
 
-	it('calls unlinkSimFileFromFolder when unlink button is clicked', async () => {
+	it('routes inline unlink through the shared async server unlink flow', async () => {
 		const nodes = [
 			makeNode({ path: '/song', containsDtxFiles: true, linkedSimFileId: 'sim-123' })
 		];
@@ -141,7 +142,24 @@ describe('WorkspaceTree', () => {
 			name: /Unlink folder from cloud simFile/i
 		});
 		await fireEvent.click(unlinkBtn);
-		expect(linkingService.unlinkSimFileFromFolder).toHaveBeenCalledWith('/song');
+		expect(linkingService.unlinkDriveFolder).toHaveBeenCalledWith(nodes[0]);
+	});
+
+	it('keeps the linked indicator when the inline unlink flow fails', async () => {
+		vi.mocked(linkingService.unlinkDriveFolder).mockResolvedValue(false);
+		const consoleSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const nodes = [
+			makeNode({ path: '/song', containsDtxFiles: true, linkedSimFileId: 'sim-123' })
+		];
+		render(WorkspaceTree, { props: { nodes } });
+		const unlinkBtn = screen.getByRole('button', {
+			name: /Unlink folder from cloud simFile/i
+		});
+		await fireEvent.click(unlinkBtn);
+		await waitFor(() => expect(consoleSpy).toHaveBeenCalled());
+		// The node still reports its link: the flow retains it on failure.
+		expect(screen.getByText('Linked')).toBeInTheDocument();
+		consoleSpy.mockRestore();
 	});
 
 	it('renders children of expanded folder', () => {

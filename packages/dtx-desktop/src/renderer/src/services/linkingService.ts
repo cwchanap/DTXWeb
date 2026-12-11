@@ -1,294 +1,232 @@
-import { workspaceStore, type TreeNode } from '../stores/workspaceStore';
+import { get } from 'svelte/store';
+import { workspaceStore, type DriveLinkCandidate, type TreeNode } from '../stores/workspaceStore';
+import { simFileStore } from '../stores/simFileStore';
+import { linkageCacheService } from './linkageCacheService';
+import { desktopHost } from './desktopHost';
+import type { DriveBackupDiscoveryResult } from '$lib/lib/generated/native-api-contracts';
 import type { SimfileModel } from '@dtx/common';
 
+const modelsById = (): Map<string, SimfileModel> => {
+	const map = new Map<string, SimfileModel>();
+	for (const simFile of get(simFileStore).userSimFiles) {
+		map.set(String(simFile.id), simFile);
+	}
+	return map;
+};
+
+/**
+ * Drive-backup discovery + explicit-link orchestration.
+ *
+ * Discovery NEVER writes: it only produces candidates. A link is created or
+ * restored on the server exclusively through explicit confirmation of a
+ * unique folder with an owned candidate id. The old title/fuzzy auto-link
+ * paths are gone; v2-cache ids are one-time candidates (owner-validated
+ * before use), never authoritative identity.
+ */
 export const linkingService = {
-	/**
-	 * Automatically links remote simFiles to local folders based on song title matching
-	 * @param remoteSimFiles Array of remote simFiles from the API
-	 * @param localFolders Array of local folder TreeNodes with song titles
-	 */
-	autoLinkSimFilesToFolders: (remoteSimFiles: SimfileModel[], localFolders: TreeNode[]): void => {
-		console.log('Starting automatic linking process...');
-		console.log(
-			`Remote simFiles: ${remoteSimFiles.length}, Local folders: ${localFolders.length}`
-		);
-
-		// Get folders that contain DTX files and have song titles
-		const foldersWithSongs = linkingService.getFoldersWithSongs(localFolders);
-		console.log(`Folders with songs: ${foldersWithSongs.length}`);
-
-		let linkCount = 0;
-
-		// Try to find the best matching remote simFile for each local folder
-		foldersWithSongs.forEach((folder) => {
-			// Skip if folder is already linked
-			if (folder.linkedSimFileId) {
-				console.log(
-					`Folder "${folder.name}" is already linked to simFile ID ${folder.linkedSimFileId}`
-				);
-				return;
-			}
-
-			const matchingSimFile = linkingService.findMatchingSimFile(folder, remoteSimFiles);
-			if (matchingSimFile) {
-				console.log(
-					`Linking folder "${folder.name}" to simFile "${matchingSimFile.title}"`
-				);
-				workspaceStore.linkSimFileToFolder(folder.path, matchingSimFile);
-				linkCount++;
-			}
-		});
-
-		console.log(`Successfully linked ${linkCount} simFiles to local folders`);
-	},
-
-	/**
-	 * Recursively extracts all folders that contain DTX files and have song titles
-	 * @param nodes Array of TreeNodes to search
-	 * @returns Array of TreeNodes that contain DTX files and have song titles
-	 */
-	getFoldersWithSongs: (nodes: TreeNode[]): TreeNode[] => {
+	/** Loaded song folders (nodes with DTX files) anywhere in the tree. */
+	collectLoadedSongNodes: (nodes: TreeNode[]): TreeNode[] => {
 		const result: TreeNode[] = [];
-
 		const traverse = (nodeList: TreeNode[]) => {
 			nodeList.forEach((node) => {
-				// Add folders that contain DTX files and have song titles
-				if (node.containsDtxFiles && node.songTitle) {
-					result.push(node);
-				}
-
-				// Recursively check children
-				if (node.children && node.children.length > 0) {
-					traverse(node.children);
-				}
+				if (node.containsDtxFiles) result.push(node);
+				if (node.children.length > 0) traverse(node.children);
 			});
 		};
-
 		traverse(nodes);
 		return result;
 	},
 
 	/**
-	 * Finds a local folder that matches the given remote simFile by song title
-	 * @param simFile Remote simFile to match
-	 * @param localFolders Array of local folders with song titles
-	 * @returns Matching TreeNode or null if no match found
+	 * Pure mapping from native discovery rows (zipped with the song nodes by
+	 * index — native guarantees input order) to candidate rows. A local
+	 * device link that disagrees with the server-linked id is a conflict,
+	 * never silently overwritten.
 	 */
-	findMatchingFolder: (simFile: SimfileModel, localFolders: TreeNode[]): TreeNode | null => {
-		if (!simFile.title) {
+	buildCandidates: (
+		nodes: TreeNode[],
+		results: DriveBackupDiscoveryResult[],
+		v2CandidateIdByPath: Map<string, string>
+	): DriveLinkCandidate[] => {
+		if (nodes.length !== results.length) return [];
+		return nodes.map((node, index) => {
+			const result = results[index];
+			const localId = node.linkedSimFileId ? String(node.linkedSimFileId) : null;
+			const linkedId = result.linkedSimfileId ? String(result.linkedSimfileId) : null;
+			return {
+				path: node.path,
+				name: node.name,
+				status: result.status,
+				folderId: result.folderId,
+				folderName: result.folderName,
+				linkedSimfileId: linkedId,
+				candidates: result.candidates.map((c) => ({
+					folderId: c.folderId,
+					folderName: c.folderName,
+					linkedSimfileId: c.linkedSimfileId ? String(c.linkedSimfileId) : null
+				})),
+				candidateSimfileId:
+					result.status === 'UNIQUE' && !linkedId
+						? (v2CandidateIdByPath.get(node.path) ?? null)
+						: null,
+				conflictSimfileId: localId && linkedId && localId !== linkedId ? localId : null
+			};
+		});
+	},
+
+	/**
+	 * Batch-confirmable rows: an exact unique folder plus an owned candidate
+	 * id (server-linked or owner-validated v2), with no local conflict.
+	 * Ambiguous, missing, invalid, and conflicting rows always need an
+	 * individual explicit choice.
+	 */
+	isBatchConfirmable: (candidate: DriveLinkCandidate): boolean =>
+		candidate.status === 'UNIQUE' &&
+		candidate.conflictSimfileId === null &&
+		!!candidate.folderId &&
+		!!(candidate.linkedSimfileId ?? candidate.candidateSimfileId),
+
+	/**
+	 * Runs read-only discovery for the loaded song nodes. Returns null when
+	 * the result went stale (owner/root/view changed mid-flight) or discovery
+	 * failed (e.g. wrong account / setup required) — callers must discard
+	 * null and change nothing.
+	 */
+	discoverCandidates: async (
+		nodes: TreeNode[],
+		isCurrent: () => boolean
+	): Promise<DriveLinkCandidate[] | null> => {
+		if (nodes.length === 0) return [];
+		let results: DriveBackupDiscoveryResult[];
+		try {
+			results = await desktopHost.discoverBackupFolders(nodes.map((n) => n.path));
+		} catch (error) {
+			console.warn('Drive backup discovery unavailable:', error);
 			return null;
 		}
+		if (!isCurrent()) return null;
 
-		// Normalize the simFile title for comparison
-		const normalizedSimFileTitle = linkingService.normalizeTitle(simFile.title);
+		const v2CandidateIdByPath = new Map<string, string>();
+		for (const node of nodes) {
+			const cached = linkageCacheService.getLinkage(node.path);
+			if (cached?.linkedSimFileId) {
+				v2CandidateIdByPath.set(node.path, String(cached.linkedSimFileId));
+			}
+		}
+		const candidates = linkingService.buildCandidates(nodes, results, v2CandidateIdByPath);
+		if (candidates.length === 0 && nodes.length > 0) return null;
 
-		// Try to find exact match first
-		let match = localFolders.find((folder) => {
-			if (!folder.songTitle) return false;
-			const normalizedFolderTitle = linkingService.normalizeTitle(folder.songTitle);
-			return normalizedFolderTitle === normalizedSimFileTitle;
-		});
+		// Owner-validate v2 candidates once: a successful read (linked or
+		// unlinked) proves the id is an owned catalog row; FORBIDDEN /
+		// NOT_FOUND drops the candidate.
+		for (const candidate of candidates) {
+			if (!candidate.candidateSimfileId) continue;
+			try {
+				await desktopHost.simfileDriveBackup(candidate.candidateSimfileId);
+			} catch {
+				candidate.candidateSimfileId = null;
+			}
+			if (!isCurrent()) return null;
+		}
+		return candidates;
+	},
 
-		// console.log('Exact match:', match, simFile.title, normalizedSimFileTitle);
-
-		// If no exact match, try fuzzy matching
-		if (!match) {
-			match = localFolders.find((folder) => {
-				if (!folder.songTitle) return false;
-				return linkingService.isFuzzyMatch(simFile.title, folder.songTitle);
+	/** Explicitly links one confirmed candidate through the server. */
+	confirmCandidate: async (
+		candidate: DriveLinkCandidate,
+		folderId: string | null = candidate.folderId
+	): Promise<boolean> => {
+		const simfileId = candidate.linkedSimfileId ?? candidate.candidateSimfileId;
+		if (!simfileId || !folderId) return false;
+		// A conflicting local association must be resolved explicitly first
+		// (resolveConflict), unless this confirmation is for the local id
+		// itself (an explicit relink of the device-linked song).
+		if (candidate.conflictSimfileId && simfileId !== candidate.conflictSimfileId) return false;
+		try {
+			const result = await desktopHost.linkBackupFolder({
+				simfileId,
+				folderId,
+				replace: false
 			});
+			if (!result.success) return false;
+		} catch (error) {
+			console.warn('Drive backup link failed:', error);
+			return false;
 		}
-
-		return match || null;
+		try {
+			await desktopHost.setWorkspaceSongLink(candidate.path, simfileId);
+		} catch (error) {
+			// The server link exists and discovery restores it; a failed
+			// device persist must not undo a successful confirmation.
+			console.warn('Failed to persist device song link:', error);
+		}
+		workspaceStore.applySongLinkIds({ [candidate.path]: simfileId }, modelsById());
+		workspaceStore.removeDriveCandidate(candidate.path);
+		return true;
 	},
 
-	/**
-	 * Finds a remote simFile that matches the given local folder by song title
-	 * @param folder Local folder to match
-	 * @param remoteSimFiles Array of remote simFiles
-	 * @returns Matching SimfileModel or null if no match found
-	 */
-	findMatchingSimFile: (
-		folder: TreeNode,
-		remoteSimFiles: SimfileModel[]
-	): SimfileModel | null => {
-		if (!folder.songTitle) {
-			return null;
+	/** Confirms every batch-confirmable candidate, in order. */
+	confirmCandidates: async (
+		candidates: DriveLinkCandidate[]
+	): Promise<{ linked: string[]; failed: string[] }> => {
+		const linked: string[] = [];
+		const failed: string[] = [];
+		for (const candidate of candidates) {
+			if (!linkingService.isBatchConfirmable(candidate)) continue;
+			const ok = await linkingService.confirmCandidate(candidate);
+			(ok ? linked : failed).push(candidate.path);
 		}
-
-		// Normalize the folder title for comparison
-		const normalizedFolderTitle = linkingService.normalizeTitle(folder.songTitle);
-
-		// Try to find exact match first
-		let match = remoteSimFiles.find((simFile) => {
-			if (!simFile.title) return false;
-			const normalizedSimFileTitle = linkingService.normalizeTitle(simFile.title);
-			return normalizedSimFileTitle === normalizedFolderTitle;
-		});
-
-		// If no exact match, try fuzzy matching and find the best match
-		if (!match) {
-			let bestMatch: SimfileModel | null = null;
-			let bestSimilarity = 0;
-
-			remoteSimFiles.forEach((simFile) => {
-				if (!simFile.title) return;
-
-				if (linkingService.isFuzzyMatch(folder.songTitle!, simFile.title)) {
-					const similarity = linkingService.calculateSimilarity(
-						linkingService.normalizeTitle(folder.songTitle!),
-						linkingService.normalizeTitle(simFile.title)
-					);
-
-					if (similarity > bestSimilarity) {
-						bestSimilarity = similarity;
-						bestMatch = simFile;
-					}
-				}
-			});
-
-			match = bestMatch;
-		}
-
-		return match || null;
+		return { linked, failed };
 	},
 
-	/**
-	 * Normalizes a title for comparison by removing special characters, extra spaces, and converting to lowercase
-	 * Preserves Japanese characters (hiragana, katakana, kanji) and ASCII alphanumeric characters
-	 * @param title Title to normalize
-	 * @returns Normalized title
-	 */
-	normalizeTitle: (title: string): string => {
-		return title
-			.toLowerCase()
-			.replace(/[^\w\s\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF]/g, '') // Remove special characters but keep Japanese
-			.replace(/\s+/g, ' ') // Replace multiple spaces with single space
-			.trim();
-	},
-
-	/**
-	 * Performs fuzzy matching between two titles
-	 * @param title1 First title
-	 * @param title2 Second title
-	 * @returns True if titles are considered a fuzzy match
-	 */
-	isFuzzyMatch: (title1: string, title2: string): boolean => {
-		const normalized1 = linkingService.normalizeTitle(title1);
-		const normalized2 = linkingService.normalizeTitle(title2);
-
-		// Check if one title contains the other
-		if (normalized1.includes(normalized2) || normalized2.includes(normalized1)) {
-			return true;
-		}
-
-		// Check similarity using Levenshtein distance
-		const similarity = linkingService.calculateSimilarity(normalized1, normalized2);
-		// console.log('Similarity:', similarity, normalized1, normalized2);
-		return similarity > 0.95; // 80% similarity threshold
-	},
-
-	/**
-	 * Calculates similarity between two strings using Levenshtein distance
-	 * @param str1 First string
-	 * @param str2 Second string
-	 * @returns Similarity ratio between 0 and 1
-	 */
-	calculateSimilarity: (str1: string, str2: string): number => {
-		const maxLength = Math.max(str1.length, str2.length);
-		if (maxLength === 0) return 1;
-
-		const distance = linkingService.levenshteinDistance(str1, str2);
-		return (maxLength - distance) / maxLength;
-	},
-
-	/**
-	 * Calculates Levenshtein distance between two strings
-	 * @param str1 First string
-	 * @param str2 Second string
-	 * @returns Levenshtein distance
-	 */
-	levenshteinDistance: (str1: string, str2: string): number => {
-		const matrix = Array(str2.length + 1)
-			.fill(null)
-			.map(() => Array(str1.length + 1).fill(null));
-
-		for (let i = 0; i <= str1.length; i++) {
-			matrix[0][i] = i;
-		}
-
-		for (let j = 0; j <= str2.length; j++) {
-			matrix[j][0] = j;
-		}
-
-		for (let j = 1; j <= str2.length; j++) {
-			for (let i = 1; i <= str1.length; i++) {
-				const indicator = str1[i - 1] === str2[j - 1] ? 0 : 1;
-				matrix[j][i] = Math.min(
-					matrix[j][i - 1] + 1, // deletion
-					matrix[j - 1][i] + 1, // insertion
-					matrix[j - 1][i - 1] + indicator // substitution
-				);
+	/** Explicit resolution of a conflicting local association. */
+	resolveConflict: async (
+		candidate: DriveLinkCandidate,
+		useServerLink: boolean
+	): Promise<boolean> => {
+		if (useServerLink && candidate.linkedSimfileId) {
+			try {
+				await desktopHost.setWorkspaceSongLink(candidate.path, candidate.linkedSimfileId);
+			} catch (error) {
+				console.warn('Failed to persist resolved song link:', error);
+				return false;
 			}
+			workspaceStore.applySongLinkIds(
+				{ [candidate.path]: candidate.linkedSimfileId },
+				modelsById()
+			);
 		}
-
-		return matrix[str2.length][str1.length];
+		workspaceStore.removeDriveCandidate(candidate.path);
+		return true;
 	},
 
 	/**
-	 * Manually links a simFile to a folder
-	 * @param simFile SimFile to link
-	 * @param folderPath Path of the folder to link to
+	 * The single async unlink flow shared by WorkspaceTree and SongDetails:
+	 * clear the server source first; only on success drop the matching local
+	 * association (unless the user explicitly retains the R2-only device
+	 * link). On failure everything stays linked.
 	 */
-	linkSimFileToFolder: (simFile: SimfileModel, folderPath: string): void => {
-		console.log(`Manually linking simFile "${simFile.title}" to folder "${folderPath}"`);
-		workspaceStore.linkSimFileToFolder(folderPath, simFile);
-	},
-
-	/**
-	 * Unlinks a simFile from a folder
-	 * @param folderPath Path of the folder to unlink from
-	 */
-	unlinkSimFileFromFolder: (folderPath: string): void => {
-		console.log(`Unlinking simFile from folder "${folderPath}"`);
-		workspaceStore.unlinkSimFileFromFolder(folderPath);
-	},
-
-	/**
-	 * Links simFiles to a specific set of newly loaded nodes (more efficient for partial updates)
-	 * @param remoteSimFiles Array of remote simFiles from the API
-	 * @param newNodes Array of newly loaded TreeNodes
-	 */
-	linkSimFilesToNewNodes: (remoteSimFiles: SimfileModel[], newNodes: TreeNode[]): void => {
-		console.log('Linking simFiles to newly loaded nodes...');
-		console.log(`Remote simFiles: ${remoteSimFiles.length}, New nodes: ${newNodes.length}`);
-
-		// Get folders that contain DTX files and have song titles from the new nodes
-		const newFoldersWithSongs = linkingService.getFoldersWithSongs(newNodes);
-		console.log(`New folders with songs: ${newFoldersWithSongs.length}`);
-
-		let linkCount = 0;
-
-		// Try to find the best matching remote simFile for each newly loaded folder
-		newFoldersWithSongs.forEach((folder) => {
-			// Skip if folder is already linked
-			if (folder.linkedSimFileId) {
-				console.log(
-					`Newly loaded folder "${folder.name}" is already linked to simFile ID ${folder.linkedSimFileId}`
-				);
-				return;
+	unlinkDriveFolder: async (
+		node: Pick<TreeNode, 'path' | 'linkedSimFileId'>,
+		options: { retainLocal?: boolean } = {}
+	): Promise<boolean> => {
+		const simfileId = node.linkedSimFileId ? String(node.linkedSimFileId) : null;
+		if (!simfileId) return false;
+		try {
+			await desktopHost.unlinkBackupFolder(simfileId);
+		} catch (error) {
+			console.warn('Drive backup unlink failed; local link retained:', error);
+			return false;
+		}
+		if (!options.retainLocal) {
+			try {
+				await desktopHost.removeWorkspaceSongLink(node.path);
+			} catch (error) {
+				console.warn('Failed to remove device song link:', error);
 			}
-
-			const matchingSimFile = linkingService.findMatchingSimFile(folder, remoteSimFiles);
-			if (matchingSimFile) {
-				console.log(
-					`Linking newly loaded folder "${folder.name}" to simFile "${matchingSimFile.title}"`
-				);
-				workspaceStore.linkSimFileToFolder(folder.path, matchingSimFile);
-				linkCount++;
-			}
-		});
-
-		console.log(`Successfully linked ${linkCount} simFiles to newly loaded folders`);
+			workspaceStore.unlinkSimFileFromFolder(node.path);
+		}
+		workspaceStore.removeDriveCandidate(node.path);
+		return true;
 	}
 };

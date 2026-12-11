@@ -131,6 +131,24 @@ export const createSong = async ({
 		{ selectedPath, sanitizedFolderName, sanitizedSongName, templateFolderPath }
 	);
 
+/**
+ * Seeds a durable device song link through the native preferences command.
+ * The renderer no longer hydrates identity from the v2 localStorage cache,
+ * so E2E fixtures that need a pre-linked song must write the native
+ * song_links entry the app will read on tree load.
+ */
+export const seedWorkspaceSongLink = async (songPath: string, simfileId: string): Promise<void> => {
+	await browser.tauri.execute<void, [string, string]>(
+		({ core }, targetSongPath: string, targetSimfileId: string) =>
+			core.invoke('set_workspace_song_link', {
+				songPath: targetSongPath,
+				simfileId: targetSimfileId
+			}) as unknown as void,
+		songPath,
+		simfileId
+	);
+};
+
 export const exportSongToZip = async ({
 	songPath,
 	songTitle,

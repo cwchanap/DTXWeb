@@ -77,7 +77,10 @@
 			if (!response.ok) throw new Error(`probe failed: ${response.status}`);
 			const probe = (await response.json()) as { status: DriveGrantStatus };
 			driveStatus = probe.status;
-			if (afterCallback) {
+			// An error signal (even alongside ?linked=google) takes
+			// precedence: never present callback success or overwrite the
+			// sanitized callback error.
+			if (afterCallback && !callbackFailed) {
 				if (probe.status === 'ready') {
 					message = 'Drive backup access is enabled.';
 				} else {
@@ -87,7 +90,7 @@
 			}
 		} catch {
 			driveStatus = 'unavailable';
-			if (afterCallback) {
+			if (afterCallback && !callbackFailed) {
 				error =
 					'Google account connected, but Drive backup access could not be verified. Use Enable/Reconnect to try again.';
 			}

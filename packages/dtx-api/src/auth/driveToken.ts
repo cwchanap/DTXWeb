@@ -23,6 +23,7 @@ export type DriveGrantProbe = {
 
 type GoogleAccountRow = {
 	id: string;
+	userId: string;
 	scope: string | null;
 	refreshToken: string | null;
 };
@@ -58,6 +59,7 @@ export const selectOwnedGoogleAccount = async (
 	const rows = await orm
 		.select({
 			id: authSchema.account.id,
+			userId: authSchema.account.userId,
 			scope: authSchema.account.scope,
 			refreshToken: authSchema.account.refreshToken
 		})
@@ -89,8 +91,12 @@ const tokenContext = (env: Env): TokenEndpointContext =>
  * retry once after Drive rejects a cached access token with 401 while the
  * refresh token may still be valid. On success the minted tokens are
  * persisted encrypted exactly like BA's refresh path (a replacement
- * refresh token only when Google returns one). Tokens are handled
- * in-memory only and never logged.
+ * refresh token only when Google returns one). The persist is conditional
+ * on the stored refresh-token ciphertext selected above still matching —
+ * if a reset/reconnect changed the row while the refresh was in flight,
+ * the write is skipped and the stale result is treated as transient,
+ * never as a usable grant. Tokens are handled in-memory only and never
+ * logged.
  */
 const attemptDirectRefresh = async (
 	env: Env,
@@ -120,7 +126,7 @@ const attemptDirectRefresh = async (
 			};
 			if (!data.access_token) return { kind: 'transient' };
 			const orm = drizzle(env.DB, { schema: authSchema });
-			await orm
+			const updated = (await orm
 				.update(authSchema.account)
 				.set({
 					accessToken: await setTokenUtil(data.access_token, ctx),
@@ -138,7 +144,17 @@ const attemptDirectRefresh = async (
 							}
 						: {})
 				})
-				.where(eq(authSchema.account.id, row.id));
+				.where(
+					and(
+						eq(authSchema.account.id, row.id),
+						eq(authSchema.account.userId, row.userId),
+						eq(authSchema.account.providerId, 'google'),
+						eq(authSchema.account.refreshToken, row.refreshToken!)
+					)
+				)) as { meta?: { changes?: number } };
+			// Stale grant (reset/reconnect landed mid-refresh): do not
+			// restore or overwrite newer credential state.
+			if ((updated.meta?.changes ?? 0) === 0) return { kind: 'transient' };
 			return { kind: 'token', accessToken: data.access_token };
 		}
 		const error = await response
@@ -191,13 +207,99 @@ export const getDriveAccessToken = async (
 	return resolution.kind === 'token' ? resolution.accessToken : null;
 };
 
+/** One Drive operation against a resolved token, classified for retry. */
+export type DriveOpResult<T> =
+	| { kind: 'ok'; value: T }
+	| { kind: 'unauthorized' }
+	| { kind: 'authorization-rejected' }
+	| { kind: 'unavailable' }
+	| { kind: 'incomplete' };
+
+export type DriveRunResult<T> =
+	| { kind: 'ok'; value: T }
+	| {
+			kind: 'reconnect-required';
+			hasDriveReadonlyScope: boolean;
+			hasRefreshToken: boolean;
+	  }
+	| { kind: 'setup-required' }
+	| { kind: 'unavailable' };
+
+/**
+ * Runs one narrow Drive operation through the trusted token path:
+ * selects the owner's row, resolves a token, executes the operation, and
+ * on a 401 retries exactly once with a directly refreshed token. A 401
+ * from the *refreshed* token is transient (`unavailable`) — the refresh
+ * grant itself was accepted, so only a rejected refresh grant
+ * (`invalid_grant`) asks the user to reconnect. Incomplete (page-capped)
+ * listings surface as `unavailable`, never as ok/ready.
+ */
+export const runWithDriveToken = async <T>(
+	env: Env,
+	userId: string,
+	accountId: string | undefined,
+	deps: DriveTokenDeps,
+	operation: (accessToken: string) => Promise<DriveOpResult<T>>
+): Promise<DriveRunResult<T>> => {
+	const row = await selectOwnedGoogleAccount(env, userId, accountId);
+	if (!row) return { kind: 'setup-required' };
+	const scopeOk = hasDriveReadonlyScope(row.scope);
+	const refreshOk = Boolean(row.refreshToken);
+	if (!scopeOk || !refreshOk) {
+		return {
+			kind: 'reconnect-required',
+			hasDriveReadonlyScope: scopeOk,
+			hasRefreshToken: refreshOk
+		};
+	}
+	const resolution = await resolveDriveToken(env, userId, row, deps);
+	if (resolution.kind === 'authorization-rejected') {
+		return {
+			kind: 'reconnect-required',
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true
+		};
+	}
+	if (resolution.kind === 'transient') return { kind: 'unavailable' };
+
+	const mapResult = (result: DriveOpResult<T>): DriveRunResult<T> => {
+		if (result.kind === 'ok') return result;
+		if (result.kind === 'authorization-rejected') {
+			return {
+				kind: 'reconnect-required',
+				hasDriveReadonlyScope: true,
+				hasRefreshToken: true
+			};
+		}
+		return { kind: 'unavailable' };
+	};
+
+	const first = await operation(resolution.accessToken);
+	if (first.kind !== 'unauthorized') return mapResult(first);
+
+	const refreshed = await attemptDirectRefresh(env, row, deps);
+	if (refreshed.kind === 'authorization-rejected') {
+		return {
+			kind: 'reconnect-required',
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true
+		};
+	}
+	if (refreshed.kind === 'transient') return { kind: 'unavailable' };
+	const second = await operation(refreshed.accessToken);
+	// Refresh succeeded but Drive still rejects the token: transient
+	// (e.g. propagation/config), not a revoked grant.
+	if (second.kind === 'unauthorized') return { kind: 'unavailable' };
+	return mapResult(second);
+};
+
 /**
  * Owner-only probe used by the web setup status (Task 0 slice; reused by
  * Task 1 driveBackupStatus). `userId` must come from the authenticated
  * session, never from a request parameter. `ready` requires a live
  * read-only Drive request to succeed with the resolved token; a cached
  * token alone is never reported as a live grant. Authorization failures
- * (revoked refresh grant, Drive 401/insufficient permission) map to
+ * (revoked refresh grant, Drive insufficient permission) map to
  * `reconnect-required`; transient provider failures map to `unavailable`.
  */
 export const probeDriveGrant = async (
@@ -227,40 +329,33 @@ export const probeDriveGrant = async (
 			hasUsableAccessToken: false
 		};
 	}
-	const base = {
-		hasGoogleAccount: true,
-		hasDriveReadonlyScope: scopeOk,
-		hasRefreshToken: refreshOk
-	};
-	const resolution = await resolveDriveToken(env, userId, row, deps);
-	if (resolution.kind === 'authorization-rejected') {
-		return { ...base, status: 'reconnect-required', hasUsableAccessToken: false };
+	const run = await runWithDriveToken(env, userId, row.id, deps, async (accessToken) => {
+		const validation = await validateDriveAccess(accessToken, deps.fetchImpl ?? fetch);
+		return validation === 'ok' ? { kind: 'ok' as const, value: true } : { kind: validation };
+	});
+	if (run.kind === 'ok') {
+		return {
+			status: 'ready',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true
+		};
 	}
-	if (resolution.kind === 'transient') {
-		return { ...base, status: 'unavailable', hasUsableAccessToken: false };
-	}
-	let validation = await validateDriveAccess(resolution.accessToken, deps.fetchImpl ?? fetch);
-	if (validation === 'unauthorized') {
-		// The cached access token was rejected, but the refresh token may
-		// still be valid: retry once with a freshly minted token and only
-		// ask for reconnection when that refresh is itself rejected.
-		const refreshed = await attemptDirectRefresh(env, row, deps);
-		if (refreshed.kind === 'authorization-rejected') {
-			return { ...base, status: 'reconnect-required', hasUsableAccessToken: false };
-		}
-		if (refreshed.kind === 'transient') {
-			return { ...base, status: 'unavailable', hasUsableAccessToken: false };
-		}
-		validation = await validateDriveAccess(refreshed.accessToken, deps.fetchImpl ?? fetch);
+	if (run.kind === 'reconnect-required') {
+		return {
+			status: 'reconnect-required',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: run.hasDriveReadonlyScope,
+			hasRefreshToken: run.hasRefreshToken,
+			hasUsableAccessToken: false
+		};
 	}
 	return {
-		...base,
-		status:
-			validation === 'ok'
-				? 'ready'
-				: validation === 'authorization-rejected' || validation === 'unauthorized'
-					? 'reconnect-required'
-					: 'unavailable',
-		hasUsableAccessToken: validation === 'ok'
+		status: 'unavailable',
+		hasGoogleAccount: true,
+		hasDriveReadonlyScope: scopeOk,
+		hasRefreshToken: refreshOk,
+		hasUsableAccessToken: false
 	};
 };

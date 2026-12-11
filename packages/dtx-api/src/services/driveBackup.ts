@@ -16,6 +16,7 @@ export type DriveFileSummary = {
 
 export type DriveListResult =
 	| { kind: 'ok'; files: DriveFileSummary[] }
+	| { kind: 'incomplete' }
 	| { kind: 'authorization-rejected' }
 	| { kind: 'unauthorized' }
 	| { kind: 'unavailable' };
@@ -109,7 +110,9 @@ export const listAllDriveChildFolders = async (
 		pageToken = body.nextPageToken;
 		if (!pageToken) return { kind: 'ok', files };
 	}
-	return { kind: 'ok', files };
+	// Page cap reached with more pages pending: never report partial
+	// contents as a complete listing.
+	return { kind: 'incomplete' };
 };
 
 /** Small file-content read (`alt=media`) for the gate smoke test. */

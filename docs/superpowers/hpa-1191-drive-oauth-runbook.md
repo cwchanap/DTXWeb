@@ -72,7 +72,9 @@ action (and runs no probe) unless the web var is exactly `"true"`, and
 the API Worker rejects any direct Drive-scope request to
 `/api/auth/link-social` or `/api/auth/sign-in/social` with 403 unless
 the API var is exactly `"true"` — hiding the button is not the only
-defense. Deploying this code alone never exposes Drive consent.
+defense. Gate matching normalizes joined scope strings (whitespace/
+comma tokens) and blocks every `auth/drive*` scope while gated off.
+Deploying this code alone never exposes Drive consent.
 
 1. Deploy the encrypted-writers code to the isolated environment first.
    Confirm no older worker/preview sharing that D1 can still write

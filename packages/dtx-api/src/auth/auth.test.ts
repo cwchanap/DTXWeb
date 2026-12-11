@@ -68,7 +68,7 @@ describe('createAuth', () => {
 					cookiePrefix: env.AUTH_COOKIE_PREFIX,
 					crossSubDomainCookies: { enabled: true, domain: env.AUTH_COOKIE_DOMAIN }
 				}),
-				disabledPaths: ['/get-access-token', '/refresh-token'],
+				disabledPaths: ['/get-access-token', '/refresh-token', '/account-info'],
 				socialProviders: {
 					google: expect.objectContaining({
 						clientId: env.GOOGLE_AUTH_CLIENT_ID,

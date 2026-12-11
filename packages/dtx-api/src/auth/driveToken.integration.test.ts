@@ -460,6 +460,44 @@ describe('Task 0 dummy-provider OAuth slice (real D1 + adapter)', () => {
 		expect(tokens?.accessToken).toBe(DUMMY_ACCESS);
 	});
 
+	it('blocks /account-info without restoring cleared credentials via its refresh writer', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		await linkGoogleWithDriveScope(cookie);
+		const row = await googleRow(OWNER_ID);
+		// Expired access token: if /account-info were enabled, Better Auth
+		// would run its unconditional refresh-persist writer here.
+		await db
+			.prepare('UPDATE account SET access_token_expires_at = ? WHERE id = ?')
+			.bind(Date.now() - 60_000, row!.id)
+			.run();
+		const before = await googleRow(OWNER_ID);
+		refreshCalls = [];
+
+		const infoRequest = () =>
+			new Request(
+				`http://localhost:8787/api/auth/account-info?accountId=${row!.id}&userId=${OWNER_ID}`,
+				{ headers: { origin: 'http://localhost:5173', cookie } }
+			);
+
+		const response = await auth.handler(infoRequest());
+		expect(response.status).toBe(404);
+		expect(refreshCalls).toEqual([]);
+		const afterBlocked = await googleRow(OWNER_ID);
+		expect(afterBlocked!.access_token).toBe(before!.access_token);
+		expect(afterBlocked!.refresh_token).toBe(before!.refresh_token);
+		expect(afterBlocked!.access_token_expires_at).toBe(before!.access_token_expires_at);
+
+		// Cleared credentials must stay cleared: the route cannot restore them.
+		await resetGoogleCredentials(db);
+		const clearedResponse = await auth.handler(infoRequest());
+		expect(clearedResponse.status).toBe(404);
+		const cleared = await googleRow(OWNER_ID);
+		expect(cleared!.access_token).toBeNull();
+		expect(cleared!.refresh_token).toBeNull();
+		expect(cleared!.scope).toBeNull();
+		expect(refreshCalls).toEqual([]);
+	});
+
 	it('one-time reset nulls Google credentials, preserves identity/session/credential rows, and reconnect restores encryption', async () => {
 		const cookie = await signIn(OWNER_EMAIL);
 		await linkGoogleWithDriveScope(cookie);

@@ -339,7 +339,8 @@ export const resolveBackupPaths = async (
 		let currentId = rootId;
 		let currentName = '';
 		let resolution: BackupPathResolution | null = null;
-		for (const segment of segments) {
+		for (let index = 0; index < segments.length; index += 1) {
+			const segment = segments[index];
 			const wanted = segment.normalize('NFC');
 			const matches = (await listOnce(currentId)).filter(
 				(child) => child.name.normalize('NFC') === wanted
@@ -349,13 +350,21 @@ export const resolveBackupPaths = async (
 				break;
 			}
 			if (matches.length > 1) {
+				// Only final-segment matches are candidates for the song
+				// folder itself. Ambiguity at an intermediate segment
+				// leaves the path ambiguous with NO candidates — exposing
+				// ancestor folders here could let a consumer link an
+				// ancestor as if it were the song folder.
+				const isFinalSegment = index === segments.length - 1;
 				resolution = {
 					path,
 					status: 'ambiguous',
-					candidates: matches.map((match) => ({
-						folderId: match.id,
-						folderName: match.name
-					}))
+					candidates: isFinalSegment
+						? matches.map((match) => ({
+								folderId: match.id,
+								folderName: match.name
+							}))
+						: []
 				};
 				break;
 			}

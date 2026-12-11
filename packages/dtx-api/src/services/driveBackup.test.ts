@@ -356,6 +356,27 @@ describe('resolveBackupPaths', () => {
 		]);
 	});
 
+	it('duplicate intermediate segment is ambiguous with NO final-song candidates', async () => {
+		const dupTree: Record<string, ReturnType<typeof folderFile>[]> = {
+			root: [
+				folderFile('artist-a', 'Café'.normalize('NFC')),
+				folderFile('artist-b', 'Café'.normalize('NFD'))
+			],
+			'artist-a': [folderFile('song-a', 'Song')],
+			'artist-b': [folderFile('song-b', 'Song')]
+		};
+		const results = await resolveBackupPaths(
+			async (folderId) => dupTree[folderId] ?? [],
+			'root',
+			['Café'.normalize('NFC') + '/Song']
+		);
+		// The path stays ambiguous, but neither intermediate Artist folder
+		// may be presented as a candidate song folder.
+		expect(results).toEqual([
+			{ path: 'Café'.normalize('NFC') + '/Song', status: 'ambiguous', candidates: [] }
+		]);
+	});
+
 	it('reports missing segments and never matches files, shortcuts, or trashed folders', async () => {
 		const blockedTree: Record<string, ReturnType<typeof folderFile>[]> = {
 			root: [

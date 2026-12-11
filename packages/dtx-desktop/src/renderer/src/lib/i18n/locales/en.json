@@ -148,7 +148,8 @@
 			"batchReview": "Review",
 			"batchLinkAll": "Link all",
 			"batchCancel": "Cancel",
-			"batchFailed": "{count} link(s) failed and were kept unlinked."
+			"batchFailed": "{count} link(s) failed and were kept unlinked.",
+			"batchStopped": "Linking stopped because the workspace or account changed. Remaining songs were not linked."
 		},
 		"songDetails": {
 			"upload": "Upload ZIP to Drive",

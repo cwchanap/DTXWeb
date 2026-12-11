@@ -17,7 +17,7 @@ vi.mock('./desktopHost', () => ({
 		linkBackupFolder: vi.fn(),
 		unlinkBackupFolder: vi.fn(),
 		setWorkspaceSongLink: vi.fn().mockResolvedValue(undefined),
-		removeWorkspaceSongLink: vi.fn().mockResolvedValue(true)
+		removeWorkspaceSongLink: vi.fn().mockResolvedValue('removed')
 	}
 }));
 

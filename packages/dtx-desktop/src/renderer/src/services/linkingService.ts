@@ -171,18 +171,29 @@ export const linkingService = {
 		return true;
 	},
 
-	/** Confirms every batch-confirmable candidate, in order. */
+	/**
+	 * Confirms every batch-confirmable candidate, in order. `isCurrent` is
+	 * rechecked before EACH write: when the owner or view changed mid-batch,
+	 * the remaining confirmations are aborted (`stopped: true`) instead of
+	 * writing associations the user is no longer viewing.
+	 */
 	confirmCandidates: async (
-		candidates: DriveLinkCandidate[]
-	): Promise<{ linked: string[]; failed: string[] }> => {
+		candidates: DriveLinkCandidate[],
+		isCurrent: () => boolean = () => true
+	): Promise<{ linked: string[]; failed: string[]; stopped: boolean }> => {
 		const linked: string[] = [];
 		const failed: string[] = [];
+		let stopped = false;
 		for (const candidate of candidates) {
 			if (!linkingService.isBatchConfirmable(candidate)) continue;
+			if (!isCurrent()) {
+				stopped = true;
+				break;
+			}
 			const ok = await linkingService.confirmCandidate(candidate);
 			(ok ? linked : failed).push(candidate.path);
 		}
-		return { linked, failed };
+		return { linked, failed, stopped };
 	},
 
 	/** Explicit resolution of a conflicting local association. */
@@ -225,16 +236,18 @@ export const linkingService = {
 			return false;
 		}
 		if (!options.retainLocal) {
-			// Conditional native remove + matching in-memory clear: if the
-			// association changed while the server call was pending, the new
-			// entry must survive both layers.
-			let removed = false;
+			// Conditional native remove distinguishes three outcomes:
+			// 'removed' (matched entry deleted), 'absent' (no device entry —
+			// the link was server-restored, so reconcile the tree to the
+			// just-unlinked server state), and 'changed' (a new association
+			// was created mid-request; it must survive both layers).
+			let status = 'changed';
 			try {
-				removed = await desktopHost.removeWorkspaceSongLink(node.path, simfileId);
+				status = await desktopHost.removeWorkspaceSongLink(node.path, simfileId);
 			} catch (error) {
 				console.warn('Failed to remove device song link:', error);
 			}
-			if (removed) {
+			if (status === 'removed' || status === 'absent') {
 				workspaceStore.unlinkSimFileFromFolder(node.path, simfileId);
 			}
 		}

@@ -708,27 +708,33 @@ async fn song_link_remove_is_single_entry_and_idempotent() {
         .await
         .unwrap();
 
-    assert!(remove_workspace_song_link_impl(
-        Some(data.path()),
-        None,
-        "user-a",
-        &root,
-        &a,
-        Some("sim-a")
-    )
-    .await
-    .unwrap());
-    // Deliberate remove again: idempotent, reports nothing removed.
-    assert!(!remove_workspace_song_link_impl(
-        Some(data.path()),
-        None,
-        "user-a",
-        &root,
-        &a,
-        Some("sim-a")
-    )
-    .await
-    .unwrap());
+    assert_eq!(
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            &a,
+            Some("sim-a")
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_REMOVED
+    );
+    // Deliberate remove again: idempotent, reports absent.
+    assert_eq!(
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            &a,
+            Some("sim-a")
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_ABSENT
+    );
 
     let read = read_workspace_song_links_impl(
         Some(data.path()),
@@ -763,16 +769,19 @@ async fn song_link_outside_root_is_rejected_on_set_and_skipped_on_read() {
     .await
     .is_err());
     // Remove/read of an outside path are harmless no-ops.
-    assert!(!remove_workspace_song_link_impl(
-        Some(data.path()),
-        None,
-        "user-a",
-        &root,
-        &outside_string,
-        None
-    )
-    .await
-    .unwrap());
+    assert_eq!(
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            &outside_string,
+            None
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_ABSENT
+    );
     let read =
         read_workspace_song_links_impl(Some(data.path()), None, "user-a", &root, &[outside_string])
             .await
@@ -926,16 +935,19 @@ async fn song_link_conditional_remove_only_removes_the_expected_id() {
     set_workspace_song_link_impl(Some(data.path()), None, "user-a", &root, &song, "sim-new")
         .await
         .unwrap();
-    assert!(!remove_workspace_song_link_impl(
-        Some(data.path()),
-        None,
-        "user-a",
-        &root,
-        &song,
-        Some("sim-old")
-    )
-    .await
-    .unwrap());
+    assert_eq!(
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            &song,
+            Some("sim-old")
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_CHANGED
+    );
     let read = read_workspace_song_links_impl(
         Some(data.path()),
         None,
@@ -948,16 +960,34 @@ async fn song_link_conditional_remove_only_removes_the_expected_id() {
     assert_eq!(read.get(&song).map(String::as_str), Some("sim-new"));
 
     // Removing with the current expected id succeeds.
-    assert!(remove_workspace_song_link_impl(
-        Some(data.path()),
-        None,
-        "user-a",
-        &root,
-        &song,
-        Some("sim-new")
-    )
-    .await
-    .unwrap());
+    assert_eq!(
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            &song,
+            Some("sim-new")
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_REMOVED
+    );
+    // With no device entry left, the same remove reports absent (the
+    // server-restored case the renderer reconciles from).
+    assert_eq!(
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            &song,
+            Some("sim-new")
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_ABSENT
+    );
 }
 
 // The scoped read must take the same preferences_write_lock as the writers:

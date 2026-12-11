@@ -625,15 +625,15 @@ describe('desktopHost', () => {
 		vi.mocked(runtime.invoke)
 			.mockResolvedValueOnce({ '/songs/SongA': '42' })
 			.mockResolvedValueOnce(undefined)
-			.mockResolvedValueOnce(false);
+			.mockResolvedValueOnce('removed');
 
 		await expect(desktopHost.readWorkspaceSongLinks(['/songs/SongA'])).resolves.toEqual({
 			'/songs/SongA': '42'
 		});
 		await desktopHost.setWorkspaceSongLink('/songs/SongA', '42');
-		// Conditional remove reports whether the expected entry was removed.
+		// Conditional remove reports removed/absent/changed.
 		await expect(desktopHost.removeWorkspaceSongLink('/songs/SongA', '42')).resolves.toBe(
-			false
+			'removed'
 		);
 
 		expect(runtime.invoke.mock.calls).toEqual([

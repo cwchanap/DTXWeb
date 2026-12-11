@@ -379,7 +379,14 @@
 				return;
 			}
 			driveBackup = null;
-			if (!retainLocalOnUnlink && song.path === targetPath) {
+			// Clear the selected song only when it still points at the id
+			// that was unlinked — a mid-request selection/association change
+			// must not be clobbered by path alone.
+			if (
+				!retainLocalOnUnlink &&
+				song.path === targetPath &&
+				String(song.linkedSimFileId) === simfileId
+			) {
 				song = { ...song, linkedSimFileId: null, linkedSimFile: null };
 			}
 		} finally {
@@ -636,20 +643,17 @@
 
 					const linkedSimfile = result.data;
 					const savedSimfileId = result.simfileId || String(result.data.id);
+					// Persist the device link BEFORE marking anything linked:
+					// on failure the save reports failure and the node stays
+					// unlinked (the server record can be re-linked manually).
+					if (!(await persistSongLink(targetPath, savedSimfileId))) {
+						return {
+							success: false,
+							error: 'Song saved on the server, but the link on this device could not be saved.'
+						};
+					}
 					targetSong.linkedSimFileId = savedSimfileId;
 					targetSong.linkedSimFile = linkedSimfile;
-					// Awaited (record already exists server-side): a failed
-					// device-link write surfaces as a warning, not as a lost
-					// success — discovery restores the association later.
-					if (!(await persistSongLink(targetPath, savedSimfileId))) {
-						uploadWarningsBySong = new Map(uploadWarningsBySong).set(
-							primaryOutcomeKey,
-							[
-								...(uploadWarningsBySong.get(primaryOutcomeKey) ?? []),
-								'Song saved, but the link on this device could not be saved.'
-							]
-						);
-					}
 					workspaceStore.linkSimFileToFolder(targetPath, linkedSimfile);
 					if (
 						isSelectionCurrent({
@@ -670,9 +674,14 @@
 
 					if (result.warnings && result.warnings.length > 0) {
 						console.warn('Preview upload warnings:', result.warnings);
+						// Append, never overwrite: earlier warnings for this song
+						// stay visible until the next save attempt clears them.
 						uploadWarningsBySong = new Map(uploadWarningsBySong).set(
 							primaryOutcomeKey,
-							[...result.warnings]
+							[
+								...(uploadWarningsBySong.get(primaryOutcomeKey) ?? []),
+								...result.warnings
+							]
 						);
 					}
 
@@ -916,12 +925,16 @@
 						...targetSong.linkedSimFile,
 						...(result.data || {})
 					};
-					targetSong.linkedSimFile = updatedSimfile;
+					// Persist before marking linked (see create path): failure
+					// surfaces through the update error banner instead of a
+					// console-only warning.
 					if (!(await persistSongLink(targetPath, simfileId))) {
-						console.warn(
-							'Device song link not persisted after update; discovery will restore it.'
-						);
+						return {
+							success: false,
+							error: 'Song updated on the server, but the link on this device could not be saved.'
+						};
 					}
+					targetSong.linkedSimFile = updatedSimfile;
 					workspaceStore.linkSimFileToFolder(targetPath, updatedSimfile);
 					if (
 						isSelectionCurrent({
@@ -1355,6 +1368,22 @@
 				>
 					{$_('googleDrive.backup.linkFolder')}
 				</button>
+				{#if song.linkedSimFileId}
+					<!-- Manual catalog link with no Drive source yet: unlinking
+						must remain available here (with the retain choice), not
+						only link-or-nothing. -->
+					<label class="text-dim flex items-center gap-2 text-xs">
+						<input type="checkbox" bind:checked={retainLocalOnUnlink} />
+						{$_('googleDrive.backup.retainLocal')}
+					</label>
+					<button
+						class="border-red/40 bg-red/10 text-red hover:bg-red/20 rounded-lg px-3 py-1.5 text-sm focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+						onclick={handleBackupUnlink}
+						disabled={!song.path}
+					>
+						{$_('googleDrive.backup.unlink')}
+					</button>
+				{/if}
 			{:else}
 				<button
 					class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none"

@@ -846,6 +846,54 @@ describe('WorkspaceService', () => {
 			expect(updateCall[1].children[0]).toEqual(mockChild);
 		});
 
+		it('runs discovery for newly loaded songs and merges into existing candidates', async () => {
+			mockAuthState.user = { id: 'user-1' };
+			const existingNode = { path: '/test/node', children: [], isExpanded: false };
+			const preexistingCandidate = {
+				path: '/test/workspace/OtherSong',
+				status: 'UNIQUE',
+				folderId: 'folder-other'
+			};
+			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {
+				callback({
+					path: '/test/workspace',
+					currentSubWorkspace: null,
+					treeStructure: [existingNode],
+					driveCandidates: [preexistingCandidate]
+				});
+				return vi.fn();
+			});
+			const songChild = {
+				name: 'NewSong',
+				path: '/test/node/NewSong',
+				children: [],
+				containsDtxFiles: true
+			};
+			host.loadTreeStructure.mockResolvedValue([songChild]);
+			const discovered = {
+				path: '/test/node/NewSong',
+				name: 'NewSong',
+				status: 'UNIQUE',
+				folderId: 'folder-new',
+				folderName: 'NewSong',
+				linkedSimfileId: null,
+				candidates: [],
+				candidateSimfileId: null,
+				conflictSimfileId: null
+			};
+			vi.mocked(linkingService.discoverCandidates).mockResolvedValue([discovered] as never);
+
+			await workspaceService.expandTreeNode('/test/node');
+			await vi.waitFor(() => expect(workspaceStore.setDriveCandidates).toHaveBeenCalled());
+
+			// Merge mode: the previously loaded candidate stays confirmable
+			// alongside the newly expanded song's candidate.
+			expect(workspaceStore.setDriveCandidates).toHaveBeenCalledWith(
+				[preexistingCandidate, discovered],
+				1
+			);
+		});
+
 		it('should return early when node is not found', async () => {
 			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {
 				callback({ treeStructure: [] });

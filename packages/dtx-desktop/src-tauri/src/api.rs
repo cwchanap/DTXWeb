@@ -1014,8 +1014,12 @@ pub(crate) async fn discover_backup_folders_impl(
             }
         }
     }
-    if !valid.is_empty() {
-        let paths: Vec<&str> = valid
+    // The API rejects batches over 1,000 paths (DISCOVERY_MAX_PATHS), so
+    // large libraries are sent as sequential chunks of at most that many —
+    // one batched GraphQL request per chunk — and merged back by input index.
+    const DISCOVERY_CHUNK_SIZE: usize = 1000;
+    for chunk in valid.chunks(DISCOVERY_CHUNK_SIZE) {
+        let paths: Vec<&str> = chunk
             .iter()
             .map(|(_, relative)| relative.as_str())
             .collect();
@@ -1038,12 +1042,12 @@ pub(crate) async fn discover_backup_folders_impl(
             .ok_or_else(|| {
                 DesktopError::Message("Invalid discoverBackupFolders in API response".to_string())
             })?;
-        if rows.len() != valid.len() {
+        if rows.len() != chunk.len() {
             return Err(DesktopError::Message(
                 "Invalid discoverBackupFolders in API response".to_string(),
             ));
         }
-        for ((index, _), row) in valid.iter().zip(rows.iter()) {
+        for ((index, _), row) in chunk.iter().zip(rows.iter()) {
             results[*index] = Some(discovery_result_from_graphql(row)?);
         }
     }

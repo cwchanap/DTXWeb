@@ -71,6 +71,16 @@ const withoutDriveSource = (row: SimfileRow): Omit<SimfileRow, 'googleDriveSourc
 	return rest;
 };
 
+/** Snapshot of the owner's Drive backup settings a link/draft validated
+ * against. Guarded writes only proceed while this exact account+root pair
+ * is still the current settings row (fix round 1: closing the
+ * validation→write window where settings could change underneath). */
+export type DriveBackupSettingsGuard = {
+	userId: string;
+	googleAccountRowId: string;
+	backupRootFolderId: string;
+};
+
 /** Narrow create payload: Google Drive ownership columns are only writable by
  * updateSimfileDriveFile; the backup source is writable only by the
  * dedicated draft/link operations (Task 2) via the optional field below —
@@ -84,7 +94,13 @@ export type SimfileInsert = Omit<
 	| 'createdAt'
 	| 'updatedAt'
 	| 'r2PreviewKey'
-> & { isPublished?: boolean; googleDriveSourceFolderId?: string | null };
+> & {
+	isPublished?: boolean;
+	googleDriveSourceFolderId?: string | null;
+	/** When set (dedicated draft path only), the insert is guarded by this
+	 * settings snapshot via INSERT ... SELECT ... WHERE settings match. */
+	driveBackupSettingsGuard?: DriveBackupSettingsGuard;
+};
 
 export type SimfileUpdate = Partial<
 	Omit<
@@ -388,6 +404,60 @@ export const createSimfile = async (db: D1Database, data: SimfileInsert): Promis
 	const displayId = data.displayId ?? null;
 	// CASE + scalar subquery allocate the per-user display id atomically with
 	// the insert, so concurrent creates cannot read the same MAX().
+	const displayIdExpr = sql`CASE
+		WHEN ${displayId} IS NULL OR ${displayId} = 0
+			THEN COALESCE((SELECT MAX(${simfiles.displayId}) FROM ${simfiles} WHERE ${simfiles.userId} = ${data.userId}), 0) + 1
+		ELSE ${displayId}
+	END`;
+
+	// Guarded insert (dedicated draft path): INSERT ... SELECT reads the
+	// settings row at execution time, so the row is created only while the
+	// validated account+root snapshot is still current. Zero rows back means
+	// the configuration changed after validation — callers map this to a
+	// structured CONFLICT and nothing was written.
+	const guard = data.driveBackupSettingsGuard;
+	if (guard) {
+		const [guarded] = await orm
+			.insert(simfiles)
+			.select((qb) =>
+				qb
+					.select({
+						id: sql`NULL`.as('id'),
+						title: sql`${data.title ?? ''}`.as('title'),
+						artist: sql`${data.artist ?? ''}`.as('artist'),
+						bpm: sql`${data.bpm}`.as('bpm'),
+						userId: driveBackupSettings.userId,
+						isPublished: sql`${data.isPublished ? 1 : 0}`.as('is_published'),
+						displayId: displayIdExpr.as('display_id'),
+						downloadUrl: sql`${data.downloadUrl ?? null}`.as('download_url'),
+						googleDriveFileId: sql`NULL`.as('google_drive_file_id'),
+						googleDriveSourceFolderId:
+							sql`${data.googleDriveSourceFolderId ?? null}`.as(
+								'google_drive_source_folder_id'
+							),
+						previewUrl: sql`${data.previewUrl ?? null}`.as('preview_url'),
+						r2PreviewKey: sql`NULL`.as('r2_preview_key'),
+						videoPreviewUrl: sql`${data.videoPreviewUrl ?? null}`.as(
+							'video_preview_url'
+						),
+						publishDate: sql`${data.publishDate ?? now}`.as('publish_date'),
+						createdAt: sql`${now}`.as('created_at'),
+						updatedAt: sql`${now}`.as('updated_at')
+					})
+					.from(driveBackupSettings)
+					.where(
+						and(
+							eq(driveBackupSettings.userId, guard.userId),
+							eq(driveBackupSettings.googleAccountRowId, guard.googleAccountRowId),
+							eq(driveBackupSettings.backupRootFolderId, guard.backupRootFolderId)
+						)
+					)
+			)
+			.returning();
+		if (!guarded) throw new Error('Drive backup configuration changed');
+		return guarded;
+	}
+
 	const [result] = await orm
 		.insert(simfiles)
 		.values({
@@ -396,11 +466,7 @@ export const createSimfile = async (db: D1Database, data: SimfileInsert): Promis
 			bpm: data.bpm,
 			userId: data.userId,
 			isPublished: data.isPublished ? 1 : 0,
-			displayId: sql`CASE
-				WHEN ${displayId} IS NULL OR ${displayId} = 0
-					THEN COALESCE((SELECT MAX(${simfiles.displayId}) FROM ${simfiles} WHERE ${simfiles.userId} = ${data.userId}), 0) + 1
-				ELSE ${displayId}
-			END`,
+			displayId: displayIdExpr,
 			downloadUrl: data.downloadUrl ?? null,
 			googleDriveSourceFolderId: data.googleDriveSourceFolderId ?? null,
 			previewUrl: data.previewUrl ?? null,
@@ -652,23 +718,62 @@ export const findSimfileIdsByDriveSourceFolderIds = async (
  * charts, scores and R2 inventory rows are untouched. The partial unique
  * index on (user_id, source) rejects a folder already linked to another of
  * the owner's simfiles; callers map that violation to a structured CONFLICT.
+ *
+ * The update is conditional (fix round 1): it only lands while the source
+ * still equals `expectedSourceFolderId` — the value the caller read before
+ * validating — and, when a settings guard is supplied, while that exact
+ * account+root snapshot is still the current settings row. Two concurrent
+ * links therefore cannot both succeed: the loser matches zero rows and this
+ * throws `Drive backup source changed` / `Drive backup configuration
+ * changed` (callers map both to structured CONFLICT) instead of silently
+ * overwriting the winner.
  */
 export const setSimfileDriveSource = async (
 	db: D1Database,
 	simfileId: number,
 	userId: string,
-	sourceFolderId: string | null
+	sourceFolderId: string | null,
+	guard: { expectedSourceFolderId: string | null; settings?: DriveBackupSettingsGuard }
 ): Promise<SimfileRow> => {
+	const conditions: SQL[] = [
+		eq(simfiles.id, simfileId),
+		eq(simfiles.userId, userId),
+		// IS (not =) so a null expected source matches only an unlinked row.
+		sql`${simfiles.googleDriveSourceFolderId} IS ${guard.expectedSourceFolderId}`
+	];
+	if (guard.settings) {
+		const settings = guard.settings;
+		conditions.push(
+			sql`EXISTS (SELECT 1 FROM ${driveBackupSettings} WHERE ${driveBackupSettings.userId} = ${settings.userId} AND ${driveBackupSettings.googleAccountRowId} = ${settings.googleAccountRowId} AND ${driveBackupSettings.backupRootFolderId} = ${settings.backupRootFolderId})`
+		);
+	}
 	const [result] = await createDrizzleDb(db)
 		.update(simfiles)
 		.set({
 			googleDriveSourceFolderId: sourceFolderId,
 			updatedAt: new Date().toISOString()
 		})
-		.where(and(eq(simfiles.id, simfileId), eq(simfiles.userId, userId)))
+		.where(and(...conditions))
 		.returning();
-	if (!result) throw new Error('Simfile not found');
-	return result;
+	if (result) return result;
+
+	// Zero rows updated: either the row is gone/not owned, the source moved
+	// under us, or the settings snapshot is stale. Re-read to classify so
+	// callers can return the right CONFLICT instead of a false NOT_FOUND
+	// (mirrors updateSimfileDriveFile's guard handling).
+	const owned = await getOwnedSimfileDriveSource(db, simfileId, userId);
+	if (!owned) throw new Error('Simfile not found');
+	if (guard.settings) {
+		const current = await getDriveBackupSettings(db, userId);
+		if (
+			!current ||
+			current.googleAccountRowId !== guard.settings.googleAccountRowId ||
+			current.backupRootFolderId !== guard.settings.backupRootFolderId
+		) {
+			throw new Error('Drive backup configuration changed');
+		}
+	}
+	throw new Error('Drive backup source changed');
 };
 
 // ---------------------------------------------------------------------------

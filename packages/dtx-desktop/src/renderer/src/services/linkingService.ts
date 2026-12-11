@@ -29,23 +29,41 @@ const currentExpectedScope = (): { ownerId: string; workspacePath: string } => (
 let linkingGeneration = 0;
 const scopeKeyOf = (scope: { ownerId: string; workspacePath: string }): string =>
 	`${scope.ownerId}${String.fromCharCode(0)}${scope.workspacePath}`;
-let trackedScopeKey = scopeKeyOf(currentExpectedScope());
+let trackedScopeKey: string | null = null;
+let scopeTracking = false;
+let scopeSubscriptionsInstalled = false;
 const noteLinkingScope = (): void => {
+	if (!scopeTracking) return;
 	const key = scopeKeyOf(currentExpectedScope());
+	if (trackedScopeKey === null) {
+		trackedScopeKey = key;
+		return;
+	}
 	if (key !== trackedScopeKey) {
 		trackedScopeKey = key;
 		linkingGeneration += 1;
 	}
 };
-authStore.subscribe(noteLinkingScope);
-workspaceStore.subscribe(noteLinkingScope);
+// Installed lazily on the first generation read: subscribing at module
+// evaluation would read the stores before consumer test mocks initialize
+// them. The synchronous initial emission is ignored; the first capture
+// establishes the baseline.
+const ensureScopeSubscriptions = (): void => {
+	if (scopeSubscriptionsInstalled) return;
+	scopeSubscriptionsInstalled = true;
+	authStore.subscribe(noteLinkingScope);
+	workspaceStore.subscribe(noteLinkingScope);
+	scopeTracking = true;
+};
 
 export const captureLinkingGeneration = (): number => {
+	ensureScopeSubscriptions();
 	noteLinkingScope();
 	return linkingGeneration;
 };
 
 export const isLinkingGenerationCurrent = (generation: number): boolean => {
+	ensureScopeSubscriptions();
 	noteLinkingScope();
 	return generation === linkingGeneration;
 };

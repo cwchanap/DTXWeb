@@ -477,10 +477,12 @@ export const linkingService = {
 	},
 
 	/**
-	 * Restore confirm phase: writes each validated id into native
-	 * song_links (scoped, expected-scope checked) and applies it to the
-	 * tree. Scope is re-verified after every persist; a switch stops the
-	 * batch and leaves the not-yet-restored candidates offered.
+	 * Restore confirm phase: revalidates current server ownership of each
+	 * offered id (batch), writes validated ids into native song_links
+	 * (scoped, expected-scope checked), and applies them to the tree.
+	 * Scope is re-verified after every await; a switch stops the batch and
+	 * returns WITHOUT touching the store, so a stale offer set can never be
+	 * repopulated under another account/workspace.
 	 */
 	confirmRestoreCandidates: async (
 		candidates: DriveRestoreCandidate[],
@@ -496,7 +498,10 @@ export const linkingService = {
 				isScopeGenerationCurrent(generation)
 			);
 		};
-		const linked: string[] = [];
+		// Batch validation first: an offer must still be owned by the
+		// CURRENT server account immediately before any write. Offers that
+		// fail (or were bound to another scope) are dropped, never written.
+		const validated: DriveRestoreCandidate[] = [];
 		const failed: string[] = [];
 		let stopped = false;
 		for (const candidate of candidates) {
@@ -504,15 +509,37 @@ export const linkingService = {
 				stopped = true;
 				break;
 			}
-			// Expected-owner guard: the offer was validated under (and bound
-			// to) its collection scope. A stale offer surviving a logout →
-			// login-as-B sequence must never be written into B's device map.
 			if (
 				candidate.ownerId !== expected.ownerId ||
 				candidate.workspacePath !== expected.workspacePath
 			) {
 				failed.push(candidate.path);
 				continue;
+			}
+			try {
+				// Owner-scoped server read: throws FORBIDDEN/NOT_FOUND when
+				// the id is no longer owned (null still proves ownership).
+				await desktopHost.simfileDriveBackup(candidate.simfileId);
+				validated.push(candidate);
+			} catch {
+				failed.push(candidate.path);
+			}
+			if (!isCurrent() || !scopeStillCurrent()) {
+				stopped = true;
+				break;
+			}
+		}
+		if (stopped) {
+			// A switch mid-validation: never rewrite the store (logout
+			// already cleared it; the next scope owns its own offers).
+			return { linked: [], failed, stopped: true };
+		}
+
+		const linked: string[] = [];
+		for (const candidate of validated) {
+			if (!isCurrent() || !scopeStillCurrent()) {
+				stopped = true;
+				break;
 			}
 			try {
 				await desktopHost.setWorkspaceSongLink(
@@ -536,15 +563,14 @@ export const linkingService = {
 			);
 			linked.push(candidate.path);
 		}
-		// Keep only still-current-scope offers that were not restored.
-		workspaceStore.setDriveRestoreCandidates(
-			candidates.filter(
-				(c) =>
-					!linked.includes(c.path) &&
-					c.ownerId === expected.ownerId &&
-					c.workspacePath === expected.workspacePath
-			)
-		);
+		if (!isCurrent() || !scopeStillCurrent()) {
+			// The final store update is conditional too: a stale batch must
+			// not repopulate offers after a logout/account/workspace switch.
+			return { linked: [], failed, stopped: true };
+		}
+		// Keep only still-validated, current-scope offers that were not
+		// restored (failed/stopped rows; unowned ids were dropped above).
+		workspaceStore.setDriveRestoreCandidates(validated.filter((c) => !linked.includes(c.path)));
 		return { linked, failed, stopped };
 	},
 

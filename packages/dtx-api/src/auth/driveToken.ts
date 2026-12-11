@@ -309,10 +309,11 @@ export type DriveRunResult<T> =
 			/**
 			 * Credential snapshot the minted token is bound to (the row
 			 * returned by the conditional refresh update, or the verified
-			 * selected row). Dependent writes (root save, link, draft) must
-			 * re-verify this snapshot immediately before writing via
-			 * `isGrantSnapshotCurrent` — a reset/reconnect landing after
-			 * the operation supersedes the grant and refuses the write.
+			 * selected row). Dependent writes (root save, link, draft)
+			 * embed this snapshot's predicate in their own atomic
+			 * conditional statement, so a reset/reconnect landing after the
+			 * operation fails the write instead of persisting under a
+			 * superseded grant.
 			 */
 			grantSnapshot: GoogleAccountRow;
 	  }
@@ -414,22 +415,6 @@ export const runWithDriveToken = async <T>(
 		return { kind: 'unavailable' };
 	}
 	return mapResult(second, refreshed.row);
-};
-
-/**
- * Re-verifies a grant snapshot bound to a minted token: the owned row
- * must still carry exactly that credential state. Dependent writes call
- * this immediately before writing so a reset/reconnect landing after
- * the Drive operation refuses the write instead of persisting against
- * a superseded grant.
- */
-export const isGrantSnapshotCurrent = async (
-	env: Env,
-	userId: string,
-	snapshot: GoogleAccountRow
-): Promise<boolean> => {
-	const current = await selectOwnedGoogleAccount(env, userId, snapshot.id);
-	return current !== null && sameCredentialSnapshot(snapshot, current);
 };
 
 /**

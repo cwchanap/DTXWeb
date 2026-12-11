@@ -1,6 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { drizzle, type DrizzleD1Database } from 'drizzle-orm/d1';
-import type { SQLiteUpdateSetSource } from 'drizzle-orm/sqlite-core';
+import type { SQLiteColumn, SQLiteUpdateSetSource } from 'drizzle-orm/sqlite-core';
 import {
 	type SQL,
 	and,
@@ -16,6 +16,8 @@ import {
 	sql
 } from 'drizzle-orm';
 import { escapeLikePattern } from '../lib/escapeLikePattern';
+import { account as authAccount } from '../auth/schema';
+import type { GoogleAccountRow } from '../auth/driveToken';
 import {
 	chartScores,
 	driveBackupSettings,
@@ -79,7 +81,39 @@ export type DriveBackupSettingsGuard = {
 	userId: string;
 	googleAccountRowId: string;
 	backupRootFolderId: string;
+	/**
+	 * Full credential state the live token was bound to. When present, the
+	 * guarded write re-checks it in the SAME statement (EXISTS on the auth
+	 * account row), so a reset/reconnect that lands between live validation
+	 * and the write fails the write instead of persisting under a
+	 * superseded grant.
+	 */
+	credentialSnapshot?: GoogleAccountRow;
 };
+
+/** `column IS value`, or `column IS NULL` for a null snapshot field. */
+const eqOrNullColumn = (column: SQLiteColumn, value: unknown): SQL =>
+	value === null || value === undefined ? isNull(column) : eq(column, value as never);
+
+/** Account-row predicate matching the exact credential snapshot. */
+const credentialSnapshotCondition = (snapshot: GoogleAccountRow): SQL => {
+	const condition = and(
+		eq(authAccount.id, snapshot.id),
+		eq(authAccount.userId, snapshot.userId),
+		eqOrNullColumn(authAccount.scope, snapshot.scope),
+		eqOrNullColumn(authAccount.accessToken, snapshot.accessToken),
+		eqOrNullColumn(authAccount.refreshToken, snapshot.refreshToken),
+		eqOrNullColumn(authAccount.idToken, snapshot.idToken),
+		eqOrNullColumn(authAccount.accessTokenExpiresAt, snapshot.accessTokenExpiresAt),
+		eqOrNullColumn(authAccount.refreshTokenExpiresAt, snapshot.refreshTokenExpiresAt),
+		eqOrNullColumn(authAccount.updatedAt, snapshot.updatedAt)
+	);
+	return condition ?? sql`0 = 1`;
+};
+
+/** EXISTS predicate for embedding the credential snapshot in writes. */
+const credentialSnapshotExists = (snapshot: GoogleAccountRow): SQL =>
+	sql`EXISTS (SELECT 1 FROM ${authAccount} WHERE ${credentialSnapshotCondition(snapshot)})`;
 
 /** Narrow create payload: Google Drive ownership columns are only writable by
  * updateSimfileDriveFile; the backup source is writable only by the
@@ -449,7 +483,10 @@ export const createSimfile = async (db: D1Database, data: SimfileInsert): Promis
 						and(
 							eq(driveBackupSettings.userId, guard.userId),
 							eq(driveBackupSettings.googleAccountRowId, guard.googleAccountRowId),
-							eq(driveBackupSettings.backupRootFolderId, guard.backupRootFolderId)
+							eq(driveBackupSettings.backupRootFolderId, guard.backupRootFolderId),
+							guard.credentialSnapshot
+								? credentialSnapshotExists(guard.credentialSnapshot)
+								: undefined
 						)
 					)
 			)
@@ -630,15 +667,77 @@ export const getDriveBackupSettings = async (
 };
 
 /**
- * Atomic settings write: a single upsert on the user primary key, so the
- * account row id and backup root always land together (only ever called
- * after live root validation succeeds).
+ * Atomic settings write: the account row id and backup root always land
+ * together. When `credentialSnapshot` is supplied (production root-save),
+ * BOTH the update and the first insert carry the full credential predicate
+ * in the same statement: the settings row may still reference this exact
+ * account row only while that row still carries the snapshot the live token
+ * was bound to. A reset/reconnect between validation and write therefore
+ * matches zero rows and throws instead of persisting under a superseded
+ * grant.
  */
 export const upsertDriveBackupSettings = async (
 	db: D1Database,
-	data: { userId: string; googleAccountRowId: string; backupRootFolderId: string }
+	data: {
+		userId: string;
+		googleAccountRowId: string;
+		backupRootFolderId: string;
+		credentialSnapshot?: GoogleAccountRow;
+	}
 ): Promise<DriveBackupSettingsRow> => {
-	const [result] = await createDrizzleDb(db)
+	const orm = createDrizzleDb(db);
+	const credentials = data.credentialSnapshot;
+
+	if (credentials) {
+		const existing = await getDriveBackupSettings(db, data.userId);
+		if (existing) {
+			const [updated] = await orm
+				.update(driveBackupSettings)
+				.set({
+					googleAccountRowId: data.googleAccountRowId,
+					backupRootFolderId: data.backupRootFolderId
+				})
+				.where(
+					and(
+						eq(driveBackupSettings.userId, data.userId),
+						// The target credential snapshot must still be live...
+						credentialSnapshotExists(credentials),
+						// ...and the row it replaces must be this same account
+						// row, or one whose account row was deleted (reconnect
+						// replacement), so a concurrent account switch cannot
+						// be silently overwritten.
+						or(
+							eq(driveBackupSettings.googleAccountRowId, credentials.id),
+							sql`NOT EXISTS (SELECT 1 FROM ${authAccount} WHERE ${authAccount.id} = ${driveBackupSettings.googleAccountRowId} AND ${authAccount.userId} = ${driveBackupSettings.userId})`
+						)
+					)
+				)
+				.returning();
+			if (!updated) throw new Error('Drive backup grant changed');
+			return updated;
+		}
+		const [inserted] = await orm
+			.insert(driveBackupSettings)
+			.select((qb) =>
+				qb
+					.select({
+						userId: sql`${data.userId}`.as('user_id'),
+						googleAccountRowId: sql`${data.googleAccountRowId}`.as(
+							'google_account_row_id'
+						),
+						backupRootFolderId: sql`${data.backupRootFolderId}`.as(
+							'backup_root_folder_id'
+						)
+					})
+					.from(authAccount)
+					.where(credentialSnapshotCondition(credentials))
+			)
+			.returning();
+		if (!inserted) throw new Error('Drive backup grant changed');
+		return inserted;
+	}
+
+	const [result] = await orm
 		.insert(driveBackupSettings)
 		.values({
 			userId: data.userId,
@@ -746,6 +845,9 @@ export const setSimfileDriveSource = async (
 		conditions.push(
 			sql`EXISTS (SELECT 1 FROM ${driveBackupSettings} WHERE ${driveBackupSettings.userId} = ${settings.userId} AND ${driveBackupSettings.googleAccountRowId} = ${settings.googleAccountRowId} AND ${driveBackupSettings.backupRootFolderId} = ${settings.backupRootFolderId})`
 		);
+		if (settings.credentialSnapshot) {
+			conditions.push(credentialSnapshotExists(settings.credentialSnapshot));
+		}
 	}
 	const [result] = await createDrizzleDb(db)
 		.update(simfiles)
@@ -771,6 +873,11 @@ export const setSimfileDriveSource = async (
 			current.backupRootFolderId !== guard.settings.backupRootFolderId
 		) {
 			throw new Error('Drive backup configuration changed');
+		}
+		// Settings still match but the write was rejected: the only
+		// remaining guard is the credential snapshot.
+		if (guard.settings.credentialSnapshot) {
+			throw new Error('Drive backup grant changed');
 		}
 	}
 	throw new Error('Drive backup source changed');

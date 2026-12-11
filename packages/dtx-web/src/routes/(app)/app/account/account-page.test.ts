@@ -471,7 +471,15 @@ describe('/app/account page', () => {
 
 	it('falls back to the linked accounts list row id when status carries none (reconnected replacement)', async () => {
 		authClientMock.listAccounts.mockResolvedValueOnce({
-			data: [{ providerId: 'google', accountId: 'google-row-from-list' }],
+			// `id` is the database row id the API selects by; `accountId`
+			// is the provider subject and must NOT be accepted as a row id.
+			data: [
+				{
+					id: 'google-row-from-list',
+					accountId: 'provider-subject-from-list',
+					providerId: 'google'
+				}
+			],
 			error: null
 		});
 		statusMock.info = {
@@ -506,8 +514,16 @@ describe('/app/account page', () => {
 	it('multi-row owner selects the granted replacement account and saves a root', async () => {
 		authClientMock.listAccounts.mockResolvedValueOnce({
 			data: [
-				{ providerId: 'google', accountId: 'row-a-noscope' },
-				{ providerId: 'google', accountId: 'row-b-good' }
+				{
+					id: 'row-a-noscope',
+					accountId: 'provider-subject-a',
+					providerId: 'google'
+				},
+				{
+					id: 'row-b-good',
+					accountId: 'provider-subject-b',
+					providerId: 'google'
+				}
 			],
 			error: null
 		});
@@ -558,6 +574,61 @@ describe('/app/account page', () => {
 			expect(statusMock.setRoot).toHaveBeenCalledWith('row-b-good', 'root-1');
 			expect(screen.getByText('Drive backup root saved.')).toBeInTheDocument();
 		});
+	});
+
+	it('discards a stale status response when account selections complete out of order', async () => {
+		authClientMock.listAccounts.mockResolvedValueOnce({
+			data: [
+				{ id: 'row-a-noscope', accountId: 'provider-subject-a', providerId: 'google' },
+				{ id: 'row-b-good', accountId: 'provider-subject-b', providerId: 'google' }
+			],
+			error: null
+		});
+		const staleInfo = {
+			status: 'RECONNECT_REQUIRED',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: false,
+			hasRefreshToken: true,
+			hasUsableAccessToken: false,
+			googleAccountRowId: 'row-a-noscope',
+			backupRootFolderId: null,
+			backupRootFolderName: null
+		};
+		const grantedInfo = {
+			...staleInfo,
+			status: 'ROOT_REQUIRED',
+			hasDriveReadonlyScope: true,
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'row-b-good'
+		};
+		// The first (default-account) request is slow; the second
+		// (explicit row-b) request resolves immediately.
+		let resolveFirst: (info: typeof staleInfo) => void = () => {};
+		const firstResponse = new Promise<typeof staleInfo>((resolve) => {
+			resolveFirst = resolve;
+		});
+		statusMock.get.mockImplementation((accountId?: string) =>
+			accountId === 'row-b-good' ? Promise.resolve(grantedInfo) : firstResponse
+		);
+		render(AccountPage, { props: makeData() });
+
+		const select = await screen.findByLabelText('Google account for Drive backup');
+		await fireEvent.change(select, { target: { value: 'row-b-good' } });
+
+		// The fast second response wins and shows row-b's root form.
+		await screen.findByLabelText('Backup root folder ID or URL');
+		expect(screen.getByText(/choose your backup root folder/)).toBeInTheDocument();
+
+		// The slow first response now lands — it must be discarded, not
+		// overwrite row-b's status with row-a's reconnect state.
+		resolveFirst(staleInfo);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await vi.waitFor(() => {
+			expect(statusMock.get).toHaveBeenCalledTimes(2);
+		});
+		expect(screen.getByText(/choose your backup root folder/)).toBeInTheDocument();
+		expect(screen.getByLabelText('Backup root folder ID or URL')).toBeInTheDocument();
+		expect(screen.queryByText(/needs reconnect/)).not.toBeInTheDocument();
 	});
 
 	it('shows a generic error when saving the backup root fails validation', async () => {

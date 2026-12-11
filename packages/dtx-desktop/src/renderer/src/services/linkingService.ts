@@ -282,6 +282,11 @@ export const linkingService = {
 				expected.workspacePath
 			);
 		} catch (error) {
+			// A rejection after a scope switch (native expected-scope guard)
+			// is stale-view noise, not a disk failure: suppress it so no
+			// error/state surfaces under the new owner or view.
+			if (!isCurrent() || !scopeStillCurrent() || !isLinkingGenerationCurrent(generation))
+				return false;
 			// Disk failure is surfaced distinctly from server-linked
 			// success: the server link exists (rediscovery restores it),
 			// but this confirmation must not present as fully linked —
@@ -347,6 +352,7 @@ export const linkingService = {
 	): Promise<boolean> => {
 		if (useServerLink && candidate.linkedSimfileId) {
 			const expected = currentExpectedScope();
+			const generation = captureLinkingGeneration();
 			try {
 				await desktopHost.setWorkspaceSongLink(
 					candidate.path,
@@ -359,7 +365,11 @@ export const linkingService = {
 				return false;
 			}
 			const now = currentExpectedScope();
-			if (now.ownerId !== expected.ownerId || now.workspacePath !== expected.workspacePath) {
+			if (
+				now.ownerId !== expected.ownerId ||
+				now.workspacePath !== expected.workspacePath ||
+				!isLinkingGenerationCurrent(generation)
+			) {
 				return false;
 			}
 			workspaceStore.applySongLinkIds(
@@ -475,24 +485,39 @@ export const linkingService = {
 	 * state ONLY for 'removed'/'absent': 'changed' (a new association was
 	 * created mid-request) and 'failed' (server call or native removal
 	 * failed) preserve the local selection; 'retained' means the user
-	 * explicitly kept the R2-only device link.
+	 * explicitly kept the R2-only device link; 'stale' means the
+	 * owner/workspace switched (value- or generation-wise) while an await
+	 * was in flight — no store/tree state may change under the new view.
 	 */
 	unlinkDriveFolder: async (
 		node: Pick<TreeNode, 'path' | 'linkedSimFileId'>,
 		options: { retainLocal?: boolean; localOnly?: boolean } = {}
-	): Promise<'removed' | 'absent' | 'changed' | 'failed' | 'retained'> => {
+	): Promise<'removed' | 'absent' | 'changed' | 'failed' | 'retained' | 'stale'> => {
 		const simfileId = node.linkedSimFileId ? String(node.linkedSimFileId) : null;
 		if (!simfileId) return 'failed';
 		// Initiating scope, verified natively at removal time: a switch
 		// during the server unlink must not delete the new scope's entry.
 		const expected = currentExpectedScope();
+		const generation = captureLinkingGeneration();
+		// Re-verified after EVERY await, before any store/tree update. The
+		// generation catches an A→B→A switch that restores the same values.
+		const scopeStillCurrent = () => {
+			const now = currentExpectedScope();
+			return (
+				now.ownerId === expected.ownerId &&
+				now.workspacePath === expected.workspacePath &&
+				isLinkingGenerationCurrent(generation)
+			);
+		};
 		if (!options.localOnly) {
 			try {
 				await desktopHost.unlinkBackupFolder(simfileId);
 			} catch (error) {
+				if (!scopeStillCurrent()) return 'stale';
 				console.warn('Drive backup unlink failed; local link retained:', error);
 				return 'failed';
 			}
+			if (!scopeStillCurrent()) return 'stale';
 		}
 		if (options.retainLocal) {
 			// Persist the scoped device id BEFORE reporting retention: a
@@ -506,9 +531,11 @@ export const linkingService = {
 					expected.workspacePath
 				);
 			} catch (error) {
+				if (!scopeStillCurrent()) return 'stale';
 				console.warn('Failed to persist retained device song link:', error);
 				return 'failed';
 			}
+			if (!scopeStillCurrent()) return 'stale';
 			workspaceStore.removeDriveCandidate(node.path);
 			return 'retained';
 		}
@@ -525,9 +552,11 @@ export const linkingService = {
 				expected.workspacePath
 			);
 		} catch (error) {
+			if (!scopeStillCurrent()) return 'stale';
 			console.warn('Failed to remove device song link:', error);
 			return 'failed';
 		}
+		if (!scopeStillCurrent()) return 'stale';
 		if (status === 'removed' || status === 'absent') {
 			workspaceStore.unlinkSimFileFromFolder(node.path, simfileId);
 			workspaceStore.removeDriveCandidate(node.path);

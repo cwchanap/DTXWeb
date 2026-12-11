@@ -561,7 +561,11 @@
 			);
 			// Scope switched while the unlink was in flight: apply nothing
 			// (no error banner, no selection/state change) under the new owner.
-			if (currentOwnerId !== ownerAtStart || currentWorkspacePath !== workspaceAtStart) {
+			if (
+				outcome === 'stale' ||
+				currentOwnerId !== ownerAtStart ||
+				currentWorkspacePath !== workspaceAtStart
+			) {
 				return;
 			}
 			if (outcome === 'failed') {

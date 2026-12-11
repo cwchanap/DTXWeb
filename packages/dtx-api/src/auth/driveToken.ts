@@ -183,24 +183,24 @@ const attemptDirectRefresh = async (
 				refresh_token_expires_in?: number;
 			};
 			if (!data.access_token) return { kind: 'transient' };
+			const encryptedAccess = await setTokenUtil(data.access_token, ctx);
+			const encryptedRefresh = data.refresh_token
+				? await setTokenUtil(data.refresh_token, ctx)
+				: undefined;
+			const accessExpiresAt = data.expires_in
+				? new Date(Date.now() + data.expires_in * 1000)
+				: undefined;
+			const refreshExpiresAt = data.refresh_token_expires_in
+				? new Date(Date.now() + data.refresh_token_expires_in * 1000)
+				: undefined;
 			const orm = drizzle(env.DB, { schema: authSchema });
 			const updated = (await orm
 				.update(authSchema.account)
 				.set({
-					accessToken: await setTokenUtil(data.access_token, ctx),
-					accessTokenExpiresAt: data.expires_in
-						? new Date(Date.now() + data.expires_in * 1000)
-						: undefined,
-					...(data.refresh_token
-						? { refreshToken: await setTokenUtil(data.refresh_token, ctx) }
-						: {}),
-					...(data.refresh_token_expires_in
-						? {
-								refreshTokenExpiresAt: new Date(
-									Date.now() + data.refresh_token_expires_in * 1000
-								)
-							}
-						: {})
+					accessToken: encryptedAccess,
+					...(accessExpiresAt ? { accessTokenExpiresAt: accessExpiresAt } : {}),
+					...(encryptedRefresh ? { refreshToken: encryptedRefresh } : {}),
+					...(refreshExpiresAt ? { refreshTokenExpiresAt: refreshExpiresAt } : {})
 				})
 				.where(
 					and(
@@ -227,6 +227,24 @@ const attemptDirectRefresh = async (
 			// the pre-refresh snapshot it would no longer match.
 			const fresh = await selectOwnedGoogleAccount(env, row.userId, row.id);
 			if (!fresh) return { kind: 'transient' };
+			// Bind the minted token to THIS conditional update's snapshot:
+			// the re-read row must carry exactly the ciphertexts/expiries
+			// just persisted. A reset/reconnect landing between the update
+			// and this re-read supersedes the grant — the pre-reset token
+			// must never be paired with the post-reset row (dependent
+			// writes such as saving a root read this pairing as authority).
+			const boundToPersistedSnapshot =
+				fresh.accessToken === encryptedAccess &&
+				(encryptedRefresh
+					? fresh.refreshToken === encryptedRefresh
+					: fresh.refreshToken === row.refreshToken) &&
+				(!accessExpiresAt ||
+					sameSnapshotValue(fresh.accessTokenExpiresAt, accessExpiresAt)) &&
+				(!refreshExpiresAt ||
+					sameSnapshotValue(fresh.refreshTokenExpiresAt, refreshExpiresAt)) &&
+				fresh.scope === row.scope &&
+				fresh.idToken === row.idToken;
+			if (!boundToPersistedSnapshot) return { kind: 'transient' };
 			return { kind: 'token', accessToken: data.access_token, row: fresh };
 		}
 		const error = await response
@@ -366,7 +384,21 @@ export const runWithDriveToken = async <T>(
 		return { kind: 'unavailable' };
 	};
 
+	// A reset/reconnect landing while the operation ran supersedes the
+	// grant the token was minted from: re-read and require the exact
+	// snapshot the token is bound to before reporting success, so no
+	// dependent write (root save, link, draft) acts on a dead grant.
+	const snapshotStillCurrent = async (snapshot: GoogleAccountRow): Promise<boolean> => {
+		const current = await selectOwnedGoogleAccount(env, userId, snapshot.id);
+		return current !== null && sameCredentialSnapshot(snapshot, current);
+	};
+
 	const first = await operation(resolution.accessToken);
+	if (first.kind === 'ok') {
+		return (await snapshotStillCurrent(resolution.row))
+			? first
+			: { kind: 'unavailable' as const };
+	}
 	if (first.kind !== 'unauthorized') return mapResult(first);
 
 	// Guard the retry refresh with the snapshot resolution left behind
@@ -386,6 +418,9 @@ export const runWithDriveToken = async <T>(
 	// Refresh succeeded but Drive still rejects the token: transient
 	// (e.g. propagation/config), not a revoked grant.
 	if (second.kind === 'unauthorized') return { kind: 'unavailable' };
+	if (second.kind === 'ok' && !(await snapshotStillCurrent(refreshed.row))) {
+		return { kind: 'unavailable' };
+	}
 	return mapResult(second);
 };
 

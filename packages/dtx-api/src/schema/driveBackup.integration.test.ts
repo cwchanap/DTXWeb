@@ -566,6 +566,35 @@ describe('setDriveBackupRoot', () => {
 		await expect(getDriveBackupSettings(db, OWNER_ID)).resolves.toBeNull();
 	});
 
+	it('refuses the dependent root write when credentials reset between token mint and write', async () => {
+		// Expire the access token so resolution mints + persists a fresh one
+		// (bound to that conditional-update snapshot) before the Drive read.
+		await db
+			.prepare('UPDATE account SET access_token_expires_at = ? WHERE id = ?')
+			.bind(Date.now() - 60_000, OWNER_ROW)
+			.run();
+		let reset = false;
+		driveFetchHook = async (url) => {
+			if (!reset && url.includes('/files/root-1')) {
+				reset = true;
+				await db
+					.prepare(
+						`UPDATE account SET access_token = NULL, refresh_token = NULL,
+						    scope = NULL, access_token_expires_at = NULL WHERE id = ?`
+					)
+					.bind(OWNER_ROW)
+					.run();
+			}
+		};
+
+		const result = await setRoot(ctxFor(OWNER_ID), 'root-1');
+
+		expect(reset).toBe(true);
+		// The superseded grant is rejected before the dependent write...
+		expect(result.data?.setDriveBackupRoot).toMatchObject({ status: 'UNAVAILABLE' });
+		await expect(getDriveBackupSettings(db, OWNER_ID)).resolves.toBeNull();
+	});
+
 	it('reports ROOT_INVALID when the configured root is later trashed', async () => {
 		await setRoot(ctxFor(OWNER_ID), 'root-1');
 		driveEntries.get('root-1')!.trashed = true;

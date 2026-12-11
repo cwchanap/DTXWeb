@@ -42,6 +42,12 @@ type DeleteResult {
   partialDeletion: Boolean
 }
 
+type DriveBackupDiscoveryPage {
+  backupRootFolderId: ID!
+  googleAccountRowId: ID!
+  results: [DriveBackupDiscoveryResult!]!
+}
+
 type DriveBackupDiscoveryResult {
   candidates: [DriveFolderCandidate!]!
   folderId: ID
@@ -120,7 +126,7 @@ type Mutation {
 }
 
 type Query {
-  discoverBackupFolders(paths: [String!]!): [DriveBackupDiscoveryResult!]!
+  discoverBackupFolders(paths: [String!]!): DriveBackupDiscoveryPage!
   driveBackupStatus(accountId: ID): DriveBackupStatus!
   healthz: String!
   me: UserProfile!

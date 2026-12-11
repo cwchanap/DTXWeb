@@ -168,6 +168,31 @@ const DriveBackupDiscoveryResultRef = builder
 		})
 	});
 
+/**
+ * One discovery chunk response. Carries the server-side account+root
+ * snapshot the chunk was computed against, so the desktop client can reject
+ * a merged result set when the configuration changed between chunks (or
+ * when a response omits the snapshot).
+ */
+type DriveBackupDiscoveryPageInfo = {
+	googleAccountRowId: string;
+	backupRootFolderId: string;
+	results: DriveBackupDiscoveryResultInfo[];
+};
+
+const DriveBackupDiscoveryPageRef = builder
+	.objectRef<DriveBackupDiscoveryPageInfo>('DriveBackupDiscoveryPage')
+	.implement({
+		fields: (t) => ({
+			googleAccountRowId: t.id({ resolve: (page) => page.googleAccountRowId }),
+			backupRootFolderId: t.id({ resolve: (page) => page.backupRootFolderId }),
+			results: t.field({
+				type: [DriveBackupDiscoveryResultRef],
+				resolve: (page) => page.results
+			})
+		})
+	});
+
 // --- helpers ---
 
 const nonEmpty = (value: string | undefined | null): string | null =>
@@ -486,7 +511,7 @@ const DISCOVERY_MAX_PATHS = 1000;
 
 builder.queryField('discoverBackupFolders', (t) =>
 	t.field({
-		type: [DriveBackupDiscoveryResultRef],
+		type: DriveBackupDiscoveryPageRef,
 		args: { paths: t.arg.stringList({ required: true }) },
 		authScopes: { user: true },
 		resolve: async (_root, args, ctx) => {
@@ -590,50 +615,54 @@ builder.queryField('discoverBackupFolders', (t) =>
 				return id === undefined ? null : String(id);
 			};
 
-			return resolutions.map((resolution): DriveBackupDiscoveryResultInfo => {
-				switch (resolution.status) {
-					case 'unique':
-						return {
-							path: resolution.path,
-							status: 'UNIQUE',
-							folderId: resolution.folderId,
-							folderName: resolution.folderName,
-							linkedSimfileId: linkedId(resolution.folderId),
-							candidates: []
-						};
-					case 'ambiguous':
-						return {
-							path: resolution.path,
-							status: 'AMBIGUOUS',
-							folderId: null,
-							folderName: null,
-							linkedSimfileId: null,
-							candidates: resolution.candidates.map((candidate) => ({
-								folderId: candidate.folderId,
-								folderName: candidate.folderName,
-								linkedSimfileId: linkedId(candidate.folderId)
-							}))
-						};
-					case 'invalid':
-						return {
-							path: resolution.path,
-							status: 'INVALID',
-							folderId: null,
-							folderName: null,
-							linkedSimfileId: null,
-							candidates: []
-						};
-					default:
-						return {
-							path: resolution.path,
-							status: 'MISSING',
-							folderId: null,
-							folderName: null,
-							linkedSimfileId: null,
-							candidates: []
-						};
-				}
-			});
+			return {
+				googleAccountRowId: settings.googleAccountRowId,
+				backupRootFolderId: settings.backupRootFolderId,
+				results: resolutions.map((resolution): DriveBackupDiscoveryResultInfo => {
+					switch (resolution.status) {
+						case 'unique':
+							return {
+								path: resolution.path,
+								status: 'UNIQUE',
+								folderId: resolution.folderId,
+								folderName: resolution.folderName,
+								linkedSimfileId: linkedId(resolution.folderId),
+								candidates: []
+							};
+						case 'ambiguous':
+							return {
+								path: resolution.path,
+								status: 'AMBIGUOUS',
+								folderId: null,
+								folderName: null,
+								linkedSimfileId: null,
+								candidates: resolution.candidates.map((candidate) => ({
+									folderId: candidate.folderId,
+									folderName: candidate.folderName,
+									linkedSimfileId: linkedId(candidate.folderId)
+								}))
+							};
+						case 'invalid':
+							return {
+								path: resolution.path,
+								status: 'INVALID',
+								folderId: null,
+								folderName: null,
+								linkedSimfileId: null,
+								candidates: []
+							};
+						default:
+							return {
+								path: resolution.path,
+								status: 'MISSING',
+								folderId: null,
+								folderName: null,
+								linkedSimfileId: null,
+								candidates: []
+							};
+					}
+				})
+			};
 		}
 	})
 );

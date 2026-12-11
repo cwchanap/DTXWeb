@@ -1005,34 +1005,17 @@ pub(crate) async fn discover_backup_folders_impl(
         .await
 }
 
-/// Re-reads the server-side Drive backup settings snapshot and refuses to
-/// continue when it no longer matches the one captured for this discovery.
-async fn ensure_discovery_settings_snapshot(
-    base_url: &str,
-    token: &str,
-    expected_account_id: &str,
-    expected_root_id: &str,
-) -> Result<()> {
-    let status = drive_backup_status_impl(base_url, token, None).await?;
-    if status.google_account_row_id.as_deref() != Some(expected_account_id)
-        || status.backup_root_folder_id.as_deref() != Some(expected_root_id)
-    {
-        return Err(DesktopError::Message(
-            "Drive backup configuration changed during discovery; retry".to_string(),
-        ));
-    }
-    Ok(())
-}
-
 /// Chunk-guarded discovery: `guard` (when present) is re-evaluated before
 /// EVERY chunk against the account/workspace snapshot captured at command
 /// start. A change mid-batch aborts with an error instead of merging
 /// chunks issued under different roots/accounts into one result set —
-/// callers must rediscover under the new snapshot. `settings_snapshot`
-/// (server account row id + backup root folder id) additionally binds the
-/// chunks to the server-side configuration: the server re-reads settings
-/// per request, so a multi-chunk batch re-verifies the snapshot between
-/// chunks (and after the last one) and rejects mixed-root results.
+/// callers must rediscover under the new snapshot.
+///
+/// Each chunk response carries the server-side account+root snapshot it was
+/// computed against (`discoverBackupFolders` page). The first observed
+/// snapshot becomes the reference; every later chunk must match it exactly.
+/// A missing/malformed snapshot is treated as a mismatch, never as a
+/// disabled guard, so callers rediscover.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn discover_backup_folders_impl_guarded(
     base_url: &str,
@@ -1065,28 +1048,17 @@ pub(crate) async fn discover_backup_folders_impl_guarded(
     // The API rejects batches over 1,000 paths (DISCOVERY_MAX_PATHS), so
     // large libraries are sent as sequential chunks of at most that many —
     // one batched GraphQL request per chunk — and merged back by input index.
-    let chunk_count = valid.len().div_ceil(DISCOVERY_CHUNK_SIZE);
-    for (index, chunk) in valid.chunks(DISCOVERY_CHUNK_SIZE).enumerate() {
+    // Reference snapshot: the optional expected pair is a strict lower
+    // bound; otherwise the first chunk's server snapshot becomes the
+    // reference. Later chunks must match exactly.
+    let mut reference_snapshot: Option<(String, String)> =
+        settings_snapshot.map(|(account, root)| (account.to_string(), root.to_string()));
+    for chunk in valid.chunks(DISCOVERY_CHUNK_SIZE) {
         if let Some(guard) = guard {
             if !guard() {
                 return Err(DesktopError::Message(
                     "Drive backup account or workspace changed during discovery; retry".to_string(),
                 ));
-            }
-        }
-        // A server-side account/root change between chunks would mix
-        // results computed against different roots. Only multi-chunk
-        // batches need this: one request is atomic (the server rechecks
-        // settings before using its own outcome).
-        if let Some((expected_account_id, expected_root_id)) = settings_snapshot {
-            if chunk_count > 1 && index > 0 {
-                ensure_discovery_settings_snapshot(
-                    base_url,
-                    token,
-                    expected_account_id,
-                    expected_root_id,
-                )
-                .await?;
             }
         }
         let paths: Vec<&str> = chunk
@@ -1106,8 +1078,40 @@ pub(crate) async fn discover_backup_folders_impl_guarded(
                 return Err(DesktopError::Message(error));
             }
         };
-        let rows = data
+        let page = data
             .get("discoverBackupFolders")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                DesktopError::Message("Invalid discoverBackupFolders in API response".to_string())
+            })?;
+        let chunk_account = page
+            .get("googleAccountRowId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty());
+        let chunk_root = page
+            .get("backupRootFolderId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty());
+        let (Some(chunk_account), Some(chunk_root)) = (chunk_account, chunk_root) else {
+            // Missing snapshot is a mismatch: never merge unbound chunks.
+            return Err(DesktopError::Message(
+                "Drive backup configuration unavailable during discovery; retry".to_string(),
+            ));
+        };
+        match &reference_snapshot {
+            Some((expected_account, expected_root))
+                if expected_account == chunk_account && expected_root == chunk_root => {}
+            Some(_) => {
+                return Err(DesktopError::Message(
+                    "Drive backup configuration changed during discovery; retry".to_string(),
+                ));
+            }
+            None => {
+                reference_snapshot = Some((chunk_account.to_string(), chunk_root.to_string()));
+            }
+        }
+        let rows = page
+            .get("results")
             .and_then(Value::as_array)
             .ok_or_else(|| {
                 DesktopError::Message("Invalid discoverBackupFolders in API response".to_string())
@@ -1119,20 +1123,6 @@ pub(crate) async fn discover_backup_folders_impl_guarded(
         }
         for ((index, _), row) in chunk.iter().zip(rows.iter()) {
             results[*index] = Some(discovery_result_from_graphql(row)?);
-        }
-        // Re-verify after the final chunk: a settings change landing between
-        // the last pre-check and this chunk's request would otherwise merge
-        // results computed against different roots.
-        if let Some((expected_account_id, expected_root_id)) = settings_snapshot {
-            if chunk_count > 1 && index + 1 == chunk_count {
-                ensure_discovery_settings_snapshot(
-                    base_url,
-                    token,
-                    expected_account_id,
-                    expected_root_id,
-                )
-                .await?;
-            }
         }
     }
     Ok(results
@@ -1164,29 +1154,17 @@ pub async fn discover_backup_folders(
                 .as_deref()
                 .is_some_and(|current| current == root_snapshot.as_path())
     };
-    // Server-side settings snapshot (account + root): the server re-reads
-    // settings per chunk request, so multi-chunk discovery binds every
-    // chunk to this account+root and rejects a mixed result set. A
-    // single-chunk batch is atomic on the server and needs no extra
-    // status round trip.
-    let settings_snapshot = if song_paths.len() > DISCOVERY_CHUNK_SIZE {
-        let status = drive_backup_status_impl(&base_url, &token, None).await?;
-        match (status.google_account_row_id, status.backup_root_folder_id) {
-            (Some(account_id), Some(root_id)) => Some((account_id, root_id)),
-            _ => None,
-        }
-    } else {
-        None
-    };
+    // Server-side account/root snapshots arrive in each discovery chunk
+    // response; the first becomes the reference and every later chunk must
+    // match exactly (missing snapshots are rejected). No separate status
+    // round trip is needed.
     discover_backup_folders_impl_guarded(
         &base_url,
         &token,
         &song_paths,
         &workspace_root,
         Some(&guard),
-        settings_snapshot
-            .as_ref()
-            .map(|(account_id, root_id)| (account_id.as_str(), root_id.as_str())),
+        None,
     )
     .await
 }

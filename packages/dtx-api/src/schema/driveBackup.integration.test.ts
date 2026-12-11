@@ -642,10 +642,19 @@ describe('discoverBackupFolders', () => {
 		await setRoot(ctxFor(OWNER_ID), 'root-1');
 		const before = await getDriveBackupSettings(db, OWNER_ID);
 		const result = await runQuery(ctxFor(OWNER_ID), {
-			query: `{ discoverBackupFolders(paths: ["Artist One/Song One", "Artist One/Not There", "../escape", "Artist One/A File", "Café"]) { ${DISCOVER_FIELDS} } }`
+			query: `{ discoverBackupFolders(paths: ["Artist One/Song One", "Artist One/Not There", "../escape", "Artist One/A File", "Café"]) { googleAccountRowId backupRootFolderId results { ${DISCOVER_FIELDS} } } }`
 		});
 		expect(result.errors).toBeUndefined();
-		const rows = result.data?.discoverBackupFolders as Record<string, unknown>[];
+		const page = result.data?.discoverBackupFolders as {
+			googleAccountRowId: string;
+			backupRootFolderId: string;
+			results: Record<string, unknown>[];
+		};
+		// The server returns the exact account+root snapshot the chunk was
+		// computed against (native rejects mixed snapshots).
+		expect(page.googleAccountRowId).toBe(OWNER_ROW);
+		expect(page.backupRootFolderId).toBe('root-1');
+		const rows = page.results;
 		expect(rows[0]).toEqual({
 			path: 'Artist One/Song One',
 			status: 'UNIQUE',
@@ -675,7 +684,7 @@ describe('discoverBackupFolders', () => {
 		await setRoot(ctxFor(OWNER_ID), 'root-1');
 		driveEntries.get('root-1')!.trashed = true;
 		const result = await runQuery(ctxFor(OWNER_ID), {
-			query: `{ discoverBackupFolders(paths: ["Artist One/Song One"]) { ${DISCOVER_FIELDS} } }`
+			query: `{ discoverBackupFolders(paths: ["Artist One/Song One"]) { googleAccountRowId backupRootFolderId results { ${DISCOVER_FIELDS} } } }`
 		});
 		expect(result.errors?.[0]?.extensions?.code).toBe('ROOT_INVALID');
 		expect(result.data?.discoverBackupFolders ?? null).toBeNull();
@@ -698,7 +707,7 @@ describe('discoverBackupFolders', () => {
 			}
 		};
 		const result = await runQuery(ctxFor(OWNER_ID), {
-			query: `{ discoverBackupFolders(paths: ["Artist One/Song One"]) { ${DISCOVER_FIELDS} } }`
+			query: `{ discoverBackupFolders(paths: ["Artist One/Song One"]) { googleAccountRowId backupRootFolderId results { ${DISCOVER_FIELDS} } } }`
 		});
 		expect(changed).toBe(true);
 		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
@@ -706,7 +715,7 @@ describe('discoverBackupFolders', () => {
 
 	it('fails with SETUP_REQUIRED before a root is configured', async () => {
 		const result = await runQuery(ctxFor(OWNER_ID), {
-			query: `{ discoverBackupFolders(paths: ["Artist One/Song One"]) { ${DISCOVER_FIELDS} } }`
+			query: `{ discoverBackupFolders(paths: ["Artist One/Song One"]) { googleAccountRowId backupRootFolderId results { ${DISCOVER_FIELDS} } } }`
 		});
 		expect(result.errors?.[0]?.extensions?.code).toBe('SETUP_REQUIRED');
 	});

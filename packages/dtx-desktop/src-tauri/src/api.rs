@@ -994,6 +994,22 @@ pub(crate) async fn discover_backup_folders_impl(
     song_paths: &[String],
     workspace_root: &std::path::Path,
 ) -> Result<Vec<DriveBackupDiscoveryResult>> {
+    discover_backup_folders_impl_guarded(base_url, token, song_paths, workspace_root, None).await
+}
+
+/// Chunk-guarded discovery: `guard` (when present) is re-evaluated before
+/// EVERY chunk against the account/workspace snapshot captured at command
+/// start. A change mid-batch aborts with an error instead of merging
+/// chunks issued under different roots/accounts into one result set —
+/// callers must rediscover under the new snapshot.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn discover_backup_folders_impl_guarded(
+    base_url: &str,
+    token: &str,
+    song_paths: &[String],
+    workspace_root: &std::path::Path,
+    guard: Option<&(dyn Fn() -> bool + Send + Sync)>,
+) -> Result<Vec<DriveBackupDiscoveryResult>> {
     // Paths that fail native containment never reach the API; they come back
     // per-path INVALID (echoing the local input) so one bad entry cannot
     // poison the whole loaded-library batch.
@@ -1019,6 +1035,13 @@ pub(crate) async fn discover_backup_folders_impl(
     // one batched GraphQL request per chunk — and merged back by input index.
     const DISCOVERY_CHUNK_SIZE: usize = 1000;
     for chunk in valid.chunks(DISCOVERY_CHUNK_SIZE) {
+        if let Some(guard) = guard {
+            if !guard() {
+                return Err(DesktopError::Message(
+                    "Drive backup account or workspace changed during discovery; retry".to_string(),
+                ));
+            }
+        }
         let paths: Vec<&str> = chunk
             .iter()
             .map(|(_, relative)| relative.as_str())
@@ -1065,8 +1088,29 @@ pub async fn discover_backup_folders(
 ) -> Result<Vec<DriveBackupDiscoveryResult>> {
     let workspace_root = state.current()?;
     let base_url = api_base_url_from_env()?;
-    let token = current_session_token(&app.state::<AuthState>()).await?;
-    discover_backup_folders_impl(&base_url, &token, &song_paths, &workspace_root).await
+    // One locked snapshot binds the whole batch: token owner/generation
+    // plus this trusted root. Re-checked before every chunk below.
+    let auth_state = app.state::<AuthState>();
+    let (token, epoch) = auth_state.current_session_token_and_epoch().await?;
+    let generation = epoch.generation();
+    let auth_snapshot = (*auth_state).clone();
+    let workspace_snapshot: &WorkspaceRootState = &state;
+    let root_snapshot = workspace_root.clone();
+    let guard = move || {
+        auth_snapshot.matches_generation(generation)
+            && workspace_snapshot
+                .current_optional()
+                .as_deref()
+                .is_some_and(|current| current == root_snapshot.as_path())
+    };
+    discover_backup_folders_impl_guarded(
+        &base_url,
+        &token,
+        &song_paths,
+        &workspace_root,
+        Some(&guard),
+    )
+    .await
 }
 
 pub(crate) async fn link_backup_folder_impl(

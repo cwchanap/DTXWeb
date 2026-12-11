@@ -2862,3 +2862,80 @@ async fn discover_chunks_batches_above_api_limit_and_merges_in_input_order() {
         assert!(!String::from_utf8_lossy(&request.body).contains(workspace_string));
     }
 }
+
+/// Flips the snapshot guard on the first response, simulating an
+/// account/workspace switch landing between discovery chunks.
+struct FlipGuardResponder {
+    flipped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl wiremock::Respond for FlipGuardResponder {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        self.flipped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+        let empty = Vec::new();
+        let paths = body
+            .pointer("/variables/paths")
+            .and_then(Value::as_array)
+            .unwrap_or(&empty);
+        let rows: Vec<Value> = paths
+            .iter()
+            .map(|path| {
+                json!({
+                    "path": path,
+                    "status": "UNIQUE",
+                    "folderId": "folder-1",
+                    "folderName": "Song",
+                    "linkedSimfileId": null,
+                    "candidates": []
+                })
+            })
+            .collect();
+        ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "discoverBackupFolders": rows }
+        }))
+    }
+}
+
+#[tokio::test]
+async fn discover_guarded_aborts_before_second_chunk_when_snapshot_changes() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let mut song_paths = Vec::new();
+    for index in 0..1005 {
+        let song = workspace.path().join(format!("Song{index}"));
+        fs::create_dir_all(&song).expect("song dir");
+        song_paths.push(song.to_str().expect("utf8").to_string());
+    }
+
+    let flipped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(FlipGuardResponder {
+            flipped: flipped.clone(),
+        })
+        .mount(&server)
+        .await;
+
+    let guard_flipped = flipped.clone();
+    let guard = move || !guard_flipped.load(std::sync::atomic::Ordering::SeqCst);
+    let result = discover_backup_folders_impl_guarded(
+        &server.uri(),
+        "token-1",
+        &song_paths,
+        workspace.path(),
+        Some(&guard),
+    )
+    .await;
+
+    // The second chunk (the remaining 5 paths) is never sent: mixed-root
+    // results are rejected wholesale and the caller must rediscover.
+    let error = result.expect_err("mid-batch snapshot change must abort discovery");
+    assert!(
+        error.to_string().contains("changed during discovery"),
+        "unexpected error: {error}"
+    );
+    let requests = server.received_requests().await.expect("received requests");
+    assert_eq!(requests.len(), 1);
+}

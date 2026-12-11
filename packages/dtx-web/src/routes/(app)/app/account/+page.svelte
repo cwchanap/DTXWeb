@@ -39,11 +39,16 @@
 	let googleAccount = $derived(
 		accounts.find((account) => account.providerId === 'google') ?? null
 	);
-	// The live-validated status row wins; the linked-accounts list is only
-	// a fallback so a reconnected replacement account (new row id after
-	// the configured row was deleted) never leaves root selection hidden.
+	let googleAccounts = $derived(accounts.filter((account) => account.providerId === 'google'));
+	// Explicit user selection among owned Google rows (multi-row owners);
+	// null keeps the server default (configured row, then earliest row).
+	let selectedDriveAccountId = $state<string | null>(null);
+	// The explicit selection wins, then the live-validated status row,
+	// then the linked-accounts list — so a reconnected replacement
+	// account (new row id after the configured row was deleted) never
+	// leaves root selection hidden.
 	let rootAccountId = $derived(
-		statusInfo?.googleAccountRowId ?? googleAccount?.accountId ?? null
+		selectedDriveAccountId ?? statusInfo?.googleAccountRowId ?? googleAccount?.accountId ?? null
 	);
 	let showRootForm = $derived(
 		driveConsentEnabled &&
@@ -94,7 +99,7 @@
 		if (!driveConsentEnabled) return;
 		isCheckingDrive = true;
 		try {
-			const info = await getDriveBackupStatus();
+			const info = await getDriveBackupStatus(selectedDriveAccountId ?? undefined);
 			statusInfo = info;
 			// An error signal (even alongside ?linked=google) takes
 			// precedence: never present callback success or overwrite the
@@ -128,6 +133,14 @@
 		} finally {
 			isCheckingDrive = false;
 		}
+	};
+
+	const handleDriveAccountChange = (event: Event): void => {
+		const value = (event.currentTarget as HTMLSelectElement).value;
+		selectedDriveAccountId = value ? value : null;
+		error = '';
+		message = '';
+		void loadDriveStatus(false);
 	};
 
 	const handleSaveBackupRoot = async (): Promise<void> => {
@@ -304,6 +317,30 @@
 								</p>
 							{:else}
 								<p class="text-sm text-slate-400">Google is not connected</p>
+							{/if}
+
+							{#if driveConsentEnabled && googleAccounts.length > 1}
+								<div class="mt-4">
+									<label
+										for="drive-account-select"
+										class="text-sm text-slate-300"
+									>
+										Google account for Drive backup
+									</label>
+									<select
+										id="drive-account-select"
+										value={selectedDriveAccountId ?? ''}
+										onchange={handleDriveAccountChange}
+										class="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:ring-2 focus:ring-cyan-400 focus:outline-none sm:w-auto"
+									>
+										<option value="">Default Google account</option>
+										{#each googleAccounts as account (account.accountId)}
+											<option value={account.accountId}>
+												Google …{account.accountId.slice(-4)}
+											</option>
+										{/each}
+									</select>
+								</div>
 							{/if}
 
 							{#if showRootForm}

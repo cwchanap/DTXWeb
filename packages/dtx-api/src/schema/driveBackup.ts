@@ -532,16 +532,12 @@ builder.queryField('discoverBackupFolders', (t) =>
 			);
 			const outcome: DiscoveryOutcome =
 				run.kind === 'ok' ? run.value : throwForRunFailure(run.kind, 'discovery');
-			if (outcome.outcome === 'root-invalid') {
-				throw driveOpError(
-					'Configured Drive backup root is no longer available; choose a new backup root',
-					'ROOT_INVALID'
-				);
-			}
-			const resolutions = outcome.resolutions;
 
-			// Recheck live current settings before using the results: a
-			// root/account change mid-discovery invalidates them.
+			// Recheck live current settings before using ANY outcome —
+			// including the ROOT_INVALID error below: a root/account change
+			// landed while validation of the old root was in flight must
+			// surface as CONFLICT (retry against the new configuration),
+			// never as a stale instruction to choose a new root.
 			const current = await getDriveBackupSettings(ctx.db, userId);
 			if (
 				!current ||
@@ -553,6 +549,13 @@ builder.queryField('discoverBackupFolders', (t) =>
 					'CONFLICT'
 				);
 			}
+			if (outcome.outcome === 'root-invalid') {
+				throw driveOpError(
+					'Configured Drive backup root is no longer available; choose a new backup root',
+					'ROOT_INVALID'
+				);
+			}
+			const resolutions = outcome.resolutions;
 
 			const folderIds: string[] = [];
 			for (const resolution of resolutions) {

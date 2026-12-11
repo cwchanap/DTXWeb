@@ -103,10 +103,35 @@
 	// checking state owned by the latest request).
 	let driveStatusRequestSeq = 0;
 
+	// Pre-redirect grant fingerprint (scope + refresh presence) for the
+	// hinted row, kept in sessionStorage across the OAuth round trip.
+	// A callback is attributed success only when this fingerprint shows
+	// the grant actually changed; otherwise the callback shows the
+	// unattributed current-grant status (an identity-only link, or a
+	// pre-existing grant this callback did not create).
+	const DRIVE_FINGERPRINT_KEY = 'dtx-drive-consent-fingerprint';
+	type DriveGrantFingerprint = {
+		rowId: string;
+		hasDriveReadonlyScope: boolean;
+		hasRefreshToken: boolean;
+	};
+	const readDriveFingerprint = (): DriveGrantFingerprint | null => {
+		try {
+			const raw = sessionStorage.getItem(DRIVE_FINGERPRINT_KEY);
+			sessionStorage.removeItem(DRIVE_FINGERPRINT_KEY);
+			if (!raw) return null;
+			const parsed = JSON.parse(raw) as DriveGrantFingerprint;
+			return typeof parsed.rowId === 'string' ? parsed : null;
+		} catch {
+			return null;
+		}
+	};
+
 	const loadDriveStatus = async (afterCallback: boolean): Promise<void> => {
 		if (!driveConsentEnabled) return;
 		const requestSeq = ++driveStatusRequestSeq;
 		const requestedAccountId = selectedDriveAccountId;
+		const fingerprint = afterCallback ? readDriveFingerprint() : null;
 		// Hide the previous account's status/root form while checking —
 		// readiness is always re-derived for the selected account.
 		statusInfo = null;
@@ -133,8 +158,17 @@
 			statusInfo = info;
 			// An error signal (even alongside ?linked=google) takes
 			// precedence: never present callback success or overwrite the
-			// sanitized callback error.
-			if (afterCallback && !callbackFailed) {
+			// sanitized callback error. Success/error attribution requires
+			// a grant change vs the pre-redirect fingerprint for the
+			// hinted row; without one (identity-only link, or a grant that
+			// already existed) show only the unattributed status above.
+			const grantChanged =
+				fingerprint !== null &&
+				requestedAccountId !== null &&
+				fingerprint.rowId === requestedAccountId &&
+				(fingerprint.hasDriveReadonlyScope !== info.hasDriveReadonlyScope ||
+					fingerprint.hasRefreshToken !== info.hasRefreshToken);
+			if (afterCallback && !callbackFailed && grantChanged) {
 				if (
 					info.status === DriveBackupStatusValue.Ready ||
 					info.status === DriveBackupStatusValue.RootRequired
@@ -244,6 +278,26 @@
 		message = '';
 
 		try {
+			// Fingerprint the hinted row's current grant pre-redirect so
+			// the callback can tell a newly granted scope/refresh from a
+			// pre-existing one. Only a verifiably-known baseline (status
+			// for this exact row) is stored; otherwise no attribution.
+			try {
+				if (rootAccountId && statusInfo?.googleAccountRowId === rootAccountId) {
+					sessionStorage.setItem(
+						DRIVE_FINGERPRINT_KEY,
+						JSON.stringify({
+							rowId: rootAccountId,
+							hasDriveReadonlyScope: statusInfo.hasDriveReadonlyScope,
+							hasRefreshToken: statusInfo.hasRefreshToken
+						} satisfies DriveGrantFingerprint)
+					);
+				} else {
+					sessionStorage.removeItem(DRIVE_FINGERPRINT_KEY);
+				}
+			} catch {
+				// sessionStorage unavailable: callback stays unattributed.
+			}
 			const email = user?.email;
 			const { error: linkError } = await authClient.linkSocial({
 				provider: 'google',

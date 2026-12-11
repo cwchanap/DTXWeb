@@ -75,6 +75,7 @@ describe('/app/account page', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		sessionStorage.clear();
 		webEnvMock.PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED = 'true';
 		statusMock.info = {
 			status: 'SETUP_REQUIRED',
@@ -241,7 +242,19 @@ describe('/app/account page', () => {
 	});
 
 	it('shows callback success only after the server status query verifies the grant', async () => {
-		pageMock.url = new URL('http://localhost/app/account?linked=google');
+		// Grant changed during the round trip (pre-redirect fingerprint
+		// had neither scope nor refresh; the verified status has both).
+		sessionStorage.setItem(
+			'dtx-drive-consent-fingerprint',
+			JSON.stringify({
+				rowId: 'google-row-1',
+				hasDriveReadonlyScope: false,
+				hasRefreshToken: false
+			})
+		);
+		pageMock.url = new URL(
+			'http://localhost/app/account?linked=google&driveAccountId=google-row-1'
+		);
 		statusMock.info = {
 			status: 'READY',
 			hasGoogleAccount: true,
@@ -317,7 +330,65 @@ describe('/app/account page', () => {
 			expect(screen.getByText('Google is not connected')).toBeInTheDocument();
 		});
 		expect(screen.queryByText('Drive backup access is enabled.')).not.toBeInTheDocument();
-		expect(screen.getByText(/Drive backup access is not ready/)).toBeInTheDocument();
+		// No hint/fingerprint: unattributed status only, never a
+		// callback-attributed "not ready" verdict.
+		expect(screen.queryByText(/Drive backup access is not ready/)).not.toBeInTheDocument();
+	});
+
+	it('identity-only callback shows unattributed status without a not-ready verdict', async () => {
+		pageMock.url = new URL('http://localhost/app/account?linked=google');
+		statusMock.info = {
+			status: 'RECONNECT_REQUIRED',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: false,
+			hasRefreshToken: true,
+			hasUsableAccessToken: false
+		};
+		render(AccountPage, { props: makeData() });
+
+		await vi.waitFor(() => {
+			expect(
+				screen.getByText(/Google is connected, but Drive backup access needs reconnect/)
+			).toBeInTheDocument();
+		});
+		expect(screen.queryByText(/Drive backup access is not ready/)).not.toBeInTheDocument();
+		expect(screen.queryByText('Drive backup access is enabled.')).not.toBeInTheDocument();
+	});
+
+	it('pre-existing grant on the hinted row is not attributed to this callback', async () => {
+		// Fingerprint identical to the post-callback grant: this callback
+		// granted nothing new, so no success banner — only the status.
+		sessionStorage.setItem(
+			'dtx-drive-consent-fingerprint',
+			JSON.stringify({
+				rowId: 'row-a',
+				hasDriveReadonlyScope: true,
+				hasRefreshToken: true
+			})
+		);
+		pageMock.url = new URL('http://localhost/app/account?linked=google&driveAccountId=row-a');
+		authClientMock.listAccounts.mockResolvedValueOnce({
+			data: [{ id: 'row-a', accountId: 'subject-a', providerId: 'google' }],
+			error: null
+		});
+		statusMock.info = {
+			status: 'READY',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'row-a',
+			backupRootFolderId: 'root-a',
+			backupRootFolderName: 'A Root'
+		};
+		render(AccountPage, { props: makeData() });
+
+		await vi.waitFor(() => {
+			expect(screen.getByText('Backup root: A Root')).toBeInTheDocument();
+		});
+		expect(screen.queryByText('Drive backup access is enabled.')).not.toBeInTheDocument();
+		// Fingerprint is one-time: consumed by the callback load.
+		expect(sessionStorage.getItem('dtx-drive-consent-fingerprint')).toBeNull();
 	});
 
 	it('stays in reconnect state after a denied callback even when a previous grant validates ready', async () => {
@@ -739,6 +810,10 @@ describe('/app/account page', () => {
 				})
 			);
 		});
+		// Pre-redirect fingerprint for the hinted row was stored.
+		expect(
+			JSON.parse(sessionStorage.getItem('dtx-drive-consent-fingerprint') ?? 'null')
+		).toEqual({ rowId: 'row-b', hasDriveReadonlyScope: true, hasRefreshToken: true });
 	});
 
 	it('callback hint B with A granted shows no false success', async () => {
@@ -772,6 +847,14 @@ describe('/app/account page', () => {
 	});
 
 	it('callback hint matching the verified row shows attributed success', async () => {
+		sessionStorage.setItem(
+			'dtx-drive-consent-fingerprint',
+			JSON.stringify({
+				rowId: 'row-a',
+				hasDriveReadonlyScope: false,
+				hasRefreshToken: false
+			})
+		);
 		pageMock.url = new URL('http://localhost/app/account?linked=google&driveAccountId=row-a');
 		authClientMock.listAccounts.mockResolvedValueOnce({
 			data: [{ id: 'row-a', accountId: 'subject-a', providerId: 'google' }],

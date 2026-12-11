@@ -667,5 +667,52 @@ describe('/app/account page', () => {
 			screen.queryByRole('button', { name: 'Enable Drive backup access' })
 		).not.toBeInTheDocument();
 		expect(statusMock.get).not.toHaveBeenCalled();
+		// Identity-only linking stays available with the gate off.
+		expect(screen.getByRole('button', { name: 'Connect Google' })).toBeInTheDocument();
+	});
+
+	it('Connect Google requests no Drive scope, prompt, or login hint (gate off)', async () => {
+		webEnvMock.PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED = 'false';
+		render(AccountPage, { props: makeData() });
+
+		await fireEvent.click(await screen.findByRole('button', { name: 'Connect Google' }));
+
+		await vi.waitFor(() => {
+			expect(authClientMock.linkSocial).toHaveBeenCalledWith({
+				provider: 'google',
+				callbackURL: 'http://localhost/app/account?linked=google',
+				errorCallbackURL: 'http://localhost/app/account'
+			});
+		});
+	});
+
+	it('shows both Connect Google and Enable while gated on with no Google account', async () => {
+		render(AccountPage, { props: makeData() });
+
+		await vi.waitFor(() => {
+			expect(screen.getByRole('button', { name: 'Connect Google' })).toBeInTheDocument();
+			expect(
+				screen.getByRole('button', { name: 'Enable Drive backup access' })
+			).toBeInTheDocument();
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Connect Google' }));
+		await vi.waitFor(() => {
+			expect(authClientMock.linkSocial).toHaveBeenCalledWith({
+				provider: 'google',
+				callbackURL: 'http://localhost/app/account?linked=google',
+				errorCallbackURL: 'http://localhost/app/account'
+			});
+		});
+	});
+
+	it('identity callback restores the connected message while the gate is off', async () => {
+		webEnvMock.PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED = 'false';
+		pageMock.url = new URL('http://localhost/app/account?linked=google');
+		render(AccountPage, { props: makeData() });
+
+		await vi.waitFor(() => {
+			expect(screen.getByText('Google account connected.')).toBeInTheDocument();
+		});
 	});
 });

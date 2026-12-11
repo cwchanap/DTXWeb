@@ -183,7 +183,36 @@
 		}
 	};
 
+	// Identity-only linking (original behavior): no Drive scope, no consent
+	// prompt, no login hint — available whenever no Google account is
+	// linked, independent of the Drive consent flag. The server allowlist
+	// passes identity-only requests through in both flag states.
 	const handleConnectGoogle = async (): Promise<void> => {
+		isConnecting = true;
+		error = '';
+		message = '';
+
+		try {
+			const { error: linkError } = await authClient.linkSocial({
+				provider: 'google',
+				callbackURL: accountCallbackUrl('/app/account?linked=google'),
+				errorCallbackURL: accountCallbackUrl('/app/account')
+			});
+
+			if (linkError) {
+				error = sanitizeGoogleAuthError(linkError.message);
+			}
+		} catch (caughtError) {
+			console.error('Google account linking failed:', caughtError);
+			error = sanitizeGoogleAuthError(
+				caughtError instanceof Error ? caughtError.message : undefined
+			);
+		} finally {
+			isConnecting = false;
+		}
+	};
+
+	const handleEnableDriveBackup = async (): Promise<void> => {
 		if (!driveConsentEnabled) return;
 		isConnecting = true;
 		error = '';
@@ -243,6 +272,13 @@
 			// double-prefix a configured base path.
 			// eslint-disable-next-line svelte/no-navigation-without-resolve
 			replaceState(cleanUrl, {});
+		}
+
+		// Identity-only callback while the Drive gate is off: restore the
+		// original connected message (status-driven messages apply only
+		// when the gate is on).
+		if (afterCallback && !hasCallbackError && !driveConsentEnabled) {
+			message = 'Google account connected.';
 		}
 
 		loadAccounts();
@@ -393,10 +429,20 @@
 							{/if}
 						</div>
 
-						{#if driveConsentEnabled}
+						{#if !googleAccount}
 							<button
 								type="button"
 								onclick={handleConnectGoogle}
+								disabled={isConnecting}
+								class="connect-google-btn"
+							>
+								{isConnecting ? 'Connecting...' : 'Connect Google'}
+							</button>
+						{/if}
+						{#if driveConsentEnabled}
+							<button
+								type="button"
+								onclick={handleEnableDriveBackup}
 								disabled={isConnecting}
 								class="connect-google-btn"
 							>

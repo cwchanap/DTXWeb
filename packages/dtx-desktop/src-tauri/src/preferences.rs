@@ -389,6 +389,10 @@ pub(crate) async fn set_workspace_song_link_impl(
 pub(crate) const SONG_LINK_REMOVED: &str = "removed";
 pub(crate) const SONG_LINK_ABSENT: &str = "absent";
 pub(crate) const SONG_LINK_CHANGED: &str = "changed";
+/// Conditional-set outcomes (retain path): `set` persisted this association,
+/// `changed` left a newer association untouched.
+pub(crate) const SONG_LINK_SET: &str = "set";
+pub(crate) const SONG_LINK_SET_CHANGED: &str = "changed";
 
 /// Single-entry conditional removal under `preferences_write_lock`. When
 /// `expected_simfile_id` is given, the entry is removed only if it still
@@ -433,6 +437,45 @@ pub(crate) async fn remove_workspace_song_link_impl(
         try_remove_legacy(home);
     }
     Ok(SONG_LINK_REMOVED.to_string())
+}
+
+/// Conditional single-entry set for the R2-retain path: writes `simfile_id`
+/// only when this key is absent or already points at that id. A newer
+/// association created while the unlink was in flight (different id) is
+/// preserved and reported `changed` instead of being overwritten.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn set_workspace_song_link_if_current_impl(
+    data_dir: Option<&Path>,
+    home: Option<&Path>,
+    user_id: &str,
+    root: &Path,
+    expected_user_id: &str,
+    expected_root: &Path,
+    song_path: &str,
+    simfile_id: &str,
+) -> Result<String> {
+    ensure_expected_song_link_scope(user_id, root, expected_user_id, expected_root)?;
+    if simfile_id.trim().is_empty() {
+        return Err(DesktopError::Message("simfileId is required".to_string()));
+    }
+    let relative = crate::api::relative_posix_path_within_workspace(song_path, root).await?;
+    let key = song_link_key(user_id, root, &relative);
+    let _guard = lock_unpoisoned(preferences_write_lock());
+    let path = resolve_write_path_from(data_dir, home)?;
+    let mut prefs = read_preferences_from_dirs(data_dir, home);
+    if prefs
+        .song_links
+        .get(&key)
+        .is_some_and(|current| current != simfile_id)
+    {
+        return Ok(SONG_LINK_SET_CHANGED.to_string());
+    }
+    prefs.song_links.insert(key, simfile_id.to_string());
+    write_preferences_to(&path, &prefs)?;
+    if data_dir.is_some() {
+        try_remove_legacy(home);
+    }
+    Ok(SONG_LINK_SET.to_string())
 }
 
 #[tauri::command]
@@ -513,6 +556,38 @@ pub async fn remove_workspace_song_link(
         Path::new(&expected_workspace_root),
         &song_path,
         expected_simfile_id.as_deref(),
+    )
+    .await
+}
+
+/// Conditional scoped set used by the unlink-with-retain flow: never
+/// overwrites a different (newer) association; see
+/// `set_workspace_song_link_if_current_impl`.
+#[tauri::command]
+pub async fn set_workspace_song_link_if_current(
+    song_path: String,
+    simfile_id: String,
+    expected_owner_id: String,
+    expected_workspace_root: String,
+    auth: tauri::State<'_, crate::auth::AuthState>,
+    workspace: tauri::State<'_, crate::workspace::WorkspaceRootState>,
+) -> Result<String> {
+    let user_id = auth
+        .current_user_id()
+        .await
+        .filter(|user_id| !user_id.is_empty())
+        .ok_or_else(|| DesktopError::Message("No authenticated session".to_string()))?;
+    let root = workspace.current()?;
+    let (data_dir, home) = resolve_dirs();
+    set_workspace_song_link_if_current_impl(
+        data_dir.as_deref(),
+        home.as_deref(),
+        &user_id,
+        &root,
+        &expected_owner_id,
+        Path::new(&expected_workspace_root),
+        &song_path,
+        &simfile_id,
     )
     .await
 }

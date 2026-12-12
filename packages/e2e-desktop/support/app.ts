@@ -31,7 +31,8 @@ export const waitForUiDisplayed = async (
 				},
 				{ selector, text }
 			),
-		{ timeoutMsg }
+		// WDIO's 10s default is too tight for macOS CI workspace restore after refresh.
+		{ timeout: 30_000, timeoutMsg }
 	);
 };
 

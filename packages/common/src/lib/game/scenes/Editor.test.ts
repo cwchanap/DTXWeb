@@ -2846,6 +2846,37 @@ describe('Editor Scene', () => {
 			expect(editorScene.scene.resume).toHaveBeenCalledWith('Preview');
 		});
 
+		it('should rebuild a paused preview with the new measureCount after MEASURE_UPDATE', () => {
+			editorScene.create();
+			editorScene['panelContainer'] = { y: 0, getByName: vi.fn() } as any;
+			editorScene['isDirty'] = false;
+
+			(editorScene.scene as any).isActive = vi.fn().mockReturnValue(true);
+			(editorScene.scene as any).isPaused = vi.fn().mockReturnValue(true);
+
+			const mockPreviewScene = { updateData: vi.fn() };
+			(editorScene.scene as any).get = vi.fn().mockReturnValue(mockPreviewScene);
+
+			const restartSpy = vi.spyOn(editorScene as any, 'restart').mockImplementation(() => {});
+			const eventBusOnMock = EventBus.on as MockedFn;
+			const measureUpdateCallback = eventBusOnMock.mock.calls.find(
+				(call) => call[0] === EventType.MEASURE_UPDATE
+			)?.[1];
+			const startPreviewCallback = eventBusOnMock.mock.calls.find(
+				(call) => call[0] === EventType.START_PREVIEW
+			)?.[1];
+
+			measureUpdateCallback?.(4);
+			// Scene restart re-initializes measureCount from the restart data.
+			editorScene['measureCount'] = 4;
+			startPreviewCallback?.(120);
+
+			expect(mockPreviewScene.updateData).toHaveBeenCalledWith(
+				expect.objectContaining({ measureCount: 4 })
+			);
+			restartSpy.mockRestore();
+		});
+
 		it('should fallback to launch when isDirty but previewScene not found', () => {
 			editorScene.create();
 			editorScene['panelContainer'] = { y: 0, getByName: vi.fn() } as any;

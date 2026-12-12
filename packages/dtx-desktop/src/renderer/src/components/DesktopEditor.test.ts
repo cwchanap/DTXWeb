@@ -441,6 +441,21 @@ describe('DesktopEditor', () => {
 		expect(screen.getByRole('button', { name: /Chart Info/i })).toBeInTheDocument();
 	});
 
+	it('keeps the dock mounted while collapsed so its state survives expansion', async () => {
+		const { container } = render(DesktopEditor);
+		const dockBefore = container.querySelector('.editor-dock');
+		expect(dockBefore).not.toBeNull();
+
+		await fireEvent.keyDown(screen.getByLabelText('Resize sidebar'), { key: 'Enter' });
+		const dockCollapsed = container.querySelector('.editor-dock');
+		expect(dockCollapsed).toBe(dockBefore);
+		expect(dockCollapsed).not.toBeVisible();
+
+		await fireEvent.click(screen.getByTitle('Expand dock'));
+		expect(container.querySelector('.editor-dock')).toBe(dockBefore);
+		expect(screen.getByRole('button', { name: /Chart Info/i })).toBeVisible();
+	});
+
 	it('lets the editor sidebar be dragged to a compact width before collapsing', async () => {
 		render(DesktopEditor);
 		const resizeHandle = screen.getByLabelText('Resize sidebar');

@@ -235,6 +235,9 @@
 	);
 	const currentLocalSongAction = $derived(localSongActions.get(currentLocalSongActionKey));
 	const isLinking = $derived(currentLocalSongAction?.kind === 'link');
+	const isAnyLinking = $derived(
+		[...localSongActions.values()].some((action) => action.kind === 'link')
+	);
 	const isUploading = $derived(currentLocalSongAction?.kind === 'create');
 	const isUpdating = $derived(currentLocalSongAction?.kind === 'update');
 	const isDriveActionInProgress = $derived(currentLocalSongAction?.kind === 'drive');
@@ -591,7 +594,13 @@
 
 	const handleCloudSongSelect = async (selectedSong: CloudSong) => {
 		showAutocomplete = false;
-		if (!selectedSong || !song.path || song.linkedSimFile || !$authStore.isAuthenticated)
+		if (
+			!selectedSong ||
+			!song.path ||
+			song.linkedSimFile ||
+			!$authStore.isAuthenticated ||
+			isAnyLinking
+		)
 			return;
 
 		// Details are reused across selections. The request belongs to this
@@ -1286,7 +1295,7 @@
 									class="text-cyan hover:bg-surface-3 flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] font-medium transition-colors"
 									data-cloud-song-autocomplete-trigger
 									onclick={handleShowAutocomplete}
-									disabled={isLinking || isUploading}
+									disabled={isAnyLinking || isUploading}
 								>
 									{#if isLinking}
 										<div

@@ -63,6 +63,7 @@
 				style:padding-left={`min(${10 + level * 18}px, 35%)`}
 				onclick={() => handleToggleNode(node)}
 				disabled={node.isLoading}
+				data-song-path={node.path}
 				aria-current={selected ? 'true' : undefined}
 				aria-expanded={node.hasChildren && !node.containsDtxFiles
 					? node.isExpanded

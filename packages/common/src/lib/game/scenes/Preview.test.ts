@@ -1044,6 +1044,27 @@ describe('Preview Scene', () => {
 			);
 		});
 
+		it('extends sticky measure lengths through the editor measure count', async () => {
+			const chart = new DTXFile('#BPM:120\n#00002:0.5\n#00112:01');
+			await chart.parse();
+			mockStore.currentDtxFile.subscribe.mockImplementationOnce((callback) => {
+				callback(chart);
+				return vi.fn();
+			});
+			const notes: Record<string, LaneMeasureNote[]> = {};
+			for (const lane of chart.parseNotes()) (notes[lane.laneID] ??= []).push(lane);
+
+			previewScene.init({
+				...baseData,
+				measureCount: 4,
+				notes,
+				bpmNotes: chart.parseBPMChanges()
+			});
+
+			// Four half-length measures at 120 BPM last one second each.
+			expect(previewScene.getTimeElapsed(4)).toBeCloseTo(4);
+		});
+
 		it('ignores undefined tempo references and carries the previous BPM into a later measure', () => {
 			previewScene.init({
 				...baseData,
@@ -1184,9 +1205,9 @@ describe('Preview Scene', () => {
 	});
 
 	describe('getCacheKey', () => {
-		it('should generate a lowercase cache key from soundChip fileName', () => {
+		it('should preserve filename case in the cache key', () => {
 			const soundChip = { id: 1, fileName: 'Drum.WAV' } as any;
-			expect(previewScene.getCacheKey(soundChip)).toBe('soundchip_drum.wav');
+			expect(previewScene.getCacheKey(soundChip)).toBe('soundchip_Drum.WAV');
 		});
 
 		it('should handle already lowercase filenames', () => {
@@ -1196,7 +1217,7 @@ describe('Preview Scene', () => {
 
 		it('should handle mixed-case filenames', () => {
 			const soundChip = { id: 3, fileName: 'HiHat.ogg' } as any;
-			expect(previewScene.getCacheKey(soundChip)).toBe('soundchip_hihat.ogg');
+			expect(previewScene.getCacheKey(soundChip)).toBe('soundchip_HiHat.ogg');
 		});
 	});
 

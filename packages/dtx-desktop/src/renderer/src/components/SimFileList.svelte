@@ -202,6 +202,7 @@
 					<div
 						class="aria-current:border-cyan/40 aria-current:bg-cyan/10 border-hairline bg-base/40 focus-visible:ring-cyan/40 hover:bg-surface-2 min-w-0 cursor-pointer rounded-xl border p-3 transition-colors focus-visible:ring-2 focus-visible:outline-none"
 						role="button"
+						data-simfile-id={simFile.id}
 						aria-current={$workspaceStore.selectedCloudSimFile?.id === simFile.id
 							? 'true'
 							: undefined}

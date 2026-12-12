@@ -13,9 +13,11 @@ import {
 } from './soundChipPreparation';
 
 describe('getSoundCacheKey', () => {
-	it('generates a lowercase cache key from soundChip fileName', () => {
-		const soundChip = { id: 1, fileName: 'Drum.WAV' } as SoundChip;
-		expect(getSoundCacheKey(soundChip)).toBe('soundchip_drum.wav');
+	it('preserves filename case so distinct local files keep distinct cache keys', () => {
+		const upper = { id: 1, fileName: 'Kick.wav' } as SoundChip;
+		const lower = { id: 2, fileName: 'kick.wav' } as SoundChip;
+		expect(getSoundCacheKey(upper)).toBe('soundchip_Kick.wav');
+		expect(getSoundCacheKey(lower)).toBe('soundchip_kick.wav');
 	});
 
 	it('handles already lowercase filenames', () => {
@@ -25,7 +27,7 @@ describe('getSoundCacheKey', () => {
 
 	it('handles mixed-case filenames', () => {
 		const soundChip = { id: 3, fileName: 'HiHat.ogg' } as SoundChip;
-		expect(getSoundCacheKey(soundChip)).toBe('soundchip_hihat.ogg');
+		expect(getSoundCacheKey(soundChip)).toBe('soundchip_HiHat.ogg');
 	});
 });
 
@@ -151,7 +153,7 @@ describe('prepareSoundChipAudioSource', () => {
 
 		const result = await prepareSoundChipAudioSource(file, soundChip, cachedBlob);
 
-		expect(result.cacheKey).toBe('soundchip_drum.xa');
+		expect(result.cacheKey).toBe('soundchip_DRUM.XA');
 		expect(URL.createObjectURL).toHaveBeenCalledWith(cachedBlob);
 	});
 });

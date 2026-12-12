@@ -2596,6 +2596,32 @@ describe('SongDetails', () => {
 			expect(second.linkedSimFile).toBeNull();
 		});
 
+		it('does not start a second folder link while any link is pending', async () => {
+			authState = { ...authState, isAuthenticated: true };
+			const request = deferred<{
+				success: boolean;
+				cloudSongData: ReturnType<typeof makeLinkedSimFile>;
+			}>();
+			mockDesktopHost.fetchCloudSong.mockReturnValueOnce(request.promise);
+			const first = makeNode('First');
+			const second = makeNode('Second');
+			const view = render(SongDetails, { props: { song: first } });
+			const picker = getLastProps<{ onselect: (song: { id: string }) => void }>(
+				vi.mocked(CloudSongAutocomplete)
+			);
+			picker!.onselect({ id: '1' });
+
+			await view.rerender({ song: second });
+			picker!.onselect({ id: '1' });
+
+			expect(mockDesktopHost.fetchCloudSong).toHaveBeenCalledTimes(1);
+			const linked = makeLinkedSimFile();
+			request.resolve({ success: true, cloudSongData: linked });
+			await waitFor(() => {
+				expect(workspaceStore.linkSimFileToFolder).toHaveBeenCalledWith(first.path, linked);
+			});
+		});
+
 		it.each(['closing details', 'switching workspaces', 'switching subworkspaces'])(
 			'discards a pending link when %s',
 			async (change) => {

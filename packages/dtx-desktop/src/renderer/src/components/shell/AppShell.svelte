@@ -64,21 +64,39 @@
 	let masterPane: HTMLElement | undefined = $state();
 	let detailPane: HTMLElement | undefined = $state();
 	const selectionRevision = $derived($workspaceStore.selectionRevision);
-	let returnFocus: HTMLElement | null = null;
+	const selectedSongPath = $derived($workspaceStore.selectedSong?.path ?? null);
+	const selectedCloudSimFileId = $derived(
+		$workspaceStore.selectedCloudSimFile
+			? String($workspaceStore.selectedCloudSimFile.id)
+			: null
+	);
+	type ReturnFocusTarget = { kind: 'song' | 'cloud'; key: string };
+	let returnFocus: ReturnFocusTarget | null = null;
+	const resolveReturnFocus = (target: ReturnFocusTarget): HTMLElement | null => {
+		const attribute = target.kind === 'song' ? 'data-song-path' : 'data-simfile-id';
+		for (const row of masterPane?.querySelectorAll<HTMLElement>(`[${attribute}]`) ?? []) {
+			if (row.getAttribute(attribute) === target.key) return row;
+		}
+		return null;
+	};
 	$effect(() => {
-		// The pane stays mounted when switching songs in a wide window.
-		// Read the current row after Svelte updates both lists.
+		// Rows can be remounted by filtering while details stay open. Keep a
+		// stable identity and resolve the live row only when focus is restored.
 		selectionRevision;
 		if (showDetail) {
-			returnFocus = masterPane?.querySelector<HTMLElement>('[aria-current="true"]') ?? null;
+			if (selectedSongPath) returnFocus = { kind: 'song', key: selectedSongPath };
+			else if (selectedCloudSimFileId)
+				returnFocus = { kind: 'cloud', key: selectedCloudSimFileId };
+			const row = returnFocus ? resolveReturnFocus(returnFocus) : null;
 			if (mode === 'wide') {
-				returnFocus?.scrollIntoView?.({ block: 'nearest' });
+				row?.scrollIntoView?.({ block: 'nearest' });
 			} else {
 				detailPane?.focus({ preventScroll: true });
 			}
 		} else if (returnFocus) {
-			returnFocus.focus({ preventScroll: true });
-			returnFocus.scrollIntoView?.({ block: 'nearest' });
+			const row = resolveReturnFocus(returnFocus);
+			row?.focus({ preventScroll: true });
+			row?.scrollIntoView?.({ block: 'nearest' });
 			returnFocus = null;
 		}
 	});
@@ -214,7 +232,7 @@
 						tabindex="-1"
 						role="region"
 						aria-label="Song details"
-						class="relative min-w-0 outline-none"
+						class="focus-visible:ring-cyan/40 relative min-w-0 outline-none focus-visible:ring-2"
 						class:flex-1={mode !== 'wide'}
 						style={mode === 'wide' ? `width:${detailRenderWidth}px` : ''}
 					>

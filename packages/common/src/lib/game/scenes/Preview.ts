@@ -105,7 +105,12 @@ export class Preview extends BaseGame {
 		const dtx = get(store.currentDtxFile);
 		const timing =
 			dtx && (data.notes['02'] || data.notes['03'])
-				? buildTimingInput(dtx, Object.values(data.notes).flat(), data.notes)
+				? buildTimingInput(
+						dtx,
+						Object.values(data.notes).flat(),
+						data.notes,
+						data.measureCount
+					)
 				: null;
 		this.calculations.update({
 			bpm: data.bpm,

@@ -288,6 +288,38 @@ describe('workspaceStore', () => {
 		});
 	});
 
+	describe('revealSong', () => {
+		it('expands ancestors and clears a nonmatching filter without selecting the song', () => {
+			const child = makeTreeNode('Daybreak', '/workspace/Parent/Daybreak') as TreeNode;
+			const parent = {
+				...makeTreeNode('Parent', '/workspace/Parent'),
+				children: [child],
+				hasChildren: true
+			} as TreeNode;
+			workspaceStore.setTreeStructure([parent]);
+			workspaceStore.saveLibraryView({ query: 'hours', scrollTop: 125 });
+			workspaceStore.showNewSongForm();
+
+			workspaceStore.revealSong(child);
+
+			const state = get(workspaceStore);
+			expect(state.treeStructure[0].isExpanded).toBe(true);
+			expect(state.libraryView).toEqual({ query: '', scrollTop: 0 });
+			expect(state.selectedSong).toBeNull();
+			expect(state.showNewSong).toBe(false);
+			expect(state.activeSection).toBe('library');
+		});
+
+		it('keeps a filter that already matches the revealed song', () => {
+			const song = makeTreeNode('Daybreak', '/workspace/Daybreak') as TreeNode;
+			workspaceStore.saveLibraryView({ query: 'day', scrollTop: 125 });
+
+			workspaceStore.revealSong(song);
+
+			expect(get(workspaceStore).libraryView).toEqual({ query: 'day', scrollTop: 125 });
+		});
+	});
+
 	describe('selectSong', () => {
 		it('should set the selected song', () => {
 			const song = makeTreeNode('My Song', '/path/My Song');

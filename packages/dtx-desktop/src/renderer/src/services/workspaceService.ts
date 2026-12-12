@@ -445,11 +445,29 @@ export const workspaceService = {
 			return;
 		}
 		const paths = songNodes.map((n) => n.path);
+		// Per-path association snapshot BEFORE the native read: a local
+		// unlink/relink landing while the read is in flight must not be
+		// overwritten by the read's pre-mutation map.
+		const associationSnapshot = new Map(
+			songNodes.map((n) => [n.path, n.linkedSimFileId ? String(n.linkedSimFileId) : null])
+		);
 
 		void (async () => {
 			try {
 				const localLinks = await desktopHost.readWorkspaceSongLinks(paths);
 				if (!isCurrent()) return;
+				// Drop entries whose association changed during the read
+				// (the mutated association is newer than this snapshot).
+				const currentAssociations = new Map(
+					linkingService
+						.collectLoadedSongNodes(get(workspaceStore).treeStructure)
+						.map((n) => [n.path, n.linkedSimFileId ? String(n.linkedSimFileId) : null])
+				);
+				const unchangedLocalLinks = Object.fromEntries(
+					Object.entries(localLinks).filter(
+						([p]) => currentAssociations.get(p) === associationSnapshot.get(p)
+					)
+				);
 				// Display models only: fetched simfiles win; the disposable v2
 				// cache supplies a model solely when its stored id matches an
 				// authoritatively applied id (never as identity itself).
@@ -466,8 +484,8 @@ export const workspaceService = {
 					}
 					return models;
 				};
-				if (Object.keys(localLinks).length > 0) {
-					workspaceStore.applySongLinkIds(localLinks, buildModels());
+				if (Object.keys(unchangedLocalLinks).length > 0) {
+					workspaceStore.applySongLinkIds(unchangedLocalLinks, buildModels());
 				}
 
 				// Re-read nodes so server conflicts compare against the

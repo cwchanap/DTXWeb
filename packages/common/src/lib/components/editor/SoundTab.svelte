@@ -64,6 +64,11 @@
 	onDestroy(store.currentSimfile.subscribe((value) => (simfile = value)));
 	onDestroy(store.activeNote.subscribe((value) => (activeNote = value)));
 
+	// Blob URLs backing in-flight audition playback; revoked on ended/error
+	// or when this tab is destroyed, never as soon as play() starts.
+	const pendingAudioRevokes = new Set<() => void>();
+	onDestroy(() => pendingAudioRevokes.forEach((revoke) => revoke()));
+
 	function showToastMessage(message: string, type: 'warning' | 'error' = 'warning') {
 		toastMessage = message;
 		toastType = type;
@@ -150,12 +155,23 @@
 					source.start();
 				} else {
 					const url = URL.createObjectURL(soundFile);
-					try {
-						const audio = new Audio(url);
-						audio.volume = volumeLevel;
-						await audio.play();
-					} finally {
+					const audio = new Audio(url);
+					audio.volume = volumeLevel;
+					let revoked = false;
+					const revoke = () => {
+						if (revoked) return;
+						revoked = true;
+						pendingAudioRevokes.delete(revoke);
 						URL.revokeObjectURL(url);
+					};
+					pendingAudioRevokes.add(revoke);
+					audio.addEventListener?.('ended', revoke, { once: true });
+					audio.addEventListener?.('error', revoke, { once: true });
+					try {
+						await audio.play();
+					} catch (error) {
+						revoke();
+						throw error;
 					}
 				}
 			} catch (error) {
@@ -165,15 +181,16 @@
 	}
 
 	function changeFile(chip: SoundChip, file?: File) {
+		const nextFileName = file ? file.name : chip.fileName;
 		const updated = new SoundChip(
 			chip.label,
 			chip.id,
 			chip.volume,
 			chip.position,
-			chip.fileName,
+			nextFileName,
 			file
 		);
-		if (loadLocalFile) updated.fileName = chip.fileName;
+		if (loadLocalFile) updated.fileName = nextFileName;
 		store.currentSoundChip.set(soundChips.map((c) => (c.id === chip.id ? updated : c)));
 	}
 

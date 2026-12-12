@@ -160,6 +160,39 @@ describe('AppShell', () => {
 		expect(replacementRow).toHaveFocus();
 	});
 
+	it('does not steal focus from a detail field when crossing the shell breakpoint', async () => {
+		window.innerWidth = 1400;
+		let resizeCallback: ResizeObserverCallback | undefined;
+		const originalResizeObserver = global.ResizeObserver;
+		global.ResizeObserver = vi.fn().mockImplementation(function (
+			this: unknown,
+			cb: ResizeObserverCallback
+		) {
+			resizeCallback = cb;
+			Object.assign(this, { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() });
+		}) as unknown as typeof ResizeObserver;
+		try {
+			selectAnySong();
+			render(AppShell);
+			const pane = await screen.findByRole('region', { name: 'Song details' });
+			const input = document.createElement('input');
+			pane.append(input);
+			input.focus();
+			expect(input).toHaveFocus();
+
+			// Wide -> narrow across the 760px breakpoint, mid-typing.
+			resizeCallback?.(
+				[{ contentRect: { width: 700 } }] as unknown as ResizeObserverEntry[],
+				{} as ResizeObserver
+			);
+			await tick();
+
+			expect(input).toHaveFocus();
+		} finally {
+			global.ResizeObserver = originalResizeObserver;
+		}
+	});
+
 	it('keeps a visible focus style on the detail focus target', () => {
 		selectAnySong();
 		render(AppShell);

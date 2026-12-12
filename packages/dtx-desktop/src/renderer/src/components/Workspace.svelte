@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { workspaceStore, type TreeNode } from '../stores/workspaceStore';
 	import { matchesLibrarySearch } from '../lib/libraryTree';
 	import { workspaceService } from '../services/workspaceService';
@@ -24,6 +24,17 @@
 	$effect(() => {
 		scrollTop = view.scrollTop;
 		if (contents) contents.scrollTop = scrollTop;
+		// A reveal (e.g. "Open local song") remounts Workspace; scrolling the
+		// selected row here, after the restore, stops the saved offset from
+		// undoing AppShell's scrollIntoView regardless of effect order.
+		const selectedPath = untrack(() => $workspaceStore.selectedSong?.path);
+		if (!selectedPath || !contents) return;
+		for (const row of contents.querySelectorAll<HTMLElement>('[data-song-path]')) {
+			if (row.getAttribute('data-song-path') === selectedPath) {
+				row.scrollIntoView?.({ block: 'nearest' });
+				break;
+			}
+		}
 	});
 	onDestroy(() => workspaceStore.saveLibraryView({ query: searchQuery, scrollTop }));
 

@@ -359,6 +359,21 @@ describe('DTXFile', () => {
 			expect(soundChips[1].fileName).toBe('snare.wav');
 		});
 
+		it.each([
+			['/home/author/wav', 'KICK.wav'], // absolute POSIX: WAVs sit next to the .dtx
+			['C:\\Users\\author\\wav', 'KICK.wav'], // absolute Windows drive
+			['../wav', 'KICK.wav'], // escapes the song folder
+			['wav/../drums', 'drums/KICK.wav'], // `..` that stays inside resolves
+			['.\\wav\\', 'wav/KICK.wav'],
+			['Audio\\', 'Audio/KICK.wav']
+		])('resolves #PATH_WAV "%s" as "%s" for local samples', async (pathWav, expected) => {
+			await dtxFile.parseFromText(`#PATH_WAV: ${pathWav}\n#WAV01: KICK.wav`);
+
+			const soundChips = dtxFile.parseSoundChips({ localPaths: true });
+
+			expect(soundChips[0].fileName).toBe(expected);
+		});
+
 		it('tolerates no-space colon form for VOLUME and POSITION', () => {
 			dtxFile.lines = ['#WAV01:kick.wav', '#VOLUME01:80', '#POSITION01:50'];
 

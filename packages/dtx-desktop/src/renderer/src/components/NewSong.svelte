@@ -114,22 +114,29 @@
 		workspaceStore.closeNewSongForm();
 	}
 
-	const loadSongAncestors = async (songPath: string): Promise<void> => {
+	const loadSongAncestors = async (
+		songPath: string,
+		shouldContinue: () => boolean = () => componentMounted
+	): Promise<void> => {
 		const separator = isWindowsPath(songPath) ? '\\' : '/';
 		const rootAncestor = get(workspaceStore).treeStructure.find(
 			(node) => node.path === songPath || songPath.startsWith(`${node.path}${separator}`)
 		);
 		if (!rootAncestor || rootAncestor.path === songPath) return;
 
+		if (!shouldContinue()) return;
 		await workspaceService.expandTreeNode(rootAncestor.path);
+		if (!shouldContinue()) return;
 		let ancestorPath = rootAncestor.path;
 		const segments = songPath
 			.slice(rootAncestor.path.length + 1)
 			.split(separator)
 			.filter(Boolean);
 		for (const segment of segments.slice(0, -1)) {
+			if (!shouldContinue()) return;
 			ancestorPath = `${ancestorPath}${separator}${segment}`;
 			await workspaceService.expandTreeNode(ancestorPath);
+			if (!shouldContinue()) return;
 		}
 	};
 
@@ -207,7 +214,10 @@
 
 			// A restored search can hide the new folder; reveal it without opening details.
 			if (isCreationWorkspaceCurrent()) {
-				await loadSongAncestors(result.songFolderPath);
+				await loadSongAncestors(
+					result.songFolderPath,
+					() => componentMounted && isCreationWorkspaceCurrent()
+				);
 			}
 			if (!componentMounted) return;
 			if (isCreationWorkspaceCurrent()) {

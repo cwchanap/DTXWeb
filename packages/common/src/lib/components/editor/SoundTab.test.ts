@@ -318,6 +318,63 @@ describe('SoundTab component', () => {
 		await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(file));
 	});
 
+	it('keeps the blob URL alive until playback ends, then revokes it', async () => {
+		const handlers = new Map<string, () => void>();
+		const audio = {
+			volume: 1,
+			play: vi.fn().mockResolvedValue(undefined),
+			addEventListener: vi.fn((event: string, cb: () => void) => handlers.set(event, cb))
+		};
+		vi.stubGlobal(
+			'Audio',
+			vi.fn(function (this: object) {
+				Object.assign(this, audio);
+			})
+		);
+		(URL as unknown as Record<string, unknown>).createObjectURL = vi.fn(() => 'blob:mock-url');
+		const revokeObjectURL = vi.fn();
+		(URL as unknown as Record<string, unknown>).revokeObjectURL = revokeObjectURL;
+		const file = new File(['content'], 'kick.wav', { type: 'audio/wav' });
+		setCurrentSoundChips([new MockSoundChip('kick', 1, 100, 0, 'kick.wav', file)]);
+
+		render(SoundTab);
+		await fireEvent.click(screen.getByText('kick.wav'));
+		await waitFor(() => expect(audio.play).toHaveBeenCalled());
+		// play() resolving only means playback started; revoking now would
+		// break long sounds partway through in WKWebView/WebView2.
+		expect(revokeObjectURL).not.toHaveBeenCalled();
+
+		handlers.get('ended')?.();
+		expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-url');
+	});
+
+	it('revokes the blob URL on destroy while playback is still running', async () => {
+		const audio = {
+			volume: 1,
+			play: vi.fn().mockResolvedValue(undefined),
+			addEventListener: vi.fn()
+		};
+		vi.stubGlobal(
+			'Audio',
+			vi.fn(function (this: object) {
+				Object.assign(this, audio);
+			})
+		);
+		(URL as unknown as Record<string, unknown>).createObjectURL = vi.fn(() => 'blob:mock-url');
+		const revokeObjectURL = vi.fn();
+		(URL as unknown as Record<string, unknown>).revokeObjectURL = revokeObjectURL;
+		const file = new File(['content'], 'kick.wav', { type: 'audio/wav' });
+		setCurrentSoundChips([new MockSoundChip('kick', 1, 100, 0, 'kick.wav', file)]);
+
+		const { unmount } = render(SoundTab);
+		await fireEvent.click(screen.getByText('kick.wav'));
+		await waitFor(() => expect(audio.play).toHaveBeenCalled());
+		expect(revokeObjectURL).not.toHaveBeenCalled();
+
+		unmount();
+		expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-url');
+	});
+
 	it('keeps desktop sample controls available from the compact sound list', async () => {
 		setCurrentSoundChips([new MockSoundChip('Snare', 2, 75, 0, 'snare.wav')]);
 		render(SoundTab, { props: { loadLocalFile: vi.fn() } });
@@ -455,10 +512,28 @@ describe('SoundTab component', () => {
 		setCurrentSoundChips([chip]);
 		render(SoundTab);
 		const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-		const newFile = new File(['audio'], 'newkick.wav', { type: 'audio/wav' });
+		const newFile = new File(['audio'], 'NewKick.WAV', { type: 'audio/wav' });
 		await fireEvent.change(fileInput, { target: { files: [newFile] } });
 		expect(mockStore.currentSoundChip.set).toHaveBeenCalledWith(
-			expect.arrayContaining([expect.objectContaining({ file: newFile })])
+			expect.arrayContaining([
+				expect.objectContaining({ file: newFile, fileName: 'newkick.wav' })
+			])
+		);
+	});
+
+	it('sets fileName from the chosen file for a new desktop sound, preserving case', async () => {
+		const chip = new MockSoundChip('', 1, 100, 0, '');
+		setCurrentSoundChips([chip]);
+		render(SoundTab, { props: { loadLocalFile: vi.fn() } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Sound 01 settings' }));
+		const newFile = new File(['audio'], 'KICK.WAV', { type: 'audio/wav' });
+		await fireEvent.change(screen.getByLabelText('Choose sound 01 file'), {
+			target: { files: [newFile] }
+		});
+		expect(mockStore.currentSoundChip.set).toHaveBeenCalledWith(
+			expect.arrayContaining([
+				expect.objectContaining({ id: 1, file: newFile, fileName: 'KICK.WAV' })
+			])
 		);
 	});
 

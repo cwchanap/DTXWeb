@@ -1299,7 +1299,7 @@
 								>
 									{#if isLinking}
 										<div
-											class="h-3 w-3 animate-spin rounded-full border border-[#16001a] border-t-transparent"
+											class="h-3 w-3 animate-spin rounded-full border border-current border-t-transparent"
 										></div>
 										Linking...
 									{:else}

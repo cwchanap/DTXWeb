@@ -809,6 +809,38 @@ describe('DesktopEditor', () => {
 			}
 		);
 
+		it('restores editor readiness when the imported chart fails validation', async () => {
+			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
+				folderPath: '/songs/multi',
+				songName: 'Multi Song'
+			});
+			mockDesktopHost.readFile.mockImplementation(async (filePath: string) =>
+				filePath.endsWith('.dtx')
+					? { kind: 'text', error: null, content: '#BPM:120\n#00011:01' }
+					: { kind: 'error', error: 'not found', content: '' }
+			);
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }]
+			});
+
+			render(DesktopEditor, { props: { simFileId: 'multi-song' } });
+			await editorLoaded();
+			await editorLoaded();
+			const play = screen.getByRole('button', { name: 'Play preview' });
+			await waitFor(() => expect(play).toBeEnabled());
+
+			// Editor.handleNoteImport catches its own failure and emits
+			// VALIDATION_ERROR without restarting, so EDITOR_LOADED never fires.
+			mockEventBus.on('note-import', () => {
+				mockEventBus.emit('validation-error', 'bad chart');
+			});
+			const selector = screen.getByRole('combobox');
+			await fireEvent.change(selector, { target: { value: 'adv.dtx' } });
+
+			await waitFor(() => expect(imports()).toHaveLength(2));
+			await waitFor(() => expect(play).toBeEnabled());
+		});
+
 		it('switches difficulty and loads the new DTX file when selector changes', async () => {
 			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
 				folderPath: '/songs/multi',

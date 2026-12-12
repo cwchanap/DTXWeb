@@ -88,7 +88,10 @@
 			else if (selectedCloudSimFileId)
 				returnFocus = { kind: 'cloud', key: selectedCloudSimFileId };
 			const row = returnFocus ? resolveReturnFocus(returnFocus) : null;
-			if (mode === 'wide') {
+			// Untracked: reading `mode` here would re-run this when the window
+			// crosses a shell breakpoint and steal focus from a detail field
+			// mid-typing; selection changes still re-run it via the read above.
+			if (untrack(() => mode) === 'wide') {
 				row?.scrollIntoView?.({ block: 'nearest' });
 			} else {
 				detailPane?.focus({ preventScroll: true });

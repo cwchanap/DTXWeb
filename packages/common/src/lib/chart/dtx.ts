@@ -188,9 +188,26 @@ export class DTXFile {
 
 	parseSoundChips({ localPaths = false } = {}) {
 		const wavLines = this.lines.filter((line) => line.startsWith('#WAV'));
-		const dir = localPaths
-			? this.pathWav?.replaceAll('\\', '/').split('/').filter(Boolean).join('/')
-			: undefined;
+		// Only a #PATH_WAV that stays inside the song folder prefixes local
+		// samples. Absolute author-machine paths and `..` escapes are ignored
+		// so bare file names next to the .dtx keep resolving.
+		const localWavDir = (pathWav?: string): string | undefined => {
+			if (!pathWav) return undefined;
+			const normalized = pathWav.replaceAll('\\', '/');
+			if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) return undefined;
+			const segments: string[] = [];
+			for (const segment of normalized.split('/')) {
+				if (!segment || segment === '.') continue;
+				if (segment === '..') {
+					if (segments.length === 0) return undefined;
+					segments.pop();
+					continue;
+				}
+				segments.push(segment);
+			}
+			return segments.length > 0 ? segments.join('/') : undefined;
+		};
+		const dir = localPaths ? localWavDir(this.pathWav) : undefined;
 
 		// Extract the value after the first colon, trimming whitespace. Tolerates
 		// both `: ` (standard DTX) and `:` (no-space, e.g. `#WAV01:kick.wav`),

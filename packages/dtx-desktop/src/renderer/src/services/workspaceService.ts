@@ -34,6 +34,9 @@ const beginWorkspaceTransition = (): number => {
 	// A previous root/view's Drive candidates must never linger into the new
 	// view, where "Link all" could confirm songs the user is not looking at.
 	workspaceStore.clearDriveCandidates();
+	// Also supersede the offer identity so an in-flight restore confirmation
+	// cannot apply or repopulate state under the new view.
+	linkingService.invalidateRestoreOfferSet();
 	workspaceStore.setDriveRestoreCandidates([]);
 	return workspaceTransitionGeneration;
 };
@@ -533,6 +536,9 @@ export const workspaceService = {
 				if (!isCurrent()) return;
 				// Discovery restored server links directly; any restore-step
 				// offer from a previous (gated-off) pass is now superseded.
+				// Advance the offer identity BEFORE clearing so a confirmation
+				// already in flight fails its post-await guard.
+				linkingService.invalidateRestoreOfferSet();
 				workspaceStore.setDriveRestoreCandidates([]);
 
 				// A fresh tree load (initial/subworkspace view) replaces the

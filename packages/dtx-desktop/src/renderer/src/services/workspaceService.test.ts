@@ -110,7 +110,8 @@ vi.mock('./linkingService', () => ({
 			return out;
 		},
 		discoverCandidates: vi.fn().mockResolvedValue([]),
-		collectRestoreCandidates: vi.fn().mockResolvedValue([])
+		collectRestoreCandidates: vi.fn().mockResolvedValue([]),
+		invalidateRestoreOfferSet: vi.fn()
 	}
 }));
 
@@ -712,6 +713,9 @@ describe('WorkspaceService', () => {
 				{ '/test/path/TestSong': 'sim-server' },
 				expect.any(Map)
 			);
+			// Successful discovery supersedes the previous offer identity
+			// before clearing the restore set.
+			expect(linkingService.invalidateRestoreOfferSet).toHaveBeenCalled();
 		});
 
 		it('does nothing while signed out', async () => {

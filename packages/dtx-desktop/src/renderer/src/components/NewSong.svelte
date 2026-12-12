@@ -1,11 +1,13 @@
 <script lang="ts">
-	import { workspaceStore } from '../stores/workspaceStore';
+	import { workspaceStore, type TreeNode } from '../stores/workspaceStore';
 	import { templateStore, type Template } from '../stores/templateStore';
 	import { Folder, ArrowLeft, Music, FileText, X } from '@lucide/svelte';
 	import { onMount } from 'svelte';
+	import { get } from 'svelte/store';
 	import { desktopHost } from '../services/desktopHost';
 	import { workspaceService } from '../services/workspaceService';
 	import { sanitizeName } from '../lib/sanitizeName';
+	import { isWindowsPath } from '../utils/fileUtils';
 
 	let songName = $state('');
 	let folderName = $state('');
@@ -112,6 +114,37 @@
 		workspaceStore.closeNewSongForm();
 	}
 
+	const findNodeByPath = (nodes: TreeNode[], path: string): TreeNode | null => {
+		for (const node of nodes) {
+			if (node.path === path) return node;
+			const child = findNodeByPath(node.children, path);
+			if (child) return child;
+		}
+		return null;
+	};
+
+	const findSongOrAncestor = (
+		nodes: TreeNode[],
+		songPath: string,
+		separator: string
+	): TreeNode | null =>
+		nodes.find(
+			(node) => node.path === songPath || songPath.startsWith(`${node.path}${separator}`)
+		) ?? null;
+
+	const loadSongAncestors = async (songPath: string): Promise<void> => {
+		const separator = isWindowsPath(songPath) ? '\\' : '/';
+		let ancestor = findSongOrAncestor(get(workspaceStore).treeStructure, songPath, separator);
+
+		while (ancestor && ancestor.path !== songPath) {
+			await workspaceService.expandTreeNode(ancestor.path);
+			const current = findNodeByPath(get(workspaceStore).treeStructure, ancestor.path);
+			const next = current ? findSongOrAncestor(current.children, songPath, separator) : null;
+			if (!next) return;
+			ancestor = next;
+		}
+	};
+
 	async function createSong() {
 		if (!songName.trim()) {
 			error = 'Please enter a song name';
@@ -159,6 +192,9 @@
 		error = '';
 		const creationWorkspacePath = workspaceState.path;
 		const creationSubWorkspace = workspaceState.currentSubWorkspace;
+		const isCreationWorkspaceCurrent = () =>
+			workspaceState.path === creationWorkspacePath &&
+			workspaceState.currentSubWorkspace === creationSubWorkspace;
 
 		try {
 			// Create the song using the consolidated IPC call
@@ -182,10 +218,11 @@
 			if (!componentMounted) return;
 
 			// A restored search can hide the new folder; reveal it without opening details.
-			if (
-				workspaceState.path === creationWorkspacePath &&
-				workspaceState.currentSubWorkspace === creationSubWorkspace
-			) {
+			if (isCreationWorkspaceCurrent()) {
+				await loadSongAncestors(result.songFolderPath);
+			}
+			if (!componentMounted) return;
+			if (isCreationWorkspaceCurrent()) {
 				workspaceStore.revealSong({
 					name: sanitizedFolderName,
 					path: result.songFolderPath,

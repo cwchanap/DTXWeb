@@ -85,7 +85,9 @@ vi.mock('../services/linkingService', () => ({
 		confirmCandidates: vi.fn().mockResolvedValue({ linked: [], failed: [] }),
 		confirmRestoreCandidates: vi
 			.fn()
-			.mockResolvedValue({ linked: [], failed: [], stopped: false })
+			.mockResolvedValue({ linked: [], failed: [], stopped: false }),
+		captureGeneration: vi.fn().mockReturnValue(1),
+		isGenerationCurrent: vi.fn().mockReturnValue(true)
 	}
 }));
 

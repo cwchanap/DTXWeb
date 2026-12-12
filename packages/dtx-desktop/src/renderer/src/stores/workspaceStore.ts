@@ -57,6 +57,8 @@ export interface DriveRestoreCandidate {
 	ownerId: string;
 	/** Workspace root the validation ran under. */
 	workspacePath: string;
+	/** Offer-set generation: a newer collection supersedes this offer. */
+	offerGeneration: number;
 }
 
 export interface WorkspaceState {

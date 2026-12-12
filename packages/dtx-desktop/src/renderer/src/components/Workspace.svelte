@@ -65,10 +65,14 @@
 		const capturedPath = workspacePath;
 		const capturedSubWorkspace = currentSubWorkspace;
 		const capturedUserId = $authStore.user?.id ?? null;
+		// Scope generation: an A→B→A subworkspace switch passes every value
+		// comparison but must still invalidate the confirmation.
+		const generationToken = linkingService.captureGeneration();
 		const isCurrent = () =>
 			workspacePath === capturedPath &&
 			currentSubWorkspace === capturedSubWorkspace &&
-			($authStore.user?.id ?? null) === capturedUserId;
+			($authStore.user?.id ?? null) === capturedUserId &&
+			linkingService.isGenerationCurrent(generationToken);
 		try {
 			const { failed, stopped } = await linkingService.confirmRestoreCandidates(
 				restoreCandidates,

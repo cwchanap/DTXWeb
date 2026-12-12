@@ -2,6 +2,13 @@ import { XAaudioContext } from '../../browser/audioDecoder';
 import type { SoundChip } from '../../chart/dtx';
 
 export const getSoundCacheKey = (soundChip: SoundChip): string => {
+	// A chip with an explicitly assigned File (picked in SoundTab) must not
+	// share a cache identity with another WAV ID that merely references the
+	// same filename: the picked bytes can differ from the provider file.
+	// Provider-backed chips keep filename deduplication.
+	if (soundChip.file) {
+		return `soundchip_file_${soundChip.id}_${soundChip.fileName}`;
+	}
 	return `soundchip_${soundChip.fileName}`;
 };
 

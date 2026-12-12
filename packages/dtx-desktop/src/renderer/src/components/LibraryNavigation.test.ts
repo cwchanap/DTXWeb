@@ -1,13 +1,39 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { tick } from 'svelte';
-import { workspaceStore } from '../stores/workspaceStore';
+import { workspaceStore, type TreeNode } from '../stores/workspaceStore';
 import { workspaceService } from '../services/workspaceService';
 import Workspace from './Workspace.svelte';
 
 vi.mock('@lucide/svelte');
 vi.mock('./WorkspaceBookmarksMenu.svelte', () => ({ default: vi.fn() }));
-vi.mock('../services/linkingService', () => ({ linkingService: {} }));
+// Workspace.svelte calls these in $deriveds at render; stub them faithfully
+// (same semantics as Workspace.test.ts) so navigation assertions run for real.
+vi.mock('../services/linkingService', () => ({
+	linkingService: {
+		collectLoadedSongNodes: (nodes: TreeNode[]): TreeNode[] => {
+			const out: TreeNode[] = [];
+			const walk = (list: TreeNode[]) =>
+				list.forEach((n) => {
+					if (n.containsDtxFiles) out.push(n);
+					walk(n.children ?? []);
+				});
+			walk(nodes);
+			return out;
+		},
+		isBatchConfirmable: (c: {
+			status: string;
+			conflictSimfileId: string | null;
+			folderId: string | null;
+			linkedSimfileId: string | null;
+			candidateSimfileId: string | null;
+		}) =>
+			c.status === 'UNIQUE' &&
+			c.conflictSimfileId === null &&
+			!!c.folderId &&
+			!!(c.linkedSimfileId ?? c.candidateSimfileId)
+	}
+}));
 vi.mock('../services/workspaceService', () => ({
 	workspaceService: {
 		loadTreeStructure: vi.fn(),

@@ -417,16 +417,41 @@ describe('linkingService discovery', () => {
 		expect(workspaceStore.removeDriveCandidate).toHaveBeenCalledWith('/ws/SongA');
 	});
 
-	it('failed confirmation keeps the candidate and writes no device link', async () => {
-		mockHost.linkBackupFolder.mockResolvedValue({ success: false, error: 'CONFLICT' });
+	it('failed confirmation keeps the candidate, writes no device link, and surfaces the server error', async () => {
+		mockHost.linkBackupFolder.mockResolvedValue({
+			success: false,
+			error: 'Backup folder is already linked to another simfile',
+			code: 'CONFLICT',
+			existingSimfileId: 'sim-other'
+		});
 		const [candidate] = linkingService.buildCandidates(
 			[makeNode({})],
 			[result({ linkedSimfileId: 'sim-9' })],
 			new Map()
 		);
-		expect(await linkingService.confirmCandidate(candidate)).toBe(false);
+		await expect(linkingService.confirmCandidate(candidate)).rejects.toThrow(
+			/already linked to another simfile \(simfile sim-other\)/
+		);
 		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(mockHost.setWorkspaceSongLinkIfCurrent).not.toHaveBeenCalled();
 		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+	});
+
+	it('server failure after a scope switch is suppressed, not surfaced', async () => {
+		mockHost.linkBackupFolder.mockImplementation(async () => {
+			mockScope.userId = 'user-2';
+			return {
+				success: false,
+				error: 'Backup folder is not available under the current Drive backup root'
+			};
+		});
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({})],
+			[result({ linkedSimfileId: 'sim-9' })],
+			new Map()
+		);
+		await expect(linkingService.confirmCandidate(candidate)).resolves.toBe(false);
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
 	});
 
 	it('explicit relink passes replace:true to the server contract', async () => {

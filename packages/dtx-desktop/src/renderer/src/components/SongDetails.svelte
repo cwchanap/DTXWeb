@@ -12,7 +12,7 @@
 	import { ChartDetail } from '@dtx/common/components';
 	import { isValidDtxFile } from '@dtx/common';
 	import type { SimfileModel, SimfileDtxFile } from '@dtx/common';
-	import { onDestroy } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import dayjs from 'dayjs';
 	import CloudSongAutocomplete from '$lib/components/CloudSongAutocomplete.svelte';
 	import { simFileService } from '$lib/services/simFileService';
@@ -338,6 +338,13 @@
 	// account, workspace, or A→B→A) supersedes any response still in flight,
 	// so a stale null can never be recorded as confirmed-null.
 	let statusRequestSeq = 0;
+	// Bumped on return from the browser setup flow to force a fresh status
+	// lookup: the effect's scope key does not change during setup, so
+	// without this the panel would keep showing reconnect-required.
+	let statusRefreshSeq = $state(0);
+	// Set when the browser setup flow is opened; consumed by the focus
+	// listener below so the refetch happens once, on return.
+	let awaitingDriveSetupReturn = false;
 	// Sequence of the lookup that successfully confirmed null. Confirmed-null
 	// (and the direct-native unlink path) is only valid while no newer lookup
 	// has started.
@@ -471,10 +478,10 @@
 		// Fetch token = song/scope key PLUS the current request generation.
 		// The token stored below is for the ACTIVE (incremented) generation,
 		// so a same-key effect re-run does not start a redundant lookup.
-		const fetchToken = `${key}\u0000${statusRequestSeq}`;
+		const fetchToken = `${key}\u0000${statusRequestSeq}\u0000${statusRefreshSeq}`;
 		if (backupFetchToken === fetchToken) return;
 		const requestSeq = ++statusRequestSeq;
-		backupFetchToken = `${key}\u0000${requestSeq}`;
+		backupFetchToken = `${key}\u0000${requestSeq}\u0000${statusRefreshSeq}`;
 		// A replacement lookup supersedes any previously confirmed null:
 		// direct-native unlink stays disabled until the fresh lookup
 		// confirms null again.
@@ -794,10 +801,24 @@
 	};
 
 	const handleOpenAccountDriveSettings = (): void => {
+		awaitingDriveSetupReturn = true;
 		void desktopHost.openAccountDriveSettings().catch((error) => {
+			awaitingDriveSetupReturn = false;
 			console.warn('Failed to open Drive backup settings:', error);
 		});
 	};
+
+	// Returning from the web setup browser flow refetches this song's
+	// status (the scope-keyed effect above would not re-run on its own).
+	onMount(() => {
+		const onFocus = () => {
+			if (!awaitingDriveSetupReturn) return;
+			awaitingDriveSetupReturn = false;
+			statusRefreshSeq += 1;
+		};
+		window.addEventListener('focus', onFocus);
+		return () => window.removeEventListener('focus', onFocus);
+	});
 
 	// Settings store subscription for export directory
 	let currentSettings = $state({ exportDirectory: '~/Downloads' });

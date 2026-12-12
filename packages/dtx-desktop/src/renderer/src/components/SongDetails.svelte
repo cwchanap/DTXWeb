@@ -612,6 +612,13 @@
 		const localActionKey = getLocalSongActionKey(song, $workspaceStore.path || '');
 		const localAction = beginLocalSongAction(localActionKey, 'backup');
 		if (!localAction) return false;
+		// Supersede any pending status read: its pre-mutation response must
+		// not land after the mutation and overwrite the new state (a delayed
+		// null would otherwise be recorded as confirmed-null and send the
+		// next unlink down the local-only path, leaving the server link).
+		statusRequestSeq += 1;
+		confirmedNullSeq = -1;
+		driveBackupLookupPending = false;
 		driveBackupError = null;
 		try {
 			return await action();

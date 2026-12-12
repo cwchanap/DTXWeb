@@ -3786,6 +3786,44 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 	});
 
+	it('a delayed pre-link null status does not overwrite a manual link made while the lookup was pending', async () => {
+		const statusPending = deferred<null>();
+		mockDesktopHost.simfileDriveBackup.mockReturnValueOnce(statusPending.promise);
+		render(SongDetails, { props: { song: linkedSong() } });
+
+		// The manual-link control is enabled while the initial status lookup
+		// is still in flight.
+		const input = await screen.findByLabelText('Backup folder ID or URL');
+		await waitFor(() => {
+			expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledWith('sim-1');
+		});
+		await fireEvent.input(input, {
+			target: { value: 'https://drive.google.com/drive/folders/manual-1?usp=sharing' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Link by folder ID/URL' }));
+		await waitFor(() => {
+			expect(mockDesktopHost.linkBackupFolder).toHaveBeenCalledWith({
+				simfileId: 'sim-1',
+				folderId: 'manual-1',
+				replace: false
+			});
+		});
+		await screen.findByText(/Linked to Drive backup folder/);
+
+		// The pre-link lookup finally lands with null: it must not overwrite
+		// the successful link or be recorded as confirmed-null.
+		statusPending.resolve(null);
+		await tick();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(screen.getByText(/Linked to Drive backup folder/)).toBeInTheDocument();
+
+		// Unlink therefore takes the server path, not the local-only path.
+		await fireEvent.click(screen.getByRole('button', { name: /Unlink Drive backup/i }));
+		await waitFor(() => {
+			expect(mockDesktopHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-1');
+		});
+	});
+
 	it('linked backup folder opens in Drive via the validated opener', async () => {
 		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
 			simfileId: 'sim-1',

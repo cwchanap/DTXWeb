@@ -101,10 +101,13 @@ describe('Desktop workspace library', () => {
 		this.timeout(nativeFolderDialogTimeoutMs * 2 + 90_000);
 
 		await $('button[aria-label="Clear workspace"]').click();
-		await waitForUiDisplayed('p', {
-			text: 'Select a root folder for your DTX files workspace',
-			timeoutMsg: 'Expected the empty workspace state after clearing the native root'
-		});
+		await waitForUiDisplayed(
+			'[data-testid="empty-workspace"] button[aria-label="Workspace menu"]',
+			{
+				timeoutMsg:
+					'Expected the workspace menu in the empty library after clearing the native root'
+			}
+		);
 		await browser.waitUntil(async () => (await getWorkspaceRoot()) === null, {
 			timeoutMsg: 'Expected the native workspace root to become null after Clear workspace'
 		});

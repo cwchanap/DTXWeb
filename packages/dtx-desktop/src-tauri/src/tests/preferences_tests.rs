@@ -1394,10 +1394,7 @@ async fn song_link_set_refuses_mismatched_expected_scope() {
         )
         .await
         .unwrap();
-        assert!(
-            read.is_empty(),
-            "unexpected entry for {user_id} at {root:?}"
-        );
+        assert!(read.is_empty(), "unexpected entry present");
     }
 
     // A non-canonical spelling of the SAME root still matches (expected

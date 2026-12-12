@@ -977,45 +977,46 @@ builder.mutationField('linkBackupFolder', (t) =>
 				folderId
 			);
 
-			if (currentSource !== folderId) {
-				try {
-					// Conditional write (fix round 1): only lands while the source
-					// still equals the value read above AND the validated
-					// settings snapshot is still current — a concurrent link or
-					// settings change between validation and write surfaces as
-					// CONFLICT instead of silently overwriting.
-					await setSimfileDriveSource(ctx.db, numeric, userId, folderId, {
-						expectedSourceFolderId: currentSource,
-						settings: settingsGuard
-					});
-				} catch (error) {
-					if (
-						isGuardFailure(error, 'Drive backup configuration changed') ||
-						isGuardFailure(error, 'Drive backup grant changed')
-					) {
-						throw driveOpError(
-							'Drive backup configuration or grant changed during link; retry',
-							'CONFLICT'
-						);
-					}
-					if (isGuardFailure(error, 'Drive backup source changed')) {
-						throw sourceConflictError(
-							'Simfile backup link changed during link; reload and retry'
-						);
-					}
-					if (isDriveSourceUniqueViolation(error)) {
-						// Lost a concurrent link race: name the owned holder if any.
-						const holders = await findSimfileIdsByDriveSourceFolderIds(ctx.db, userId, [
-							folderId
-						]);
-						const holderId = holders.get(folderId);
-						throw sourceConflictError(
-							'Backup folder is already linked to another simfile',
-							holderId === undefined ? undefined : String(holderId)
-						);
-					}
-					throw error;
+			// Conditional write (fix round 1): only lands while the source
+			// still equals the value read above AND the validated settings
+			// snapshot is still current — a concurrent link/unlink or
+			// settings change between validation and write surfaces as
+			// CONFLICT instead of silently overwriting. Same-folder
+			// confirmations run it too: writing the current value back is
+			// idempotent when nothing moved, and a source change during
+			// validation must not return a stale LINKED.
+			try {
+				await setSimfileDriveSource(ctx.db, numeric, userId, folderId, {
+					expectedSourceFolderId: currentSource,
+					settings: settingsGuard
+				});
+			} catch (error) {
+				if (
+					isGuardFailure(error, 'Drive backup configuration changed') ||
+					isGuardFailure(error, 'Drive backup grant changed')
+				) {
+					throw driveOpError(
+						'Drive backup configuration or grant changed during link; retry',
+						'CONFLICT'
+					);
 				}
+				if (isGuardFailure(error, 'Drive backup source changed')) {
+					throw sourceConflictError(
+						'Simfile backup link changed during link; reload and retry'
+					);
+				}
+				if (isDriveSourceUniqueViolation(error)) {
+					// Lost a concurrent link race: name the owned holder if any.
+					const holders = await findSimfileIdsByDriveSourceFolderIds(ctx.db, userId, [
+						folderId
+					]);
+					const holderId = holders.get(folderId);
+					throw sourceConflictError(
+						'Backup folder is already linked to another simfile',
+						holderId === undefined ? undefined : String(holderId)
+					);
+				}
+				throw error;
 			}
 			return linkedInfo(numeric, folderId, folderName);
 		}

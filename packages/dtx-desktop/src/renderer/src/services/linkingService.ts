@@ -397,6 +397,9 @@ export const linkingService = {
 			// but this confirmation must not present as fully linked —
 			// no store application, and callers show the device error.
 			console.warn('Failed to persist device song link:', error);
+			// The server association landed before the device failure:
+			// invalidate any cached SongDetails status for this song.
+			workspaceStore.bumpDriveLinkMutationSeq();
 			throw new Error(
 				'Drive backup link was saved on the server, but could not be saved on this device.'
 			);
@@ -407,10 +410,12 @@ export const linkingService = {
 			// Newer device association preserved: apply nothing over it. The
 			// server association landed, so the candidate is consumed;
 			// rediscovery surfaces the divergence as an explicit conflict.
+			workspaceStore.bumpDriveLinkMutationSeq();
 			workspaceStore.removeDriveCandidate(candidate.path);
 			return true;
 		}
 		workspaceStore.applySongLinkIds({ [candidate.path]: simfileId }, modelsById());
+		workspaceStore.bumpDriveLinkMutationSeq();
 		workspaceStore.removeDriveCandidate(candidate.path);
 		return true;
 	},

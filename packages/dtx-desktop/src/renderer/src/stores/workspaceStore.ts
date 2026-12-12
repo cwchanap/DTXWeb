@@ -85,6 +85,10 @@ export interface WorkspaceState {
 	driveCandidates: DriveLinkCandidate[];
 	driveLoadedSongCount: number;
 	driveRestoreCandidates: DriveRestoreCandidate[];
+	// Bumped whenever a Drive backup association is written through the
+	// service layer (batch or individual confirmations), so an open
+	// SongDetails panel can invalidate its cached backup status.
+	driveLinkMutationSeq: number;
 }
 
 export type GoogleDriveFields = {
@@ -109,7 +113,8 @@ const initialState: WorkspaceState = {
 	activeSection: 'library',
 	driveCandidates: [],
 	driveLoadedSongCount: 0,
-	driveRestoreCandidates: []
+	driveRestoreCandidates: [],
+	driveLinkMutationSeq: 0
 };
 
 // Helper function to update tree nodes recursively
@@ -216,6 +221,8 @@ function createWorkspaceStore() {
 				...state,
 				driveCandidates: state.driveCandidates.filter((c) => c.path !== folderPath)
 			})),
+		bumpDriveLinkMutationSeq: () =>
+			update((state) => ({ ...state, driveLinkMutationSeq: state.driveLinkMutationSeq + 1 })),
 		applySongLinkIds: (
 			linksByPath: Record<string, string>,
 			modelsById: Map<string, SimfileModel>

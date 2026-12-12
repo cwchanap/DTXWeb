@@ -827,6 +827,118 @@ describe('WorkspaceService', () => {
 			expect(workspaceStore.setDriveCandidates).toHaveBeenCalledTimes(1);
 		});
 
+		it('merge-mode discovery covers the whole loaded tree so a superseded expansion still gets candidates', async () => {
+			mockAuthState.user = { id: 'user-1' };
+			const nodeA = { ...songNode, name: 'SongA', path: '/test/path/SongA' };
+			const nodeB = { ...songNode, name: 'SongB', path: '/test/path/SongB' };
+			const state = { ...loadedState, treeStructure: [nodeA, nodeB] };
+			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {
+				callback(state);
+				return vi.fn();
+			});
+			const older = createDeferred<unknown>();
+			const candidateFor = (path: string) =>
+				({
+					path,
+					name: path.split('/').pop(),
+					status: 'UNIQUE',
+					folderId: 'folder-1',
+					folderName: 'Folder',
+					linkedSimfileId: `sim-${path}`,
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}) as never;
+			vi.mocked(linkingService.discoverCandidates)
+				.mockReturnValueOnce(older.promise as never)
+				.mockImplementationOnce(
+					async (nodes: Array<{ path: string }>) =>
+						nodes.map((n) => candidateFor(n.path)) as never
+				);
+			// Two rapid expands: the second supersedes the first request.
+			workspaceService.hydrateDriveLinks([nodeA], 'merge');
+			workspaceService.hydrateDriveLinks([nodeB], 'merge');
+
+			await vi.waitFor(() =>
+				expect(linkingService.discoverCandidates).toHaveBeenCalledTimes(2)
+			);
+			// The superseding request covers the ENTIRE loaded tree, so the
+			// first expansion's songs are not lost with the stale discard.
+			const secondNodes = vi.mocked(linkingService.discoverCandidates).mock
+				.calls[1][0] as Array<{
+				path: string;
+			}>;
+			expect(secondNodes.map((n) => n.path)).toEqual([
+				'/test/path/SongA',
+				'/test/path/SongB'
+			]);
+			await flushPromises();
+			await flushPromises();
+			expect(workspaceStore.setDriveCandidates).toHaveBeenCalledWith(
+				expect.arrayContaining([
+					expect.objectContaining({ path: '/test/path/SongA' }),
+					expect.objectContaining({ path: '/test/path/SongB' })
+				]),
+				2
+			);
+
+			older.resolve('stale');
+			await flushPromises();
+			expect(linkingService.collectRestoreCandidates).not.toHaveBeenCalled();
+			expect(workspaceStore.setDriveCandidates).toHaveBeenCalledTimes(1);
+		});
+
+		it('merge-mode gated-off restore collection rebuilds offers for the whole loaded tree', async () => {
+			mockAuthState.user = { id: 'user-1' };
+			const nodeA = { ...songNode, name: 'SongA', path: '/test/path/SongA' };
+			const nodeB = { ...songNode, name: 'SongB', path: '/test/path/SongB' };
+			// Only A is loaded for the first expansion; B enters the tree
+			// when its folder is expanded below.
+			const state = { ...loadedState, treeStructure: [nodeA] };
+			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {
+				callback(state);
+				return vi.fn();
+			});
+			vi.mocked(linkingService.discoverCandidates).mockResolvedValue(null);
+			vi.mocked(linkingService.collectRestoreCandidates).mockImplementation(
+				async (nodes: Array<{ path: string; name: string }>) =>
+					nodes.map((n) => ({
+						path: n.path,
+						name: n.name,
+						simfileId: `sim-v2-${n.path}`,
+						folderId: 'folder-1',
+						folderName: n.name
+					})) as never
+			);
+
+			workspaceService.hydrateDriveLinks([nodeA], 'merge');
+			await vi.waitFor(() =>
+				expect(workspaceStore.setDriveRestoreCandidates).toHaveBeenCalledWith([
+					expect.objectContaining({ path: '/test/path/SongA' })
+				])
+			);
+
+			// Expanding B (gated off again) rebuilds offers for the whole
+			// view: A's offer survives (recollected, new generation) and
+			// B's offer appears — the set is replaced, not appended to.
+			state.treeStructure = [nodeA, nodeB];
+			workspaceService.hydrateDriveLinks([nodeB], 'merge');
+			await vi.waitFor(() =>
+				expect(workspaceStore.setDriveRestoreCandidates).toHaveBeenLastCalledWith(
+					expect.arrayContaining([
+						expect.objectContaining({ path: '/test/path/SongA' }),
+						expect.objectContaining({ path: '/test/path/SongB' })
+					])
+				)
+			);
+			const lastOffers = vi
+				.mocked(workspaceStore.setDriveRestoreCandidates)
+				.mock.calls.at(-1)?.[0] as Array<{
+				path: string;
+			}>;
+			expect(lastOffers.map((o) => o.path)).toEqual(['/test/path/SongA', '/test/path/SongB']);
+		});
+
 		it('drops discovery results after an owner switch mid-flight', async () => {
 			mockAuthState.user = { id: 'user-1' };
 			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {

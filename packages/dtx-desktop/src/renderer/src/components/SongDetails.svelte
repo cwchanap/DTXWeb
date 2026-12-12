@@ -1234,6 +1234,11 @@
 		const targetPath = song.path;
 		const simfileId = song.linkedSimFileId;
 		const workspacePath = $workspaceStore.path || '';
+		// Initiating scope, bound into the update-time device-link persist
+		// below: an account/workspace switch while the server update is in
+		// flight must not rebind this scope to the new current one.
+		const ownerAtStart = currentOwnerId;
+		const workspaceAtStart = currentWorkspacePath;
 		const localActionKey = getLocalSongActionKey(targetSong, workspacePath);
 		const primaryOutcomeKey = getPrimaryOutcomeKey(targetSong, workspacePath);
 		if (currentDriveOperation) return;
@@ -1293,7 +1298,14 @@
 					// Persist before marking linked (see create path): failure
 					// surfaces through the update error banner instead of a
 					// console-only warning.
-					if (!(await persistSongLink(targetPath, simfileId))) {
+					if (
+						!(await persistSongLink(
+							targetPath,
+							simfileId,
+							ownerAtStart,
+							workspaceAtStart
+						))
+					) {
 						return {
 							success: false,
 							error: 'Song updated on the server, but the link on this device could not be saved.'

@@ -127,8 +127,11 @@
 			// candidate from a previous view must never be batch-confirmed.
 			if (!linkedByPath.has(candidate.path)) return false;
 			if (!linkingService.isBatchConfirmable(candidate)) return false;
-			const targetId = candidate.linkedSimfileId ?? candidate.candidateSimfileId;
-			return linkedByPath.get(candidate.path) !== targetId;
+			// Exclude only an existing SERVER association already pointing at
+			// the tree's id: a device-only link surfacing as candidateSimfileId
+			// still needs its backup association written by the batch.
+			const linkedId = candidate.linkedSimfileId;
+			return linkedId === null || linkedByPath.get(candidate.path) !== linkedId;
 		});
 	});
 

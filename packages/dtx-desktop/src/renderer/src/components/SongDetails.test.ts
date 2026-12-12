@@ -3510,6 +3510,56 @@ describe('SongDetails – Drive backup panel', () => {
 		);
 	});
 
+	it('binds update-time link persistence to the initiating account, not the current one', async () => {
+		const updatePending = deferred<{ success: boolean; data?: { title: string } }>();
+		mockDesktopHost.updateSimfileRecord.mockReturnValueOnce(updatePending.promise);
+		render(SongDetails, { props: { song: linkedSong() } });
+		await waitFor(() => {
+			expect(vi.mocked(ChartDetail).mock.calls.length).toBeGreaterThan(0);
+		});
+
+		const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+		const savePromise = props?.$$events?.onSave?.({
+			detail: {
+				displayId: 5,
+				publishDate: '2024-06-15',
+				isPublished: false,
+				downloadUrl: '',
+				videoPreviewUrl: ''
+			}
+		});
+		await waitFor(() => {
+			expect(mockDesktopHost.updateSimfileRecord).toHaveBeenCalledOnce();
+		});
+
+		// Sign in as B while A's update is still in flight.
+		authState = {
+			isAuthenticated: true,
+			isLoading: false,
+			user: { id: 'user-2' } as never,
+			error: null
+		};
+		notifyAuthListeners();
+		await tick();
+
+		updatePending.resolve({ success: true, data: { title: 'Updated Title' } });
+		await savePromise;
+		await tick();
+
+		// A's simfile ID must never be persisted under B, and A's updated
+		// model must not be reapplied to the store under B.
+		expect(mockDesktopHost.setWorkspaceSongLink).not.toHaveBeenCalledWith(
+			'/test/TestSong',
+			'sim-1',
+			'user-2',
+			expect.anything()
+		);
+		expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalledWith(
+			'/test/TestSong',
+			expect.objectContaining({ title: 'Updated Title' })
+		);
+	});
+
 	it('retains the local link when the server unlink fails', async () => {
 		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
 			simfileId: 'sim-1',

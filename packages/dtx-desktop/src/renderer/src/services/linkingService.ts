@@ -31,7 +31,9 @@ const currentExpectedScope = (): { ownerId: string; workspacePath: string } => (
 let scopeGeneration = 0;
 let requestGeneration = 0;
 const scopeKeyOf = (scope: { ownerId: string; workspacePath: string }): string =>
-	`${scope.ownerId}${String.fromCharCode(0)}${scope.workspacePath}`;
+	`${scope.ownerId}${String.fromCharCode(0)}${scope.workspacePath}${String.fromCharCode(0)}${
+		get(workspaceStore).currentSubWorkspace ?? ''
+	}`;
 let trackedScopeKey: string | null = null;
 let scopeTracking = false;
 let scopeSubscriptionsInstalled = false;
@@ -88,6 +90,20 @@ export const isLinkingRequestCurrent = (generation: number): boolean => {
 	ensureScopeSubscriptions();
 	return generation === requestGeneration;
 };
+
+// Restore-offer set generation: bumped on EVERY collection initiation.
+// Candidates carry the generation they were collected under; confirmation
+// refuses candidates from a superseded set and guards its writes/store
+// update against a newer collection starting mid-flight.
+let restoreOfferGeneration = 0;
+const beginRestoreOfferCollection = (): number => {
+	restoreOfferGeneration += 1;
+	return restoreOfferGeneration;
+};
+const isRestoreOfferGenerationCurrent = (generation: number): boolean =>
+	generation === restoreOfferGeneration;
+/** Current offer-set generation (read-only; used by confirmation/tests). */
+export const currentRestoreOfferGeneration = (): number => restoreOfferGeneration;
 
 const modelsById = (): Map<string, SimfileModel> => {
 	const map = new Map<string, SimfileModel>();
@@ -153,6 +169,8 @@ export const linkingService = {
 	captureGeneration: captureScopeGeneration,
 	/** Whether a captured scope generation is still current. */
 	isGenerationCurrent: isScopeGenerationCurrent,
+	/** Current restore-offer-set generation (see confirmRestoreCandidates). */
+	currentRestoreOfferGeneration,
 
 	/** Loaded song folders (nodes with DTX files) anywhere in the tree. */
 	collectLoadedSongNodes: (nodes: TreeNode[]): TreeNode[] => {
@@ -445,6 +463,7 @@ export const linkingService = {
 	): Promise<DriveRestoreCandidate[] | null> => {
 		const scopeToken = captureScopeGeneration();
 		const requestToken = captureLinkingGeneration();
+		const offerGeneration = beginRestoreOfferCollection();
 		const expected = currentExpectedScope();
 		const candidates: DriveRestoreCandidate[] = [];
 		for (const node of nodes) {
@@ -463,16 +482,18 @@ export const linkingService = {
 					// Bind the offer to the scope that validated it: it can
 					// only ever be confirmed under that same owner+workspace.
 					ownerId: expected.ownerId,
-					workspacePath: expected.workspacePath
+					workspacePath: expected.workspacePath,
+					offerGeneration
 				});
 			} catch {
 				// Not owned (FORBIDDEN/NOT_FOUND): never offered for restore.
 			}
-			// A newer collection or a scope switch discards this one.
+			// A newer collection or a scope/view switch discards this one.
 			if (
 				!isCurrent() ||
 				!isScopeGenerationCurrent(scopeToken) ||
-				!isLinkingRequestCurrent(requestToken)
+				!isLinkingRequestCurrent(requestToken) ||
+				!isRestoreOfferGenerationCurrent(offerGeneration)
 			)
 				return null;
 		}
@@ -493,14 +514,25 @@ export const linkingService = {
 	): Promise<{ linked: string[]; failed: string[]; stopped: boolean }> => {
 		const expected = currentExpectedScope();
 		const generation = captureScopeGeneration();
+		const offerGeneration = restoreOfferGeneration;
 		const scopeStillCurrent = () => {
 			const now = currentExpectedScope();
 			return (
 				now.ownerId === expected.ownerId &&
 				now.workspacePath === expected.workspacePath &&
-				isScopeGenerationCurrent(generation)
+				isScopeGenerationCurrent(generation) &&
+				isRestoreOfferGenerationCurrent(offerGeneration)
 			);
 		};
+		// The candidates must still be the CURRENT offer set: an older
+		// confirmation must never write or overwrite a newer collection.
+		if (candidates.some((candidate) => candidate.offerGeneration !== offerGeneration)) {
+			return {
+				linked: [],
+				failed: candidates.map((candidate) => candidate.path),
+				stopped: true
+			};
+		}
 		// Batch validation first: an offer must still be owned by the
 		// CURRENT server account immediately before any write. Offers that
 		// fail (or were bound to another scope) are dropped, never written.

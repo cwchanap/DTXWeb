@@ -263,6 +263,10 @@ export const linkingService = {
 		try {
 			results = await desktopHost.discoverBackupFolders(nodes.map((n) => n.path));
 		} catch (error) {
+			// A rejection after this request was superseded is still a STALE
+			// outcome, never a failure: returning null here would trigger the
+			// caller's restore fallback and cancel the newer request.
+			if (stale()) return 'stale';
 			console.warn('Drive backup discovery unavailable:', error);
 			return null;
 		}

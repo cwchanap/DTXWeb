@@ -3837,6 +3837,33 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 	});
 
+	it('refreshes backup status on return from browser setup', async () => {
+		mockDesktopHost.simfileDriveBackup
+			.mockResolvedValueOnce({
+				simfileId: 'sim-1',
+				folderId: 'folder-1',
+				folderName: 'Backup Folder',
+				status: 'RECONNECT_REQUIRED'
+			})
+			.mockResolvedValue({
+				simfileId: 'sim-1',
+				folderId: 'folder-1',
+				folderName: 'Backup Folder',
+				status: 'LINKED'
+			});
+		render(SongDetails, { props: { song: linkedSong() } });
+
+		const setupBtn = await screen.findByRole('button', { name: /Open Drive backup setup/i });
+		await fireEvent.click(setupBtn);
+		expect(mockDesktopHost.openAccountDriveSettings).toHaveBeenCalled();
+		expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledTimes(1);
+
+		// Returning to the app window refetches the selected song's status.
+		window.dispatchEvent(new Event('focus'));
+		await screen.findByText(/Linked to Drive backup folder/);
+		expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledTimes(2);
+	});
+
 	it('a delayed pre-link null status does not overwrite a manual link made while the lookup was pending', async () => {
 		const statusPending = deferred<null>();
 		mockDesktopHost.simfileDriveBackup.mockReturnValueOnce(statusPending.promise);
@@ -3873,6 +3900,24 @@ describe('SongDetails – Drive backup panel', () => {
 		await waitFor(() => {
 			expect(mockDesktopHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-1');
 		});
+	});
+
+	it('surfaces the server error when a manual folder link is rejected', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue(null);
+		mockDesktopHost.linkBackupFolder.mockResolvedValue({
+			success: false,
+			error: 'Backup folder is not available under the current Drive backup root',
+			code: 'BAD_USER_INPUT'
+		});
+		render(SongDetails, { props: { song: linkedSong() } });
+
+		const input = await screen.findByLabelText('Backup folder ID or URL');
+		await fireEvent.input(input, {
+			target: { value: 'https://drive.google.com/drive/folders/manual-1?usp=sharing' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Link by folder ID/URL' }));
+
+		await screen.findByText(/not available under the current Drive backup root/i);
 	});
 
 	it('linked backup folder opens in Drive via the validated opener', async () => {

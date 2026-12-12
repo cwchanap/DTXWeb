@@ -341,16 +341,34 @@ export const linkingService = {
 			const now = currentExpectedScope();
 			return now.ownerId === expected.ownerId && now.workspacePath === expected.workspacePath;
 		};
+		const staleScope = () =>
+			!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation);
+		let linkResult: Awaited<ReturnType<typeof desktopHost.linkBackupFolder>>;
 		try {
-			const result = await desktopHost.linkBackupFolder({
+			linkResult = await desktopHost.linkBackupFolder({
 				simfileId,
 				folderId,
 				replace: options.replace ?? false
 			});
-			if (!result.success) return false;
 		} catch (error) {
 			console.warn('Drive backup link failed:', error);
-			return false;
+			// A rejection landing after a scope switch is stale-view noise:
+			// suppress it instead of surfacing under the new owner/view.
+			if (staleScope()) return false;
+			throw error instanceof Error ? error : new Error('Failed to link Drive backup folder.');
+		}
+		if (!linkResult.success) {
+			// Server rejection (outside root, folder held by another simfile,
+			// …): surface the detail to the individual-action UI instead of
+			// silently restoring the unchanged panel. Batch callers catch
+			// and count it failed. Stale-scope results stay suppressed.
+			if (staleScope()) return false;
+			const message = linkResult.error || 'Failed to link Drive backup folder.';
+			throw new Error(
+				linkResult.existingSimfileId
+					? `${message} (simfile ${linkResult.existingSimfileId})`
+					: message
+			);
 		}
 		// The server write landed, but the view/owner may have changed while
 		// it was pending: skip the native write and all store updates.

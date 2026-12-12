@@ -209,6 +209,7 @@ describe('NewSong', () => {
 		});
 
 		it('clears a nonmatching saved filter so the created song is visible', async () => {
+			const closeSpy = vi.spyOn(workspaceStore, 'closeNewSongForm');
 			workspaceStore.setPath('/test/workspace');
 			workspaceStore.saveLibraryView({ query: 'hours', scrollTop: 125 });
 			mockDesktopHost.pathExists.mockResolvedValue({ exists: false, error: 'not-found' });
@@ -228,7 +229,7 @@ describe('NewSong', () => {
 			await fireEvent.submit(form!);
 
 			await waitFor(() => {
-				expect(get(workspaceStore).showNewSong).toBe(false);
+				expect(closeSpy).toHaveBeenCalled();
 			});
 			expect(get(workspaceStore).libraryView).toEqual({ query: '', scrollTop: 0 });
 			expect(get(workspaceStore).selectedSong).toBeNull();

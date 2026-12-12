@@ -34,6 +34,9 @@ vi.mock('../stores/authStore', () => ({
 	}
 }));
 
+const mockLinkingService = vi.hoisted(() => ({ invalidateRestoreOfferSet: vi.fn() }));
+vi.mock('./linkingService', () => ({ linkingService: mockLinkingService }));
+
 vi.mock('./sessionStorage', () => ({
 	storeSessionData: vi.fn(),
 	getStoredSessionData: vi.fn(),
@@ -499,7 +502,9 @@ describe('authService', () => {
 			await authService.logout();
 
 			// Offers are bound to the signed-out account's validation scope:
-			// they must never survive into a later account's session.
+			// they must never survive into a later account's session, and
+			// in-flight confirmations are superseded.
+			expect(mockLinkingService.invalidateRestoreOfferSet).toHaveBeenCalledOnce();
 			expect(vi.mocked(workspaceStore).setDriveRestoreCandidates).toHaveBeenCalledWith([]);
 		});
 

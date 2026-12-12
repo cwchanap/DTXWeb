@@ -13,6 +13,7 @@ import { workspaceStore, type WorkspaceState, type TreeNode } from '../stores/wo
 import { desktopHost, type DeviceAuthorizationPoll } from './desktopHost';
 import { googleDriveService } from './googleDriveService';
 import { googleDriveStore } from '../stores/googleDriveStore';
+import { linkingService } from './linkingService';
 
 const toRendererUser = (user: DesktopAuthUser): User => ({
 	id: user.id,
@@ -55,6 +56,9 @@ const clearCloudLinkages = (): void => {
 	workspaceStore.clearDriveCandidates();
 	// Restore offers were owner-validated under the signed-out account:
 	// never leave them confirmable (and writing) under the next account.
+	// Supersede the offer identity too, so a confirmation in flight cannot
+	// apply its state after logout.
+	linkingService.invalidateRestoreOfferSet();
 	workspaceStore.setDriveRestoreCandidates([]);
 
 	let currentState: WorkspaceState | null = null;

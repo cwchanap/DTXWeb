@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { workspaceStore, type TreeNode } from '../stores/workspaceStore';
+	import { workspaceStore } from '../stores/workspaceStore';
 	import { templateStore, type Template } from '../stores/templateStore';
 	import { Folder, ArrowLeft, Music, FileText, X } from '@lucide/svelte';
 	import { onMount } from 'svelte';
@@ -114,34 +114,22 @@
 		workspaceStore.closeNewSongForm();
 	}
 
-	const findNodeByPath = (nodes: TreeNode[], path: string): TreeNode | null => {
-		for (const node of nodes) {
-			if (node.path === path) return node;
-			const child = findNodeByPath(node.children, path);
-			if (child) return child;
-		}
-		return null;
-	};
-
-	const findSongOrAncestor = (
-		nodes: TreeNode[],
-		songPath: string,
-		separator: string
-	): TreeNode | null =>
-		nodes.find(
-			(node) => node.path === songPath || songPath.startsWith(`${node.path}${separator}`)
-		) ?? null;
-
 	const loadSongAncestors = async (songPath: string): Promise<void> => {
 		const separator = isWindowsPath(songPath) ? '\\' : '/';
-		let ancestor = findSongOrAncestor(get(workspaceStore).treeStructure, songPath, separator);
+		const rootAncestor = get(workspaceStore).treeStructure.find(
+			(node) => node.path === songPath || songPath.startsWith(`${node.path}${separator}`)
+		);
+		if (!rootAncestor || rootAncestor.path === songPath) return;
 
-		while (ancestor && ancestor.path !== songPath) {
-			await workspaceService.expandTreeNode(ancestor.path);
-			const current = findNodeByPath(get(workspaceStore).treeStructure, ancestor.path);
-			const next = current ? findSongOrAncestor(current.children, songPath, separator) : null;
-			if (!next) return;
-			ancestor = next;
+		await workspaceService.expandTreeNode(rootAncestor.path);
+		let ancestorPath = rootAncestor.path;
+		const segments = songPath
+			.slice(rootAncestor.path.length + 1)
+			.split(separator)
+			.filter(Boolean);
+		for (const segment of segments.slice(0, -1)) {
+			ancestorPath = `${ancestorPath}${separator}${segment}`;
+			await workspaceService.expandTreeNode(ancestorPath);
 		}
 	};
 

@@ -683,14 +683,50 @@ export const upsertDriveBackupSettings = async (
 		googleAccountRowId: string;
 		backupRootFolderId: string;
 		credentialSnapshot?: GoogleAccountRow;
+		/**
+		 * Exact settings snapshot read at request start (`null` = expected
+		 * absent). The write replaces THAT snapshot only, so an explicit
+		 * switch to another OWNED live account is allowed while a
+		 * concurrent settings change still surfaces as a conflict.
+		 * `undefined` keeps the legacy no-snapshot behavior (seeding).
+		 */
+		expectedSettings?: {
+			googleAccountRowId: string;
+			backupRootFolderId: string;
+		} | null;
 	}
 ): Promise<DriveBackupSettingsRow> => {
 	const orm = createDrizzleDb(db);
 	const credentials = data.credentialSnapshot;
 
 	if (credentials) {
-		const existing = await getDriveBackupSettings(db, data.userId);
-		if (existing) {
+		if (data.expectedSettings === undefined) {
+			// Legacy/seeding call: update only while the row still points at
+			// this credential's account, else insert when absent.
+			const existing = await getDriveBackupSettings(db, data.userId);
+			if (existing) {
+				const [updated] = await orm
+					.update(driveBackupSettings)
+					.set({
+						googleAccountRowId: data.googleAccountRowId,
+						backupRootFolderId: data.backupRootFolderId
+					})
+					.where(
+						and(
+							eq(driveBackupSettings.userId, data.userId),
+							eq(driveBackupSettings.googleAccountRowId, credentials.id),
+							credentialSnapshotExists(credentials)
+						)
+					)
+					.returning();
+				if (!updated) throw new Error('Drive backup grant changed');
+				return updated;
+			}
+		} else if (data.expectedSettings !== null) {
+			// Replaces the exact settings snapshot captured at request start
+			// (any owned live account is allowed), while the target account's
+			// credentials must independently still match the live snapshot.
+			const expected = data.expectedSettings;
 			const [updated] = await orm
 				.update(driveBackupSettings)
 				.set({
@@ -700,41 +736,43 @@ export const upsertDriveBackupSettings = async (
 				.where(
 					and(
 						eq(driveBackupSettings.userId, data.userId),
-						// The target credential snapshot must still be live...
-						credentialSnapshotExists(credentials),
-						// ...and the row it replaces must be this same account
-						// row, or one whose account row was deleted (reconnect
-						// replacement), so a concurrent account switch cannot
-						// be silently overwritten.
-						or(
-							eq(driveBackupSettings.googleAccountRowId, credentials.id),
-							sql`NOT EXISTS (SELECT 1 FROM ${authAccount} WHERE ${authAccount.id} = ${driveBackupSettings.googleAccountRowId} AND ${authAccount.userId} = ${driveBackupSettings.userId})`
-						)
+						eq(driveBackupSettings.googleAccountRowId, expected.googleAccountRowId),
+						eq(driveBackupSettings.backupRootFolderId, expected.backupRootFolderId),
+						credentialSnapshotExists(credentials)
 					)
 				)
 				.returning();
-			if (!updated) throw new Error('Drive backup grant changed');
+			if (!updated) throw new Error('Drive backup settings changed');
 			return updated;
 		}
-		const [inserted] = await orm
-			.insert(driveBackupSettings)
-			.select((qb) =>
-				qb
-					.select({
-						userId: sql`${data.userId}`.as('user_id'),
-						googleAccountRowId: sql`${data.googleAccountRowId}`.as(
-							'google_account_row_id'
-						),
-						backupRootFolderId: sql`${data.backupRootFolderId}`.as(
-							'backup_root_folder_id'
-						)
-					})
-					.from(authAccount)
-					.where(credentialSnapshotCondition(credentials))
-			)
-			.returning();
-		if (!inserted) throw new Error('Drive backup grant changed');
-		return inserted;
+		// Expected-absent (or legacy absent): the insert itself carries the
+		// credential predicate. A row appearing concurrently is a conflict.
+		try {
+			const [inserted] = await orm
+				.insert(driveBackupSettings)
+				.select((qb) =>
+					qb
+						.select({
+							userId: sql`${data.userId}`.as('user_id'),
+							googleAccountRowId: sql`${data.googleAccountRowId}`.as(
+								'google_account_row_id'
+							),
+							backupRootFolderId: sql`${data.backupRootFolderId}`.as(
+								'backup_root_folder_id'
+							)
+						})
+						.from(authAccount)
+						.where(credentialSnapshotCondition(credentials))
+				)
+				.returning();
+			if (!inserted) throw new Error('Drive backup grant changed');
+			return inserted;
+		} catch (error) {
+			if (error instanceof Error && /UNIQUE/i.test(error.message)) {
+				throw new Error('Drive backup settings changed');
+			}
+			throw error;
+		}
 	}
 
 	const [result] = await orm

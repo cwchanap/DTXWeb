@@ -406,6 +406,11 @@ builder.mutationField('setDriveBackupRoot', (t) =>
 					backupRootFolderName: null
 				} satisfies DriveBackupStatusInfo;
 			}
+			// Exact settings snapshot at request start: the atomic write only
+			// replaces THIS row (while independently verifying the selected
+			// account's live credentials), so switching to another owned live
+			// account is allowed and a concurrent settings change conflicts.
+			const settingsAtStart = await getDriveBackupSettings(ctx.db, userId);
 			const run = await runWithDriveToken(
 				ctx.env,
 				userId,
@@ -469,15 +474,22 @@ builder.mutationField('setDriveBackupRoot', (t) =>
 					userId,
 					googleAccountRowId: run.grantSnapshot.id,
 					backupRootFolderId: run.value.folderId,
-					credentialSnapshot: run.grantSnapshot
+					credentialSnapshot: run.grantSnapshot,
+					expectedSettings: settingsAtStart
+						? {
+								googleAccountRowId: settingsAtStart.googleAccountRowId,
+								backupRootFolderId: settingsAtStart.backupRootFolderId
+							}
+						: null
 				});
 			} catch (error) {
 				if (
 					isGuardFailure(error, 'Drive backup grant changed') ||
+					isGuardFailure(error, 'Drive backup settings changed') ||
 					isGuardFailure(error, 'Drive backup configuration changed')
 				) {
 					throw driveOpError(
-						'Drive backup grant changed during root save; retry',
+						'Drive backup grant or settings changed during root save; retry',
 						'CONFLICT'
 					);
 				}

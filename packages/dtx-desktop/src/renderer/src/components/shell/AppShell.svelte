@@ -45,24 +45,41 @@
 		}
 	});
 
-	// Auto-reveal the detail pane when a song is selected from the library or
-	// cloud list. Without this, clicking a song while the pane was previously
-	// hidden leaves the selection silently invisible until the user toggles the
-	// pane back open. The reveal fires only on a genuinely new selection: the
-	// effect does not subscribe to detailPaneVisible (read via untrack), so
-	// hiding the pane while a song stays selected doesn't immediately re-trigger
-	// it. setDetailVisible is a no-op before preferences have loaded.
-	let prevSelectionKey: string | number | null = null;
+	// Explicit selection (including reselecting the same row) reopens details.
+	// Store updates such as background linking or hiding the panel must not.
+	let lastSelection = -1;
 	$effect(() => {
-		const selectionKey =
-			$workspaceStore.selectedSong?.path ?? $workspaceStore.selectedCloudSimFile?.id ?? null;
-		if (!$preferencesStore.loaded) return;
-		const isNewSelection =
-			isListSection && selectionKey !== null && selectionKey !== prevSelectionKey;
-		prevSelectionKey = selectionKey;
-		if (!isNewSelection) return;
+		if (!hasSelection) {
+			lastSelection = -1;
+			return;
+		}
+		if (!$preferencesStore.loaded || !isListSection) return;
+		if ($workspaceStore.selectionRevision === lastSelection) return;
+		lastSelection = $workspaceStore.selectionRevision;
 		if (!untrack(() => $preferencesStore.detailPaneVisible)) {
 			preferencesStore.setDetailVisible(true);
+		}
+	});
+
+	let masterPane: HTMLElement | undefined = $state();
+	let detailPane: HTMLElement | undefined = $state();
+	const selectionRevision = $derived($workspaceStore.selectionRevision);
+	let returnFocus: HTMLElement | null = null;
+	$effect(() => {
+		// The pane stays mounted when switching songs in a wide window.
+		// Read the current row after Svelte updates both lists.
+		selectionRevision;
+		if (showDetail) {
+			returnFocus = masterPane?.querySelector<HTMLElement>('[aria-current="true"]') ?? null;
+			if (mode === 'wide') {
+				returnFocus?.scrollIntoView?.({ block: 'nearest' });
+			} else {
+				detailPane?.focus({ preventScroll: true });
+			}
+		} else if (returnFocus) {
+			returnFocus.focus({ preventScroll: true });
+			returnFocus.scrollIntoView?.({ block: 'nearest' });
+			returnFocus = null;
 		}
 	});
 
@@ -70,13 +87,24 @@
 	let isDraggingDetail = $state(false);
 	let dragDetailWidth = $state(420);
 
-	// Escape dismisses the sign-in surface: cancel any pending device flow and
-	// close the dialog so the keyboard can always escape the modal.
+	// Give modals, menus and editable controls first use of Escape.
 	const handleShellKeydown = (event: KeyboardEvent) => {
-		if (event.key === 'Escape' && $authStore.isLoginVisible) {
+		if (event.key !== 'Escape' || event.defaultPrevented) return;
+		if ($authStore.isLoginVisible) {
 			event.preventDefault();
 			void authService.cancelLogin();
+			return;
 		}
+		if (!showDetail || paletteOpen || event.isComposing) return;
+		if (
+			event.target instanceof Element &&
+			event.target.closest('input, textarea, select, [contenteditable]')
+		)
+			return;
+		if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) return;
+		event.preventDefault();
+		if ($workspaceStore.selectedSong) workspaceStore.closeSongDetails();
+		else workspaceStore.closeCloudSongDetails();
 	};
 
 	// The command palette must stay closed while the sign-in modal is active or
@@ -158,9 +186,9 @@
 
 <div bind:this={rootEl} class="bg-base text-base-text flex h-screen flex-col">
 	<TopToolbar onOpenPalette={openPalette} />
-	<div class="flex min-h-0 flex-1">
+	<div class="flex min-h-0 min-w-0 flex-1">
 		<NavRail />
-		<div class="flex min-h-0 flex-1">
+		<div class="flex min-h-0 min-w-0 flex-1">
 			{#if section === 'settings'}
 				<Settings />
 			{:else if section === 'templates'}
@@ -172,8 +200,9 @@
 			{:else}
 				<!-- master pane -->
 				<div
+					bind:this={masterPane}
 					data-testid="master-pane"
-					class="reveal border-hairline min-w-0 flex-1 overflow-auto border-r"
+					class="border-hairline min-w-0 flex-1 overflow-auto border-r"
 					class:hidden={mode !== 'wide' && showDetail}
 				>
 					{#if section === 'cloud'}<SimFileList />{:else}<Workspace />{/if}
@@ -181,7 +210,11 @@
 				<!-- detail pane -->
 				{#if showDetail}
 					<div
-						class="reveal reveal-1 relative min-w-0"
+						bind:this={detailPane}
+						tabindex="-1"
+						role="region"
+						aria-label="Song details"
+						class="relative min-w-0 outline-none"
 						class:flex-1={mode !== 'wide'}
 						style={mode === 'wide' ? `width:${detailRenderWidth}px` : ''}
 					>
@@ -203,21 +236,18 @@
 	</div>
 	<CommandPalette open={paletteOpen} onClose={() => (paletteOpen = false)} />
 	{#if $authStore.isLoginVisible}
-		<div class="sign-in-overlay" role="presentation">
-			<div class="sign-in-dialog" role="dialog" aria-modal="true" aria-label="Sign in">
+		<div
+			class="fixed inset-0 z-50 flex items-start justify-center bg-black/60 pt-[12vh]"
+			role="presentation"
+		>
+			<div
+				class="border-hairline bg-surface-1 w-full max-w-xl overflow-hidden rounded-2xl border"
+				role="dialog"
+				aria-modal="true"
+				aria-label="Sign in"
+			>
 				<Login />
 			</div>
 		</div>
 	{/if}
 </div>
-
-<style>
-	@reference '../../assets/base.css';
-
-	.sign-in-overlay {
-		@apply fixed inset-0 z-50 flex items-start justify-center bg-black/60 pt-[12vh];
-	}
-	.sign-in-dialog {
-		@apply border-hairline bg-surface-1 w-full max-w-xl overflow-hidden rounded-2xl border;
-	}
-</style>

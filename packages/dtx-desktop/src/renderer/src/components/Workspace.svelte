@@ -1,61 +1,60 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import { workspaceStore, type TreeNode } from '../stores/workspaceStore';
+	import { matchesLibrarySearch } from '../lib/libraryTree';
 	import { workspaceService } from '../services/workspaceService';
 	import { Folder, FolderOpen, Loader, RefreshCw, X, Plus, Search } from '@lucide/svelte';
 	import WorkspaceTree from './WorkspaceTree.svelte';
 	import SubWorkspaceItem from './SubWorkspaceItem.svelte';
 	import WorkspaceBookmarksMenu from './WorkspaceBookmarksMenu.svelte';
 
-	let isLoading = $state(false);
-	let workspacePath = $state('');
-	let currentSubWorkspace = $state<string | null>(null);
-	let subWorkspaces = $state<string[]>([]);
-	let treeStructure = $state<TreeNode[]>([]);
-	let error = $state('');
-	let searchQuery = $state('');
+	const workspacePath = $derived($workspaceStore.path);
+	const currentSubWorkspace = $derived($workspaceStore.currentSubWorkspace);
+	const subWorkspaces = $derived($workspaceStore.subWorkspaces);
+	const treeStructure = $derived($workspaceStore.treeStructure);
+	const view = $derived($workspaceStore.libraryView);
+	let searchQuery = $derived(view.query);
+	let searchInput: HTMLInputElement | undefined = $state();
+	let contents: HTMLElement | undefined = $state();
+	let scrollTop = 0;
+	let refreshing = $state(false);
 
-	// Subscribe to the workspace store
-	const unsubscribe = workspaceStore.subscribe((state) => {
-		workspacePath = state.path || '';
-		currentSubWorkspace = state.currentSubWorkspace;
-		subWorkspaces = state.subWorkspaces;
-		treeStructure = state.treeStructure;
-		isLoading = state.isLoading;
-		error = state.error || '';
+	// App hydration and workspace transitions already load the tree. Restoring
+	// the view here preserves expanded folders and avoids another native scan.
+	$effect(() => {
+		scrollTop = view.scrollTop;
+		if (contents) contents.scrollTop = scrollTop;
 	});
+	onDestroy(() => workspaceStore.saveLibraryView({ query: searchQuery, scrollTop }));
 
-	const handleSelectWorkspace = async () => {
-		await workspaceService.selectWorkspace();
+	const refresh = async () => {
+		if (refreshing) return;
+		refreshing = true;
+		try {
+			await workspaceService.loadSubWorkspaces();
+			await workspaceService.loadTreeStructure();
+		} finally {
+			refreshing = false;
+		}
 	};
 
-	// Handle refreshing the workspace
-	const handleRefreshWorkspace = async () => {
-		await workspaceService.loadSubWorkspaces();
-		await workspaceService.loadTreeStructure();
+	const resetScroll = () => {
+		if (contents) contents.scrollTop = 0;
+		scrollTop = 0;
 	};
-
-	// Handle clearing the workspace
-	const handleClearWorkspace = () => {
-		void workspaceService.clearWorkspace();
-	};
-
-	// Handle creating a new song
-	const handleNewSong = () => {
-		workspaceStore.showNewSongForm();
+	const clearSearch = () => {
+		searchQuery = '';
+		resetScroll();
+		searchInput?.focus();
 	};
 
 	// Filter tree nodes based on search query
 	const filterTreeNodes = (nodes: TreeNode[], query: string): TreeNode[] => {
-		if (!query.trim()) return nodes;
-
-		const searchTerm = query.toLowerCase();
+		const term = query.trim().toLowerCase();
+		if (!term) return nodes;
 
 		const filterNode = (node: TreeNode): TreeNode | null => {
-			// Check if node matches search criteria
-			const nameMatches = node.name.toLowerCase().includes(searchTerm);
-			const songTitleMatches = node.songTitle?.toLowerCase().includes(searchTerm) || false;
-			const matches = nameMatches || songTitleMatches;
+			const matches = matchesLibrarySearch(node, term);
 
 			// Filter children recursively
 			const filteredChildren = node.children
@@ -80,111 +79,105 @@
 
 	// Get filtered tree structure
 	const filteredTreeStructure = $derived(filterTreeNodes(treeStructure, searchQuery));
-
-	// Load workspace data on mount if a path is already set
-	onMount(() => {
-		if (workspacePath) {
-			void workspaceService.loadSubWorkspaces();
-			void workspaceService.loadTreeStructure();
-		}
-
-		return () => {
-			unsubscribe();
-		};
-	});
 </script>
 
-<div class="bg-surface-1 flex h-full flex-col p-6">
-	<!-- Header row: title + (when workspacePath) New Song / Refresh / Clear buttons -->
-	<div class="mb-4 flex items-center justify-between gap-2">
-		<div class="flex items-center gap-2">
-			<Folder size={20} class="text-magenta" />
-			<h2 class="font-display text-hi text-lg font-semibold tracking-wide">Library</h2>
-		</div>
+<div class="bg-surface-1 flex h-full min-w-0 flex-col">
+	<div
+		class="border-hairline flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-5 py-4"
+	>
+		<h2 class="font-display text-hi flex items-center gap-2 text-xl font-semibold">
+			<Folder size={20} class="text-magenta" />Library
+		</h2>
 		{#if workspacePath}
 			<div class="flex gap-2">
 				<button
-					class="bg-magenta font-display flex items-center gap-2 rounded-lg px-4 py-1.5 text-xs font-semibold text-[#16001a]"
-					style="box-shadow:0 0 22px -6px var(--color-magenta)"
-					onclick={handleNewSong}
+					class="bg-magenta flex h-9 items-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold text-[#16001a] transition-colors hover:bg-pink-400"
+					onclick={() => workspaceStore.showNewSongForm()}
 					aria-label="Create new song"
 				>
-					<Plus size={14} />
-					New Song
+					<Plus size={16} /> New Song
 				</button>
 				<button
-					class="border-hairline bg-surface-2 text-dim hover:text-hi flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
-					onclick={handleRefreshWorkspace}
+					class="border-hairline bg-surface-2 text-base-text hover:bg-surface-3 hover:text-hi flex size-9 items-center justify-center rounded-lg border transition-colors"
+					onclick={refresh}
+					disabled={refreshing || $workspaceStore.isLoading}
+					title="Refresh workspace"
 					aria-label="Refresh workspace"
+					aria-busy={refreshing}
 				>
-					<RefreshCw size={14} />
+					<RefreshCw size={16} class={refreshing ? 'animate-spin' : ''} />
 				</button>
 				<button
-					class="border-hairline bg-surface-2 text-dim hover:text-hi flex h-8 w-8 items-center justify-center rounded-lg border transition-colors"
-					onclick={handleClearWorkspace}
+					class="border-hairline bg-surface-2 text-base-text hover:bg-red/10 hover:text-red flex size-9 items-center justify-center rounded-lg border transition-colors"
+					onclick={() => workspaceService.clearWorkspace()}
+					title="Clear workspace"
 					aria-label="Clear workspace"
 				>
-					<X size={14} />
+					<X size={17} />
 				</button>
 			</div>
 		{/if}
 	</div>
-
-	<!-- Content states -->
-	{#if isLoading}
-		<div class="flex flex-col items-center py-8">
-			<div class="relative flex h-16 w-16 items-center justify-center">
-				<Loader size={40} class="text-magenta animate-spin" />
-			</div>
-			<p class="text-dim mt-4">Loading workspace...</p>
+	{#if $workspaceStore.isLoading}
+		<div
+			class="text-base-text flex flex-1 items-center justify-center gap-3 text-sm"
+			role="status"
+		>
+			<Loader size={20} class="text-magenta animate-spin" />
+			Loading workspace...
 		</div>
-	{:else if error}
-		<div class="border-hairline bg-surface-2 text-red rounded-lg border p-4">
-			<p>{error}</p>
-			<div class="mt-2 flex flex-wrap gap-2">
-				<button
-					class="border-hairline bg-surface-2 text-dim hover:text-hi rounded px-3 py-1 text-sm font-medium transition-colors"
-					onclick={handleSelectWorkspace}
-					aria-label="Try again"
-				>
-					Try Again
-				</button>
-			</div>
+	{:else if $workspaceStore.error}
+		<div
+			class="border-red/40 bg-red/10 text-red m-5 rounded-lg border p-4 text-sm"
+			role="alert"
+		>
+			<p>{$workspaceStore.error}</p>
+			<button
+				class="bg-surface-2 text-hi hover:bg-surface-3 mt-3 rounded-lg px-3 py-2"
+				onclick={() => (workspacePath ? refresh() : workspaceService.selectWorkspace())}
+				aria-label="Try again"
+			>
+				Try Again
+			</button>
 		</div>
 	{:else if !workspacePath}
-		<div class="flex flex-col items-center py-8">
-			<div
-				class="bg-surface-2 border-hairline mb-4 flex h-20 w-20 items-center justify-center rounded-full border"
-			>
-				<FolderOpen size={40} class="text-magenta" />
+		<div class="flex flex-1 flex-col items-center justify-center gap-4 px-6 pb-24 text-center">
+			<FolderOpen size={38} class="text-magenta" />
+			<div>
+				<h3 class="font-display text-hi text-xl font-semibold">Open your DTX library</h3>
+				<p class="text-base-text mt-2 text-sm">
+					Choose a folder of songs or open a bookmark.
+				</p>
 			</div>
-			<p class="text-dim mb-6 text-center">
-				Select a root folder for your DTX files workspace
-			</p>
 			<WorkspaceBookmarksMenu />
 		</div>
 	{:else}
-		<!-- Workspace Content -->
-		<div class="mb-4">
+		<div class="flex shrink-0 flex-wrap items-center gap-3 px-5 pt-4 pb-3">
 			<WorkspaceBookmarksMenu />
-		</div>
-
-		<!-- Search Filter -->
-		<div class="mb-4">
-			<div class="relative">
-				<div class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
-					<Search size={16} class="text-dim" />
-				</div>
+			<div class="relative min-w-0 flex-[1_1_13rem]">
+				<Search
+					size={16}
+					class="text-dim pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
+				/>
 				<input
 					type="text"
+					bind:this={searchInput}
 					bind:value={searchQuery}
+					oninput={resetScroll}
+					onkeydown={(event) => {
+						if (event.key === 'Escape' && !event.isComposing && searchQuery) {
+							event.preventDefault();
+							clearSearch();
+						}
+					}}
+					aria-label="Search songs and folders"
 					placeholder="Search songs and folders..."
-					class="border-hairline bg-surface-2 text-hi placeholder-dim focus:border-magenta w-full rounded-lg border py-2 pr-4 pl-10 text-sm focus:outline-none"
+					class="border-hairline bg-base/60 text-hi placeholder-dim focus:border-cyan focus:ring-cyan/20 h-10 w-full rounded-lg border px-10 text-[13px] transition-colors focus:ring-2 focus:outline-none"
 				/>
 				{#if searchQuery}
 					<button
-						onclick={() => (searchQuery = '')}
-						class="text-dim hover:text-hi absolute inset-y-0 right-0 flex items-center pr-3 transition-colors"
+						onclick={clearSearch}
+						class="text-base-text hover:text-hi absolute inset-y-0 right-0 flex w-10 items-center justify-center"
 						aria-label="Clear search"
 					>
 						<X size={16} />
@@ -192,11 +185,15 @@
 				{/if}
 			</div>
 		</div>
-
-		<!-- Sub-workspaces Section -->
-		{#if subWorkspaces.length > 0}
-			<div class="mb-4">
-				<div class="space-y-1">
+		<div
+			bind:this={contents}
+			role="region"
+			aria-label="Library contents"
+			onscroll={(event) => (scrollTop = event.currentTarget.scrollTop)}
+			class="min-h-0 flex-1 overflow-y-auto px-5 pb-5"
+		>
+			{#if subWorkspaces.length > 0}
+				<div class="mb-4 flex flex-wrap gap-2">
 					{#each subWorkspaces as subWorkspace (subWorkspace)}
 						<SubWorkspaceItem
 							{subWorkspace}
@@ -204,36 +201,36 @@
 						/>
 					{/each}
 				</div>
-			</div>
-		{/if}
-
-		<!-- Tree Structure Section -->
-		<div class="mb-6">
-			<h3 class="text-hi mb-3 text-base font-medium">
+			{/if}
+			<h3
+				class="text-base-text font-display mb-2 truncate text-xs font-semibold tracking-widest uppercase"
+			>
 				{currentSubWorkspace
 					? `Tree: ${currentSubWorkspace.replace(/^DTXFiles\./, '')}`
 					: 'Workspace Tree'}
 			</h3>
-			<div class="text-dim mb-2 text-sm">
+			<p class="sr-only">
 				{currentSubWorkspace
 					? 'Showing contents of selected sub-workspace'
 					: 'Showing all folders in workspace'}
-			</div>
+			</p>
 			{#if filteredTreeStructure.length > 0}
-				<div class="border-hairline bg-surface-2 rounded-lg border p-3">
-					<WorkspaceTree nodes={filteredTreeStructure} />
-				</div>
-			{:else if searchQuery.trim()}
-				<div
-					class="border-hairline bg-surface-2 text-dim rounded-lg border p-3 text-center text-sm"
-				>
-					No results found for "{searchQuery}"
+				<div class="border-hairline bg-base/40 rounded-xl border p-1.5">
+					<WorkspaceTree
+						nodes={filteredTreeStructure}
+						selectedPath={$workspaceStore.selectedSong?.path}
+					/>
 				</div>
 			{:else}
 				<div
-					class="border-hairline bg-surface-2 text-dim rounded-lg border p-3 text-center text-sm"
+					class="border-hairline text-base-text rounded-xl border p-6 text-center text-sm wrap-anywhere"
+					role="status"
 				>
-					No folders found
+					{#if searchQuery.trim()}
+						No results found for "{searchQuery}"
+					{:else}
+						No folders found
+					{/if}
 				</div>
 			{/if}
 		</div>

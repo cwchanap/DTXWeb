@@ -8,7 +8,7 @@ import jp from '../lib/i18n/locales/jp.json';
 
 vi.mock('@lucide/svelte');
 
-vi.mock('@dtx/common/components');
+vi.mock('@dtx/common/components', () => ({ ChartDetail: vi.fn(), UploadedAssetFiles: vi.fn() }));
 
 vi.mock('@dtx/common', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('@dtx/common')>();
@@ -140,7 +140,7 @@ import SnippetHost from '../test/SnippetHost.svelte';
 import CloudSongAutocomplete from './CloudSongAutocomplete.svelte';
 import { workspaceStore } from '../stores/workspaceStore';
 import { editorMappingStore } from '../stores/editorMappingStore';
-import { ChartDetail } from '@dtx/common/components';
+import { ChartDetail, UploadedAssetFiles } from '@dtx/common/components';
 import { googleDriveStore } from '../stores/googleDriveStore';
 
 const makeNode = (
@@ -353,6 +353,39 @@ describe('SongDetails', () => {
 	});
 
 	describe('linked simfile data', () => {
+		it.each([false, true])(
+			'does not carry publishing links to the next song (linked %s)',
+			async (linked) => {
+				const song = makeNode('First', '/songs/first', {
+					linkedSimFile: {
+						...makeLinkedSimFile(),
+						downloadUrl: 'https://example.com/first',
+						videoPreviewUrl: 'https://example.com/preview'
+					}
+				});
+				const view = render(SongDetails, { props: { song } });
+				await tick();
+				await view.rerender({
+					song: makeNode(
+						'Second',
+						'/songs/second',
+						linked
+							? {
+									linkedSimFileId: '2',
+									linkedSimFile: { ...makeLinkedSimFile(), id: 2 }
+								}
+							: {}
+					)
+				});
+				await tick();
+				const props = getLastProps<{
+					simfile: { downloadUrl: string; videoPreviewUrl: string };
+				}>(vi.mocked(ChartDetail));
+				expect(props?.simfile.downloadUrl).toBe('');
+				expect(props?.simfile.videoPreviewUrl).toBe('');
+			}
+		);
+
 		it('renders with song that has dtxFiles in linked simfile', () => {
 			const song = makeNode('TestSong', '/test/TestSong', {
 				linkedSimFile: {
@@ -763,82 +796,51 @@ describe('SongDetails', () => {
 	});
 
 	describe('list-files file loading', () => {
-		it('loads and processes file list from IPC', async () => {
-			const invokeMock = mockHostInvoke;
-			if (vi.isMockFunction(invokeMock)) {
-				invokeMock.mockImplementation(async (channel: string) => {
-					if (channel === 'list-files') {
-						return {
-							files: [
-								{
-									fileName: 'song.dtx',
-									key: '/test/TestSong/song.dtx',
-									lastModified: 1000
-								},
-								{
-									fileName: 'hi_hat.wav',
-									key: '/test/TestSong/hi_hat.wav',
-									lastModified: 2000
-								}
-							]
-						};
-					}
-					if (channel === 'read-file') {
-						return { content: 'file content', error: null };
-					}
-					return { files: [] };
-				});
-			}
-			const song = makeNode('TestSong', '/test/TestSong');
-			expect(() => render(SongDetails, { props: { song } })).not.toThrow();
+		const file = {
+			fileName: 'song.wav',
+			key: '/song.wav',
+			size: 35_000_000,
+			lastModified: '2026-01-01T00:00:00Z'
+		};
+
+		function renderLocalFiles() {
+			const detail = getLastProps<{ local_files: import('svelte').Snippet }>(
+				vi.mocked(ChartDetail)
+			);
+			render(SnippetHost, { props: { content: detail!.local_files } });
+		}
+
+		it('lists each selection once and displays size and time without reading the audio', async () => {
+			mockDesktopHost.listFiles.mockResolvedValueOnce({ files: [file] });
+			render(SongDetails, { props: { song: makeNode('TestSong') } });
+			renderLocalFiles();
+			await waitFor(() => expect(vi.mocked(UploadedAssetFiles)).toHaveBeenCalled());
+			const assets = getLastProps<{ userFiles: unknown[] }>(vi.mocked(UploadedAssetFiles));
+			expect(assets?.userFiles).toEqual([
+				{
+					name: file.fileName,
+					size: file.size,
+					lastModified: Date.parse(file.lastModified)
+				}
+			]);
+			expect(mockDesktopHost.listFiles).toHaveBeenCalledTimes(1);
+			expect(mockDesktopHost.readFile).not.toHaveBeenCalled();
 		});
 
-		it('handles read-file errors during file loading', async () => {
-			const invokeMock = mockHostInvoke;
-			if (vi.isMockFunction(invokeMock)) {
-				invokeMock.mockImplementation(async (channel: string) => {
-					if (channel === 'list-files') {
-						return {
-							files: [
-								{
-									fileName: 'song.dtx',
-									key: '/test/TestSong/song.dtx',
-									lastModified: 1000
-								}
-							]
-						};
-					}
-					if (channel === 'read-file') {
-						return { content: null, error: 'Permission denied' };
-					}
-					return { files: [] };
-				});
-			}
-			const song = makeNode('TestSong', '/test/TestSong');
-			expect(() => render(SongDetails, { props: { song } })).not.toThrow();
-		});
-
-		it('handles read-file throwing during file loading', async () => {
-			const invokeMock = mockHostInvoke;
-			if (vi.isMockFunction(invokeMock)) {
-				invokeMock.mockImplementation(async (channel: string) => {
-					if (channel === 'list-files') {
-						return {
-							files: [
-								{
-									fileName: 'song.dtx',
-									key: '/test/TestSong/song.dtx',
-									lastModified: 1000
-								}
-							]
-						};
-					}
-					if (channel === 'read-file') throw new Error('Read error');
-					return { files: [] };
-				});
-			}
-			const song = makeNode('TestSong', '/test/TestSong');
-			expect(() => render(SongDetails, { props: { song } })).not.toThrow();
+		it('ignores late file listings when rapidly switching songs', async () => {
+			const first = deferred<{ files: (typeof file)[] }>();
+			mockDesktopHost.listFiles
+				.mockReturnValueOnce(first.promise)
+				.mockResolvedValueOnce({ files: [file] });
+			const view = render(SongDetails, { props: { song: makeNode('First') } });
+			renderLocalFiles();
+			await view.rerender({ song: makeNode('Second') });
+			await waitFor(() => expect(vi.mocked(UploadedAssetFiles)).toHaveBeenCalled());
+			first.resolve({ files: [] });
+			await first.promise;
+			await tick();
+			const assets = getLastProps<{ userFiles: unknown[] }>(vi.mocked(UploadedAssetFiles));
+			expect(assets?.userFiles).toMatchObject([{ name: 'song.wav' }]);
 		});
 	});
 
@@ -846,10 +848,6 @@ describe('SongDetails', () => {
 		it('keeps a literal percent sign in an unlinked song name when opening the editor', async () => {
 			const song = makeNode('100% Groove');
 			render(SongDetails, { props: { song } });
-			const detail = getLastProps<{ header: import('svelte').Snippet }>(
-				vi.mocked(ChartDetail)
-			);
-			render(SnippetHost, { props: { content: detail!.header } });
 			const originalHash = window.location.hash;
 			try {
 				await fireEvent.click(screen.getByRole('button', { name: 'Open Editor' }));
@@ -2575,6 +2573,61 @@ describe('SongDetails', () => {
 	});
 
 	describe('handleCloudSongSelect', () => {
+		it('links the requested folder even when the user selects another song before the response', async () => {
+			authState = { ...authState, isAuthenticated: true };
+			const request = deferred<{
+				success: boolean;
+				cloudSongData: ReturnType<typeof makeLinkedSimFile>;
+			}>();
+			mockDesktopHost.fetchCloudSong.mockReturnValueOnce(request.promise);
+			const first = makeNode('First');
+			const second = makeNode('Second');
+			const view = render(SongDetails, { props: { song: first } });
+			const picker = getLastProps<{ onselect: (song: { id: string }) => void }>(
+				vi.mocked(CloudSongAutocomplete)
+			);
+			picker!.onselect({ id: '1' });
+			await view.rerender({ song: second });
+			const linked = makeLinkedSimFile();
+			request.resolve({ success: true, cloudSongData: linked });
+			await request.promise;
+			await tick();
+			expect(workspaceStore.linkSimFileToFolder).toHaveBeenCalledWith(first.path, linked);
+			expect(second.linkedSimFile).toBeNull();
+		});
+
+		it.each(['closing details', 'switching workspaces', 'switching subworkspaces'])(
+			'discards a pending link when %s',
+			async (change) => {
+				authState = { ...authState, isAuthenticated: true };
+				const request = deferred<{
+					success: boolean;
+					cloudSongData: ReturnType<typeof makeLinkedSimFile>;
+				}>();
+				mockDesktopHost.fetchCloudSong.mockReturnValueOnce(request.promise);
+				const view = render(SongDetails, { props: { song: makeNode('First') } });
+				const picker = getLastProps<{ onselect: (song: { id: string }) => void }>(
+					vi.mocked(CloudSongAutocomplete)
+				);
+				picker!.onselect({ id: '1' });
+				if (change === 'closing details') view.unmount();
+				else {
+					workspaceState = {
+						...workspaceState,
+						...(change === 'switching workspaces'
+							? { path: '/other' }
+							: { currentSubWorkspace: 'other' })
+					};
+					workspaceListeners.forEach((cb) => cb(workspaceState));
+					await tick();
+				}
+				request.resolve({ success: true, cloudSongData: makeLinkedSimFile() });
+				await request.promise;
+				await tick();
+				expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalled();
+			}
+		);
+
 		it('invokes fetch-cloud-song when a cloud song is selected from autocomplete', async () => {
 			authState = { ...authState, isAuthenticated: true };
 			const invokeMock = mockHostInvoke;

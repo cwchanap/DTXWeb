@@ -387,6 +387,32 @@ describe('workspaceStore', () => {
 	});
 
 	describe('linkSimFileToFolder', () => {
+		it('keeps the selected song in sync with link and unlink without reselecting it', () => {
+			const song = makeTreeNode('Song1', '/path/Song1');
+			workspaceStore.setTreeStructure([song]);
+			workspaceStore.selectSong({ ...song });
+			const revision = get(workspaceStore).selectionRevision;
+			const simFile = makeSimFile(7);
+			workspaceStore.linkSimFileToFolder(song.path, simFile);
+			expect(get(workspaceStore).selectedSong).toMatchObject({
+				linkedSimFileId: '7',
+				linkedSimFile: simFile
+			});
+			workspaceStore.unlinkSimFileFromFolder(song.path);
+			expect(get(workspaceStore).selectedSong).toMatchObject({
+				linkedSimFileId: null,
+				linkedSimFile: null
+			});
+			expect(get(workspaceStore).selectionRevision).toBe(revision);
+		});
+
+		it('leaves a different selection alone when linking in the background', () => {
+			const other = makeTreeNode('Other', '/path/Other');
+			workspaceStore.selectSong(other);
+			workspaceStore.linkSimFileToFolder('/path/Song1', makeSimFile(1));
+			expect(get(workspaceStore).selectedSong).toBe(other);
+		});
+
 		it('should link a simFile to a folder in the tree', () => {
 			workspaceStore.setTreeStructure([makeTreeNode('Song1', '/path/Song1')]);
 

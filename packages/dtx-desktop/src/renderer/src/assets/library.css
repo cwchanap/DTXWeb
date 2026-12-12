@@ -1,0 +1,99 @@
+/* The shared chart form sits inside a resizable desktop pane. */
+.song-details {
+	font-size: 13px;
+	overflow-wrap: anywhere;
+}
+
+.song-details .chart-detail {
+	background: var(--color-surface-1);
+	color: var(--color-base-text);
+	border-radius: 0;
+	box-shadow: none;
+}
+.song-details .chart-detail > div {
+	padding: 18px 16px;
+}
+.song-details .chart-detail h1 {
+	font: 600 22px/1.25 var(--font-display);
+	color: var(--color-hi);
+}
+
+.song-details .chart-metadata {
+	grid-template-columns: 6.5rem minmax(0, 1fr);
+	gap: 14px 10px;
+	align-items: center;
+}
+.song-details .chart-metadata > div {
+	grid-column: auto;
+	min-width: 0;
+}
+.song-details .chart-metadata label {
+	color: var(--color-base-text);
+	margin: 0;
+}
+.song-details .chart-metadata > div > span {
+	color: var(--color-hi);
+}
+.song-details .chart-metadata input {
+	background: var(--color-base);
+	color: var(--color-hi);
+	border-color: var(--color-hairline);
+	border-radius: 7px;
+	width: 100%;
+	margin: 0;
+	padding: 8px 10px;
+}
+.song-details .chart-metadata input:focus {
+	outline: 1px solid var(--color-cyan);
+}
+.song-details .chart-metadata > .col-span-7.flex {
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.song-details .chart-metadata .card {
+	background: var(--color-surface-2);
+	border: 1px solid var(--color-hairline);
+	padding: 7px 9px;
+	margin: 0;
+}
+.song-details .chart-metadata .card h4 {
+	color: var(--color-base-text);
+	font: 600 12px/1.4 var(--font-display);
+}
+.song-details .chart-metadata .card p {
+	color: var(--color-cyan);
+	font: 500 15px/1.4 var(--font-mono-alt);
+}
+
+.local-assets > div {
+	margin: 0;
+}
+.local-assets [data-part='root'] {
+	border: 1px solid var(--color-hairline);
+}
+.local-assets h3 {
+	color: var(--color-hi);
+	font-size: 14px;
+	margin: 0;
+}
+.local-assets .asset-file-table {
+	overflow-x: auto;
+	font-size: 12px;
+}
+.local-assets tr {
+	background: var(--color-surface-1);
+	border-color: var(--color-hairline);
+}
+.local-assets tr:hover,
+.local-assets th {
+	background: var(--color-surface-3);
+}
+.local-assets :is(th, td) {
+	padding: 8px;
+	color: var(--color-base-text);
+	overflow-wrap: normal;
+}
+.local-assets .asset-file-table > div {
+	position: static;
+	padding: 8px;
+}

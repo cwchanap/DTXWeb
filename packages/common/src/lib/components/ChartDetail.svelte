@@ -80,7 +80,7 @@
 {/if}
 
 <div
-	class="relative min-h-0 flex-1 overflow-y-auto rounded-lg bg-white shadow-md dark:bg-slate-800 dark:shadow-slate-700/50"
+	class="chart-detail relative min-h-0 flex-1 overflow-y-auto rounded-lg bg-white shadow-md dark:bg-slate-800 dark:shadow-slate-700/50"
 >
 	<div class="p-6">
 		{#if showEditor}
@@ -110,7 +110,7 @@
 			</div>
 		{/if}
 
-		<div class="mt-4 grid grid-cols-8 gap-4">
+		<div class="chart-metadata mt-4 grid grid-cols-8 gap-4">
 			<div class="col-span-1 flex items-center">
 				<label for="bpm" class="mr-2 block text-slate-700 dark:text-slate-300">BPM:</label>
 			</div>

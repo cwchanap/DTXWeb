@@ -142,6 +142,7 @@ describe('SimFileList', () => {
 			const card = screen.getByRole('button', { name: /View details for Pick Me/i });
 			await fireEvent.click(card);
 			const { get } = await import('svelte/store');
+			expect(card).toHaveAttribute('aria-current', 'true');
 			expect(get(workspaceStore).selectedCloudSimFile?.id).toBe(9);
 			expect(get(workspaceStore).showCloudSongDetails).toBe(true);
 		});
@@ -161,6 +162,26 @@ describe('SimFileList', () => {
 			render(SimFileList);
 			expect(
 				screen.getByPlaceholderText(/Search by song title or artist/i)
+			).toBeInTheDocument();
+		});
+
+		it('trims the search term and clears the filter with Escape', async () => {
+			simFileStore.setUserSimFiles([makeSimFile(), makeSimFile({ id: 2, title: 'B Side' })]);
+			render(SimFileList);
+			const input = screen.getByPlaceholderText(/Search by song title or artist/i);
+			await fireEvent.input(input, { target: { value: '  Test Song  ' } });
+			expect(screen.getByText('Test Song')).toBeInTheDocument();
+			expect(screen.queryByText('B Side')).toBeNull();
+			await fireEvent.keyDown(input, { key: 'Escape' });
+			expect(input).toHaveValue('');
+			expect(screen.getByText('B Side')).toBeInTheDocument();
+		});
+
+		it('displays date-only publish dates in the local calendar', () => {
+			simFileStore.setUserSimFiles([makeSimFile({ publishDate: '2026-04-12' })]);
+			render(SimFileList);
+			expect(
+				screen.getByText(new Date(2026, 3, 12).toLocaleDateString())
 			).toBeInTheDocument();
 		});
 

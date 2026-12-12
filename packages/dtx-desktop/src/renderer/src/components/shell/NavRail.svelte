@@ -18,18 +18,19 @@
 </script>
 
 <nav
-	class="border-hairline bg-surface-1 flex h-full w-16 flex-col items-center gap-2 border-r py-4 md:w-20"
+	class="border-hairline bg-surface-1 flex h-full w-14 shrink-0 flex-col items-center gap-2 border-r py-3 md:w-24"
 >
 	{#each visible as item (item.id)}
 		<button
-			class="font-display text-dim hover:text-hi flex w-16 flex-col items-center gap-1.5 rounded-xl py-3 text-[10px] tracking-widest transition-colors"
+			class="text-base-text hover:text-hi hover:bg-surface-2 flex w-11 flex-col items-center gap-1.5 rounded-xl py-3 text-xs font-medium transition-colors md:w-20"
 			class:active={$workspaceStore.activeSection === item.id}
 			onclick={() => handleSelect(item.id)}
 			aria-label={item.label}
+			title={item.label}
 			aria-current={$workspaceStore.activeSection === item.id ? 'page' : undefined}
 		>
-			<item.icon size={24} />
-			<span class="hidden md:inline">{item.label.toUpperCase()}</span>
+			<item.icon size={21} />
+			<span class="hidden md:inline">{item.label}</span>
 		</button>
 	{/each}
 </nav>

@@ -1639,3 +1639,49 @@ describe('R3 atomic grant predicate', () => {
 		expect(await simfileCount()).toBe(before);
 	});
 });
+
+// Regression: the account page supports selecting among the owner's linked
+// accounts, so an explicit save for another OWNED LIVE account must replace
+// the captured settings snapshot (while a concurrent settings change still
+// conflicts).
+describe('account-switch root save', () => {
+	it('replaces the captured settings snapshot with another owned live account', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		await insertGoogleAccount('google-row-owner-b', OWNER_ID, `openid ${DRIVE_READONLY_SCOPE}`);
+
+		const result = await setRoot(ctxFor(OWNER_ID), 'root-2', 'google-row-owner-b');
+
+		expect(result.errors).toBeUndefined();
+		expect(result.data?.setDriveBackupRoot).toMatchObject({
+			status: 'READY',
+			googleAccountRowId: 'google-row-owner-b',
+			backupRootFolderId: 'root-2'
+		});
+		await expect(getDriveBackupSettings(db, OWNER_ID)).resolves.toMatchObject({
+			googleAccountRowId: 'google-row-owner-b',
+			backupRootFolderId: 'root-2'
+		});
+	});
+
+	it('conflicts when settings change concurrently after request start', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		writeGuardHook.before = async (kind) => {
+			expect(kind).toBe('settings');
+			// Concurrent save lands after this request captured root-1.
+			await upsertDriveBackupSettings(db, {
+				userId: OWNER_ID,
+				googleAccountRowId: OWNER_ROW,
+				backupRootFolderId: 'root-2'
+			});
+		};
+
+		const result = await setRoot(ctxFor(OWNER_ID), 'root-1');
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		// The concurrent write stands; the stale save persisted nothing.
+		await expect(getDriveBackupSettings(db, OWNER_ID)).resolves.toMatchObject({
+			googleAccountRowId: OWNER_ROW,
+			backupRootFolderId: 'root-2'
+		});
+	});
+});

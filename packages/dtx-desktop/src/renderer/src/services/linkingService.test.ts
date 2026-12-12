@@ -221,6 +221,25 @@ describe('linkingService discovery', () => {
 		await expect(first).resolves.toBe('stale');
 	});
 
+	it('a superseded discovery rejection reports stale, never failure', async () => {
+		let rejectFirst!: (error: Error) => void;
+		const rows = [result({ linkedSimfileId: 'sim-1' })];
+		mockHost.discoverBackupFolders
+			.mockReturnValueOnce(
+				new Promise<typeof rows>((_resolve, reject) => {
+					rejectFirst = reject;
+				})
+			)
+			.mockResolvedValueOnce(rows);
+		const first = linkingService.discoverCandidates([makeNode({})], () => true);
+		const second = linkingService.discoverCandidates([makeNode({})], () => true);
+		await expect(second).resolves.toHaveLength(1);
+		rejectFirst(new Error('network down'));
+		// The older request failed AFTER being superseded: callers must see
+		// stale (discard silently), not failure (restore fallback).
+		await expect(first).resolves.toBe('stale');
+	});
+
 	it('an A→B→A switch discards the older request even with no new request', async () => {
 		let resolveRequest!: (value: typeof rows) => void;
 		const rows = [result({ linkedSimfileId: 'sim-1' })];

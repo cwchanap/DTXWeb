@@ -411,11 +411,11 @@ describe('Preview Scene', () => {
 			const tweensBeforeLoad = fixture.tweens.length;
 			const eventsBeforeLoad = fixture.events.length;
 			fixture.fireEvents();
-			const loaded = fixture.audio.pendingFileFor('soundchip_kick.wav')!;
+			const loaded = fixture.audio.pendingFileFor('soundchip_provider_kick.wav')!;
 			fixture.audio.completeFile(Object.assign(loaded, { data: { bytes: 'kick' } }));
 			await flushMicrotasks();
 			fixture.fireEvents();
-			const sound = fixture.audio.soundApi.get('soundchip_kick.wav');
+			const sound = fixture.audio.soundApi.get('soundchip_provider_kick.wav');
 			const tweenCount = fixture.tweens.length;
 			previewScene.shutdown();
 
@@ -454,7 +454,7 @@ describe('Preview Scene', () => {
 				const firstTween = fixture.tweens[0];
 				resolveFirst(file);
 				await flushMicrotasks();
-				const staleFile = fixture.audio.pendingFileFor('soundchip_kick.wav');
+				const staleFile = fixture.audio.pendingFileFor('soundchip_provider_kick.wav');
 				if (staleFile) {
 					fixture.audio.completeFile(
 						Object.assign(staleFile, { data: { bytes: 'stale' } })
@@ -462,9 +462,9 @@ describe('Preview Scene', () => {
 				}
 				await flushMicrotasks();
 				const tweenCount = fixture.tweens.length;
-				const cached = fixture.audio.audioCache.has('soundchip_kick.wav');
-				const marked = Preview['loadedFiles'].has('soundchip_kick.wav');
-				const sound = fixture.audio.soundApi.get('soundchip_kick.wav');
+				const cached = fixture.audio.audioCache.has('soundchip_provider_kick.wav');
+				const marked = Preview['loadedFiles'].has('soundchip_provider_kick.wav');
+				const sound = fixture.audio.soundApi.get('soundchip_provider_kick.wav');
 				const oldTweenStops = firstTween?.stop.mock.calls.length;
 				previewScene.shutdown();
 
@@ -486,7 +486,7 @@ describe('Preview Scene', () => {
 			} as any);
 			await previewScene.create();
 			await vi.waitFor(() => expect(fixture.audio.load.audio).toHaveBeenCalledTimes(1));
-			const staleFile = fixture.audio.pendingFileFor('soundchip_kick.wav')!;
+			const staleFile = fixture.audio.pendingFileFor('soundchip_provider_kick.wav')!;
 			fixture.chipStore.set([]);
 			previewScene.updateData({
 				measureCount: 2,
@@ -500,9 +500,9 @@ describe('Preview Scene', () => {
 			fixture.audio.completeFile(Object.assign(staleFile, { data: { bytes: 'stale' } }));
 			await flushMicrotasks();
 			const tweenCount = fixture.tweens.length;
-			const cached = fixture.audio.audioCache.has('soundchip_kick.wav');
-			const marked = Preview['loadedFiles'].has('soundchip_kick.wav');
-			const sound = fixture.audio.soundApi.get('soundchip_kick.wav');
+			const cached = fixture.audio.audioCache.has('soundchip_provider_kick.wav');
+			const marked = Preview['loadedFiles'].has('soundchip_provider_kick.wav');
+			const sound = fixture.audio.soundApi.get('soundchip_provider_kick.wav');
 			const oldTweenStops = firstTween?.stop.mock.calls.length;
 			previewScene.shutdown();
 
@@ -529,11 +529,11 @@ describe('Preview Scene', () => {
 			await previewScene.create();
 			fixture.chipStore.set([...fixture.chips]);
 			await vi.waitFor(() => expect(fixture.audio.load.audio).toHaveBeenCalledTimes(1));
-			const loaded = fixture.audio.pendingFileFor('soundchip_kick.wav')!;
+			const loaded = fixture.audio.pendingFileFor('soundchip_provider_kick.wav')!;
 			fixture.audio.completeFile(Object.assign(loaded, { data: { bytes: 'kick' } }));
 			await flushMicrotasks();
 			fixture.fireEvents();
-			const sound = fixture.audio.soundApi.get('soundchip_kick.wav');
+			const sound = fixture.audio.soundApi.get('soundchip_provider_kick.wav');
 			const tweensBeforeOldLookup = fixture.tweens.length;
 			resolveFirst(file);
 			await flushMicrotasks();
@@ -556,11 +556,11 @@ describe('Preview Scene', () => {
 			fixture.chipStore.set([...fixture.chips]);
 			await flushMicrotasks();
 			const tweensBeforeLoad = fixture.tweens.length;
-			const loaded = fixture.audio.pendingFileFor('soundchip_kick.wav')!;
+			const loaded = fixture.audio.pendingFileFor('soundchip_provider_kick.wav')!;
 			fixture.audio.completeFile(Object.assign(loaded, { data: { bytes: 'kick' } }));
 			await flushMicrotasks();
 			fixture.fireEvents();
-			const sound = fixture.audio.soundApi.get('soundchip_kick.wav');
+			const sound = fixture.audio.soundApi.get('soundchip_provider_kick.wav');
 			const tweenCount = fixture.tweens.length;
 			previewScene.shutdown();
 
@@ -585,13 +585,13 @@ describe('Preview Scene', () => {
 			await flushMicrotasks();
 			resolveFirst(file);
 			await flushMicrotasks();
-			const staleFile = fixture.audio.pendingFileFor('soundchip_kick.wav');
+			const staleFile = fixture.audio.pendingFileFor('soundchip_provider_kick.wav');
 			if (staleFile) {
 				fixture.audio.completeFile(Object.assign(staleFile, { data: { bytes: 'stale' } }));
 			}
 			await flushMicrotasks();
 			const tweenCount = fixture.tweens.length;
-			const marked = Preview['loadedFiles'].has('soundchip_kick.wav');
+			const marked = Preview['loadedFiles'].has('soundchip_provider_kick.wav');
 			previewScene.shutdown();
 
 			expect(fixture.audio.load.audio).not.toHaveBeenCalled();
@@ -621,7 +621,7 @@ describe('Preview Scene', () => {
 			const tweenCount = fixture.tweens.length;
 			resolveFirst(file);
 			await flushMicrotasks();
-			const staleFile = fixture.audio.pendingFileFor('soundchip_kick.wav');
+			const staleFile = fixture.audio.pendingFileFor('soundchip_provider_kick.wav');
 			if (staleFile) {
 				fixture.audio.completeFile(Object.assign(staleFile, { data: { bytes: 'stale' } }));
 			}
@@ -647,11 +647,11 @@ describe('Preview Scene', () => {
 			await flushMicrotasks();
 			const tweensBeforeLoad = fixture.tweens.length;
 			fixture.fireEvents();
-			const loaded = fixture.audio.pendingFileFor('soundchip_kick.wav')!;
+			const loaded = fixture.audio.pendingFileFor('soundchip_provider_kick.wav')!;
 			fixture.audio.completeFile(Object.assign(loaded, { data: { bytes: 'kick' } }));
 			await flushMicrotasks();
 			fixture.fireEvents();
-			const sound = fixture.audio.soundApi.get('soundchip_kick.wav');
+			const sound = fixture.audio.soundApi.get('soundchip_provider_kick.wav');
 			const tweenCount = fixture.tweens.length;
 			previewScene.shutdown();
 
@@ -694,21 +694,21 @@ describe('Preview Scene', () => {
 
 			await previewScene.create();
 			await vi.waitFor(() => expect(fixture.audio.load.audio).toHaveBeenCalledTimes(1));
-			const pendingA = fixture.audio.pendingFileFor('soundchip_kick.wav')!;
+			const pendingA = fixture.audio.pendingFileFor('soundchip_provider_kick.wav')!;
 			previewScene.startPreview();
 			fixture.audio.completeFile(Object.assign(pendingA, { data: { bytes: 'a' } }));
 			await flushMicrotasks();
 			const tweensBeforeB = fixture.tweens.length;
 			resolveSecond(fileB);
 			await vi.waitFor(() => expect(fixture.audio.load.audio).toHaveBeenCalledTimes(2));
-			const pendingB = fixture.audio.pendingFileFor('soundchip_kick.wav')!;
+			const pendingB = fixture.audio.pendingFileFor('soundchip_provider_kick.wav')!;
 			const tweensDuringB = fixture.tweens.length;
 			fixture.audio.completeFile(Object.assign(pendingB, { data: { bytes: 'b' } }));
 			await flushMicrotasks();
 			fixture.fireEvents();
-			const sound = fixture.audio.soundApi.get('soundchip_kick.wav');
+			const sound = fixture.audio.soundApi.get('soundchip_provider_kick.wav');
 			const tweenCount = fixture.tweens.length;
-			const marked = Preview['loadedFiles'].get('soundchip_kick.wav');
+			const marked = Preview['loadedFiles'].get('soundchip_provider_kick.wav');
 			previewScene.shutdown();
 
 			expect(tweensBeforeB).toBe(0);
@@ -730,21 +730,21 @@ describe('Preview Scene', () => {
 
 			await previewScene.create();
 			await vi.waitFor(() => expect(fixture.audio.load.audio).toHaveBeenCalledTimes(1));
-			const pendingA = fixture.audio.pendingFileFor('soundchip_kick.wav')!;
+			const pendingA = fixture.audio.pendingFileFor('soundchip_provider_kick.wav')!;
 			fixture.chipStore.set([{ fileName: 'snare.wav', id: 1, volume: 100 }]);
 			await vi.waitFor(() => expect(fixture.audio.load.audio).toHaveBeenCalledTimes(2));
-			const pendingB = fixture.audio.pendingFileFor('soundchip_snare.wav')!;
+			const pendingB = fixture.audio.pendingFileFor('soundchip_provider_snare.wav')!;
 			fixture.audio.completeFile(Object.assign(pendingA, { data: { bytes: 'a' } }));
-			const cachedA = fixture.audio.audioCache.has('soundchip_kick.wav');
+			const cachedA = fixture.audio.audioCache.has('soundchip_provider_kick.wav');
 			fixture.audio.completeFile(Object.assign(pendingB, { data: { bytes: 'b' } }));
 			await flushMicrotasks();
 			fixture.fireEvents();
-			const sound = fixture.audio.soundApi.get('soundchip_snare.wav');
+			const sound = fixture.audio.soundApi.get('soundchip_provider_snare.wav');
 			const tweenCount = fixture.tweens.length;
 			previewScene.shutdown();
 
 			expect(cachedA).toBe(false);
-			expect(Preview['loadedFiles'].has('soundchip_kick.wav')).toBe(false);
+			expect(Preview['loadedFiles'].has('soundchip_provider_kick.wav')).toBe(false);
 			expect(tweenCount).toBe(1);
 			expect(sound?.source).toBe(pendingB.data);
 			expect(sound?.play).toHaveBeenCalledTimes(1);
@@ -759,12 +759,12 @@ describe('Preview Scene', () => {
 			await previewScene.create();
 			await vi.waitFor(() => expect(fixture.audio.load.audio).toHaveBeenCalledTimes(1));
 			previewScene['boundStopPreview']();
-			const loaded = fixture.audio.pendingFileFor('soundchip_kick.wav')!;
+			const loaded = fixture.audio.pendingFileFor('soundchip_provider_kick.wav')!;
 			fixture.audio.completeFile(Object.assign(loaded, { data: { bytes: 'kick' } }));
 			await flushMicrotasks();
 			const tweenCount = fixture.tweens.length;
 			const eventCount = fixture.events.length;
-			const sound = fixture.audio.soundApi.get('soundchip_kick.wav');
+			const sound = fixture.audio.soundApi.get('soundchip_provider_kick.wav');
 			previewScene.shutdown();
 
 			expect(tweenCount).toBe(0);
@@ -1207,17 +1207,17 @@ describe('Preview Scene', () => {
 	describe('getCacheKey', () => {
 		it('should preserve filename case in the cache key', () => {
 			const soundChip = { id: 1, fileName: 'Drum.WAV' } as any;
-			expect(previewScene.getCacheKey(soundChip)).toBe('soundchip_Drum.WAV');
+			expect(previewScene.getCacheKey(soundChip)).toBe('soundchip_provider_Drum.WAV');
 		});
 
 		it('should handle already lowercase filenames', () => {
 			const soundChip = { id: 2, fileName: 'snare.wav' } as any;
-			expect(previewScene.getCacheKey(soundChip)).toBe('soundchip_snare.wav');
+			expect(previewScene.getCacheKey(soundChip)).toBe('soundchip_provider_snare.wav');
 		});
 
 		it('should handle mixed-case filenames', () => {
 			const soundChip = { id: 3, fileName: 'HiHat.ogg' } as any;
-			expect(previewScene.getCacheKey(soundChip)).toBe('soundchip_HiHat.ogg');
+			expect(previewScene.getCacheKey(soundChip)).toBe('soundchip_provider_HiHat.ogg');
 		});
 	});
 
@@ -1885,7 +1885,7 @@ describe('Preview Scene', () => {
 
 		it('should skip loading when the provider resolves the same already-loaded File', async () => {
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const mockFile = new File(['audio'], 'kick.wav', { type: 'audio/wav' });
 			const mockGetFile = vi.fn().mockResolvedValue(mockFile);
 			const fixture = createAudioHarness(previewScene);
@@ -1917,7 +1917,7 @@ describe('Preview Scene', () => {
 				{ fileName: 'kick.wav', id: 1 },
 				{ fileName: 'kick.wav', id: 2 }
 			];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const mockFile = new File(['audio'], 'kick.wav', { type: 'audio/wav' });
 			const mockGetFile = vi.fn().mockResolvedValue(mockFile);
 			const fixture = createAudioHarness(previewScene);
@@ -1947,7 +1947,7 @@ describe('Preview Scene', () => {
 
 		it('should evict and reload when the provider resolves a different File', async () => {
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const fileA = new File(['audio-a'], 'kick.wav', { type: 'audio/wav' });
 			const fileB = new File(['audio-b'], 'kick.wav', { type: 'audio/wav' });
 			let resolvedFile = fileA;
@@ -2025,7 +2025,7 @@ describe('Preview Scene', () => {
 				{ fileName: 'kick.wav', id: 1 },
 				{ fileName: 'kick.wav', id: 2, file: pickedFile }
 			];
-			const providerCacheKey = 'soundchip_kick.wav';
+			const providerCacheKey = 'soundchip_provider_kick.wav';
 			const pickedCacheKey = 'soundchip_file_2_kick.wav';
 			const mockGetFile = vi.fn().mockResolvedValue(providerFile);
 			const fixture = createAudioHarness(previewScene);
@@ -2066,7 +2066,7 @@ describe('Preview Scene', () => {
 
 		it('should evict the stale sound and stay silent when the provider no longer resolves a File', async () => {
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const fileA = new File(['audio-a'], 'kick.wav', { type: 'audio/wav' });
 			const processedBlob = new Blob(['wav'], { type: 'audio/wav' });
 			let resolvedFile: File | undefined = fileA;
@@ -2106,8 +2106,8 @@ describe('Preview Scene', () => {
 		});
 
 		it('should evict all cached audio state when a chip is removed from the chart', async () => {
-			const kickKey = 'soundchip_kick.wav';
-			const snareKey = 'soundchip_snare.wav';
+			const kickKey = 'soundchip_provider_kick.wav';
+			const snareKey = 'soundchip_provider_snare.wav';
 			const kickFile = new File(['audio-a'], 'kick.wav', { type: 'audio/wav' });
 			const snareFile = new File(['audio-b'], 'snare.wav', { type: 'audio/wav' });
 			let chips: { fileName: string; id: number }[] = [{ fileName: 'kick.wav', id: 1 }];
@@ -2156,8 +2156,8 @@ describe('Preview Scene', () => {
 		});
 
 		it('should evict a processed blob whose File tracking is already gone', async () => {
-			const cacheKey = 'soundchip_orphan.xa';
-			const snareKey = 'soundchip_snare.wav';
+			const cacheKey = 'soundchip_provider_orphan.xa';
+			const snareKey = 'soundchip_provider_snare.wav';
 			const fixture = createAudioHarness(previewScene);
 			Preview['soundCacheMap'].set(cacheKey, {
 				blob: new Blob(['wav'], { type: 'audio/wav' }),
@@ -2190,7 +2190,7 @@ describe('Preview Scene', () => {
 
 		it('should reload the resolved File on each change across A→B→A', async () => {
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const fileA = new File(['audio-a'], 'kick.wav', { type: 'audio/wav' });
 			const fileB = new File(['audio-b'], 'kick.wav', { type: 'audio/wav' });
 			let resolvedFile = fileA;
@@ -2230,7 +2230,7 @@ describe('Preview Scene', () => {
 
 		it('should invalidate the processed XA blob when the resolved File changes', async () => {
 			const mockSoundChips = [{ fileName: 'drum.xa', id: 1 }];
-			const cacheKey = 'soundchip_drum.xa';
+			const cacheKey = 'soundchip_provider_drum.xa';
 			const fileA = new File([new Uint8Array(4)], 'drum.xa');
 			const fileB = new File([new Uint8Array(8)], 'drum.xa');
 			Object.defineProperty(fileA, 'arrayBuffer', {
@@ -2285,7 +2285,7 @@ describe('Preview Scene', () => {
 
 		it('should reuse the processed XA blob when the same File reloads', async () => {
 			const mockSoundChips = [{ fileName: 'kick.xa', id: 1 }];
-			const cacheKey = 'soundchip_kick.xa';
+			const cacheKey = 'soundchip_provider_kick.xa';
 			const mockFile = new File([new Uint8Array(4)], 'kick.xa');
 			const cachedBlob = new Blob(['wav'], { type: 'audio/wav' });
 			const mockGetFile = vi.fn().mockResolvedValue(mockFile);
@@ -2318,7 +2318,7 @@ describe('Preview Scene', () => {
 
 		it('should keep source tracking across repeated setup passes like a scene restart', async () => {
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const mockFile = new File(['audio'], 'kick.wav', { type: 'audio/wav' });
 			const mockGetFile = vi.fn().mockResolvedValue(mockFile);
 			const fixture = createAudioHarness(previewScene);
@@ -2352,7 +2352,7 @@ describe('Preview Scene', () => {
 
 		it('should reload when the same File is missing from the Phaser audio cache', async () => {
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const mockFile = new File(['audio'], 'kick.wav', { type: 'audio/wav' });
 			const mockGetFile = vi.fn().mockResolvedValue(mockFile);
 			const fixture = createAudioHarness(previewScene);
@@ -2384,7 +2384,7 @@ describe('Preview Scene', () => {
 
 		it('should reload when the same File is missing from the sound manager', async () => {
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const mockFile = new File(['audio'], 'kick.wav', { type: 'audio/wav' });
 			const mockGetFile = vi.fn().mockResolvedValue(mockFile);
 			const fixture = createAudioHarness(previewScene);
@@ -2415,7 +2415,7 @@ describe('Preview Scene', () => {
 
 		it('should reload a processed XA source when the sound manager entry is missing', async () => {
 			const mockSoundChips = [{ fileName: 'drum.xa', id: 1 }];
-			const cacheKey = 'soundchip_drum.xa';
+			const cacheKey = 'soundchip_provider_drum.xa';
 			const mockFile = new File([new Uint8Array(4)], 'drum.xa');
 			const cachedBlob = new Blob(['wav'], { type: 'audio/wav' });
 			const mockGetFile = vi.fn().mockResolvedValue(mockFile);
@@ -2449,7 +2449,7 @@ describe('Preview Scene', () => {
 
 		it('should not trust the static File mapping after game recreation without valid Phaser entries', async () => {
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const mockFile = new File(['audio'], 'kick.wav', { type: 'audio/wav' });
 			const mockGetFile = vi.fn().mockResolvedValue(mockFile);
 			const fixture = createAudioHarness(previewScene);
@@ -2491,7 +2491,7 @@ describe('Preview Scene', () => {
 
 		it('should not mark the File as loaded when the audio load errors', async () => {
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const mockFile = new File(['audio'], 'kick.wav', { type: 'audio/wav' });
 			const mockGetFile = vi.fn().mockResolvedValue(mockFile);
 			const fixture = createAudioHarness(previewScene);
@@ -2532,7 +2532,7 @@ describe('Preview Scene', () => {
 
 		it('should ignore a loaderror emitted for a different key', async () => {
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const mockFile = new File(['audio'], 'kick.wav', { type: 'audio/wav' });
 			const mockGetFile = vi.fn().mockResolvedValue(mockFile);
 			const fixture = createAudioHarness(previewScene);
@@ -2548,7 +2548,7 @@ describe('Preview Scene', () => {
 
 			const pending = previewScene['setupSoundsAsync']();
 			await vi.waitFor(() => expect(fixture.load.audio).toHaveBeenCalledTimes(1));
-			fixture.emit('loaderror', { key: 'soundchip_other.wav', type: 'audio' });
+			fixture.emit('loaderror', { key: 'soundchip_provider_other.wav', type: 'audio' });
 			fixture.completeFile(
 				Object.assign(fixture.pendingFileFor(cacheKey)!, { data: { bytes: 'kick' } })
 			);
@@ -2561,7 +2561,7 @@ describe('Preview Scene', () => {
 		it('should not mark the File as loaded when the audio load times out', async () => {
 			vi.useFakeTimers();
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const mockFile = new File(['audio'], 'kick.wav', { type: 'audio/wav' });
 			const mockGetFile = vi.fn().mockResolvedValue(mockFile);
 			const fixture = createAudioHarness(previewScene);
@@ -2593,7 +2593,7 @@ describe('Preview Scene', () => {
 
 		it('should discard a superseded in-flight load so the newer File actually loads', async () => {
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const fileA = new File(['audio-a'], 'kick.wav', { type: 'audio/wav' });
 			const fileB = new File(['audio-b'], 'kick.wav', { type: 'audio/wav' });
 			let resolvedFile = fileA;
@@ -2636,7 +2636,7 @@ describe('Preview Scene', () => {
 
 		it('should stay silent when a superseded load completes after the file went missing', async () => {
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const fileA = new File(['audio-a'], 'kick.wav', { type: 'audio/wav' });
 			let resolvedFile: File | undefined = fileA;
 			const mockGetFile = vi.fn().mockImplementation(() => Promise.resolve(resolvedFile));
@@ -2669,7 +2669,7 @@ describe('Preview Scene', () => {
 
 		it('should not resume a superseded source preparation after eviction', async () => {
 			const mockSoundChips = [{ fileName: 'drum.xa', id: 1 }];
-			const cacheKey = 'soundchip_drum.xa';
+			const cacheKey = 'soundchip_provider_drum.xa';
 			const fileA = new File([new Uint8Array(4)], 'drum.xa');
 			let resolvedFile: File | undefined = fileA;
 			const mockGetFile = vi.fn().mockImplementation(() => Promise.resolve(resolvedFile));
@@ -2719,7 +2719,7 @@ describe('Preview Scene', () => {
 
 		it('should share an in-flight load with a concurrent pass resolving the same File', async () => {
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const mockFile = new File(['audio'], 'kick.wav', { type: 'audio/wav' });
 			const mockGetFile = vi.fn().mockResolvedValue(mockFile);
 			const fixture = createAudioHarness(previewScene);
@@ -2753,7 +2753,7 @@ describe('Preview Scene', () => {
 		it('should reload and mark the same File after a shutdown interrupts its outstanding load', async () => {
 			vi.useFakeTimers();
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const mockFile = new File(['audio'], 'kick.wav', { type: 'audio/wav' });
 			const mockGetFile = vi.fn().mockResolvedValue(mockFile);
 			const fixture = createAudioHarness(previewScene);
@@ -2800,7 +2800,7 @@ describe('Preview Scene', () => {
 		it('should ignore a provider lookup that resolves after shutdown displaced it', async () => {
 			vi.useFakeTimers();
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const fileA = new File(['audio-a'], 'kick.wav', { type: 'audio/wav' });
 			const fileB = new File(['audio-b'], 'kick.wav', { type: 'audio/wav' });
 			let resolveGetFile: (file: File) => void = () => {};
@@ -2853,7 +2853,7 @@ describe('Preview Scene', () => {
 		it('should not recreate ownership when a same-File lookup resolves during shutdown', async () => {
 			vi.useFakeTimers();
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const fileA = new File(['audio-a'], 'kick.wav', { type: 'audio/wav' });
 			let resolveGetFile: (file: File) => void = () => {};
 			const mockGetFile = vi
@@ -2904,7 +2904,7 @@ describe('Preview Scene', () => {
 		it('should not let an older in-lifecycle lookup replace a newer load', async () => {
 			vi.useFakeTimers();
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const fileA = new File(['audio-a'], 'kick.wav', { type: 'audio/wav' });
 			const fileB = new File(['audio-b'], 'kick.wav', { type: 'audio/wav' });
 			let resolveGetFile: (file: File) => void = () => {};
@@ -2952,7 +2952,7 @@ describe('Preview Scene', () => {
 		it('should stay silent when an older lookup resolves after a newer missing result', async () => {
 			vi.useFakeTimers();
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const fileA = new File(['audio-a'], 'kick.wav', { type: 'audio/wav' });
 			const fileB = new File(['audio-b'], 'kick.wav', { type: 'audio/wav' });
 			const loadedData = { bytes: 'b' };
@@ -3006,7 +3006,7 @@ describe('Preview Scene', () => {
 
 		it('should load unloaded sound chips via fileProvider', async () => {
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const mockFile = new File(['audio'], 'kick.wav', { type: 'audio/wav' });
 			const mockGetFile = vi.fn().mockResolvedValue(mockFile);
 			const fixture = createAudioHarness(previewScene);
@@ -3037,7 +3037,7 @@ describe('Preview Scene', () => {
 			const mockSoundChips = [{ fileName: 'kick.xa', id: 1 }];
 			const mockFile = new File([new Uint8Array(4)], 'kick.xa');
 			const cachedBlob = new Blob(['wav'], { type: 'audio/wav' });
-			const cacheKey = 'soundchip_kick.xa';
+			const cacheKey = 'soundchip_provider_kick.xa';
 			const mockGetFile = vi.fn().mockResolvedValue(mockFile);
 			const fixture = createAudioHarness(previewScene);
 
@@ -3086,7 +3086,7 @@ describe('Preview Scene', () => {
 
 		it('should handle fileProvider.getFile throwing an error', async () => {
 			const mockSoundChips = [{ fileName: 'error.wav', id: 3 }];
-			const cacheKey = 'soundchip_error.wav';
+			const cacheKey = 'soundchip_provider_error.wav';
 			const staleFile = new File(['stale'], 'error.wav', { type: 'audio/wav' });
 			const mockGetFile = vi.fn().mockRejectedValue(new Error('file not found'));
 
@@ -3730,7 +3730,7 @@ describe('Preview Scene', () => {
 			(previewScene.sound.get as ReturnType<typeof vi.fn>).mockReturnValue(mockAudio);
 
 			vi.spyOn(previewScene, 'getTimeElapsed').mockReturnValue(0);
-			vi.spyOn(previewScene, 'getCacheKey').mockReturnValue('soundchip_drum.wav');
+			vi.spyOn(previewScene, 'getCacheKey').mockReturnValue('soundchip_provider_drum.wav');
 
 			const note = {
 				measure: 0,
@@ -3778,7 +3778,7 @@ describe('Preview Scene', () => {
 			(previewScene.sound.get as ReturnType<typeof vi.fn>).mockReturnValue(mockAudio);
 
 			vi.spyOn(previewScene, 'getTimeElapsed').mockReturnValue(0);
-			vi.spyOn(previewScene, 'getCacheKey').mockReturnValue('soundchip_bgm.wav');
+			vi.spyOn(previewScene, 'getCacheKey').mockReturnValue('soundchip_provider_bgm.wav');
 
 			const note = {
 				measure: 0,
@@ -4034,7 +4034,7 @@ describe('Preview Scene', () => {
 		it('should load non-XA audio file, call load.audio and load.start, then resolve on filecomplete', async () => {
 			const mockSoundChip = { fileName: 'kick.wav' } as any;
 			const mockFile = new File(['audio'], 'kick.wav', { type: 'audio/wav' });
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const fixture = createAudioHarness(previewScene);
 
 			const pending = previewScene['loadSoundChipAsync'](mockFile, mockSoundChip, cacheKey);
@@ -4062,7 +4062,7 @@ describe('Preview Scene', () => {
 			Object.defineProperty(mockFile, 'arrayBuffer', {
 				value: vi.fn().mockResolvedValue(new ArrayBuffer(4))
 			});
-			const cacheKey = 'soundchip_drum.xa';
+			const cacheKey = 'soundchip_provider_drum.xa';
 			const mockAudioBuffer = {
 				numberOfChannels: 1,
 				sampleRate: 44100,
@@ -4087,7 +4087,7 @@ describe('Preview Scene', () => {
 		it('should use cachedBlob when provided for XA file', async () => {
 			const mockSoundChip = { fileName: 'snare.xa' } as any;
 			const mockFile = new File([new Uint8Array(4)], 'snare.xa');
-			const cacheKey = 'soundchip_snare.xa';
+			const cacheKey = 'soundchip_provider_snare.xa';
 			const cachedBlob = new Blob(['wav-data'], { type: 'audio/wav' });
 			const fixture = createAudioHarness(previewScene);
 
@@ -4110,7 +4110,7 @@ describe('Preview Scene', () => {
 		it('should resolve without loading when scene is not initialized', async () => {
 			const mockSoundChip = { fileName: 'kick.wav' } as any;
 			const mockFile = new File(['audio'], 'kick.wav');
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 
 			(previewScene as any).load = null;
 
@@ -4125,7 +4125,7 @@ describe('Preview Scene', () => {
 			Object.defineProperty(mockFile, 'arrayBuffer', {
 				value: vi.fn().mockResolvedValue(new ArrayBuffer(4))
 			});
-			const cacheKey = 'soundchip_bad.xa';
+			const cacheKey = 'soundchip_provider_bad.xa';
 			createAudioHarness(previewScene);
 
 			(XAaudioContext as any).decodeAudioData = vi
@@ -4150,7 +4150,7 @@ describe('Preview Scene', () => {
 			vi.useFakeTimers();
 			const mockSoundChip = { fileName: 'kick.wav' } as any;
 			const mockFile = new File(['audio'], 'kick.wav', { type: 'audio/wav' });
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const fixture = createAudioHarness(previewScene);
 			const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
@@ -4177,7 +4177,7 @@ describe('Preview Scene', () => {
 		it('should resolve without a playable sound on loaderror', async () => {
 			const mockSoundChip = { fileName: 'kick.wav' } as any;
 			const mockFile = new File(['audio'], 'kick.wav', { type: 'audio/wav' });
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const fixture = createAudioHarness(previewScene);
 			const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
@@ -4197,7 +4197,7 @@ describe('Preview Scene', () => {
 		it('should clean up and allow retry when audio decoding fails', async () => {
 			const mockSoundChip = { fileName: 'bad.wav' } as any;
 			const mockFile = new File(['audio'], 'bad.wav', { type: 'audio/wav' });
-			const cacheKey = 'soundchip_bad.wav';
+			const cacheKey = 'soundchip_provider_bad.wav';
 			const fixture = createAudioHarness(previewScene);
 			const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
@@ -4233,7 +4233,7 @@ describe('Preview Scene', () => {
 			vi.useFakeTimers();
 			const mockSoundChip = { fileName: 'kick.wav' } as any;
 			const mockFile = new File(['audio'], 'kick.wav', { type: 'audio/wav' });
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const fixture = createAudioHarness(previewScene);
 			const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
@@ -4257,7 +4257,7 @@ describe('Preview Scene', () => {
 		it('revokes the source object URL after a successful load', async () => {
 			const mockSoundChip = { fileName: 'kick.wav' } as any;
 			const mockFile = new File(['audio'], 'kick.wav', { type: 'audio/wav' });
-			const cacheKey = 'soundchip_kick.wav';
+			const cacheKey = 'soundchip_provider_kick.wav';
 			const fixture = createAudioHarness(previewScene);
 
 			const pending = previewScene['loadSoundChipAsync'](mockFile, mockSoundChip, cacheKey);

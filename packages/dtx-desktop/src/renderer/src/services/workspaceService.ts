@@ -595,6 +595,30 @@ export const workspaceService = {
 				if (Object.keys(restore).length > 0) {
 					workspaceStore.applySongLinkIds(restore, models);
 				}
+				// Discovery gave no usable id to some songs (MISSING /
+				// AMBIGUOUS with no server link) whose v2-cached association
+				// survives on upgraded installs without native song_links:
+				// offer the same owner-validated restore step as the
+				// gated-off branch instead of dropping the cached link.
+				const candidateByPath = new Map(candidates.map((c) => [c.path, c]));
+				const restorableNodes = (
+					currentSongNodes.length > 0 ? currentSongNodes : songNodes
+				).filter((node) => {
+					const candidate = candidateByPath.get(node.path);
+					return (
+						!candidate || (!candidate.linkedSimfileId && !candidate.candidateSimfileId)
+					);
+				});
+				if (restorableNodes.length > 0 && isCurrent()) {
+					void linkingService
+						.collectRestoreCandidates(restorableNodes, isCurrent)
+						.then((restoreOffers) => {
+							if (restoreOffers && isCurrent()) {
+								workspaceStore.setDriveRestoreCandidates(restoreOffers);
+							}
+						})
+						.catch(() => undefined);
+				}
 			} catch (error) {
 				console.warn('Drive link hydration skipped:', error);
 			}

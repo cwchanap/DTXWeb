@@ -958,6 +958,44 @@ describe('restore step (upgrade path)', () => {
 		expect(workspaceStore.setDriveRestoreCandidates).not.toHaveBeenCalled();
 	});
 
+	it('replaying a pre-confirmation offer is stale after confirmation changes the set', async () => {
+		const capturedA = offer();
+		const capturedB = offer({ path: '/ws/B', name: 'B', simfileId: 'sim-b' });
+		const oldGeneration = capturedA.offerGeneration;
+		const failB = async (path: string) => {
+			if (path === '/ws/B') throw new Error('disk full');
+		};
+		mockHost.setWorkspaceSongLink.mockImplementation(failB);
+		const outcome = await linkingService.confirmRestoreCandidates([capturedA, capturedB]);
+		expect(outcome).toEqual({ linked: ['/ws/A'], failed: ['/ws/B'], stopped: false });
+		// Remaining offers are re-keyed to the new offer-set identity.
+		const remaining =
+			vi.mocked(workspaceStore.setDriveRestoreCandidates).mock.calls.at(-1)?.[0] ?? [];
+		expect(remaining.map((c) => c.path)).toEqual(['/ws/B']);
+		expect(remaining[0].offerGeneration).not.toBe(oldGeneration);
+		expect(remaining[0].offerGeneration).toBe(linkingService.currentRestoreOfferGeneration());
+
+		vi.clearAllMocks();
+		mockHost.setWorkspaceSongLink.mockImplementation(failB);
+		// Replaying the OLD captured offers is rejected as stale: no writes.
+		const replay = await linkingService.confirmRestoreCandidates([capturedA, capturedB]);
+		expect(replay.stopped).toBe(true);
+		expect(replay.linked).toEqual([]);
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+
+		// The re-keyed remaining offer is still confirmable (write attempted).
+		const retry = await linkingService.confirmRestoreCandidates(remaining);
+		expect(retry.stopped).toBe(false);
+		expect(retry.failed).toEqual(['/ws/B']);
+		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/B',
+			'sim-b',
+			'user-1',
+			'/ws'
+		);
+	});
+
 	it('a newer collection starting mid-confirm prevents the stale store update', async () => {
 		let resolvePersist!: () => void;
 		mockHost.setWorkspaceSongLink.mockReturnValueOnce(

@@ -186,8 +186,11 @@ export class DTXFile {
 		this.lines = lines;
 	}
 
-	parseSoundChips() {
+	parseSoundChips({ localPaths = false } = {}) {
 		const wavLines = this.lines.filter((line) => line.startsWith('#WAV'));
+		const dir = localPaths
+			? this.pathWav?.replaceAll('\\', '/').split('/').filter(Boolean).join('/')
+			: undefined;
 
 		// Extract the value after the first colon, trimming whitespace. Tolerates
 		// both `: ` (standard DTX) and `:` (no-space, e.g. `#WAV01:kick.wav`),
@@ -209,7 +212,13 @@ export class DTXFile {
 			const positionLine = this.lines.find((l) => l.startsWith(`#POSITION${id}:`));
 			const position = positionLine ? parseInt(valueAfterColon(positionLine)) : 0;
 			const soundFile = valueAfterColon(line);
-			return new SoundChip('', parseInt(id, 36), volume, position, soundFile);
+			const chip = new SoundChip('', parseInt(id, 36), volume, position, soundFile);
+			// Remote sample keys are lowercase. On disk keep the original spelling
+			// and resolve #PATH_WAV inside the local provider's containment checks.
+			if (localPaths && soundFile) {
+				chip.fileName = dir ? `${dir}/${soundFile}` : soundFile;
+			}
+			return chip;
 		});
 
 		return this.soundChips;

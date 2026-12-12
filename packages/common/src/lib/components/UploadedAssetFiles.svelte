@@ -4,6 +4,10 @@
 	import { DownloadCloud } from '@lucide/svelte';
 	import { isValidDtxFile } from '../index.js';
 
+	// Uploads use the folder path and file name. The desktop list can pass
+	// native metadata without transferring audio buffers into the renderer.
+	type UserFile = Pick<File, 'name' | 'size' | 'lastModified'>;
+
 	let {
 		simfileId = '',
 		userFiles = [],
@@ -15,7 +19,7 @@
 		disableUploads = false
 	}: {
 		simfileId?: string;
-		userFiles?: Array<File>;
+		userFiles?: UserFile[];
 		simfileBucketUrl: string;
 		loadAssetFiles: (
 			simfileId: string
@@ -31,9 +35,8 @@
 		disableUploads?: boolean; // Disable upload functionality
 	} = $props();
 
-	// Ensure userFiles is always an array of File objects with valid extensions
-	const safeUserFiles = $derived<File[]>(
-		Array.isArray(userFiles) ? userFiles.filter((f: File) => isValidDtxFile(f.name)) : []
+	const safeUserFiles = $derived<UserFile[]>(
+		Array.isArray(userFiles) ? userFiles.filter((f) => isValidDtxFile(f.name)) : []
 	);
 
 	let assetFiles = $state<
@@ -280,7 +283,7 @@
 			key: string;
 			source: 'cloud' | 'local';
 			status: 'new' | 'replacing' | 'existing';
-			userFile?: File;
+			userFile?: UserFile;
 			uploadFileName?: string;
 		};
 
@@ -289,7 +292,7 @@
 
 		// Create a map to track which user files we've already processed
 		// This prevents duplicates when the same folder is uploaded multiple times
-		const processedUserFiles = new Map<string, File>();
+		const processedUserFiles = new Map<string, UserFile>();
 
 		// Process user files, keeping only the last one for each filename
 		safeUserFiles.forEach((userFile) => {
@@ -372,7 +375,7 @@
 			{/snippet}
 			{#snippet control()}
 				<h3 class="my-2 text-lg font-semibold text-slate-800 dark:text-slate-200">
-					Asset Files Section
+					{isDesktop ? `Asset files (${mergedFiles.length})` : 'Asset Files Section'}
 				</h3>
 			{/snippet}
 			{#snippet panel()}
@@ -397,7 +400,7 @@
 						</p>
 					</div>
 				{:else}
-					<div class="relative">
+					<div class="asset-file-table relative">
 						<table class="w-full table-auto border-collapse">
 							<thead>
 								<tr

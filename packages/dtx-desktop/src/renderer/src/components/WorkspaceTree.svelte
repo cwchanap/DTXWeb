@@ -17,9 +17,10 @@
 	interface Props {
 		nodes: TreeNode[];
 		level?: number;
+		selectedPath?: string;
 	}
 
-	let { nodes, level = 0 }: Props = $props();
+	let { nodes, level = 0, selectedPath }: Props = $props();
 
 	const handleToggleNode = async (node: TreeNode) => {
 		if (node.isLoading) return;
@@ -49,91 +50,80 @@
 		event.stopPropagation(); // Prevent triggering the folder click
 		linkingService.unlinkSimFileFromFolder(node.path);
 	};
-
-	const getIndentStyle = (level: number) => {
-		return `padding-left: ${level * 20}px`;
-	};
 </script>
 
 {#each nodes as node (node.path)}
-	<div class="tree-node">
-		<div class="flex w-full items-center gap-2">
+	{@const selected = node.path === selectedPath}
+	<div class="tree-node select-none">
+		<div class="flex min-w-0 items-center gap-1">
 			<button
-				class="flex flex-1 items-center gap-2 rounded px-2 py-1 text-left text-sm transition-colors {node.containsDtxFiles
-					? node.linkedSimFileId
-						? 'hover:bg-green/10 cursor-pointer'
-						: 'hover:bg-surface-2 cursor-pointer'
-					: 'hover:bg-surface-2'}"
-				style={getIndentStyle(level)}
+				class="group flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg py-2 pr-3 text-left text-[13px] transition-colors disabled:cursor-wait {selected
+					? 'bg-cyan/10 text-cyan inset-ring-cyan/25 inset-ring'
+					: 'hover:bg-surface-2 text-base-text hover:text-hi'}"
+				style:padding-left={`min(${10 + level * 18}px, 35%)`}
 				onclick={() => handleToggleNode(node)}
 				disabled={node.isLoading}
+				data-song-path={node.path}
+				aria-current={selected ? 'true' : undefined}
+				aria-expanded={node.hasChildren && !node.containsDtxFiles
+					? node.isExpanded
+					: undefined}
+				title={node.path}
 			>
-				<!-- Expand/Collapse Icon -->
-				<div class="flex h-4 w-4 items-center justify-center">
-					{#if node.isLoading}
-						<Loader size={12} class="text-dim animate-spin" />
-					{:else if node.hasChildren && !node.containsDtxFiles}
-						{#if node.isExpanded}
-							<ChevronDown size={14} class="text-dim" />
-						{:else}
-							<ChevronRight size={14} class="text-dim" />
-						{/if}
-					{:else}
-						<!-- Empty space for alignment -->
-						<div class="h-4 w-4"></div>
-					{/if}
-				</div>
-
-				<!-- Folder/Song Icon -->
-				{#if node.containsDtxFiles}
-					<Music size={16} class={node.linkedSimFileId ? 'text-green' : 'text-cyan'} />
-				{:else if node.isExpanded}
-					<FolderOpen size={16} class="text-cyan" />
+				{#if node.isLoading}
+					<Loader size={16} class="text-dim shrink-0 animate-spin" />
+				{:else if node.containsDtxFiles}
+					<Music
+						size={16}
+						class={node.linkedSimFileId ? 'text-green shrink-0' : 'text-cyan shrink-0'}
+					/>
 				{:else}
-					<Folder size={16} class="text-cyan" />
+					{#if node.hasChildren}
+						{#if node.isExpanded}
+							<ChevronDown size={15} class="text-dim shrink-0" />
+						{:else}
+							<ChevronRight size={15} class="text-dim shrink-0" />
+						{/if}
+					{/if}
+					{#if node.isExpanded}
+						<FolderOpen size={17} class="text-dim shrink-0" />
+					{:else}
+						<Folder size={17} class="text-dim shrink-0" />
+					{/if}
 				{/if}
-
-				<!-- Folder Name and Song Title -->
-				<div class="flex flex-1 flex-col truncate">
-					<span class="text-base-text truncate">{node.name}</span>
-					{#if node.songTitle}
-						<span class="text-faint truncate text-xs italic">
-							{node.songTitle}
+				<span class="flex min-w-0 flex-1 flex-col">
+					<span
+						class="truncate font-medium {node.containsDtxFiles && !selected
+							? 'text-hi'
+							: ''}"
+					>
+						{node.songTitle || node.name}
+					</span>
+					{#if node.songTitle && node.name !== node.songTitle}
+						<span class="font-mono-alt truncate text-xs text-[#aaa5c3]">
+							{node.name}
 						</span>
 					{/if}
-				</div>
-
-				<!-- Linked Indicator -->
+				</span>
 				{#if node.containsDtxFiles && node.linkedSimFileId}
-					<div class="flex items-center gap-1">
-						<Link size={12} class="text-green" />
-						<span class="text-green text-xs">Linked</span>
-					</div>
+					<span class="text-green flex items-center gap-1 text-xs">
+						<Link size={13} /> Linked
+					</span>
 				{/if}
 			</button>
-
-			<!-- Unlink Button (outside main button) -->
 			{#if node.containsDtxFiles && node.linkedSimFileId}
 				<button
-					class="border-red/40 bg-red/10 text-red hover:bg-red/20 flex h-5 w-5 items-center justify-center rounded-full"
+					class="text-dim hover:bg-red/10 hover:text-red flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors"
 					onclick={(event) => handleUnlinkFolder(event, node)}
 					title="Unlink from cloud"
 					aria-label="Unlink folder from cloud simFile"
 				>
-					<Unlink size={10} />
+					<Unlink size={15} />
 				</button>
 			{/if}
 		</div>
-
-		<!-- Render children if expanded (but not for folders containing .dtx files) -->
 		{#if node.isExpanded && node.children.length > 0 && !node.containsDtxFiles}
-			<WorkspaceTree nodes={node.children} level={level + 1} />
+			<WorkspaceTree nodes={node.children} level={level + 1} {selectedPath} />
 		{/if}
 	</div>
 {/each}
-
-<style>
-	.tree-node {
-		user-select: none;
-	}
-</style>

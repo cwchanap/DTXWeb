@@ -117,6 +117,91 @@ describe('AppShell', () => {
 		expect(screen.queryByRole('button', { name: /Resize details panel/i })).toBeNull();
 	});
 
+	it('returns keyboard focus to the last selected row when details stayed open', async () => {
+		window.innerWidth = 1200;
+		render(AppShell);
+		const pane = screen.getByTestId('master-pane');
+		const first = document.createElement('button');
+		const second = document.createElement('button');
+		first.dataset.songPath = '/s';
+		second.dataset.songPath = '/second';
+		pane.append(first, second);
+		first.focus();
+		first.setAttribute('aria-current', 'true');
+		selectAnySong();
+		await tick();
+		second.focus();
+		first.removeAttribute('aria-current');
+		second.setAttribute('aria-current', 'true');
+		workspaceStore.selectSong({ ...get(workspaceStore).selectedSong!, path: '/second' });
+		await tick();
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		expect(second).toHaveFocus();
+	});
+
+	it('resolves the replacement row before restoring focus', async () => {
+		window.innerWidth = 1200;
+		render(AppShell);
+		const pane = screen.getByTestId('master-pane');
+		const staleRow = document.createElement('button');
+		staleRow.dataset.songPath = '/s';
+		pane.append(staleRow);
+		staleRow.focus();
+		staleRow.setAttribute('aria-current', 'true');
+		selectAnySong();
+		await tick();
+
+		const replacementRow = document.createElement('button');
+		replacementRow.dataset.songPath = '/s';
+		staleRow.remove();
+		pane.append(replacementRow);
+
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		expect(replacementRow).toHaveFocus();
+	});
+
+	it('keeps a visible focus style on the detail focus target', () => {
+		selectAnySong();
+		render(AppShell);
+		expect(screen.getByRole('region', { name: 'Song details' })).toHaveClass(
+			'focus-visible:ring-2'
+		);
+	});
+
+	it('returns to the library from compact details with Escape', async () => {
+		selectAnySong();
+		render(AppShell);
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		expect(screen.getByTestId('master-pane')).not.toHaveClass('hidden');
+		expect(get(workspaceStore).selectedSong).toBeNull();
+	});
+
+	it('leaves the current song open when Escape belongs to another control', async () => {
+		selectAnySong();
+		render(AppShell);
+		const input = document.createElement('input');
+		document.body.append(input);
+		await fireEvent.keyDown(input, { key: 'Escape' });
+		input.remove();
+		expect(get(workspaceStore).selectedSong).not.toBeNull();
+		await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		expect(get(workspaceStore).selectedSong).not.toBeNull();
+	});
+
+	it('reveals a deliberately reselected song after the details panel was hidden', async () => {
+		window.innerWidth = 1200;
+		selectAnySong();
+		render(AppShell);
+		await preferencesStore.load();
+		preferencesStore.setDetailVisible(false);
+		await tick();
+		expect(screen.queryByLabelText('Resize details panel')).toBeNull();
+		workspaceStore.selectSong(get(workspaceStore).selectedSong!);
+		await tick();
+		expect(screen.getByLabelText('Resize details panel')).toBeInTheDocument();
+	});
+
 	it('keeps the master pane visible in medium mode when nothing is selected', () => {
 		render(AppShell);
 		expect(screen.getByTestId('master-pane')).not.toHaveClass('hidden');

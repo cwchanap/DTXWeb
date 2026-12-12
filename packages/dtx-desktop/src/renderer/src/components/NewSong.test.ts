@@ -42,7 +42,19 @@ describe('NewSong', () => {
 		workspaceStore.reset();
 		vi.clearAllMocks();
 		mockDesktopHost.pathExists.mockResolvedValue({ exists: false, error: 'not-found' });
-		mockDesktopHost.createSong.mockResolvedValue({ success: true });
+		mockDesktopHost.createSong.mockImplementation(
+			({
+				selectedPath,
+				sanitizedFolderName
+			}: {
+				selectedPath: string;
+				sanitizedFolderName: string;
+			}) =>
+				Promise.resolve({
+					success: true,
+					songFolderPath: `${selectedPath}/${sanitizedFolderName}`
+				})
+		);
 		mockDesktopHost.loadTreeStructure.mockResolvedValue([]);
 		mockDesktopHost.selectFolder.mockResolvedValue({ canceled: true, filePaths: [] });
 	});
@@ -195,7 +207,6 @@ describe('NewSong', () => {
 			const closeSpy = vi.spyOn(workspaceStore, 'closeNewSongForm');
 			workspaceStore.setPath('/test/workspace');
 			mockDesktopHost.pathExists.mockResolvedValue({ exists: false, error: 'not-found' });
-			mockDesktopHost.createSong.mockResolvedValue({ success: true });
 			mockDesktopHost.loadTreeStructure.mockResolvedValue([]);
 			render(NewSong);
 			await waitFor(() => screen.getByText('Full path:'));
@@ -208,11 +219,87 @@ describe('NewSong', () => {
 			});
 		});
 
+		it('clears a nonmatching saved filter so the created song is visible', async () => {
+			const closeSpy = vi.spyOn(workspaceStore, 'closeNewSongForm');
+			workspaceStore.setPath('/test/workspace');
+			workspaceStore.saveLibraryView({ query: 'hours', scrollTop: 125 });
+			mockDesktopHost.pathExists.mockResolvedValue({ exists: false, error: 'not-found' });
+			mockDesktopHost.createSong.mockResolvedValue({
+				success: true,
+				songFolderPath: '/test/workspace/Daybreak'
+			});
+			mockDesktopHost.loadTreeStructure.mockResolvedValue([
+				treeNode('Daybreak', '/test/workspace/Daybreak')
+			]);
+			render(NewSong);
+			await waitFor(() => screen.getByText('Full path:'));
+			await fireEvent.input(screen.getByLabelText(/Song Name/i), {
+				target: { value: 'Daybreak' }
+			});
+			const form = screen.getByRole('button', { name: /Create Song/i }).closest('form');
+			await fireEvent.submit(form!);
+
+			await waitFor(() => {
+				expect(closeSpy).toHaveBeenCalled();
+			});
+			expect(get(workspaceStore).libraryView).toEqual({ query: '', scrollTop: 0 });
+			expect(get(workspaceStore).selectedSong).toBeNull();
+		});
+
+		it('loads collapsed ancestors so a nested created song can be revealed', async () => {
+			const closeSpy = vi.spyOn(workspaceStore, 'closeNewSongForm');
+			const parent = {
+				...treeNode('Parent', '/test/workspace/Parent'),
+				hasChildren: true
+			};
+			const intermediate = {
+				...treeNode('Nested', '/test/workspace/Parent/Nested'),
+				hasChildren: true
+			};
+			const child = treeNode('Daybreak', '/test/workspace/Parent/Nested/Daybreak');
+			workspaceStore.setPath('/test/workspace');
+			workspaceStore.saveLibraryView({ query: 'hours', scrollTop: 125 });
+			mockDesktopHost.pathExists.mockResolvedValue({ exists: false, error: 'not-found' });
+			mockDesktopHost.createSong.mockResolvedValue({
+				success: true,
+				songFolderPath: '/test/workspace/Parent/Nested/Daybreak'
+			});
+			mockDesktopHost.loadTreeStructure.mockImplementation((basePath: string) => {
+				if (basePath === '/test/workspace') return Promise.resolve([parent]);
+				if (basePath === parent.path) return Promise.resolve([intermediate]);
+				return Promise.resolve([child]);
+			});
+			render(NewSong);
+			await waitFor(() => screen.getByText('Full path:'));
+			await fireEvent.input(screen.getByLabelText(/Song Name/i), {
+				target: { value: 'Daybreak' }
+			});
+			const form = screen.getByRole('button', { name: /Create Song/i }).closest('form');
+			await fireEvent.submit(form!);
+
+			await waitFor(() => {
+				expect(closeSpy).toHaveBeenCalled();
+			});
+			expect(mockDesktopHost.loadTreeStructure).toHaveBeenCalledWith(
+				'/test/workspace/Parent'
+			);
+			expect(mockDesktopHost.loadTreeStructure).toHaveBeenCalledWith(
+				'/test/workspace/Parent/Nested'
+			);
+			const state = get(workspaceStore);
+			expect(state.treeStructure[0].isExpanded).toBe(true);
+			expect(state.treeStructure[0].children[0].isExpanded).toBe(true);
+			expect(state.treeStructure[0].children[0].children[0].path).toBe(child.path);
+			expect(state.libraryView).toEqual({ query: '', scrollTop: 0 });
+		});
+
 		it('does not let an old-root post-create refresh overwrite a switched workspace', async () => {
 			const oldTree = [treeNode('Old song', '/workspace/a/old')];
 			const newTree = [treeNode('New root song', '/workspace/b/new')];
 			const refresh = createDeferred<typeof oldTree>();
 			const refreshSpy = vi.spyOn(workspaceService, 'loadTreeStructure');
+			const revealSpy = vi.spyOn(workspaceStore, 'revealSong');
+			const closeSpy = vi.spyOn(workspaceStore, 'closeNewSongForm');
 			workspaceStore.setPath('/workspace/a');
 			mockDesktopHost.loadTreeStructure.mockReturnValue(refresh.promise);
 			render(NewSong);
@@ -232,7 +319,11 @@ describe('NewSong', () => {
 			workspaceStore.setTreeStructure(newTree);
 			refresh.resolve(oldTree);
 			await refreshSpy.mock.results[0].value;
+			await waitFor(() => {
+				expect(closeSpy).toHaveBeenCalled();
+			});
 
+			expect(revealSpy).not.toHaveBeenCalled();
 			expect(get(workspaceStore).path).toBe('/workspace/b');
 			expect(get(workspaceStore).treeStructure).toEqual(newTree);
 		});

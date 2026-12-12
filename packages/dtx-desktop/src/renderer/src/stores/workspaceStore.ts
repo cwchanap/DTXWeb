@@ -1,5 +1,6 @@
-import { writable } from 'svelte/store';
+import { derived, writable } from 'svelte/store';
 import type { SimfileModel } from '@dtx/common';
+import { expandSongParents, matchesLibrarySearch } from '../lib/libraryTree';
 import { linkageCacheService } from '../services/linkageCacheService';
 
 export type ShellSection = 'library' | 'cloud' | 'templates' | 'settings' | 'scores';
@@ -17,7 +18,11 @@ export interface TreeNode {
 	linkedSimFile?: SimfileModel | null; // Full linked remote simFile data
 }
 
+type LibraryView = { query: string; scrollTop: number };
+
 export interface WorkspaceState {
+	libraryView: LibraryView;
+	selectionRevision: number;
 	path: string | null;
 	// The native bookmark id of the current trusted root, or null when the
 	// current root has not been bookmarked. Display-only metadata hydrated
@@ -41,6 +46,8 @@ export type GoogleDriveFields = {
 };
 
 const initialState: WorkspaceState = {
+	libraryView: { query: '', scrollTop: 0 },
+	selectionRevision: 0,
 	path: null,
 	rootId: null,
 	currentSubWorkspace: null,
@@ -81,20 +88,58 @@ function createWorkspaceStore() {
 	const applyPath = (state: WorkspaceState, path: string | null): WorkspaceState => ({
 		...state,
 		path,
+		libraryView: state.path === path ? state.libraryView : { ...initialState.libraryView },
 		// A path change invalidates the previous root's bookmark id; the caller
 		// re-hydrates rootId from native after the transition settles.
 		rootId: null,
 		error: null
 	});
 
+	// A filtered row may be a copy of the original node. Match by path so
+	// the open details and the tree change together without re-selecting it.
+	const setLink = (folderPath: string, linkedSimFile: SimfileModel | null) => {
+		const fields = {
+			linkedSimFile,
+			linkedSimFileId: linkedSimFile ? String(linkedSimFile.id) : null
+		};
+		update((state) => ({
+			...state,
+			treeStructure: updateTreeNodeRecursive(state.treeStructure, folderPath, fields),
+			selectedSong:
+				state.selectedSong?.path === folderPath
+					? { ...state.selectedSong, ...fields }
+					: state.selectedSong
+		}));
+	};
+
+	const getRevealUpdates = (
+		state: WorkspaceState,
+		song: TreeNode
+	): Pick<WorkspaceState, 'activeSection' | 'treeStructure' | 'libraryView'> => ({
+		activeSection: 'library',
+		treeStructure: expandSongParents(state.treeStructure, song.path) ?? state.treeStructure,
+		libraryView: matchesLibrarySearch(song, state.libraryView.query.trim().toLowerCase())
+			? state.libraryView
+			: { ...initialState.libraryView }
+	});
+
 	return {
 		subscribe,
+		saveLibraryView: (libraryView: LibraryView) =>
+			update((state) => ({ ...state, libraryView })),
 		setPath: (path: string) => update((state) => applyPath(state, path)),
 		hydratePath: (path: string | null) => update((state) => applyPath(state, path)),
 		hydrateRootId: (rootId: string | null) =>
 			update((state) => ({ ...state, rootId, error: null })),
 		setCurrentSubWorkspace: (subWorkspace: string | null) => {
-			update((state) => ({ ...state, currentSubWorkspace: subWorkspace }));
+			update((state) => ({
+				...state,
+				currentSubWorkspace: subWorkspace,
+				libraryView:
+					state.currentSubWorkspace === subWorkspace
+						? state.libraryView
+						: { ...initialState.libraryView }
+			}));
 		},
 		setSubWorkspaces: (subWorkspaces: string[]) =>
 			update((state) => ({ ...state, subWorkspaces, error: null })),
@@ -144,6 +189,7 @@ function createWorkspaceStore() {
 			linkageCacheService.clearCache();
 			update((state) => ({
 				...state,
+				libraryView: { ...initialState.libraryView },
 				path: null,
 				rootId: null,
 				currentSubWorkspace: null,
@@ -156,9 +202,18 @@ function createWorkspaceStore() {
 				showNewSong: false
 			}));
 		},
-		selectSong: (song: TreeNode) => {
+		revealSong: (song: TreeNode) => {
 			update((state) => ({
 				...state,
+				...getRevealUpdates(state, song),
+				showNewSong: false
+			}));
+		},
+		selectSong: (song: TreeNode, { reveal = false } = {}) => {
+			update((state) => ({
+				...state,
+				...(reveal ? getRevealUpdates(state, song) : {}),
+				selectionRevision: state.selectionRevision + 1,
 				selectedSong: song,
 				showNewSong: false,
 				// Local and cloud selections are mutually exclusive.
@@ -169,6 +224,7 @@ function createWorkspaceStore() {
 		selectCloudSimFile: (simFile: SimfileModel) => {
 			update((state) => ({
 				...state,
+				selectionRevision: state.selectionRevision + 1,
 				selectedCloudSimFile: simFile,
 				showCloudSongDetails: true,
 				// Local and cloud selections are mutually exclusive.
@@ -213,13 +269,7 @@ function createWorkspaceStore() {
 			// Save to localStorage cache
 			linkageCacheService.saveLinkage(folderPath, simFile.id, simFile);
 
-			update((state) => ({
-				...state,
-				treeStructure: updateTreeNodeRecursive(state.treeStructure, folderPath, {
-					linkedSimFileId: String(simFile.id), // Ensure it's a string
-					linkedSimFile: simFile
-				})
-			}));
+			setLink(folderPath, simFile);
 		},
 		mergeGoogleDriveFields: (
 			folderPath: string,
@@ -286,13 +336,7 @@ function createWorkspaceStore() {
 			// Remove from localStorage cache
 			linkageCacheService.removeLinkage(folderPath);
 
-			update((state) => ({
-				...state,
-				treeStructure: updateTreeNodeRecursive(state.treeStructure, folderPath, {
-					linkedSimFileId: null,
-					linkedSimFile: null
-				})
-			}));
+			setLink(folderPath, null);
 		},
 		setActiveSection: (section: ShellSection) =>
 			update((state) => {
@@ -314,3 +358,19 @@ function createWorkspaceStore() {
 }
 
 export const workspaceStore = createWorkspaceStore();
+
+// Index loaded folders once for the cloud list and details, instead of
+// walking the whole tree separately for every visible cloud row.
+export const linkedSongs = derived(workspaceStore, ({ treeStructure }) => {
+	const songs = new Map<string, TreeNode>();
+	function visit(nodes: TreeNode[]) {
+		for (const node of nodes) {
+			if (node.linkedSimFileId && !songs.has(node.linkedSimFileId)) {
+				songs.set(node.linkedSimFileId, node);
+			}
+			visit(node.children);
+		}
+	}
+	visit(treeStructure);
+	return songs;
+});

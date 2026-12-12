@@ -1040,6 +1040,13 @@ describe('buildTimingInput', () => {
 		expect(input.measureLengths).toEqual([1, 0.5, 0.5, 1, 1]);
 	});
 
+	it('extends sticky bar lengths through a requested measure count', () => {
+		const dtx = makeDtx(['#00002: 0.5', '#00112: 01'], 120);
+		const input = buildTimingInput(dtx, undefined, undefined, 4);
+		expect(input.measureCount).toBe(4);
+		expect(input.measureLengths).toEqual([0.5, 0.5, 0.5, 0.5]);
+	});
+
 	it('passes channel 08 bpm lanes through with their #BPMxx ids intact', () => {
 		const dtx = makeDtx(['#BPMAA: 180', '#00108: 00AA'], 120);
 		const input = buildTimingInput(dtx);

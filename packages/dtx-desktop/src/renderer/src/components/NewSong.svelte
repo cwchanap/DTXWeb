@@ -3,9 +3,11 @@
 	import { templateStore, type Template } from '../stores/templateStore';
 	import { Folder, ArrowLeft, Music, FileText, X } from '@lucide/svelte';
 	import { onMount } from 'svelte';
+	import { get } from 'svelte/store';
 	import { desktopHost } from '../services/desktopHost';
 	import { workspaceService } from '../services/workspaceService';
 	import { sanitizeName } from '../lib/sanitizeName';
+	import { isWindowsPath } from '../utils/fileUtils';
 
 	let songName = $state('');
 	let folderName = $state('');
@@ -112,6 +114,25 @@
 		workspaceStore.closeNewSongForm();
 	}
 
+	const loadSongAncestors = async (songPath: string): Promise<void> => {
+		const separator = isWindowsPath(songPath) ? '\\' : '/';
+		const rootAncestor = get(workspaceStore).treeStructure.find(
+			(node) => node.path === songPath || songPath.startsWith(`${node.path}${separator}`)
+		);
+		if (!rootAncestor || rootAncestor.path === songPath) return;
+
+		await workspaceService.expandTreeNode(rootAncestor.path);
+		let ancestorPath = rootAncestor.path;
+		const segments = songPath
+			.slice(rootAncestor.path.length + 1)
+			.split(separator)
+			.filter(Boolean);
+		for (const segment of segments.slice(0, -1)) {
+			ancestorPath = `${ancestorPath}${separator}${segment}`;
+			await workspaceService.expandTreeNode(ancestorPath);
+		}
+	};
+
 	async function createSong() {
 		if (!songName.trim()) {
 			error = 'Please enter a song name';
@@ -157,10 +178,18 @@
 
 		isCreating = true;
 		error = '';
+		const creationWorkspacePath = workspaceState.path;
+		const creationSubWorkspace = workspaceState.currentSubWorkspace;
+		const isCreationWorkspaceCurrent = () =>
+			workspaceState.path === creationWorkspacePath &&
+			workspaceState.currentSubWorkspace === creationSubWorkspace;
 
 		try {
 			// Create the song using the consolidated IPC call
-			const result = await desktopHost.createSong({
+			const result = await desktopHost.createSong<{
+				success: boolean;
+				songFolderPath: string;
+			}>({
 				selectedPath,
 				sanitizedFolderName,
 				sanitizedSongName,
@@ -176,7 +205,22 @@
 			}
 			if (!componentMounted) return;
 
-			// Navigate back to workspace
+			// A restored search can hide the new folder; reveal it without opening details.
+			if (isCreationWorkspaceCurrent()) {
+				await loadSongAncestors(result.songFolderPath);
+			}
+			if (!componentMounted) return;
+			if (isCreationWorkspaceCurrent()) {
+				workspaceStore.revealSong({
+					name: sanitizedFolderName,
+					path: result.songFolderPath,
+					isExpanded: false,
+					isLoading: false,
+					children: [],
+					hasChildren: false,
+					songTitle: sanitizedSongName
+				});
+			}
 			workspaceStore.closeNewSongForm();
 		} catch (err) {
 			console.error('Failed to create song:', err);

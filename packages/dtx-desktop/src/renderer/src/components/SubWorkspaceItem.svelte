@@ -28,20 +28,18 @@
 </script>
 
 <button
-	class="border-hairline hover:bg-surface-2 flex w-full cursor-pointer items-center gap-3 rounded-lg border p-3 transition-all {isActive
-		? 'border-cyan/40 bg-cyan/10'
-		: ''}"
+	class="border-hairline hover:bg-surface-3 flex h-8 max-w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-xs font-medium transition-colors {isActive
+		? 'border-cyan/40 bg-cyan/10 text-cyan'
+		: 'bg-surface-2 text-base-text'}"
 	onclick={handleSelectSubWorkspace}
+	aria-pressed={isActive}
+	title={displayName}
 	aria-label={`${isActive ? 'Deselect' : 'Select'} sub-workspace ${displayName}`}
 >
-	<div class="flex items-center gap-2">
-		<FolderTree size={20} class="text-green" />
-		{#if isActive}
-			<Check size={16} class="text-cyan" />
-		{/if}
-	</div>
-
-	<div class="flex-1 text-left">
-		<div class="text-base-text font-medium">{displayName}</div>
-	</div>
+	{#if isActive}
+		<Check size={15} class="shrink-0" />
+	{:else}
+		<FolderTree size={15} class="text-dim shrink-0" />
+	{/if}
+	<span class="truncate">{displayName}</span>
 </button>

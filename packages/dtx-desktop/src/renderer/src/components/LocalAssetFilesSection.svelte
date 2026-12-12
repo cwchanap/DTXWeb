@@ -13,7 +13,7 @@
 		fileLoadError: string | null;
 		onRetry: () => void;
 		simfileId: string;
-		userFiles: File[];
+		userFiles: Pick<File, 'name' | 'size' | 'lastModified'>[];
 		loadAssetFiles: (simfileId: string) => Promise<AssetFile[]>;
 		uploadFile: (
 			fileName: string,
@@ -39,7 +39,7 @@
 </script>
 
 <!-- Local Asset Files Section -->
-<div class="bg-surface-2 rounded-lg">
+<div class="local-assets bg-surface-2 mt-5 rounded-lg">
 	{#if isLoadingFiles}
 		<div class="flex justify-center p-4">
 			<p class="text-dim">Loading files...</p>

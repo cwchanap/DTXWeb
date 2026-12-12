@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Override global @testing-library/svelte mock with the actual library
 vi.mock('@testing-library/svelte', async () => await vi.importActual('@testing-library/svelte'));
+vi.mock('@lucide/svelte');
 
 const { mockStore, MockSoundChip, mockXAaudioContext, mockFileManager } = vi.hoisted(() => {
 	class MockSoundChip {
@@ -304,6 +305,33 @@ describe('SoundTab component', () => {
 		expect(mockStore.currentSoundChip.set).toHaveBeenCalledWith(
 			expect.arrayContaining([expect.not.objectContaining({ file: expect.anything() })])
 		);
+	});
+
+	it('auditions a desktop sample on demand without requiring an upload', async () => {
+		const file = new File(['content'], 'song.wav', { type: 'audio/wav' });
+		const loadLocalFile = vi.fn().mockResolvedValue(file);
+		URL.createObjectURL = vi.fn(() => 'blob:mock-url');
+		setCurrentSoundChips([new MockSoundChip('song', 1, 100, 0, 'song.wav')]);
+		render(SoundTab, { props: { loadLocalFile } });
+		expect(loadLocalFile).not.toHaveBeenCalled();
+		await fireEvent.click(screen.getByRole('button', { name: 'song.wav' }));
+		await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(file));
+	});
+
+	it('keeps desktop sample controls available from the compact sound list', async () => {
+		setCurrentSoundChips([new MockSoundChip('Snare', 2, 75, 0, 'snare.wav')]);
+		render(SoundTab, { props: { loadLocalFile: vi.fn() } });
+		const select = screen.getByRole('button', { name: 'Select sound 02' });
+		await fireEvent.click(select);
+		expect(mockStore.activeNote.set).toHaveBeenCalledWith('02');
+		const details = screen.getByRole('button', { name: 'Sound 02 settings' });
+		expect(details).toHaveAttribute('aria-expanded', 'false');
+		expect(screen.queryByLabelText('Volume')).toBeNull();
+		await fireEvent.click(details);
+		expect(details).toHaveAttribute('aria-expanded', 'true');
+		expect(screen.getByLabelText('Choose sound 02 file')).toBeInTheDocument();
+		expect(screen.getByLabelText('Volume')).toHaveValue(75);
+		expect(screen.getByLabelText('Label')).toHaveValue('Snare');
 	});
 
 	it('plays local audio file when filename button clicked', async () => {

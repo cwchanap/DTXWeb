@@ -141,7 +141,10 @@
 			</button>
 		</div>
 	{:else if !workspacePath}
-		<div class="flex flex-1 flex-col items-center justify-center gap-4 px-6 pb-24 text-center">
+		<div
+			data-testid="empty-workspace"
+			class="flex flex-1 flex-col items-center justify-center gap-4 px-6 pb-24 text-center"
+		>
 			<FolderOpen size={38} class="text-magenta" />
 			<div>
 				<h3 class="font-display text-hi text-xl font-semibold">Open your DTX library</h3>

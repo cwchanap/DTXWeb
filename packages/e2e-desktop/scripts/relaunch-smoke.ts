@@ -37,7 +37,8 @@ const PRUNE_LOCK_FILE = 'relaunch-prune.lock';
 const RELAUNCH_SENTINEL = {
 	detailPaneWidth: 613,
 	detailPaneVisible: false,
-	scoreLinks: { 'desktop-relaunch-smoke': 'native-process-restarted' }
+	scoreLinks: { 'desktop-relaunch-smoke': 'native-process-restarted' },
+	songLinks: {}
 } as const satisfies PreferencesShape;
 
 type RunLease = {

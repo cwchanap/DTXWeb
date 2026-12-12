@@ -9,6 +9,7 @@ type Preferences = {
 	detailPaneWidth: number;
 	detailPaneVisible: boolean;
 	scoreLinks: Record<string, string>;
+	songLinks: Record<string, string>;
 };
 
 describe('Drumery desktop', (): void => {

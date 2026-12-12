@@ -486,6 +486,11 @@ export const workspaceService = {
 					currentSongNodes.length > 0 ? currentSongNodes : songNodes,
 					isCurrent
 				);
+				// A superseded discovery belongs to an older request/view:
+				// discard it WITHOUT fallback. Clearing candidates or starting
+				// restore collection here would bump the shared request
+				// generation and cancel the newer discovery that superseded it.
+				if (discovered === 'stale') return;
 				const candidates = discovered
 					? discovered.filter((candidate) => {
 							// Invalidate only on positive evidence of a link

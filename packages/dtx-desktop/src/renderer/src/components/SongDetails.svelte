@@ -604,8 +604,9 @@
 				return;
 			}
 			if (outcome === 'device-failed') {
-				driveBackupError =
-					'The Drive backup was removed, but this device’s link could not be updated.';
+				driveBackupError = localOnly
+					? 'This device’s link could not be removed. Nothing was changed on the server.'
+					: 'The Drive backup was removed, but this device’s link could not be updated.';
 				return;
 			}
 			driveBackup = null;

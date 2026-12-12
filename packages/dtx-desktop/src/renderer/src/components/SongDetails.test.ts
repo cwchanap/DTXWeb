@@ -3775,6 +3775,40 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 	});
 
+	it('local-only device failure does not claim a server unlink happened', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue(null);
+		mockDesktopHost.removeWorkspaceSongLink.mockRejectedValue(new Error('disk full'));
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-2',
+					folderName: 'TestSong',
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		};
+		render(SongDetails, { props: { song: linkedSong() } });
+		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
+		await fireEvent.click(unlinkBtn);
+		await waitFor(() => {
+			// No server unlink was attempted for a confirmed-null R2-only
+			// link, so the failure message must not say the Drive backup was
+			// removed.
+			expect(
+				screen.getByText(/This device’s link could not be removed/i)
+			).toBeInTheDocument();
+		});
+		expect(screen.queryByText(/Drive backup was removed/i)).not.toBeInTheDocument();
+		expect(mockDesktopHost.unlinkBackupFolder).not.toHaveBeenCalled();
+	});
+
 	it('manual link captures its target: a selection change mid-persist does not relink the new song', async () => {
 		const persistDeferred = deferred<void>();
 		mockDesktopHost.setWorkspaceSongLink.mockReturnValue(persistDeferred.promise);

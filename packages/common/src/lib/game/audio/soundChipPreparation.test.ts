@@ -29,6 +29,24 @@ describe('getSoundCacheKey', () => {
 		const soundChip = { id: 3, fileName: 'HiHat.ogg' } as SoundChip;
 		expect(getSoundCacheKey(soundChip)).toBe('soundchip_HiHat.ogg');
 	});
+
+	it('gives explicitly assigned files a distinct key per WAV id', () => {
+		const picked = new File(['picked'], 'kick.wav', { type: 'audio/wav' });
+		const providerBacked = { id: 1, fileName: 'kick.wav' } as SoundChip;
+		const pickedChip = { id: 2, fileName: 'kick.wav', file: picked } as SoundChip;
+		const repickedChip = { id: 2, fileName: 'kick.wav', file: picked } as SoundChip;
+
+		expect(getSoundCacheKey(providerBacked)).toBe('soundchip_kick.wav');
+		expect(getSoundCacheKey(pickedChip)).toBe('soundchip_file_2_kick.wav');
+		expect(getSoundCacheKey(pickedChip)).not.toBe(getSoundCacheKey(providerBacked));
+		expect(getSoundCacheKey(repickedChip)).toBe(getSoundCacheKey(pickedChip));
+	});
+
+	it('keeps filename deduplication for provider-backed chips sharing a filename', () => {
+		const first = { id: 1, fileName: 'kick.wav' } as SoundChip;
+		const second = { id: 2, fileName: 'kick.wav' } as SoundChip;
+		expect(getSoundCacheKey(first)).toBe(getSoundCacheKey(second));
+	});
 });
 
 describe('audioBufferToWavBlob', () => {

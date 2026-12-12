@@ -2,7 +2,7 @@ import { XAaudioContext } from '../../browser/audioDecoder';
 import type { SoundChip } from '../../chart/dtx';
 
 export const getSoundCacheKey = (soundChip: SoundChip): string => {
-	return `soundchip_${soundChip.fileName.toLowerCase()}`;
+	return `soundchip_${soundChip.fileName}`;
 };
 
 export const audioBufferToWavBlob = (audioBuffer: AudioBuffer): Blob => {

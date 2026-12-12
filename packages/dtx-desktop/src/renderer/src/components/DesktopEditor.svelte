@@ -471,33 +471,32 @@
 		onSwitchDifficulty={switchChartDifficulty}
 	/>
 	<div class="relative flex min-h-0 flex-1">
-		{#if !isSidebarCollapsed}
-			<div
-				class="border-hairline shrink-0 border-r {overlayDock
-					? 'absolute inset-y-0 left-0 z-10 shadow-xl'
-					: 'relative'}"
-				style="width:{sidebarWidth}px;max-width:{maxSidebarWidth}px"
-			>
-				<EditorDock simfileId={null} {chartLoadError} {validationError} {isEditorReady} />
-				{#if overlayDock}
-					<button
-						class="bg-surface-3 text-hi absolute top-1/2 left-full flex h-14 w-7 -translate-y-1/2 items-center justify-center rounded-r-md"
-						title="Collapse dock"
-						onclick={() => (isSidebarCollapsed = true)}
-					>
-						<ChevronLeft size={17} />
-					</button>
-				{/if}
+		<div
+			class="border-hairline shrink-0 border-r {overlayDock
+				? 'absolute inset-y-0 left-0 z-10 shadow-xl'
+				: 'relative'}"
+			style="width:{sidebarWidth}px;max-width:{maxSidebarWidth}px"
+			hidden={isSidebarCollapsed}
+		>
+			<EditorDock simfileId={null} {chartLoadError} {validationError} {isEditorReady} />
+			{#if overlayDock}
 				<button
-					type="button"
-					class="hover:bg-cyan/40 absolute top-0 right-0 h-full w-1 cursor-col-resize"
-					class:bg-cyan={isDragging}
-					onmousedown={handleMouseDown}
-					onkeydown={handleKeyResize}
-					aria-label="Resize sidebar"
-				></button>
-			</div>
-		{/if}
+					class="bg-surface-3 text-hi absolute top-1/2 left-full flex h-14 w-7 -translate-y-1/2 items-center justify-center rounded-r-md"
+					title="Collapse dock"
+					onclick={() => (isSidebarCollapsed = true)}
+				>
+					<ChevronLeft size={17} />
+				</button>
+			{/if}
+			<button
+				type="button"
+				class="hover:bg-cyan/40 absolute top-0 right-0 h-full w-1 cursor-col-resize"
+				class:bg-cyan={isDragging}
+				onmousedown={handleMouseDown}
+				onkeydown={handleKeyResize}
+				aria-label="Resize sidebar"
+			></button>
+		</div>
 		{#if isSidebarCollapsed || overlayDock}
 			<button
 				class="border-hairline bg-surface-1 hover:text-cyan flex w-7 shrink-0 items-center justify-center border-r"

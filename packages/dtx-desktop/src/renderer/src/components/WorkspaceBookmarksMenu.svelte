@@ -141,7 +141,7 @@
 		};
 	});
 
-	const triggerLabel = $derived(currentPath ? basename(currentPath) : 'No workspace');
+	const triggerLabel = $derived(currentPath ? basename(currentPath) : 'Choose folder');
 
 	let editingId = $state<string | null>(null);
 	let editingValue = $state('');
@@ -228,25 +228,29 @@
 	};
 </script>
 
-<div class="relative inline-block" bind:this={rootEl}>
+<div class="relative inline-block max-w-full min-w-0" bind:this={rootEl}>
 	<button
 		type="button"
-		class="bg-surface-2 text-base-text hover:border-cyan border-hairline flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm font-medium"
+		class="bg-surface-2 text-hi hover:border-cyan border-hairline flex h-10 max-w-full items-center gap-2 rounded-lg border px-3 text-[13px] font-medium transition-colors"
+		title={currentPath || 'Open workspace menu'}
 		aria-label="Workspace menu"
 		aria-haspopup="menu"
 		aria-expanded={isOpen}
 		bind:this={triggerEl}
 		onclick={handleTriggerClick}
 	>
-		<span>{triggerLabel}</span>
-		<ChevronDown size={14} />
+		<FolderOpen size={16} class="text-cyan shrink-0" />
+		<span class="max-w-48 truncate">{triggerLabel}</span>
+		<ChevronDown size={14} class="shrink-0" />
 	</button>
 
 	{#if isOpen}
 		<div
 			role="menu"
 			bind:this={menuEl}
-			class="border-hairline bg-surface-1 absolute left-0 z-20 mt-2 w-80 rounded-lg border p-2 shadow-lg"
+			class="border-hairline bg-surface-1 absolute z-20 mt-2 w-80 overflow-y-auto rounded-lg border p-2 text-left shadow-lg {currentPath
+				? 'left-0 max-h-[calc(100vh-13rem)]'
+				: 'left-1/2 max-h-[calc(50vh-5rem)] -translate-x-1/2'}"
 		>
 			{#if currentPath}
 				<div class="px-2 py-1">

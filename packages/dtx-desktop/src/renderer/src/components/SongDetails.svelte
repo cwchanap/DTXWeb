@@ -8,7 +8,8 @@
 	import { ChartDetail } from '@dtx/common/components';
 	import { isValidDtxFile } from '@dtx/common';
 	import type { SimfileModel, SimfileDtxFile } from '@dtx/common';
-	import { onMount } from 'svelte';
+	import { onDestroy } from 'svelte';
+	import dayjs from 'dayjs';
 	import CloudSongAutocomplete from '$lib/components/CloudSongAutocomplete.svelte';
 	import { simFileService } from '$lib/services/simFileService';
 	import { desktopHost } from '$lib/services/desktopHost';
@@ -41,14 +42,8 @@
 		song: TreeNode;
 	}
 
-	type ListedFile = {
-		fileName: string;
-		key: string;
-		lastModified: number;
-	};
-
 	type ListFilesResponse = {
-		files: ListedFile[];
+		files: AssetFile[];
 		error?: string;
 	};
 
@@ -99,7 +94,7 @@
 	let { song }: Props = $props();
 
 	// State for local files
-	let localFiles = $state<File[]>([]);
+	let localFiles = $state.raw<Pick<File, 'name' | 'size' | 'lastModified'>[]>([]);
 	let isLoadingFiles = $state(false);
 	let fileLoadError = $state<string | null>(null);
 
@@ -137,87 +132,43 @@
 		window.dispatchEvent(new HashChangeEvent('hashchange'));
 	};
 
-	import { toBlobPart, type FileContent } from '$lib/utils/fileUtils';
-
-	// Helper function to create File object with custom properties
-
-	const createFileObject = (content: FileContent, fileInfo: ListedFile) => {
-		const file = new File([toBlobPart(content)], fileInfo.fileName, {
-			lastModified: new Date(fileInfo.lastModified).getTime()
-		});
-		// Add the file path as a custom property for desktop uploads
-		(file as unknown as { filePath: string }).filePath = fileInfo.key;
-		return file;
-	};
-
-	// Load local files from the song folder
+	// A selection only needs directory metadata. Uploads and the editor read
+	// the actual files separately, by path, when the user requests them.
+	let listingGeneration = 0;
+	const songPath = $derived(song.path);
 	const loadLocalFiles = async () => {
-		if (!song.path) return;
-
-		isLoadingFiles = true;
+		const path = songPath;
+		const generation = ++listingGeneration;
+		localFiles = [];
 		fileLoadError = null;
+		isLoadingFiles = !!path;
+		if (!path) return;
 
 		try {
-			const result = await desktopHost.listFiles<ListFilesResponse>(song.path);
+			const result = await desktopHost.listFiles<ListFilesResponse>(path);
+			if (generation !== listingGeneration) return;
+			if (result.error) throw new Error(result.error);
 
-			if (result.error) {
-				throw new Error(result.error);
-			}
-
-			// Convert file info to File objects for compatibility with UploadedAssetFiles
-			// Only include files with valid DTX-related extensions
-			const files = await Promise.all(
-				result.files
-					.filter((fileInfo: ListedFile) => isValidDtxFile(fileInfo.fileName))
-					.map(async (fileInfo: ListedFile) => {
-						try {
-							// Read file content as buffer
-							const response = await desktopHost.readFile(fileInfo.key);
-
-							// Destructure the response to get error and content
-							const { error, content } = response;
-
-							// Check if there was an error reading the file
-							if (error) {
-								console.warn(`Could not read file ${fileInfo.fileName}:`, error);
-								// Create empty File object as fallback
-								return createFileObject('', fileInfo);
-							}
-
-							// Create File object using the content property
-							return createFileObject(content, fileInfo);
-						} catch (error) {
-							console.warn(`Could not read file ${fileInfo.fileName}:`, error);
-							// Create empty File object as fallback
-							return createFileObject('', fileInfo);
-						}
-					})
-			);
-
-			localFiles = files;
+			localFiles = result.files
+				.filter((file) => isValidDtxFile(file.fileName))
+				.map(({ fileName, size, lastModified }) => ({
+					name: fileName,
+					size,
+					lastModified: new Date(lastModified).getTime()
+				}));
 		} catch (error) {
-			console.error('Error loading local files:', error);
+			if (generation !== listingGeneration) return;
 			fileLoadError = error instanceof Error ? error.message : 'Failed to load files';
 		} finally {
-			isLoadingFiles = false;
+			if (generation === listingGeneration) isLoadingFiles = false;
 		}
 	};
 
-	// Load files when component mounts or song changes
-	onMount(() => {
-		loadLocalFiles();
-
-		// Return cleanup function
-		return () => {
-			unsubscribeSettings();
-		};
-	});
-
-	// Reload files when song changes
 	$effect(() => {
-		if (song.path) {
-			loadLocalFiles();
-		}
+		void loadLocalFiles();
+		return () => {
+			listingGeneration++;
+		};
 	});
 
 	// State for parsed local DTX data (generated native contract). The path is
@@ -252,9 +203,11 @@
 	let autocompletePosition = $state({ top: 0, left: 0, width: 0 });
 
 	// Linking state
-	let isLinking = $state(false);
 	let linkingError = $state<string | null>(null);
-	let linkingSuccess = $state(false);
+	let disposed = false;
+	onDestroy(() => {
+		disposed = true;
+	});
 
 	// Update state
 	let updateErrorsBySong = $state<Map<string, TimedPrimaryError>>(new Map());
@@ -281,6 +234,7 @@
 		getLocalSongActionKey(song, $workspaceStore.path || '')
 	);
 	const currentLocalSongAction = $derived(localSongActions.get(currentLocalSongActionKey));
+	const isLinking = $derived(currentLocalSongAction?.kind === 'link');
 	const isUploading = $derived(currentLocalSongAction?.kind === 'create');
 	const isUpdating = $derived(currentLocalSongAction?.kind === 'update');
 	const isDriveActionInProgress = $derived(currentLocalSongAction?.kind === 'drive');
@@ -331,6 +285,7 @@
 	const unsubscribeSettings = settingsStore.subscribe((settings) => {
 		currentSettings = settings;
 	});
+	onDestroy(unsubscribeSettings);
 
 	// Get all linked song IDs from workspace to exclude from search
 	const getLinkedSongIds = $derived(() => {
@@ -634,49 +589,43 @@
 		showAutocomplete = true;
 	};
 
-	// Handle cloud song selection from autocomplete
-	const handleCloudSongSelect = (selectedSong: CloudSong) => {
-		void (async () => {
-			showAutocomplete = false;
+	const handleCloudSongSelect = async (selectedSong: CloudSong) => {
+		showAutocomplete = false;
+		if (!selectedSong || !song.path || song.linkedSimFile || !$authStore.isAuthenticated)
+			return;
 
-			if (!selectedSong || !song.path) return;
+		// Details are reused across selections. The request belongs to this
+		// folder even if another row is selected before it finishes.
+		const targetPath = song.path;
+		const workspacePath = $workspaceStore.path;
+		const subWorkspace = $workspaceStore.currentSubWorkspace;
+		const userId = $authStore.user?.id;
+		const key = currentLocalSongActionKey;
+		const action = beginLocalSongAction(key, 'link');
+		if (!action) return;
+		linkingError = null;
+		const isCurrentWorkspace = () =>
+			!disposed &&
+			$workspaceStore.path === workspacePath &&
+			$workspaceStore.currentSubWorkspace === subWorkspace &&
+			$authStore.isAuthenticated &&
+			$authStore.user?.id === userId;
 
-			isLinking = true;
-			linkingError = null;
-			linkingSuccess = false;
-
-			try {
-				const result = await desktopHost.fetchCloudSong(selectedSong.id);
-
-				if (result.success && result.cloudSongData) {
-					const linkedSimfile = result.cloudSongData;
-					linkingSuccess = true;
-					song.linkedSimFileId = String(linkedSimfile.id);
-					song.linkedSimFile = linkedSimfile;
-
-					// Update the workspace store (this will automatically cache to localStorage)
-					workspaceStore.linkSimFileToFolder(song.path, linkedSimfile);
-
-					// Hide success message after 3 seconds
-					setTimeout(() => {
-						linkingSuccess = false;
-					}, 3000);
-				} else {
-					throw new Error(result.error || 'Failed to link song to cloud');
-				}
-			} catch (error) {
-				console.error('Error linking song to cloud:', error);
+		try {
+			const result = await desktopHost.fetchCloudSong(selectedSong.id);
+			if (!isCurrentWorkspace()) return;
+			if (!result.success || !result.cloudSongData) {
+				throw new Error(result.error || 'Failed to link song to cloud');
+			}
+			workspaceStore.linkSimFileToFolder(targetPath, result.cloudSongData);
+		} catch (error) {
+			if (isCurrentWorkspace() && song.path === targetPath) {
 				linkingError =
 					error instanceof Error ? error.message : 'Failed to link song to cloud';
-
-				// Clear error message after 10 seconds
-				setTimeout(() => {
-					linkingError = null;
-				}, 10000);
-			} finally {
-				isLinking = false;
 			}
-		})();
+		} finally {
+			finishLocalSongAction(key, action);
+		}
 	};
 
 	// Handle updating linked simfile
@@ -1035,15 +984,17 @@
 		} satisfies Partial<SimfileModel>;
 	});
 
-	// Reset auto-populate state when switching songs to prevent stale IDs
-	$effect(() => {
-		const currentPath = song.path;
-		// Access song.path to track changes, then reset auto-populate state
-		if (currentPath) {
-			displayId = 0;
-			autoPopulatedDisplayId = null;
-			displayIdAutoPopulateError = null;
-		}
+	// Reset fallback fields before rendering another folder or changing its link.
+	$effect.pre(() => {
+		if (!songPath) return;
+		currentSimfileId;
+		linkingError = null;
+		displayId = 0;
+		publishDate = '';
+		downloadUrl = '';
+		videoPreviewUrl = '';
+		autoPopulatedDisplayId = null;
+		displayIdAutoPopulateError = null;
 	});
 
 	// Initialize reactive form values from simfileData
@@ -1051,7 +1002,7 @@
 		const data = simfileData();
 		// Always update form values to reflect current data
 		displayId = data.displayId || 0;
-		publishDate = data.publishDate || new Date().toISOString().split('T')[0];
+		publishDate = data.publishDate || dayjs().format('YYYY-MM-DD');
 		downloadUrl = data.downloadUrl || '';
 		videoPreviewUrl = data.videoPreviewUrl || '';
 		isPublished = data.isPublished || false;
@@ -1106,44 +1057,84 @@
 	</div>
 {/if}
 
-{#if song.linkedSimFile}
-	<!-- For linked songs, use the built-in Update button -->
-	<div class="flex h-full flex-col">
-		<div
-			class="border-hairline bg-surface-1 flex items-center justify-between gap-2 border-b p-6 pb-4"
-		>
-			<div class="flex items-center gap-2">
-				<Music size={20} class="text-cyan" />
-				<h2 class="font-display text-hi text-xl">Song Details</h2>
-			</div>
-			<div class="flex items-center gap-2">
+{#snippet folderInfo()}
+	<!-- Folder Name -->
+	<div class="col-span-1 flex items-center">
+		<span class="text-base-text">Folder:</span>
+	</div>
+	<div class="col-span-7">
+		<span class="font-mono-alt text-[13px]">{song.name}</span>
+	</div>
+
+	<!-- Song Path -->
+	<div class="col-span-1 flex items-center">
+		<span class="text-base-text">Path:</span>
+	</div>
+	<div class="col-span-7">
+		<span class="font-mono-alt text-[13px]">{song.path}</span>
+	</div>
+{/snippet}
+
+{#snippet localFilesSection()}
+	<LocalAssetFilesSection
+		{isLoadingFiles}
+		{fileLoadError}
+		onRetry={loadLocalFiles}
+		simfileId={song.linkedSimFileId?.toString() || ''}
+		userFiles={localFiles}
+		loadAssetFiles={loadAssetFilesForDesktop}
+		uploadFile={(fileName, songFolderPath, simfileId, targetFileName) =>
+			desktopHost.uploadFile<{ success: boolean; error?: string }>(
+				fileName,
+				songFolderPath,
+				simfileId,
+				targetFileName
+			)}
+		songFolderPath={song.path || ''}
+		disableUploads={!$authStore.isAuthenticated}
+	/>
+{/snippet}
+<div class="song-details flex h-full min-w-0 flex-col">
+	<header
+		class="border-hairline flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3"
+	>
+		<div class="flex w-full items-center justify-between gap-2">
+			<h2 class="font-display text-hi text-lg font-semibold">Song Details</h2>
+			<button
+				class="text-base-text hover:bg-surface-3 hover:text-hi flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs transition-colors"
+				onclick={handleClose}
+				title="Close details (Esc)"
+				aria-label="Close"
+			>
+				<X size={16} /> Close
+			</button>
+		</div>
+		<div class="flex w-full flex-wrap gap-2 text-[13px] font-medium">
+			<button
+				class="bg-magenta flex h-9 flex-1 items-center justify-center gap-2 rounded-lg px-3 whitespace-nowrap text-[#16001a] transition-colors hover:bg-pink-400"
+				onclick={handleOpenEditor}
+				aria-label="Open Editor"
+			>
+				<Music size={16} /> Open Editor
+			</button>
+			<button
+				class="bg-surface-2 hover:bg-surface-3 text-hi flex h-9 flex-1 items-center justify-center gap-2 rounded-lg px-3 whitespace-nowrap transition-colors disabled:opacity-60"
+				onclick={handleExportToZip}
+				disabled={isExporting}
+				aria-label="Export to ZIP"
+			>
+				{#if isExporting}
+					<span
+						class="border-cyan size-4 animate-spin rounded-full border-2 border-t-transparent"
+					></span>
+					Exporting…
+				{:else}
+					<Upload size={16} /> Export to ZIP
+				{/if}
+			</button>
+			{#if song.linkedSimFile}
 				<button
-					class="bg-magenta flex items-center gap-2 rounded-lg px-4 py-2 font-medium text-[#16001a] transition duration-150 ease-in-out hover:opacity-90 focus:outline-none"
-					style="box-shadow:0 0 22px -6px var(--color-magenta)"
-					onclick={handleOpenEditor}
-					aria-label="Open Editor"
-				>
-					<Music size={16} />
-					Open Editor
-				</button>
-				<button
-					class="bg-surface-2 text-cyan flex items-center gap-2 rounded-lg px-4 py-2 font-medium transition duration-150 ease-in-out hover:opacity-90 focus:outline-none"
-					onclick={handleExportToZip}
-					disabled={isExporting}
-					aria-label="Export to ZIP"
-				>
-					{#if isExporting}
-						<div
-							class="border-cyan h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"
-						></div>
-						Exporting...
-					{:else}
-						<Upload size={16} />
-						Export to ZIP
-					{/if}
-				</button>
-				<button
-					class="bg-surface-2 text-cyan flex items-center gap-2 rounded-lg px-4 py-2 font-medium transition duration-150 ease-in-out hover:opacity-90 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+					class="bg-surface-2 hover:bg-surface-3 text-cyan flex min-h-9 grow items-center justify-center gap-2 rounded-lg px-3 transition-colors disabled:cursor-not-allowed disabled:opacity-60"
 					onclick={() => handleDriveUpload(false)}
 					disabled={isDriveActionInProgress ||
 						isUpdating ||
@@ -1162,425 +1153,284 @@
 							: 'googleDrive.songDetails.upload'
 					)}
 				</button>
-				<button
-					class="bg-surface-2 text-cyan flex items-center gap-2 rounded-lg px-4 py-2 font-medium transition duration-150 ease-in-out hover:opacity-90 focus:outline-none"
-					onclick={handleClose}
-					aria-label="Close"
-				>
-					<X size={16} />
-					Close
-				</button>
-			</div>
+			{/if}
 		</div>
+	</header>
+	{#key songPath}
+		{#if song.linkedSimFile}
+			{#if song.linkedSimFile.googleDriveFileId}
+				<p class="border-amber/40 bg-amber/10 text-amber m-4 rounded-lg border p-3 text-sm">
+					{$_('googleDrive.songDetails.linkedWarning')}
+				</p>
+			{/if}
 
-		{#if song.linkedSimFile.googleDriveFileId}
-			<p class="border-amber/40 bg-amber/10 text-amber m-4 rounded-lg border p-3 text-sm">
-				{$_('googleDrive.songDetails.linkedWarning')}
-			</p>
-		{/if}
-
-		<ChartDetail
-			simfile={simfileData()}
-			showEditor={false}
-			showPublishingControls={$authStore.isAuthenticated &&
-				!isUpdating &&
-				!isDriveActionInProgress &&
-				!currentDriveOperation}
-			showPublishedToggle={$authStore.isAuthenticated &&
-				!isUpdating &&
-				!isDriveActionInProgress &&
-				!currentDriveOperation}
-			saveButtonText={$authStore.isAuthenticated ? 'Update' : ''}
-			bind:displayId
-			bind:publishDate
-			bind:downloadUrl
-			bind:videoPreviewUrl
-			bind:isPublished
-			on:onSave={$authStore.isAuthenticated ? handleUpdateSimfile : () => {}}
-		>
-			{#snippet desktop_info()}
-				<!-- Status Section - This will be rendered outside the grid -->
-				<div class="border-green/40 bg-green/10 rounded-lg border p-3">
-					<div class="flex items-center gap-2">
-						<Link size={16} class="text-green" />
-						<span class="text-green font-semibold">
-							{song.linkedSimFile.title}
-						</span>
-						<span class="bg-green/20 text-green rounded px-2 py-1 text-xs font-medium">
-							Linked
-						</span>
-					</div>
-				</div>
-
-				<!-- Update Status Messages -->
-				{#if isUpdating && $authStore.isAuthenticated}
-					<div class="border-cyan/40 bg-cyan/10 rounded-lg border p-3">
-						<div class="flex items-center gap-2">
-							<div
-								class="border-cyan h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"
-							></div>
-							<span class="text-cyan text-sm"> Updating cloud song... </span>
-						</div>
-					</div>
-				{/if}
-
-				{#if updateError && $authStore.isAuthenticated}
-					<div class="border-red/40 bg-red/10 rounded-lg border p-3">
-						<div class="flex items-center gap-2">
-							<span class="text-red text-sm">
-								Update failed: {updateError}
-							</span>
-						</div>
-					</div>
-				{/if}
-
-				<!-- Export Status Messages -->
-				{#if isExporting}
-					<div class="border-cyan/40 bg-cyan/10 rounded-lg border p-3">
-						<div class="flex items-center gap-2">
-							<div
-								class="border-cyan h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"
-							></div>
-							<span class="text-cyan text-sm"> Exporting song to ZIP... </span>
-						</div>
-					</div>
-				{/if}
-
-				{#if exportError}
-					<div class="border-red/40 bg-red/10 rounded-lg border p-3">
-						<div class="flex items-center gap-2">
-							<span class="text-red text-sm">
-								Export failed: {exportError}
-							</span>
-						</div>
-					</div>
-				{/if}
-
-				{#if exportSuccess}
+			<ChartDetail
+				folder_upload={folderInfo}
+				local_files={localFilesSection}
+				simfile={simfileData()}
+				showEditor={false}
+				showPublishingControls={$authStore.isAuthenticated &&
+					!isUpdating &&
+					!isDriveActionInProgress &&
+					!currentDriveOperation}
+				showPublishedToggle={$authStore.isAuthenticated &&
+					!isUpdating &&
+					!isDriveActionInProgress &&
+					!currentDriveOperation}
+				saveButtonText={$authStore.isAuthenticated ? 'Update' : ''}
+				bind:displayId
+				bind:publishDate
+				bind:downloadUrl
+				bind:videoPreviewUrl
+				bind:isPublished
+				on:onSave={$authStore.isAuthenticated ? handleUpdateSimfile : () => {}}
+			>
+				{#snippet desktop_info()}
+					<!-- Status Section - This will be rendered outside the grid -->
 					<div class="border-green/40 bg-green/10 rounded-lg border p-3">
-						<div class="flex flex-col gap-1">
-							<span class="text-green text-sm font-medium">
-								Song exported to ZIP successfully!
+						<div class="flex items-center gap-2">
+							<Link size={16} class="text-green" />
+							<span class="text-green font-semibold">
+								{song.linkedSimFile.title}
 							</span>
-							{#if exportedFilePath}
-								<span class="text-green font-mono text-xs break-all">
-									Saved to: {exportedFilePath}
-								</span>
-							{/if}
+							<span
+								class="bg-green/20 text-green rounded px-2 py-1 text-xs font-medium"
+							>
+								Linked
+							</span>
 						</div>
 					</div>
-				{/if}
-			{/snippet}
 
-			{#snippet folder_upload()}
-				<!-- Folder Name -->
-				<div class="col-span-1 flex items-center">
-					<span class="text-dim mr-2 block">Folder:</span>
-				</div>
-				<div class="col-span-7">
-					<span class="text-hi font-mono text-sm">{song.name}</span>
-				</div>
-
-				<!-- Song Path -->
-				<div class="col-span-1 flex items-center">
-					<span class="text-dim mr-2 block">Path:</span>
-				</div>
-				<div class="col-span-7">
-					<span class="text-hi truncate font-mono text-sm">{song.path}</span>
-				</div>
-			{/snippet}
-
-			{#snippet local_files()}
-				<LocalAssetFilesSection
-					{isLoadingFiles}
-					{fileLoadError}
-					onRetry={loadLocalFiles}
-					simfileId={song.linkedSimFileId?.toString() || ''}
-					userFiles={localFiles}
-					loadAssetFiles={loadAssetFilesForDesktop}
-					uploadFile={(fileName, songFolderPath, simfileId, targetFileName) =>
-						desktopHost.uploadFile<{ success: boolean; error?: string }>(
-							fileName,
-							songFolderPath,
-							simfileId,
-							targetFileName
-						)}
-					songFolderPath={song.path || ''}
-					disableUploads={!$authStore.isAuthenticated}
-				/>
-			{/snippet}
-		</ChartDetail>
-	</div>
-{:else}
-	<!-- For unlinked songs, use custom upload buttons -->
-	<div class="flex h-full flex-col">
-		<ChartDetail
-			simfile={simfileData()}
-			showEditor={false}
-			showPublishingControls={true}
-			showPublishedToggle={false}
-			bind:displayId
-			bind:publishDate
-			bind:downloadUrl
-			bind:videoPreviewUrl
-			bind:isPublished
-			on:onSave={handleUploadSong}
-		>
-			{#snippet header()}
-				<!-- Header -->
-				<div
-					class="border-hairline bg-surface-1 flex items-center justify-between gap-2 border-b p-6 pb-4"
-				>
-					<div class="flex items-center gap-2">
-						<Music size={20} class="text-cyan" />
-						<h2 class="font-display text-hi text-xl">Song Details</h2>
-					</div>
-					<div class="flex items-center gap-2">
-						<button
-							class="bg-magenta flex items-center gap-2 rounded-lg px-4 py-2 font-medium text-[#16001a] transition duration-150 ease-in-out hover:opacity-90 focus:outline-none"
-							style="box-shadow:0 0 22px -6px var(--color-magenta)"
-							onclick={handleOpenEditor}
-							aria-label="Open Editor"
-						>
-							<Music size={16} />
-							Open Editor
-						</button>
-						<button
-							class="bg-surface-2 text-cyan flex items-center gap-2 rounded-lg px-4 py-2 font-medium transition duration-150 ease-in-out hover:opacity-90 focus:outline-none"
-							onclick={handleExportToZip}
-							disabled={isExporting}
-							aria-label="Export to ZIP"
-						>
-							{#if isExporting}
+					<!-- Update Status Messages -->
+					{#if isUpdating && $authStore.isAuthenticated}
+						<div class="border-cyan/40 bg-cyan/10 rounded-lg border p-3">
+							<div class="flex items-center gap-2">
 								<div
 									class="border-cyan h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"
 								></div>
-								Exporting...
-							{:else}
-								<Upload size={16} />
-								Export to ZIP
-							{/if}
-						</button>
-						<button
-							class="bg-surface-2 text-cyan flex items-center gap-2 rounded-lg px-4 py-2 font-medium transition duration-150 ease-in-out hover:opacity-90 focus:outline-none"
-							onclick={handleClose}
-							aria-label="Close"
-						>
-							<X size={16} />
-							Close
-						</button>
-					</div>
-				</div>
-			{/snippet}
+								<span class="text-cyan text-sm"> Updating cloud song... </span>
+							</div>
+						</div>
+					{/if}
 
-			{#snippet desktop_info()}
-				<!-- Status Section - This will be rendered outside the grid -->
-				{#if song.containsDtxFiles && $authStore.isAuthenticated}
-					<div class="border-amber/40 bg-amber/10 rounded-lg border p-3">
-						<div class="flex items-center justify-between gap-2">
+					{#if updateError && $authStore.isAuthenticated}
+						<div class="border-red/40 bg-red/10 rounded-lg border p-3">
 							<div class="flex items-center gap-2">
-								<Music size={16} class="text-amber" />
-								<span class="text-amber text-sm">
-									Not linked - Local song not yet uploaded to cloud
+								<span class="text-red text-sm">
+									Update failed: {updateError}
 								</span>
 							</div>
-							<button
-								class="bg-magenta flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] transition duration-150 ease-in-out hover:opacity-90 focus:outline-none"
-								style="box-shadow:0 0 22px -6px var(--color-magenta)"
-								data-cloud-song-autocomplete-trigger
-								onclick={handleShowAutocomplete}
-								disabled={isLinking}
-							>
-								{#if isLinking}
-									<div
-										class="h-3 w-3 animate-spin rounded-full border border-[#16001a] border-t-transparent"
-									></div>
-									Linking...
-								{:else}
-									<Search size={14} />
-									Link to Cloud
-								{/if}
-							</button>
 						</div>
-					</div>
-				{/if}
+					{/if}
 
-				{#if displayIdAutoPopulateError && $authStore.isAuthenticated}
-					<div class="border-amber/40 bg-amber/10 rounded-lg border p-3">
-						<div class="flex items-center justify-between gap-2">
-							<span class="text-amber text-sm">
-								{displayIdAutoPopulateError}
-							</span>
-							<button
-								class="bg-surface-2 text-cyan rounded px-3 py-1 text-sm font-medium hover:opacity-90 focus:outline-none"
-								onclick={handleRetryDisplayIdAutoPopulate}
-							>
-								Retry
-							</button>
-						</div>
-					</div>
-				{/if}
-
-				<!-- Linking Status Messages -->
-				{#if isLinking && $authStore.isAuthenticated}
-					<div class="border-cyan/40 bg-cyan/10 rounded-lg border p-3">
-						<div class="flex items-center gap-2">
-							<div
-								class="border-cyan h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"
-							></div>
-							<span class="text-cyan text-sm"> Linking song to cloud... </span>
-						</div>
-					</div>
-				{/if}
-
-				{#if linkingError && $authStore.isAuthenticated}
-					<div class="border-red/40 bg-red/10 rounded-lg border p-3">
-						<div class="flex items-center gap-2">
-							<span class="text-red text-sm">
-								Linking failed: {linkingError}
-							</span>
-						</div>
-					</div>
-				{/if}
-
-				{#if linkingSuccess && $authStore.isAuthenticated}
-					<div class="border-green/40 bg-green/10 rounded-lg border p-3">
-						<div class="flex items-center gap-2">
-							<span class="text-green text-sm">
-								Song linked successfully! It is now linked to the cloud.
-							</span>
-						</div>
-					</div>
-				{/if}
-
-				<!-- Upload Status Messages -->
-				{#if isUploading && $authStore.isAuthenticated}
-					<div class="border-cyan/40 bg-cyan/10 rounded-lg border p-3">
-						<div class="flex items-center gap-2">
-							<div
-								class="border-cyan h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"
-							></div>
-							<span class="text-cyan text-sm"> Uploading song to cloud... </span>
-						</div>
-					</div>
-				{/if}
-
-				{#if uploadError && $authStore.isAuthenticated}
-					<div class="border-red/40 bg-red/10 rounded-lg border p-3">
-						<div class="flex items-center gap-2">
-							<span class="text-red text-sm">
-								Upload failed: {uploadError}
-							</span>
-						</div>
-					</div>
-				{/if}
-
-				<!-- Export Status Messages -->
-				{#if isExporting}
-					<div class="border-cyan/40 bg-cyan/10 rounded-lg border p-3">
-						<div class="flex items-center gap-2">
-							<div
-								class="border-cyan h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"
-							></div>
-							<span class="text-cyan text-sm"> Exporting song to ZIP... </span>
-						</div>
-					</div>
-				{/if}
-
-				{#if exportError}
-					<div class="border-red/40 bg-red/10 rounded-lg border p-3">
-						<div class="flex items-center gap-2">
-							<span class="text-red text-sm">
-								Export failed: {exportError}
-							</span>
-						</div>
-					</div>
-				{/if}
-
-				{#if exportSuccess}
-					<div class="border-green/40 bg-green/10 rounded-lg border p-3">
-						<div class="flex flex-col gap-1">
-							<span class="text-green text-sm font-medium">
-								Song exported to ZIP successfully!
-							</span>
-							{#if exportedFilePath}
-								<span class="text-green font-mono text-xs break-all">
-									Saved to: {exportedFilePath}
-								</span>
-							{/if}
-						</div>
-					</div>
-				{/if}
-			{/snippet}
-
-			{#snippet folder_upload()}
-				<!-- Folder Name -->
-				<div class="col-span-1 flex items-center">
-					<span class="text-dim mr-2 block">Folder:</span>
-				</div>
-				<div class="col-span-7">
-					<span class="text-hi font-mono text-sm">{song.name}</span>
-				</div>
-
-				<!-- Song Path -->
-				<div class="col-span-1 flex items-center">
-					<span class="text-dim mr-2 block">Path:</span>
-				</div>
-				<div class="col-span-7">
-					<span class="text-hi truncate font-mono text-sm">{song.path}</span>
-				</div>
-			{/snippet}
-
-			{#snippet local_files()}
-				<LocalAssetFilesSection
-					{isLoadingFiles}
-					{fileLoadError}
-					onRetry={loadLocalFiles}
-					simfileId={song.linkedSimFileId?.toString() || ''}
-					userFiles={localFiles}
-					loadAssetFiles={loadAssetFilesForDesktop}
-					uploadFile={(fileName, songFolderPath, simfileId, targetFileName) =>
-						desktopHost.uploadFile<{ success: boolean; error?: string }>(
-							fileName,
-							songFolderPath,
-							simfileId,
-							targetFileName
-						)}
-					songFolderPath={song.path || ''}
-					disableUploads={!$authStore.isAuthenticated}
-				/>
-			{/snippet}
-
-			{#snippet save()}
-				{#if song.containsDtxFiles && $authStore.isAuthenticated}
-					<div class="flex gap-2">
-						{#if isUploading}
+					<!-- Export Status Messages -->
+					{#if isExporting}
+						<div class="border-cyan/40 bg-cyan/10 rounded-lg border p-3">
 							<div class="flex items-center gap-2">
 								<div
-									class="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"
+									class="border-cyan h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"
 								></div>
-								Uploading...
+								<span class="text-cyan text-sm"> Exporting song to ZIP... </span>
 							</div>
-						{:else}
-							<button
-								class="bg-magenta rounded-sm px-4 py-2 font-bold text-[#16001a] hover:opacity-90"
-								onclick={() => triggerSave(false)}
-							>
-								Upload as Draft
-							</button>
-							<button
-								class="bg-green rounded-sm px-4 py-2 font-bold text-[#16001a] hover:opacity-90"
-								onclick={() => triggerSave(true)}
-							>
-								Upload and Publish
-							</button>
-						{/if}
-					</div>
-				{/if}
-			{/snippet}
-		</ChartDetail>
-	</div>
-{/if}
+						</div>
+					{/if}
+
+					{#if exportError}
+						<div class="border-red/40 bg-red/10 rounded-lg border p-3">
+							<div class="flex items-center gap-2">
+								<span class="text-red text-sm">
+									Export failed: {exportError}
+								</span>
+							</div>
+						</div>
+					{/if}
+
+					{#if exportSuccess}
+						<div class="border-green/40 bg-green/10 rounded-lg border p-3">
+							<div class="flex flex-col gap-1">
+								<span class="text-green text-sm font-medium">
+									Song exported to ZIP successfully!
+								</span>
+								{#if exportedFilePath}
+									<span class="text-green font-mono text-xs break-all">
+										Saved to: {exportedFilePath}
+									</span>
+								{/if}
+							</div>
+						</div>
+					{/if}
+				{/snippet}
+			</ChartDetail>
+		{:else}
+			<ChartDetail
+				folder_upload={folderInfo}
+				local_files={localFilesSection}
+				simfile={simfileData()}
+				showEditor={false}
+				showPublishingControls={$authStore.isAuthenticated}
+				showPublishedToggle={false}
+				bind:displayId
+				bind:publishDate
+				bind:downloadUrl
+				bind:videoPreviewUrl
+				bind:isPublished
+				on:onSave={handleUploadSong}
+			>
+				{#snippet desktop_info()}
+					<!-- Status Section - This will be rendered outside the grid -->
+					{#if song.containsDtxFiles && $authStore.isAuthenticated}
+						<div class="border-hairline bg-surface-2 rounded-lg border px-3 py-2">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<span class="text-base-text text-[13px]">Local song</span>
+								<button
+									class="text-cyan hover:bg-surface-3 flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] font-medium transition-colors"
+									data-cloud-song-autocomplete-trigger
+									onclick={handleShowAutocomplete}
+									disabled={isLinking || isUploading}
+								>
+									{#if isLinking}
+										<div
+											class="h-3 w-3 animate-spin rounded-full border border-[#16001a] border-t-transparent"
+										></div>
+										Linking...
+									{:else}
+										<Search size={14} />
+										Link to Cloud
+									{/if}
+								</button>
+							</div>
+						</div>
+					{/if}
+
+					{#if displayIdAutoPopulateError && $authStore.isAuthenticated}
+						<div class="border-amber/40 bg-amber/10 rounded-lg border p-3">
+							<div class="flex items-center justify-between gap-2">
+								<span class="text-amber text-sm">
+									{displayIdAutoPopulateError}
+								</span>
+								<button
+									class="bg-surface-2 text-cyan rounded px-3 py-1 text-sm font-medium hover:opacity-90 focus:outline-none"
+									onclick={handleRetryDisplayIdAutoPopulate}
+								>
+									Retry
+								</button>
+							</div>
+						</div>
+					{/if}
+
+					<!-- Linking Status Messages -->
+					{#if isLinking && $authStore.isAuthenticated}
+						<div class="border-cyan/40 bg-cyan/10 rounded-lg border p-3">
+							<div class="flex items-center gap-2">
+								<div
+									class="border-cyan h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"
+								></div>
+								<span class="text-cyan text-sm"> Linking song to cloud... </span>
+							</div>
+						</div>
+					{/if}
+
+					{#if linkingError && $authStore.isAuthenticated}
+						<div class="border-red/40 bg-red/10 rounded-lg border p-3">
+							<div class="flex items-center gap-2">
+								<span class="text-red text-sm">
+									Linking failed: {linkingError}
+								</span>
+							</div>
+						</div>
+					{/if}
+
+					<!-- Upload Status Messages -->
+					{#if isUploading && $authStore.isAuthenticated}
+						<div class="border-cyan/40 bg-cyan/10 rounded-lg border p-3">
+							<div class="flex items-center gap-2">
+								<div
+									class="border-cyan h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"
+								></div>
+								<span class="text-cyan text-sm"> Uploading song to cloud... </span>
+							</div>
+						</div>
+					{/if}
+
+					{#if uploadError && $authStore.isAuthenticated}
+						<div class="border-red/40 bg-red/10 rounded-lg border p-3">
+							<div class="flex items-center gap-2">
+								<span class="text-red text-sm">
+									Upload failed: {uploadError}
+								</span>
+							</div>
+						</div>
+					{/if}
+
+					<!-- Export Status Messages -->
+					{#if isExporting}
+						<div class="border-cyan/40 bg-cyan/10 rounded-lg border p-3">
+							<div class="flex items-center gap-2">
+								<div
+									class="border-cyan h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"
+								></div>
+								<span class="text-cyan text-sm"> Exporting song to ZIP... </span>
+							</div>
+						</div>
+					{/if}
+
+					{#if exportError}
+						<div class="border-red/40 bg-red/10 rounded-lg border p-3">
+							<div class="flex items-center gap-2">
+								<span class="text-red text-sm">
+									Export failed: {exportError}
+								</span>
+							</div>
+						</div>
+					{/if}
+
+					{#if exportSuccess}
+						<div class="border-green/40 bg-green/10 rounded-lg border p-3">
+							<div class="flex flex-col gap-1">
+								<span class="text-green text-sm font-medium">
+									Song exported to ZIP successfully!
+								</span>
+								{#if exportedFilePath}
+									<span class="text-green font-mono text-xs break-all">
+										Saved to: {exportedFilePath}
+									</span>
+								{/if}
+							</div>
+						</div>
+					{/if}
+				{/snippet}
+
+				{#snippet save()}
+					{#if song.containsDtxFiles && $authStore.isAuthenticated && !isLinking}
+						<div class="flex flex-wrap gap-2 text-[13px]">
+							{#if isUploading}
+								<div class="flex items-center gap-2">
+									<div
+										class="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"
+									></div>
+									Uploading...
+								</div>
+							{:else}
+								<button
+									class="bg-magenta grow rounded-lg px-3 py-2 font-semibold text-[#16001a] hover:opacity-90"
+									onclick={() => triggerSave(false)}
+								>
+									Upload as Draft
+								</button>
+								<button
+									class="bg-green grow rounded-lg px-3 py-2 font-semibold text-[#16001a] hover:opacity-90"
+									onclick={() => triggerSave(true)}
+								>
+									Upload and Publish
+								</button>
+							{/if}
+						</div>
+					{/if}
+				{/snippet}
+			</ChartDetail>
+		{/if}
+	{/key}
+</div>
 
 <!-- Autocomplete Popup -->
 {#if $authStore.isAuthenticated}

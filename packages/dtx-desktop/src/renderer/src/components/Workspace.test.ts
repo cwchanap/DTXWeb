@@ -8,6 +8,7 @@ vi.mock('@lucide/svelte');
 vi.mock('../stores/workspaceStore', () => {
 	let state = {
 		path: null as string | null,
+		libraryView: { query: '', scrollTop: 0 },
 		currentSubWorkspace: null as string | null,
 		subWorkspaces: [] as string[],
 		treeStructure: [] as TreeNode[],
@@ -35,6 +36,7 @@ vi.mock('../stores/workspaceStore', () => {
 			reset: () => {
 				state = {
 					path: null,
+					libraryView: { query: '', scrollTop: 0 },
 					currentSubWorkspace: null,
 					subWorkspaces: [],
 					treeStructure: [],
@@ -48,6 +50,7 @@ vi.mock('../stores/workspaceStore', () => {
 				};
 				listeners.forEach((cb) => cb(state));
 			},
+			saveLibraryView: vi.fn(),
 			showNewSongForm: vi.fn()
 		}
 	};

@@ -91,9 +91,15 @@ export class Editor extends BaseGame {
 		this.panelContainer.y = this.clampY(this.getTotalMeasureOffset(measure));
 	};
 	private readonly handleStartPreview = (bpm: number) => {
-		const currentMeasure = Math.floor(
-			this.panelContainer.y / (this.cellHeight * this.cellsPerMeasure)
-		);
+		// Grid subdivisions change cell height, and DTX measures can vary in length.
+		let currentMeasure = 0;
+		let remaining = this.panelContainer.y;
+		while (currentMeasure + 1 < this.measureCount) {
+			const height = this.getMeasureHeight(currentMeasure);
+			if (remaining < height) break;
+			remaining -= height;
+			currentMeasure++;
+		}
 		this.scene.pause();
 		this.scene.setVisible(false);
 
@@ -631,10 +637,11 @@ export class Editor extends BaseGame {
 		this.beatLinesGraphics = this.add.graphics();
 		this.measureLinesGraphics = this.add.graphics();
 
-		// Set line styles for each graphics object
-		this.cellLinesGraphics.lineStyle(2, 0x888888, 0.5); // Light grey for cells
-		this.beatLinesGraphics.lineStyle(4, 0x888888, 0.5); // Light grey for beat divisions
-		this.measureLinesGraphics.lineStyle(6, 0xffffff, 0.5); // White for measure lines
+		this.styleGridLines(
+			this.cellLinesGraphics,
+			this.beatLinesGraphics,
+			this.measureLinesGraphics
+		);
 
 		// Draw horizontal lines for cells and measures
 		let y = this.offsetY;
@@ -644,7 +651,8 @@ export class Editor extends BaseGame {
 				y,
 				this.cellLinesGraphics,
 				this.beatLinesGraphics,
-				this.measureLinesGraphics
+				this.measureLinesGraphics,
+				false // Spacing changes leave the existing measure labels in place.
 			);
 			y -= measureHeight;
 		}
@@ -661,6 +669,18 @@ export class Editor extends BaseGame {
 		this.panelContainer.addAt(this.measureLinesGraphics, 0);
 	}
 
+	protected styleGridLines(
+		cell: Phaser.GameObjects.Graphics,
+		beat: Phaser.GameObjects.Graphics,
+		measure: Phaser.GameObjects.Graphics,
+		vertical?: Phaser.GameObjects.Graphics
+	) {
+		vertical?.lineStyle(1, 0x888888, 1);
+		cell.lineStyle(2, 0x888888, 0.5);
+		beat.lineStyle(4, 0x888888, 0.5);
+		measure.lineStyle(6, 0xffffff, 0.5);
+	}
+
 	drawPanel() {
 		this.drawFooter();
 		this.panelContainer = this.add.container(0, 0);
@@ -675,11 +695,12 @@ export class Editor extends BaseGame {
 		this.beatLinesGraphics = this.add.graphics();
 		this.measureLinesGraphics = this.add.graphics();
 
-		// Set line styles for each graphics object
-		this.verticalLinesGraphics.lineStyle(1, 0x888888, 1); // Light grey for vertical lanes
-		this.cellLinesGraphics.lineStyle(2, 0x888888, 0.5); // Light grey for cells
-		this.beatLinesGraphics.lineStyle(4, 0x888888, 0.5); // Light grey for beat divisions
-		this.measureLinesGraphics.lineStyle(6, 0xffffff, 0.5); // White for measure lines
+		this.styleGridLines(
+			this.cellLinesGraphics,
+			this.beatLinesGraphics,
+			this.measureLinesGraphics,
+			this.verticalLinesGraphics
+		);
 
 		// Draw vertical lanes
 		let currentX = this.offsetX;
@@ -832,14 +853,13 @@ export class Editor extends BaseGame {
 		this.panelContainer.add(graphics);
 		this.noteManager.setStackIndex(noteKey, stackIndex);
 
-		// Add text label
 		const text = this.add
-			.text(x + noteWidth / 2, y + noteHeight / 2, noteId, {
-				fontSize: stackIndex > 0 ? '14px' : '16px', // Smaller font for stacked notes
-				color: '#ffffff',
-				stroke: '#000000',
-				strokeThickness: 1
-			})
+			.text(
+				x + noteWidth / 2,
+				y + noteHeight / 2,
+				noteId,
+				this.noteLabelStyle(laneConfig, stackIndex > 0)
+			)
 			.setOrigin(0.5);
 
 		const textKey = `text-${laneIndex}-${measure}-${cellOffset}`;
@@ -963,12 +983,31 @@ export class Editor extends BaseGame {
 		EventBus.off(EventType.STOP_PREVIEW, this.handleStopPreview);
 	}
 
+	protected noteLabelStyle(
+		_lane: LaneConfig,
+		stacked: boolean
+	): Phaser.Types.GameObjects.Text.TextStyle {
+		return {
+			fontSize: stacked ? '14px' : '16px',
+			color: '#ffffff',
+			stroke: '#000000',
+			strokeThickness: 1
+		};
+	}
+
+	protected laneLabelStyle: Phaser.Types.GameObjects.Text.TextStyle = {
+		fontSize: '16px',
+		color: '#ffffff'
+	};
+
 	drawFooterLane(laneConfig: LaneConfig, currentX: number) {
 		const text = this.add
-			.text(currentX + this.cellWidth / 2, this.offsetY + 20, laneConfig.name, {
-				fontSize: '16px',
-				color: '#ffffff'
-			})
+			.text(
+				currentX + this.cellWidth / 2,
+				this.offsetY + 20,
+				laneConfig.name,
+				this.laneLabelStyle
+			)
 			.setOrigin(0.5);
 		this.footerContainer.add(text);
 	}

@@ -9,7 +9,7 @@ import type { SoundChip } from '../../chart/dtx';
 import { BaseGame } from './BaseGame';
 import { AssetName, type LaneConfig } from '../interface';
 import { getAssetPath } from '../utils';
-import { calculateHighResolutionPosition } from '../utils/notePositioning';
+import { buildTimingInput } from '../../notation/quantize';
 import { PreviewCalculations } from './previewCalculations';
 import { getSoundCacheKey, prepareSoundChipAudioSource } from '../audio/soundChipPreparation';
 
@@ -41,6 +41,7 @@ export class Preview extends BaseGame {
 	protected gridContainer!: Phaser.GameObjects.Container; // For grid lines that will scale
 	protected notesContainer!: Phaser.GameObjects.Container; // For notes that won't scale
 	private storeUnsubscribe: (() => void) | null = null;
+	private unsubscribePlaySpeed: (() => void) | null = null;
 
 	// Track if scene is fully initialized
 	private isInitialized = false;
@@ -52,8 +53,6 @@ export class Preview extends BaseGame {
 		this.resumePreview();
 	};
 
-	// Global animation cache to avoid recreating animations every time
-	private static animationsCreated = false;
 	private static soundCacheMap = new Map<string, { blob: Blob; processed: boolean }>();
 	private static loadedFiles = new Map<string, File>();
 
@@ -92,23 +91,37 @@ export class Preview extends BaseGame {
 		// idempotent so both listeners firing is safe.
 	}
 
-	init(data: Data) {
-		super.init(data);
+	private setChartData(data: Data) {
 		this.measureCount = data.measureCount;
 		this.notes = data.notes;
 		this.bpm = data.bpm;
 		this.bpmNotes = data.bpmNotes;
 		this.startMeasure = data.startMeasure;
 
+		// The editor owns the live note positions. The file also carries decimal
+		// channel-02 lengths and the definitions needed for legacy channel 03.
+		this.measureLength = [];
+		this.parseMeasureLength();
+		const dtx = get(store.currentDtxFile);
+		const timing =
+			dtx && (data.notes['02'] || data.notes['03'])
+				? buildTimingInput(dtx, Object.values(data.notes).flat(), data.notes)
+				: null;
 		this.calculations.update({
-			bpm: this.bpm,
-			notes: this.notes,
-			bpmNotes: this.bpmNotes,
-			measureCount: this.measureCount,
-			measureLength: this.measureLength
+			bpm: data.bpm,
+			notes: timing ? { '08': timing.bpmChanges } : data.notes,
+			bpmNotes: timing ? { ...timing.bpmValueMap, ...data.bpmNotes } : data.bpmNotes,
+			measureCount: data.measureCount,
+			measureLength: timing?.measureLengths ?? this.measureLength
 		});
+	}
 
-		store.playSpeed.subscribe((value) => {
+	init(data: Data) {
+		super.init(data);
+		this.setChartData(data);
+
+		this.unsubscribePlaySpeed?.();
+		this.unsubscribePlaySpeed = store.playSpeed.subscribe((value) => {
 			const seekTime =
 				this.previewTween && Number.isFinite(this.previewTween.elapsed)
 					? this.previewTween.elapsed
@@ -144,10 +157,9 @@ export class Preview extends BaseGame {
 	}
 
 	async create() {
-		// Create animations only once globally
-		if (!Preview.animationsCreated) {
+		// Each new game owns its animations. Only scene restarts reuse them.
+		if (this.laneConfigs.some(({ id }) => !this.anims.exists(`note-${id}-base`))) {
 			this.createNoteAnimations();
-			Preview.animationsCreated = true;
 		}
 
 		// Initialize containers that will be used in drawPanel
@@ -230,31 +242,10 @@ export class Preview extends BaseGame {
 	/**
 	 * Update scene data without recreating the scene
 	 */
-	public updateData(data: {
-		bpm: number;
-		bpmNotes: Record<string, number>;
-		notes: Record<string, LaneMeasureNote[]>;
-		measureCount: number;
-		startMeasure: number;
-	}): void {
-		// Update internal data
-		this.bpm = data.bpm;
-		this.bpmNotes = data.bpmNotes;
-		this.notes = data.notes;
-		this.measureCount = data.measureCount;
-		this.startMeasure = data.startMeasure;
-
-		// Sync the calculations helper with the new data (also invalidates its caches)
-		this.calculations.update({
-			bpm: this.bpm,
-			notes: this.notes,
-			bpmNotes: this.bpmNotes,
-			measureCount: this.measureCount,
-			measureLength: this.measureLength
-		});
-
-		// Parse measure lengths with new data
-		this.parseMeasureLength();
+	public updateData(data: Data): void {
+		this.setChartData(data);
+		// Desktop skin loading can still be in progress. create() draws the latest data.
+		if (!this.gridContainer || !this.notesContainer) return;
 
 		// Clear existing visual elements without destroying containers
 		this.gridContainer.removeAll(true);
@@ -631,9 +622,6 @@ export class Preview extends BaseGame {
 		this.panelContainer.add(this.gridContainer);
 		this.panelContainer.add(this.notesContainer);
 
-		// Parse measure lengths
-		this.parseMeasureLength();
-
 		// Draw grid lines into the gridContainer
 		this.drawGridLines();
 
@@ -682,10 +670,9 @@ export class Preview extends BaseGame {
 
 			// Draw cell lines within each measure (subdivisions)
 			const cellsPerMeasure = this.cellsPerMeasure;
-			const cellHeight = measureHeight / cellsPerMeasure;
-
 			for (let i = 1; i < cellsPerMeasure; i++) {
-				const cellY = y - i * cellHeight;
+				const cellY =
+					this.offsetY - this.calculations.getPositionOffset(j, i / cellsPerMeasure);
 				horizontalLines.moveTo(this.offsetX, cellY);
 				horizontalLines.lineTo(this.offsetX + this.totalWidth, cellY);
 			}
@@ -745,6 +732,16 @@ export class Preview extends BaseGame {
 			this.previewTween = null;
 		}
 
+		// Update camera zoom based on current play speed
+		this.updateCameraZoom();
+
+		// Create a new preview tween starting from the beginning (0 progress)
+		this.createPreviewTween();
+
+		this.schedulePreviewAudio();
+	}
+
+	private schedulePreviewAudio() {
 		// Stop any playing audio to avoid overlaps
 		this.playingAudio.forEach((audio) => {
 			audio.stop();
@@ -753,12 +750,6 @@ export class Preview extends BaseGame {
 
 		// Clear any pending audio events (this is OK here since we're restarting)
 		this.time.removeAllEvents();
-
-		// Update camera zoom based on current play speed
-		this.updateCameraZoom();
-
-		// Create a new preview tween starting from the beginning (0 progress)
-		this.createPreviewTween();
 
 		// Cache seconds per measure calculation
 		const secondsPerMeasure = (60 * 4) / this.bpm;
@@ -790,11 +781,14 @@ export class Preview extends BaseGame {
 		return this.calculations.getTimeElapsed(measure, noteChipPosition);
 	}
 
-	// Override getTotalMeasureOffset with caching for performance
 	override getTotalMeasureOffset(measure: number): number {
 		return this.calculations.getCachedMeasureOffset(measure, () =>
-			super.getTotalMeasureOffset(measure)
+			this.calculations.getPositionOffset(measure)
 		);
+	}
+
+	override getMeasureHeight(measure: number): number {
+		return this.getTotalMeasureOffset(measure + 1) - this.getTotalMeasureOffset(measure);
 	}
 
 	getCacheKey(soundChip: SoundChip) {
@@ -887,10 +881,9 @@ export class Preview extends BaseGame {
 			y: { from: startPosition, to: totalDistance },
 			duration: totalDuration,
 			ease: 'Linear',
-			repeat: -1,
-			repeatDelay: 0,
-			holdDelayedCalls: false,
-			yoyo: false
+			// Loop once per chart. Phaser's onRepeat runs once per animated property.
+			loop: -1,
+			onLoop: () => this.schedulePreviewAudio()
 		});
 
 		return this.previewTween;
@@ -1102,30 +1095,7 @@ export class Preview extends BaseGame {
 
 		const x = this.offsetX + this.cellWidth * laneIndex + this.cellWidth / 2;
 
-		// Calculate Y position based on measure offset and cell position
-		const yOffset = this.getTotalMeasureOffset(measure);
-
-		// Calculate the position within the measure using high-resolution grid
-		// This allows for proper positioning of 24th, 32nd, 48th, and 64th notes
-		const { wholeCells, fractionalCell } = calculateHighResolutionPosition(
-			cellOffset,
-			this.cellsPerMeasure
-		);
-
-		// Add offsets for each cell up to the note position
-		let cellsYOffset = 0;
-
-		for (let i = 0; i < wholeCells; i++) {
-			cellsYOffset += this.getCellHeight(measure, i % this.cellsPerMeasure);
-		}
-
-		// Add fractional cell offset
-		if (fractionalCell > 0) {
-			cellsYOffset +=
-				fractionalCell * this.getCellHeight(measure, wholeCells % this.cellsPerMeasure);
-		}
-
-		const y = this.offsetY - (yOffset + cellsYOffset);
+		const y = this.offsetY - this.calculations.getPositionOffset(measure, cellOffset);
 
 		const noteKey = `note-${laneIndex}-${measure}-${cellOffset}`;
 		const existingNote = this.children.getByName(noteKey);
@@ -1187,7 +1157,9 @@ export class Preview extends BaseGame {
 		// Clear all delayed calls to prevent hanging
 		this.time.removeAllEvents();
 
-		// Clean up store subscription
+		// Clean up store subscriptions
+		this.unsubscribePlaySpeed?.();
+		this.unsubscribePlaySpeed = null;
 		if (this.storeUnsubscribe) {
 			this.storeUnsubscribe();
 			this.storeUnsubscribe = null;

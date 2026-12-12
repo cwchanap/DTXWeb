@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { ChevronDown } from '@lucide/svelte';
+	import { AudioLines, ChevronDown, SlidersHorizontal, Headphones } from '@lucide/svelte';
+	import { getFileProvider } from '@dtx/common';
 	import { MainTab, SoundTab, PreviewTab } from '@dtx/common/components';
 
 	interface Props {
@@ -16,24 +17,25 @@
 	}: Props = $props();
 
 	let open = $state({ main: true, sound: true, playback: false });
+	const loadLocalFile = (name: string) => getFileProvider().getFile(null, name);
 	const toggle = (k: 'main' | 'sound' | 'playback') => (open[k] = !open[k]);
 </script>
 
-<div class="bg-surface-1 flex h-full flex-col gap-2 overflow-auto p-3">
+<div class="editor-dock bg-surface-1 h-full overflow-y-auto">
 	<section>
 		<button
-			class="bg-surface-2 font-display text-hi flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs tracking-widest"
+			class="dock-heading"
 			onclick={() => toggle('main')}
 			aria-expanded={open.main}
 			aria-label="Chart Info"
 		>
-			CHART INFO <ChevronDown
+			<SlidersHorizontal size={16} /> Chart info <ChevronDown
 				size={15}
 				class={open.main ? 'rotate-180 transition' : 'transition'}
 			/>
 		</button>
 		{#if open.main}
-			<div class="p-3">
+			<div class="dock-content">
 				{#if chartLoadError}<div
 						class="border-red/40 bg-red/10 text-red mb-3 rounded-md border p-2 text-xs"
 					>
@@ -44,36 +46,38 @@
 					>
 						{validationError}
 					</div>{/if}
-				<MainTab />
+				<MainTab compact />
 			</div>
 		{/if}
 	</section>
 	<section>
 		<button
-			class="bg-surface-2 font-display text-hi flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs tracking-widest"
+			class="dock-heading"
 			onclick={() => toggle('sound')}
 			aria-expanded={open.sound}
 			aria-label="Sounds"
 		>
-			SOUNDS <ChevronDown
+			<AudioLines size={16} /> Sounds <ChevronDown
 				size={15}
 				class={open.sound ? 'rotate-180 transition' : 'transition'}
 			/>
 		</button>
-		{#if open.sound}<div class="p-3"><SoundTab simfileID={simfileId} /></div>{/if}
+		{#if open.sound}<div class="dock-content">
+				<SoundTab simfileID={simfileId} {loadLocalFile} />
+			</div>{/if}
 	</section>
 	<section>
 		<button
-			class="bg-surface-2 font-display text-hi flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs tracking-widest"
+			class="dock-heading"
 			onclick={() => toggle('playback')}
 			aria-expanded={open.playback}
 			aria-label="Playback"
 		>
-			PLAYBACK <ChevronDown
+			<Headphones size={16} /> Playback <ChevronDown
 				size={15}
 				class={open.playback ? 'rotate-180 transition' : 'transition'}
 			/>
 		</button>
-		{#if open.playback}<div class="p-3"><PreviewTab {isEditorReady} /></div>{/if}
+		{#if open.playback}<div class="dock-content"><PreviewTab {isEditorReady} /></div>{/if}
 	</section>
 </div>

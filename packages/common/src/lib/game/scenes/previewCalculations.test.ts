@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { PreviewCalculations, generateDataHash } from './previewCalculations';
-import type { LaneMeasureNote } from '../../chart/note';
+import { LaneMeasureNote } from '../../chart/note';
 
 type Notes = Record<string, LaneMeasureNote[]>;
 
@@ -111,22 +111,17 @@ describe('PreviewCalculations.getTimeElapsed', () => {
 		expect(elapsed).toBeCloseTo(1.8, 5);
 	});
 
-	it('mutates a bpmNote measureLength of 1 in place to the real measure length', () => {
-		const bpmNote = {
-			measure: 0,
-			measureLength: 1,
-			notes: [{ noteID: 'bpm150', position: 0.5 }]
-		} as unknown as LaneMeasureNote;
-		const notes: Notes = { '08': [bpmNote] };
+	it('applies measure length to the playback clock without moving a tempo change on export', () => {
+		const bpmNote = new LaneMeasureNote(0, '08', [{ noteID: 'AA', position: 0.5 }]);
+		const pattern = bpmNote.toPattern();
 		const calc = makeCalculations({
-			notes,
-			bpmNotes: { bpm150: 150 },
+			notes: { '08': [bpmNote] },
+			bpmNotes: { AA: 150 },
 			measureLength: [3]
 		});
 
-		calc.getTimeElapsed(1);
-
-		expect(bpmNote.measureLength).toBe(3);
+		expect(calc.getTimeElapsed(1)).toBeCloseTo(5.4);
+		expect(bpmNote.toPattern()).toBe(pattern);
 	});
 
 	it('does not overwrite an already-set (non-1) bpmNote measureLength', () => {

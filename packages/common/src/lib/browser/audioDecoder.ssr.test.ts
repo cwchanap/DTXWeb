@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+vi.mock('@lucide/svelte');
 
 // Reproduces the SSR crash: when this module is evaluated on a server (Vite SSR
 // / Cloudflare Worker) there is no global `AudioContext`, so a top-level

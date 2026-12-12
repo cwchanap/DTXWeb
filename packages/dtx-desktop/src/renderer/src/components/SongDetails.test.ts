@@ -843,6 +843,27 @@ describe('SongDetails', () => {
 	});
 
 	describe('handleOpenEditor', () => {
+		it('keeps a literal percent sign in an unlinked song name when opening the editor', async () => {
+			const song = makeNode('100% Groove');
+			render(SongDetails, { props: { song } });
+			const detail = getLastProps<{ header: import('svelte').Snippet }>(
+				vi.mocked(ChartDetail)
+			);
+			render(SnippetHost, { props: { content: detail!.header } });
+			const originalHash = window.location.hash;
+			try {
+				await fireEvent.click(screen.getByRole('button', { name: 'Open Editor' }));
+				expect(window.location.hash).toBe('#editor/100%25%20Groove');
+				expect(editorMappingStore.setMappingWithMetadata).toHaveBeenCalledWith(
+					song.name,
+					song.path,
+					song.name
+				);
+			} finally {
+				window.location.hash = originalHash;
+			}
+		});
+
 		it('does not call setMappingWithMetadata on initial render', () => {
 			const song = makeNode('TestSong', '/test/TestSong', {
 				linkedSimFileId: '42',

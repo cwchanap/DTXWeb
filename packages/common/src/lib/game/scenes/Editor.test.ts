@@ -2789,6 +2789,22 @@ describe('Editor Scene', () => {
 	});
 
 	describe('START_PREVIEW event handler', () => {
+		it('starts at the scrolled measure even when the editing grid is subdivided', () => {
+			editorScene.create();
+			editorScene['panelContainer'] = editorScene.add.container(0, 800);
+			editorScene['panelContainer'].y = 800;
+			editorScene.updateGridSpacing(32);
+			vi.mocked(editorScene.scene.isActive).mockReturnValue(false);
+			const start = vi
+				.mocked(EventBus.on)
+				.mock.calls.find(([event]) => event === EventType.START_PREVIEW)?.[1];
+			start?.(120);
+			expect(editorScene.scene.launch).toHaveBeenCalledWith(
+				'Preview',
+				expect.objectContaining({ startMeasure: 2 })
+			);
+		});
+
 		it('should launch new preview scene when preview is not active or paused', () => {
 			editorScene.create();
 			editorScene['panelContainer'] = { y: 0, getByName: vi.fn() } as any;

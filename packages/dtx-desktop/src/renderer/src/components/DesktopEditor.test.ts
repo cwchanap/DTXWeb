@@ -28,13 +28,16 @@ const mockEventBus = vi.hoisted(() => {
 vi.mock('@dtx/common/game', () => ({
 	EventBus: mockEventBus,
 	EventType: {
+		EDITOR_LOADED: 'editor-loaded',
 		VALIDATION_ERROR: 'validation-error',
 		NOTE_IMPORT: 'note-import',
 		STOP_PREVIEW: 'stop-preview',
 		START_PREVIEW: 'start-preview',
 		CELL_HEIGHT_UPDATE: 'cell-height-update'
 	},
-	Editor: { key: 'Editor' },
+	Editor: class {
+		static key = 'Editor';
+	},
 	Preloader: { key: 'Preloader' }
 }));
 
@@ -136,43 +139,10 @@ const mockStore = vi.hoisted(() => ({
 	}
 }));
 
-vi.mock('@dtx/common', () => ({
-	store: mockStore,
-	DTXFile: vi.fn(function (this: object, input?: unknown) {
-		Object.assign(this, {
-			title: 'Mock',
-			artist: 'Mock Artist',
-			comment: '',
-			bpm: 120,
-			level: 1,
-			parse: vi.fn(async () => {}),
-			parseSoundChips: vi.fn(() => []),
-			parseNotes: vi.fn(() => []),
-			parseBPMChanges: vi.fn(() => ({}))
-		});
-	}),
-	LaneMeasureNote: vi.fn(),
-	SimFile: vi.fn(function (this: object, files?: unknown[]) {
-		Object.assign(this, {
-			title: 'Mock SimFile',
-			parseHeader: vi.fn(async () => {})
-		});
-	}),
-	SoundChip: vi.fn(),
-	setFileProvider: vi.fn(),
-	isValidDtxFile: vi.fn().mockReturnValue(true)
+vi.mock('@dtx/common', async (importOriginal) => ({
+	...(await importOriginal<typeof import('@dtx/common')>()),
+	store: mockStore
 }));
-
-const mockFileProvider = vi.hoisted(() => ({
-	DesktopFileProvider: vi.fn(function (this: object, displayPath?: string) {
-		Object.assign(this, {
-			setWorkspaceRoot: vi.fn(),
-			getWorkspaceRoot: vi.fn(() => displayPath || '')
-		});
-	})
-}));
-
-vi.mock('../services/desktopFileProvider', () => mockFileProvider);
 
 vi.mock('../stores/editorMappingStore', () => ({
 	editorMappingStore: {
@@ -186,6 +156,7 @@ import { __resetPendingTeardownForTests } from './DesktopEditor.svelte';
 import { editorMappingStore } from '../stores/editorMappingStore';
 import { workspaceStore } from '../stores/workspaceStore';
 import Phaser from 'phaser';
+import { getFileProvider } from '@dtx/common';
 
 const createDeferred = <T>() => {
 	let resolve!: (value: T) => void;
@@ -195,6 +166,13 @@ const createDeferred = <T>() => {
 
 	return { promise, resolve };
 };
+
+const editorLoaded = async () => {
+	await waitFor(() => expect(Phaser.Game).toHaveBeenCalled());
+	mockEventBus.emit('editor-loaded', { setDirty: vi.fn() });
+};
+
+const imports = () => mockEventBus.emit.mock.calls.filter(([type]) => type === 'note-import');
 
 describe('DesktopEditor', () => {
 	beforeEach(() => {
@@ -280,7 +258,7 @@ describe('DesktopEditor', () => {
 	it('destroys the Phaser game on unmount', async () => {
 		const { unmount } = render(DesktopEditor);
 		await waitFor(() => {
-			expect(vi.mocked(mockPhaserGame.events.once)).toHaveBeenCalled();
+			expect(Phaser.Game).toHaveBeenCalled();
 		});
 		unmount();
 		expect(mockPhaserGame.destroy).toHaveBeenCalledWith(true);
@@ -401,7 +379,7 @@ describe('DesktopEditor', () => {
 	it('handles a double unmount without throwing or double-destroying the game', async () => {
 		const { unmount } = render(DesktopEditor);
 		await waitFor(() => {
-			expect(mockPhaserGame.events.once).toHaveBeenCalled();
+			expect(Phaser.Game).toHaveBeenCalled();
 		});
 		unmount();
 		// Second unmount must be a no-op (game already nulled).
@@ -433,6 +411,19 @@ describe('DesktopEditor', () => {
 		const restoredSidebar = screen.getByLabelText('Resize sidebar');
 		expect(restoredSidebar.parentElement?.style.width).toBe('200px');
 		second.unmount();
+	});
+
+	it('leaves room for every lane at the minimum window width and offers the dock on demand', async () => {
+		vi.stubGlobal('innerWidth', 640);
+		try {
+			render(DesktopEditor);
+			await fireEvent.click(screen.getByTitle('Expand dock'));
+			expect(screen.getByRole('button', { name: 'Chart Info' })).toBeVisible();
+			await fireEvent.click(screen.getByTitle('Collapse dock'));
+			expect(screen.queryByRole('button', { name: 'Chart Info' })).toBeNull();
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it('collapses and expands the sidebar via keyboard', async () => {
@@ -488,6 +479,86 @@ describe('DesktopEditor', () => {
 	});
 
 	describe('loadFromSimFileId', () => {
+		it('imports the displayed file once at editor readiness and waits for its redraw before Play', async () => {
+			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
+				folderPath: '/songs/song',
+				songName: 'Song'
+			});
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }, { fileName: 'Real.DTX' }]
+			});
+			mockDesktopHost.readFile.mockImplementation(async (path: string) => ({
+				kind: 'text',
+				error: null,
+				content: path.endsWith('Real.DTX')
+					? '#BPM:150\n#BPMAA:180\n#WAV01:song.ogg\n#WAV02:snare.wav\n#00001:01\n#00212:0002\n#00208:AA'
+					: '#TITLE:Other'
+			}));
+
+			render(DesktopEditor, { props: { simFileId: 'song' } });
+			await waitFor(() => expect(Phaser.Game).toHaveBeenCalled());
+			const play = screen.getByRole('button', { name: 'Play preview' });
+			expect(screen.getByRole('combobox')).toHaveValue('Real.DTX');
+			expect(play).toBeDisabled();
+			expect(imports()).toHaveLength(0);
+			await editorLoaded();
+			expect(imports()).toHaveLength(1);
+			expect(imports()[0][1]).toMatchObject([
+				{ laneID: '01', measure: 0, notes: [{ noteID: '01', position: 0 }] },
+				{ laneID: '12', measure: 2, notes: [{ noteID: '02', position: 0.5 }] },
+				{ laneID: '08', measure: 2, notes: [{ noteID: 'AA', position: 0 }] }
+			]);
+			expect(imports()[0][2]).toMatchObject({ AA: 180 });
+			expect(mockStore.currentSoundChip.set).toHaveBeenLastCalledWith([
+				expect.objectContaining({ fileName: 'song.ogg' }),
+				expect.objectContaining({ fileName: 'snare.wav' })
+			]);
+			expect(play).toBeDisabled();
+			await editorLoaded();
+			await waitFor(() => expect(play).toBeEnabled());
+			expect(imports()).toHaveLength(1);
+		});
+
+		it('resolves local samples with their original case and #PATH_WAV relative to the song', async () => {
+			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
+				folderPath: '/library/Song',
+				songName: 'Song'
+			});
+			mockDesktopHost.listFiles.mockResolvedValue({ files: [{ fileName: 'basic.dtx' }] });
+			mockDesktopHost.readFile.mockImplementation(async (path: string) => {
+				if (path.endsWith('basic.dtx')) {
+					return {
+						kind: 'text',
+						error: null,
+						content: '#BPM:120\n#PATH_WAV: Audio\\\n#WAV01: BGM.ogg\n#00001:01'
+					};
+				}
+				if (path === '/library/Song/Audio/BGM.ogg') {
+					return { kind: 'binary', error: null, content: new Uint8Array([1, 2, 3]) };
+				}
+				return { kind: 'error', error: 'not found' };
+			});
+			render(DesktopEditor, { props: { simFileId: 'song' } });
+			await editorLoaded();
+			const [bgm] = mockStore.currentSoundChip.set.mock.lastCall![0];
+			const file = await getFileProvider().getFile(null, bgm.fileName);
+			expect(file?.size).toBe(3);
+		});
+
+		it('loads an arbitrary DTX filename in the workspace without a song mapping', async () => {
+			workspaceStore.setPath('/workspace');
+			mockDesktopHost.listFiles.mockResolvedValue({ files: [{ fileName: 'Song 9.dtx' }] });
+			mockDesktopHost.readFile.mockImplementation(async (path: string) =>
+				path === '/workspace/Song 9.dtx'
+					? { kind: 'text', error: null, content: '#BPM:135\n#00113:02' }
+					: { kind: 'error', error: 'not found' }
+			);
+			render(DesktopEditor);
+			await editorLoaded();
+			expect(imports()[0]?.[1]).toMatchObject([{ laneID: '13', measure: 1 }]);
+			expect(mockStore.currentDifficulty.set).toHaveBeenLastCalledWith('Song 9');
+		});
+
 		it('loads SET.def and DTX files from the mapped folder path', async () => {
 			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
 				folderPath: '/songs/test-song',
@@ -512,6 +583,7 @@ describe('DesktopEditor', () => {
 			});
 
 			render(DesktopEditor, { props: { simFileId: 'test-song-42' } });
+			await editorLoaded();
 
 			await waitFor(() => {
 				expect(mockDesktopHost.readFile).toHaveBeenCalledWith('/songs/test-song/SET.def');
@@ -613,7 +685,7 @@ describe('DesktopEditor', () => {
 			});
 		});
 
-		it('loads DTX files with binary content using toUtf8String', async () => {
+		it('loads DTX files from a Uint8Array', async () => {
 			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
 				folderPath: '/songs/binary',
 				songName: 'Binary Song'
@@ -625,9 +697,13 @@ describe('DesktopEditor', () => {
 				}
 				return { kind: 'error', error: 'not found', content: '' };
 			});
-			mockDesktopHost.listFiles.mockResolvedValue({ files: [], error: null });
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }],
+				error: null
+			});
 
 			render(DesktopEditor, { props: { simFileId: 'binary-song' } });
+			await editorLoaded();
 
 			await waitFor(() => {
 				expect(mockEventBus.emit).toHaveBeenCalledWith(
@@ -639,16 +715,10 @@ describe('DesktopEditor', () => {
 		});
 
 		it('accepts ArrayBuffer binary content (distinct from Uint8Array) for DTX files', async () => {
-			// toUtf8String → toArrayBuffer has two branches: pass-through for
-			// ArrayBuffer and copy for Uint8Array. The previous test exercises
-			// the Uint8Array path; this one ensures the ArrayBuffer instanceof
-			// branch (which returns content unchanged) is also covered.
 			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
 				folderPath: '/songs/arraybuffer',
 				songName: 'ArrayBuffer Song'
 			});
-			// Build a real ArrayBuffer (not a Uint8Array view) so the
-			// `content instanceof ArrayBuffer` branch is taken.
 			const buffer = new Uint8Array([0x23, 0x54, 0x49, 0x54, 0x4c, 0x45]).buffer;
 			mockDesktopHost.readFile.mockImplementation(async (filePath: string) => {
 				if (filePath.endsWith('.dtx')) {
@@ -656,9 +726,13 @@ describe('DesktopEditor', () => {
 				}
 				return { kind: 'error', error: 'not found', content: '' };
 			});
-			mockDesktopHost.listFiles.mockResolvedValue({ files: [], error: null });
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }],
+				error: null
+			});
 
 			render(DesktopEditor, { props: { simFileId: 'arraybuffer-song' } });
+			await editorLoaded();
 
 			await waitFor(() => {
 				expect(mockEventBus.emit).toHaveBeenCalledWith(
@@ -669,7 +743,7 @@ describe('DesktopEditor', () => {
 			});
 		});
 
-		it('handles errors in loadFromSimFileId and sets default metadata', async () => {
+		it('keeps the editor open when the song folder is missing', async () => {
 			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue(null);
 			vi.mocked(editorMappingStore.getFolderPath).mockReturnValue(null);
 			mockDesktopHost.listFiles.mockResolvedValue({ files: [], error: null });
@@ -684,8 +758,43 @@ describe('DesktopEditor', () => {
 	});
 
 	describe('switchChartDifficulty', () => {
+		it.each(['a newer selection', 'unmount'])(
+			'ignores stale chart reads after %s',
+			async (reason) => {
+				workspaceStore.setPath('/songs');
+				const pending = createDeferred<{ kind: 'text'; content: string; error: null }>();
+				mockDesktopHost.listFiles.mockResolvedValue({
+					files: ['ext.dtx', 'adv.dtx', 'bas.dtx'].map((fileName) => ({ fileName }))
+				});
+				mockDesktopHost.readFile.mockImplementation(async (path: string) => {
+					if (path.endsWith('adv.dtx')) return pending.promise;
+					return { kind: 'text', error: null, content: '#BPM:120\n#00011:01' };
+				});
+				const { unmount } = render(DesktopEditor);
+				await editorLoaded();
+				await editorLoaded();
+				const selector = screen.getByRole('combobox');
+				await fireEvent.change(selector, { target: { value: 'adv.dtx' } });
+				if (reason === 'unmount') {
+					unmount();
+				} else {
+					await fireEvent.change(selector, { target: { value: 'bas.dtx' } });
+					await waitFor(() =>
+						expect(mockStore.currentDifficulty.set).toHaveBeenLastCalledWith('bas')
+					);
+					await editorLoaded();
+				}
+				pending.resolve({ kind: 'text', content: '#BPM:200\n#00013:02', error: null });
+				await pending.promise;
+				await new Promise((resolve) => setTimeout(resolve, 0));
+				expect(mockStore.currentDifficulty.set).toHaveBeenLastCalledWith(
+					reason === 'unmount' ? 'ext' : 'bas'
+				);
+				expect(imports()).toHaveLength(reason === 'unmount' ? 1 : 2);
+			}
+		);
+
 		it('switches difficulty and loads the new DTX file when selector changes', async () => {
-			vi.useFakeTimers({ shouldAdvanceTime: true });
 			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
 				folderPath: '/songs/multi',
 				songName: 'Multi Song'
@@ -702,6 +811,8 @@ describe('DesktopEditor', () => {
 			});
 
 			render(DesktopEditor, { props: { simFileId: 'multi-song' } });
+			await editorLoaded();
+			await editorLoaded();
 
 			// Wait for chart to load and difficulty selector to appear
 			await waitFor(() => {
@@ -716,22 +827,16 @@ describe('DesktopEditor', () => {
 			// Verify STOP_PREVIEW was emitted immediately
 			expect(mockEventBus.emit).toHaveBeenCalledWith('stop-preview');
 
-			// Advance timers to trigger the NOTE_IMPORT setTimeout
-			vi.advanceTimersByTime(150);
+			expect(mockStore.isPreviewing.set).toHaveBeenLastCalledWith(false);
+			await waitFor(() => expect(imports()).toHaveLength(2));
 			expect(mockEventBus.emit).toHaveBeenCalledWith(
 				'note-import',
 				expect.any(Array),
 				expect.any(Object)
 			);
-
-			// Advance timers for the preview cleanup
-			vi.advanceTimersByTime(250);
-
-			vi.useRealTimers();
 		});
 
 		it('handles readFile error during difficulty switch', async () => {
-			vi.useFakeTimers({ shouldAdvanceTime: true });
 			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
 				folderPath: '/songs/multi',
 				songName: 'Multi Song'
@@ -748,6 +853,8 @@ describe('DesktopEditor', () => {
 			});
 
 			render(DesktopEditor, { props: { simFileId: 'multi-song' } });
+			await editorLoaded();
+			await editorLoaded();
 
 			await waitFor(() => {
 				expect(screen.queryByRole('combobox')).not.toBeNull();
@@ -761,14 +868,12 @@ describe('DesktopEditor', () => {
 			});
 
 			const selector = screen.getByRole('combobox');
-			const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
 			await fireEvent.change(selector, { target: { value: 'adv.dtx' } });
 
 			await waitFor(() => {
-				expect(consoleError).toHaveBeenCalledWith('Failed to load DTX file:', 'adv.dtx');
+				expect(screen.getByText(/denied/)).toBeInTheDocument();
+				expect(selector).toHaveValue('ext.dtx');
 			});
-			consoleError.mockRestore();
-			vi.useRealTimers();
 		});
 	});
 

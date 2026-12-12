@@ -48,6 +48,9 @@ type WranglerConfig = {
 };
 
 type TauriConfig = {
+	app: {
+		security: Record<string, Record<string, string>>;
+	};
 	bundle?: {
 		icon?: string[];
 	};
@@ -161,6 +164,15 @@ describe('desktop local dev topology', () => {
 		expect(apiWrangler.env?.production?.route).toBeUndefined();
 		expect(webWrangler.env?.production?.route).toBeUndefined();
 		expect(turboConfig.tasks['dtx-desktop#dev:local-web']?.env).toBeUndefined();
+	});
+
+	it.each([
+		['tauri.conf.json', 'csp'],
+		['tauri.dev.conf.json', 'devCsp']
+	])('allows Phaser to read local audio blobs via XHR in %s', (file, policy) => {
+		const config = readJson<TauriConfig>(`packages/dtx-desktop/src-tauri/${file}`);
+		// Web Audio loads use connect-src even when media-src allows blob URLs.
+		expect(config.app.security[policy]['connect-src'].split(/\s+/)).toContain('blob:');
 	});
 
 	it('bundles the generated Drumery desktop app icon', () => {

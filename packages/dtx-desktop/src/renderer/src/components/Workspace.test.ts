@@ -540,6 +540,50 @@ describe('Workspace – Drive backup batch banner', () => {
 		);
 	});
 
+	it('offers batch confirmation for a device-only link whose folder has no server association yet', async () => {
+		const { linkingService } = await import('../services/linkingService');
+		const song = {
+			name: 'SongA',
+			path: '/ws/SongA',
+			isExpanded: false,
+			isLoading: false,
+			children: [],
+			hasChildren: false,
+			containsDtxFiles: true,
+			songTitle: null,
+			// Durable device/catalog link, but no server Drive association:
+			// discovery surfaces the id as candidateSimfileId only.
+			linkedSimFileId: 'sim-1',
+			linkedSimFile: null
+		};
+		vi.mocked(workspaceStore).setState({
+			path: '/ws',
+			treeStructure: [song],
+			driveLoadedSongCount: 5,
+			driveCandidates: [
+				{
+					path: '/ws/SongA',
+					name: 'SongA',
+					status: 'UNIQUE',
+					folderId: 'folder-1',
+					folderName: 'SongA',
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: 'sim-1',
+					conflictSimfileId: null
+				}
+			]
+		});
+		render(Workspace);
+		expect(screen.getByText(/1.*5.*loaded/i)).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: /Review/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Link all/i }));
+		expect(linkingService.confirmCandidates).toHaveBeenCalledWith(
+			[expect.objectContaining({ path: '/ws/SongA', candidateSimfileId: 'sim-1' })],
+			expect.any(Function)
+		);
+	});
+
 	it('restore step previews validated candidates and confirms only on explicit action', async () => {
 		const { linkingService } = await import('../services/linkingService');
 		const song = {

@@ -1988,6 +1988,36 @@ describe('Preview Scene', () => {
 			expect(Preview['loadedFiles'].get(cacheKey)).toBe(fileB);
 		});
 
+		it('should use the chip file picked in SoundTab instead of the provider file', async () => {
+			const pickedFile = new File(['picked'], 'kick.wav', { type: 'audio/wav' });
+			const providerFile = new File(['provider'], 'kick.wav', { type: 'audio/wav' });
+			const mockSoundChips = [{ fileName: 'kick.wav', id: 1, file: pickedFile }];
+			const cacheKey = 'soundchip_kick.wav';
+			const mockGetFile = vi.fn().mockResolvedValue(providerFile);
+			const fixture = createAudioHarness(previewScene);
+
+			mockStore.currentSoundChip.subscribe.mockImplementation(
+				(callback: (v: typeof mockSoundChips) => void) => {
+					callback(mockSoundChips);
+					return vi.fn();
+				}
+			);
+
+			vi.mocked(getFileProvider).mockReturnValue({ getFile: mockGetFile } as any);
+
+			const pending = previewScene['setupSoundsAsync']();
+			await vi.waitFor(() => expect(fixture.load.audio).toHaveBeenCalledTimes(1));
+			fixture.completeFile(
+				Object.assign(fixture.pendingFileFor(cacheKey)!, { data: { bytes: 'picked' } })
+			);
+			await pending;
+
+			expect(mockGetFile).not.toHaveBeenCalled();
+			expect(URL.createObjectURL).toHaveBeenCalledWith(pickedFile);
+			expect(fixture.audioCache.get(cacheKey)).toEqual({ bytes: 'picked' });
+			expect(Preview['loadedFiles'].get(cacheKey)).toBe(pickedFile);
+		});
+
 		it('should evict the stale sound and stay silent when the provider no longer resolves a File', async () => {
 			const mockSoundChips = [{ fileName: 'kick.wav', id: 1 }];
 			const cacheKey = 'soundchip_kick.wav';

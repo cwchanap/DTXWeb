@@ -45,6 +45,9 @@ export class Editor extends BaseGame {
 	};
 	private readonly handleMeasureUpdate = (measureCount: number) => {
 		this.measureCount = get(store.measureCount);
+		// Preview timing is built from measureCount, so a paused preview must
+		// be rebuilt (updateData) rather than clean-resumed with stale timing.
+		this.setDirty(true);
 		this.restart({ measureCount });
 	};
 	private readonly handleNoteImport = (

@@ -318,8 +318,12 @@ export class Preview extends BaseGame {
 		// Create promises for unloaded sound chips only
 		const loadPromises = [...uniqueSoundChips].map(async ([cacheKey, soundChip]) => {
 			try {
-				// Get file from FileProvider for both local and remote files
-				const actualFile = await fileProvider.getFile(currentSimfileID, soundChip.fileName);
+				// A chip file picked in SoundTab wins over the provider lookup,
+				// which resolves by name against the song folder and would miss
+				// files from other directories or return an older same-name file.
+				const actualFile =
+					soundChip.file ??
+					(await fileProvider.getFile(currentSimfileID, soundChip.fileName));
 				if (generation !== this.lifecycleGeneration || setupSeq !== this.setupSoundsSeq) {
 					return;
 				}

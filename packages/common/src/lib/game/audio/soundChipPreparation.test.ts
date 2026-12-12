@@ -16,18 +16,18 @@ describe('getSoundCacheKey', () => {
 	it('preserves filename case so distinct local files keep distinct cache keys', () => {
 		const upper = { id: 1, fileName: 'Kick.wav' } as SoundChip;
 		const lower = { id: 2, fileName: 'kick.wav' } as SoundChip;
-		expect(getSoundCacheKey(upper)).toBe('soundchip_Kick.wav');
-		expect(getSoundCacheKey(lower)).toBe('soundchip_kick.wav');
+		expect(getSoundCacheKey(upper)).toBe('soundchip_provider_Kick.wav');
+		expect(getSoundCacheKey(lower)).toBe('soundchip_provider_kick.wav');
 	});
 
 	it('handles already lowercase filenames', () => {
 		const soundChip = { id: 2, fileName: 'snare.wav' } as SoundChip;
-		expect(getSoundCacheKey(soundChip)).toBe('soundchip_snare.wav');
+		expect(getSoundCacheKey(soundChip)).toBe('soundchip_provider_snare.wav');
 	});
 
 	it('handles mixed-case filenames', () => {
 		const soundChip = { id: 3, fileName: 'HiHat.ogg' } as SoundChip;
-		expect(getSoundCacheKey(soundChip)).toBe('soundchip_HiHat.ogg');
+		expect(getSoundCacheKey(soundChip)).toBe('soundchip_provider_HiHat.ogg');
 	});
 
 	it('gives explicitly assigned files a distinct key per WAV id', () => {
@@ -36,10 +36,20 @@ describe('getSoundCacheKey', () => {
 		const pickedChip = { id: 2, fileName: 'kick.wav', file: picked } as SoundChip;
 		const repickedChip = { id: 2, fileName: 'kick.wav', file: picked } as SoundChip;
 
-		expect(getSoundCacheKey(providerBacked)).toBe('soundchip_kick.wav');
+		expect(getSoundCacheKey(providerBacked)).toBe('soundchip_provider_kick.wav');
 		expect(getSoundCacheKey(pickedChip)).toBe('soundchip_file_2_kick.wav');
 		expect(getSoundCacheKey(pickedChip)).not.toBe(getSoundCacheKey(providerBacked));
 		expect(getSoundCacheKey(repickedChip)).toBe(getSoundCacheKey(pickedChip));
+	});
+
+	it('keeps provider and picked namespaces disjoint for crafted filenames', () => {
+		const picked = new File(['picked'], 'kick.wav', { type: 'audio/wav' });
+		const providerChip = { id: 1, fileName: 'file_2_kick.wav' } as SoundChip;
+		const pickedChip = { id: 2, fileName: 'kick.wav', file: picked } as SoundChip;
+
+		expect(getSoundCacheKey(providerChip)).toBe('soundchip_provider_file_2_kick.wav');
+		expect(getSoundCacheKey(pickedChip)).toBe('soundchip_file_2_kick.wav');
+		expect(getSoundCacheKey(providerChip)).not.toBe(getSoundCacheKey(pickedChip));
 	});
 
 	it('keeps filename deduplication for provider-backed chips sharing a filename', () => {
@@ -105,7 +115,7 @@ describe('prepareSoundChipAudioSource', () => {
 
 		const result = await prepareSoundChipAudioSource(file, soundChip);
 
-		expect(result.cacheKey).toBe('soundchip_kick.wav');
+		expect(result.cacheKey).toBe('soundchip_provider_kick.wav');
 		expect(URL.createObjectURL).toHaveBeenCalledWith(file);
 		expect(result.objectUrl).toBe('blob:mock-url');
 		expect(result.wavBlob).toBeUndefined();
@@ -130,7 +140,7 @@ describe('prepareSoundChipAudioSource', () => {
 
 		const result = await prepareSoundChipAudioSource(file, soundChip);
 
-		expect(result.cacheKey).toBe('soundchip_drum.xa');
+		expect(result.cacheKey).toBe('soundchip_provider_drum.xa');
 		expect(XAaudioContext.decodeAudioData).toHaveBeenCalledWith(expect.any(ArrayBuffer));
 		expect(result.wavBlob).toBeInstanceOf(Blob);
 		expect(URL.createObjectURL).toHaveBeenCalledWith(result.wavBlob);
@@ -171,7 +181,7 @@ describe('prepareSoundChipAudioSource', () => {
 
 		const result = await prepareSoundChipAudioSource(file, soundChip, cachedBlob);
 
-		expect(result.cacheKey).toBe('soundchip_DRUM.XA');
+		expect(result.cacheKey).toBe('soundchip_provider_DRUM.XA');
 		expect(URL.createObjectURL).toHaveBeenCalledWith(cachedBlob);
 	});
 });

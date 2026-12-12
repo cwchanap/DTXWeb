@@ -5,11 +5,13 @@ export const getSoundCacheKey = (soundChip: SoundChip): string => {
 	// A chip with an explicitly assigned File (picked in SoundTab) must not
 	// share a cache identity with another WAV ID that merely references the
 	// same filename: the picked bytes can differ from the provider file.
-	// Provider-backed chips keep filename deduplication.
+	// Provider-backed chips keep filename deduplication. The two prefixes
+	// are disjoint so a provider file named e.g. `file_2_kick.wav` cannot
+	// collide with a picked `kick.wav` on WAV02.
 	if (soundChip.file) {
 		return `soundchip_file_${soundChip.id}_${soundChip.fileName}`;
 	}
-	return `soundchip_${soundChip.fileName}`;
+	return `soundchip_provider_${soundChip.fileName}`;
 };
 
 export const audioBufferToWavBlob = (audioBuffer: AudioBuffer): Blob => {

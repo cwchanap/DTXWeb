@@ -1009,6 +1009,51 @@ describe('WorkspaceService', () => {
 			);
 			expect(workspaceStore.setDriveCandidates).toHaveBeenCalledWith([], 1);
 		});
+
+		it('does not overwrite a link mutated while the native song-link read is in flight', async () => {
+			mockAuthState.user = { id: 'user-1' };
+			const nodeA = {
+				...songNode,
+				name: 'SongA',
+				path: '/test/path/SongA',
+				linkedSimFileId: 'sim-old'
+			};
+			const nodeB = {
+				...songNode,
+				name: 'SongB',
+				path: '/test/path/SongB',
+				linkedSimFileId: 'sim-b'
+			};
+			const state = { ...loadedState, treeStructure: [nodeA, nodeB] };
+			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {
+				callback(state);
+				return vi.fn();
+			});
+			const read = createDeferred<Record<string, string>>();
+			host.readWorkspaceSongLinks.mockReturnValueOnce(read.promise as never);
+
+			workspaceService.hydrateDriveLinks([nodeA, nodeB], 'replace');
+			await vi.waitFor(() => expect(host.readWorkspaceSongLinks).toHaveBeenCalled());
+
+			// A relink lands while the native read is still pending; the
+			// read then resolves with the pre-mutation map.
+			nodeA.linkedSimFileId = 'sim-new';
+			read.resolve({ '/test/path/SongA': 'sim-old', '/test/path/SongB': 'sim-b' });
+			await flushPromises();
+			await flushPromises();
+			await flushPromises();
+
+			// Only the unchanged entry is applied; the stale pre-mutation
+			// association for SongA must not overwrite the newer link.
+			expect(workspaceStore.applySongLinkIds).toHaveBeenCalledWith(
+				{ '/test/path/SongB': 'sim-b' },
+				expect.any(Map)
+			);
+			expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalledWith(
+				expect.objectContaining({ '/test/path/SongA': 'sim-old' }),
+				expect.any(Map)
+			);
+		});
 	});
 
 	describe('expandTreeNode', () => {

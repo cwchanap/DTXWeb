@@ -3161,6 +3161,43 @@ describe('SongDetails – Drive backup panel', () => {
 		await waitFor(() => expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledTimes(2));
 	});
 
+	it('latest-generation confirmed null enables the R2-only direct unlink path', async () => {
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-2',
+					folderName: 'TestSong',
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		};
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue(null);
+		render(SongDetails, { props: { song: linkedSong() } });
+		// The completed latest lookup records confirmed-null, so the unlink
+		// control becomes available...
+		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
+		expect(unlinkBtn).toBeEnabled();
+		await fireEvent.click(unlinkBtn);
+		await waitFor(() => {
+			// ...and removes the device link directly: no server unlink for a
+			// confirmed R2-only link.
+			expect(mockDesktopHost.unlinkBackupFolder).not.toHaveBeenCalled();
+			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'sim-1',
+				'user-1',
+				''
+			);
+		});
+	});
+
 	it('shows LINKED folder and unlinks through the server flow, clearing local link on success', async () => {
 		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
 			simfileId: 'sim-1',

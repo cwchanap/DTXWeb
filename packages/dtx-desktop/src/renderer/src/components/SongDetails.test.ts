@@ -3115,9 +3115,15 @@ describe('SongDetails – Drive backup panel', () => {
 		aFirst.resolve(null);
 		await tick();
 		await new Promise((resolve) => setTimeout(resolve, 0));
+		// The superseded null must never reach the null-recording path:
+		// confirmed-null is the ONLY state that exposes server-bypass unlink
+		// (and sets driveBackupNullKey), so no unlink control may appear and
+		// neither unlink path may run.
 		expect(
 			screen.queryByRole('button', { name: /Unlink Drive backup/i })
 		).not.toBeInTheDocument();
+		expect(mockDesktopHost.unlinkBackupFolder).not.toHaveBeenCalled();
+		expect(mockDesktopHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
 
 		// The latest lookup applies and unlink uses the server path.
 		aLatest.resolve({
@@ -3131,6 +3137,28 @@ describe('SongDetails – Drive backup panel', () => {
 		await waitFor(() => {
 			expect(mockDesktopHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-1');
 		});
+	});
+
+	it('refetches the same song key after invalidation (fetch keyed by request generation)', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Backup Folder',
+			status: 'LINKED'
+		});
+		render(SongDetails, { props: { song: linkedSong() } });
+		await waitFor(() => expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledTimes(1));
+
+		// Sign out (invalidates the panel) and back in with the SAME song key.
+		authState = { ...authState, isAuthenticated: false };
+		notifyAuthListeners();
+		await tick();
+		authState = { ...authState, isAuthenticated: true };
+		notifyAuthListeners();
+		await tick();
+
+		// The key alone must not suppress the replacement lookup.
+		await waitFor(() => expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledTimes(2));
 	});
 
 	it('shows LINKED folder and unlinks through the server flow, clearing local link on success', async () => {

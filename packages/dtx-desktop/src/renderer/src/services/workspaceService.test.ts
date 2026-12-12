@@ -783,6 +783,46 @@ describe('WorkspaceService', () => {
 			expect(workspaceStore.setDriveCandidates).not.toHaveBeenCalled();
 		});
 
+		it('discards a superseded discovery without clearing or restore fallback', async () => {
+			mockAuthState.user = { id: 'user-1' };
+			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {
+				callback(loadedState);
+				return vi.fn();
+			});
+			const older = createDeferred<unknown>();
+			vi.mocked(linkingService.discoverCandidates)
+				.mockReturnValueOnce(older.promise as never)
+				.mockResolvedValueOnce([
+					{
+						path: '/test/path/TestSong',
+						name: 'TestSong',
+						status: 'UNIQUE',
+						folderId: 'folder-1',
+						folderName: 'TestSong',
+						linkedSimfileId: 'sim-server',
+						candidates: [],
+						candidateSimfileId: null,
+						conflictSimfileId: null
+					}
+				] as never);
+			workspaceService.hydrateDriveLinks([songNode], 'replace');
+			workspaceService.hydrateDriveLinks([songNode], 'replace');
+			await vi.waitFor(() =>
+				expect(linkingService.discoverCandidates).toHaveBeenCalledTimes(2)
+			);
+			await flushPromises();
+			expect(workspaceStore.setDriveCandidates).toHaveBeenCalledTimes(1);
+
+			// The older request reports stale: discard it silently. No
+			// candidate clearing and no restore collection (which would bump
+			// the shared request generation and cancel the newer discovery).
+			older.resolve('stale');
+			await flushPromises();
+			expect(linkingService.collectRestoreCandidates).not.toHaveBeenCalled();
+			expect(workspaceStore.clearDriveCandidates).not.toHaveBeenCalled();
+			expect(workspaceStore.setDriveCandidates).toHaveBeenCalledTimes(1);
+		});
+
 		it('drops discovery results after an owner switch mid-flight', async () => {
 			mockAuthState.user = { id: 'user-1' };
 			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {

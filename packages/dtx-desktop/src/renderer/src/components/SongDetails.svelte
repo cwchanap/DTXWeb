@@ -376,7 +376,7 @@
 	let driveBackupNullKey = $state<string | null>(null);
 	let driveBackupError = $state<string | null>(null);
 	let retainLocalOnUnlink = $state(false);
-	let backupFetchKey = '';
+	let backupFetchToken = '';
 	// Monotonic per-request sequence: a newer status lookup (new selection,
 	// account, workspace, or A→B→A) supersedes any response still in flight,
 	// so a stale null can never be recorded as confirmed-null.
@@ -501,8 +501,13 @@
 			driveBackupError = null;
 			return;
 		}
-		if (backupFetchKey === key) return;
-		backupFetchKey = key;
+		// Fetch token = song/scope key PLUS the current request generation:
+		// invalidation bumps statusRequestSeq, so returning to the same song
+		// key after unlink/relink/auth changes still starts a replacement
+		// lookup instead of skipping on the key alone.
+		const fetchToken = `${key}\u0000${statusRequestSeq}`;
+		if (backupFetchToken === fetchToken) return;
+		backupFetchToken = fetchToken;
 		const requestSeq = ++statusRequestSeq;
 		// Initiating scope: every commit below is discarded when the
 		// owner/workspace changed while the request was in flight.

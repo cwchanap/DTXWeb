@@ -265,7 +265,8 @@ export abstract class BaseGame extends Phaser.Scene {
 		yStart: number,
 		cellLines: Phaser.GameObjects.Graphics,
 		beatLines: Phaser.GameObjects.Graphics,
-		measureLines: Phaser.GameObjects.Graphics
+		measureLines: Phaser.GameObjects.Graphics,
+		drawLabel = true
 	) {
 		const measureLength = this.measureLength[measure] || 1;
 		const cellsPerMeasure = this.cellsPerMeasure * measureLength;
@@ -290,7 +291,11 @@ export abstract class BaseGame extends Phaser.Scene {
 		measureLines.moveTo(this.offsetX, yStart);
 		measureLines.lineTo(this.offsetX + this.totalWidth, yStart);
 
-		// Calculate the middle of the measure for placing the measure number text
+		if (drawLabel) this.drawMeasureLabel(measure, yStart, currentMeasureHeight);
+		return currentMeasureHeight;
+	}
+
+	protected drawMeasureLabel(measure: number, yStart: number, currentMeasureHeight: number) {
 		const measureMiddleY = yStart - currentMeasureHeight / 2;
 
 		const text = this.add
@@ -301,8 +306,6 @@ export abstract class BaseGame extends Phaser.Scene {
 			.setOrigin(0.5)
 			.setAlpha(0.5);
 		this.panelContainer.add(text);
-
-		return currentMeasureHeight;
 	}
 
 	drawNotes() {

@@ -1,4 +1,5 @@
 import type { LaneMeasureNote } from '../../chart/note';
+import { buildChartTiming, type ChartTiming } from '../../notation/timing';
 
 // Mirrors Preview.bpmNoteID. Duplicated here (rather than imported from Preview.ts)
 // to keep this module Phaser-free and avoid a circular import with Preview.ts.
@@ -55,6 +56,7 @@ export class PreviewCalculations {
 	private timeElapsedCache = new Map<number, number>();
 	private measureOffsetCache = new Map<number, number>();
 	private lastDataHash = '';
+	private timing: ChartTiming | null = null;
 
 	constructor(config: PreviewCalculationsConfig) {
 		this.bpm = config.bpm;
@@ -86,6 +88,7 @@ export class PreviewCalculations {
 		this.timeElapsedCache.clear();
 		this.measureOffsetCache.clear();
 		this.lastDataHash = '';
+		this.timing = null;
 	}
 
 	/**
@@ -119,142 +122,37 @@ export class PreviewCalculations {
 			}
 		}
 
-		let elapsedTime = 0;
-		let currentBPM = this.bpm;
-
-		// Calculate time for completed measures (up to but not including the current measure)
-		for (let i = 0; i < measure; i++) {
-			const measureLength = this.measureLength[i] || 1;
-			const bpmNotes = this.notes[BPM_NOTE_ID]?.filter((note) => note.measure === i) || [];
-			if (bpmNotes.length === 0) {
-				// No BPM changes in this measure, use the current BPM for the whole measure
-				elapsedTime += (60 / currentBPM) * 4 * measureLength;
-			} else {
-				// Calculate time for each segment within the measure
-				let lastPosition = 0;
-				bpmNotes.forEach((bpmNote) => {
-					// Set the measureLength for the note
-					if (bpmNote.measureLength === 1) {
-						bpmNote.measureLength = measureLength;
-					}
-					bpmNote.notes.forEach((note: { noteID: string; position: number }) => {
-						const position = note.position;
-						elapsedTime +=
-							(60 / currentBPM) * 4 * (position - lastPosition) * measureLength;
-						currentBPM = this.bpmNotes[note.noteID];
-						lastPosition = position;
-					});
-				});
-				// Add the remaining time in the measure after the last BPM change
-				elapsedTime += (60 / currentBPM) * 4 * (1 - lastPosition) * measureLength;
-			}
+		if (!this.timing) {
+			this.timing = buildChartTiming({
+				bpm: this.bpm,
+				bpmValueMap: this.bpmNotes,
+				bpmChanges: this.notes[BPM_NOTE_ID] ?? [],
+				measureCount: this.measureCount,
+				measureLengths: this.measureLength
+			});
 		}
-
-		// Calculate time within the current measure up to the noteChipPosition
-		if (noteChipPosition > 0) {
-			const measureLength = this.measureLength[measure] || 1;
-			const bpmNotes =
-				this.notes[BPM_NOTE_ID]?.filter((note) => note.measure === measure) || [];
-
-			if (bpmNotes.length === 0) {
-				// No BPM changes in this measure
-				elapsedTime += (60 / currentBPM) * 4 * noteChipPosition;
-			} else {
-				// Calculate time for each segment within the measure up to noteChipPosition
-				let lastPosition = 0;
-				bpmNotes.forEach((bpmNote) => {
-					// Set the measureLength for the note
-					if (bpmNote.measureLength === 1) {
-						bpmNote.measureLength = measureLength;
-					}
-					bpmNote.notes.forEach((note: { noteID: string; position: number }) => {
-						const position = note.position;
-						if (position > noteChipPosition) {
-							// Past the noteChipPosition, stop calculating
-							return;
-						}
-						const noteId = note.noteID;
-						if (noteId !== '00') {
-							elapsedTime += (60 / currentBPM) * 4 * (position - lastPosition);
-							currentBPM = this.bpmNotes[noteId];
-							lastPosition = position;
-						}
-					});
-				});
-
-				// Add time from last BPM change to noteChipPosition
-				if (noteChipPosition > lastPosition) {
-					elapsedTime += (60 / currentBPM) * 4 * (noteChipPosition - lastPosition);
-				}
-			}
-		}
-
-		// Cache the result for measure-level calculations (when noteChipPosition is 0)
-		if (noteChipPosition === 0) {
-			this.timeElapsedCache.set(measure, elapsedTime);
-		}
-
+		const elapsedTime = this.timing.positionToTime(measure, noteChipPosition);
+		if (noteChipPosition === 0) this.timeElapsedCache.set(measure, elapsedTime);
 		return elapsedTime;
 	}
 
+	// A full measure at the reference tempo of 120 BPM takes two seconds.
+	// Use the same timeline for the grid, note sprites, scroll distance and audio.
+	getPositionOffset(measure: number, fraction = 0): number {
+		return (
+			(this.getTimeElapsed(measure, fraction) * this.cellHeight * this.cellsPerMeasure) / 2
+		);
+	}
+
 	getCellHeight(measure: number, cell: number): number {
-		// For given measure and cell, calculate the height of the cell based on the BPM
-		const referenceBPM = 120;
-
-		// Find all BPM notes that apply to this measure
-		const measureBpmNotes = this.notes[BPM_NOTE_ID]?.filter(
-			(note) => note.measure <= measure
-		).sort((a, b) => {
-			// Sort by measure (ascending)
-			if (a.measure !== b.measure) return a.measure - b.measure;
-			// For notes in the same measure, we'll handle them later
-			return 0;
-		});
-
-		if (!measureBpmNotes || measureBpmNotes.length === 0) {
-			// No BPM changes, use the default BPM
-			return (this.cellHeight / this.bpm) * referenceBPM;
-		}
-
-		// Find the most recent BPM change before or at our current cell position
-		const lastBpmNote = measureBpmNotes[measureBpmNotes.length - 1];
-		let currentBPM = this.bpm; // Default to the initial BPM
-
-		if (lastBpmNote.measure < measure) {
-			// BPM change in a previous measure, need to find the last BPM in that measure
-			const bpmNotes = lastBpmNote.notes;
-
-			// Find the last BPM change in the notes array
-			for (const note of bpmNotes) {
-				if (note.noteID !== '00') {
-					currentBPM = this.bpmNotes[note.noteID];
-				}
-			}
-		} else if (lastBpmNote.measure === measure) {
-			// BPM change in the current measure
-			const bpmNotes = lastBpmNote.notes;
-
-			// Find the last BPM change before or at our cell position
-			for (const note of bpmNotes) {
-				const cellPosition = Math.floor(note.position * this.cellsPerMeasure);
-				if (cellPosition > cell) {
-					break; // This BPM change is after our current cell
-				}
-
-				if (note.noteID !== '00') {
-					currentBPM = this.bpmNotes[note.noteID];
-				}
-			}
-		}
-
-		// Calculate the adjusted cell height based on the BPM
-		// Slower BPM = taller cells, faster BPM = shorter cells
-		return (this.cellHeight / currentBPM) * referenceBPM;
+		return (
+			this.getPositionOffset(measure, (cell + 1) / this.cellsPerMeasure) -
+			this.getPositionOffset(measure, cell / this.cellsPerMeasure)
+		);
 	}
 
 	/**
-	 * Wraps a Phaser-dependent measure-offset computation with caching.
-	 * `compute` is expected to be `super.getTotalMeasureOffset(measure)`.
+	 * Caches the scroll offset for a measure boundary.
 	 */
 	getCachedMeasureOffset(measure: number, compute: () => number): number {
 		this.validateCache();

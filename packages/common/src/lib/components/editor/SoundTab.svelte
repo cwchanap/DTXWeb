@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
+	import { ChevronDown, Play, Plus } from '@lucide/svelte';
 	import { store } from '@dtx/common';
 	import { SoundChip, type SimFile } from '@dtx/common';
 	import { XAaudioContext } from '../../browser/audioDecoder';
@@ -10,9 +12,16 @@
 		hasSimfile?: boolean;
 		theme?: 'light' | 'dark';
 		bucketUrl?: string;
+		loadLocalFile?: (name: string) => Promise<File | undefined>;
 	}
 
-	let { simfileID, hasSimfile = false, theme = 'dark', bucketUrl }: Props = $props();
+	let {
+		simfileID,
+		hasSimfile = false,
+		theme = 'dark',
+		bucketUrl,
+		loadLocalFile
+	}: Props = $props();
 
 	// Theme-based classes
 	const themeClasses = {
@@ -44,17 +53,16 @@
 
 	let soundChips: SoundChip[] = $state([]);
 	let simfile: SimFile | null = null;
+	let expandedChip = $state<number | null>(null);
 	let activeNote: string = $state('01');
 	let keyBindings: Record<string, string> = $state({}); // noteId -> key mapping
 	let showToast = $state(false);
 	let toastMessage = $state('');
 	let toastType: 'warning' | 'error' = $state('warning');
 
-	store.currentSoundChip.subscribe((value) => {
-		soundChips = value;
-	});
-	store.currentSimfile.subscribe((value) => (simfile = value));
-	store.activeNote.subscribe((value) => (activeNote = value));
+	onDestroy(store.currentSoundChip.subscribe((value) => (soundChips = value)));
+	onDestroy(store.currentSimfile.subscribe((value) => (simfile = value)));
+	onDestroy(store.activeNote.subscribe((value) => (activeNote = value)));
 
 	function showToastMessage(message: string, type: 'warning' | 'error' = 'warning') {
 		toastMessage = message;
@@ -105,6 +113,12 @@
 						return;
 					}
 				}
+			} else if (loadLocalFile) {
+				soundFile = await loadLocalFile(file);
+				if (!soundFile) {
+					showToastMessage(`Could not load sound file "${file}"`, 'error');
+					return;
+				}
 			} else {
 				// Local chart case
 				const fileKey = FileManager.generateKey(null, file);
@@ -135,14 +149,32 @@
 					gainNode.connect(XAaudioContext.destination);
 					source.start();
 				} else {
-					const audio = new Audio(URL.createObjectURL(soundFile));
-					audio.volume = volumeLevel;
-					await audio.play();
+					const url = URL.createObjectURL(soundFile);
+					try {
+						const audio = new Audio(url);
+						audio.volume = volumeLevel;
+						await audio.play();
+					} finally {
+						URL.revokeObjectURL(url);
+					}
 				}
 			} catch (error) {
 				console.error('Error playing audio:', error);
 			}
 		}
+	}
+
+	function changeFile(chip: SoundChip, file?: File) {
+		const updated = new SoundChip(
+			chip.label,
+			chip.id,
+			chip.volume,
+			chip.position,
+			chip.fileName,
+			file
+		);
+		if (loadLocalFile) updated.fileName = chip.fileName;
+		store.currentSoundChip.set(soundChips.map((c) => (c.id === chip.id ? updated : c)));
 	}
 
 	function selectActiveNote(noteId: string) {
@@ -206,190 +238,262 @@
 					soundChips.length > 0 ? Math.max(...soundChips.map((chip) => chip.id)) + 1 : 1;
 
 				store.currentSoundChip.set([...soundChips, new SoundChip('', nextId, 100, 0, '')]);
+				if (loadLocalFile) expandedChip = nextId;
 			}}
 		>
-			New Sound
+			{#if loadLocalFile}<Plus size={15} />{/if} New Sound
 		</button>
 	{/if}
 
-	<div class="overflow-auto" style="max-height: 80vh;">
-		<table class="w-full border-collapse">
-			<thead class={classes.tableHead}>
-				<tr>
-					<td class="w-[10%] border text-center {classes.border} {classes.text}">
-						Active
-					</td>
-					<td class="w-[12%] border text-center {classes.border} {classes.text}">
-						Label
-					</td>
-					<td class="w-[8%] border text-center {classes.border} {classes.text}">ID</td>
-					<td class="w-[12%] border text-center {classes.border} {classes.text}">
-						Volume
-					</td>
-					<td class="w-[12%] border text-center {classes.border} {classes.text}">
-						Position
-					</td>
-					<td class="w-[12%] border text-center {classes.border} {classes.text}">
-						Key Binding
-					</td>
-					<td class="w-[34%] border text-center {classes.border} {classes.text}">File</td>
-				</tr>
-			</thead>
-			<tbody>
-				{#each soundChips as chip (chip.id)}
-					{@const chipId = chip.id.toString(36).toUpperCase().padStart(2, '0')}
-					<tr
-						class="{classes.tableRow} {activeNote === chipId
-							? 'ring-2 ring-blue-500'
-							: ''}"
-					>
-						<td class="border px-2 py-1 text-center {classes.border}">
-							<button
-								onclick={() => selectActiveNote(chipId)}
-								class="rounded-full border-2 {activeNote === chipId
-									? 'border-blue-500 bg-blue-500'
-									: 'border-gray-500'} h-5 w-5 hover:border-blue-400"
-								title="Set as active note"
-							>
-								{#if activeNote === chipId}
-									<span class="block h-3 w-3 rounded-full bg-white"></span>
-								{/if}
-							</button>
-						</td>
-						<td class="border px-2 py-1 {classes.border}">
-							<input
-								type="text"
-								value={chip.label}
-								onchange={(e) => {
-									const target = e.target as HTMLInputElement;
-									chip.label = target.value;
-								}}
-								class="w-full text-center {classes.input}"
-							/>
-						</td>
-						<td class="border px-2 py-1 text-center {classes.border}">
-							<span class="font-mono text-sm {classes.text}">{chipId}</span>
-						</td>
-						<td class="border px-2 py-1 {classes.border}">
-							<input
-								type="number"
-								value={chip.volume}
-								onchange={(e) => {
-									const target = e.target as HTMLInputElement;
-									chip.volume = parseInt(target.value);
-								}}
-								min="0"
-								max="100"
-								class="w-full text-center {classes.input}"
-							/>
-						</td>
-						<td class="border px-2 py-1 {classes.border}">
-							<input
-								type="number"
-								value={chip.position}
-								onchange={(e) => {
-									const target = e.target as HTMLInputElement;
-									chip.position = parseInt(target.value);
-								}}
-								class="w-full text-center {classes.input}"
-							/>
-						</td>
-						<td class="border px-2 py-1 {classes.border}">
-							<input
-								type="text"
-								value={keyBindings[chipId] || ''}
-								onkeydown={(e) => handleKeyInput(e, chipId)}
-								placeholder="Press key"
-								class="w-full text-center text-sm {classes.input}"
-								readonly
-							/>
-						</td>
-
-						<td class="border px-2 py-1 {classes.border}">
-							{#if simfileID && hasSimfile}
-								<!-- For remote charts, show files based on fileName -->
-								{#if chip.fileName}
-									<button
-										onclick={() => {
-											playAudio(chip.fileName, chip.volume, chip);
-										}}
-										class="flex-1 text-left {classes.link} underline"
-									>
-										{chip.fileName}
-									</button>
-								{:else}
-									<span class="text-sm italic {classes.textMuted}">
-										No file assigned
-									</span>
-								{/if}
-							{:else if chip.file}
-								<!-- For local charts with files -->
-								<div class="flex items-center space-x-2">
-									<button
-										onclick={() => {
-											if (chip.file) {
-												playAudio(chip.file, chip.volume);
-											}
-										}}
-										class="flex-1 text-left {classes.link} underline"
-									>
-										{typeof chip.file === 'string' ? chip.file : chip.file.name}
-									</button>
-									<button
-										onclick={() => {
-											// Create a new array with updated chip (file removed)
-											const updatedChips = soundChips.map((c) =>
-												c.id === chip.id
-													? new SoundChip(
-															c.label,
-															c.id,
-															c.volume,
-															c.position,
-															c.fileName
-														)
-													: c
-											);
-											store.currentSoundChip.set(updatedChips);
-										}}
-										class="rounded border px-2 py-1 text-xs {classes.removeButton}"
-										title="Remove file"
-									>
-										✕
-									</button>
-								</div>
+	{#if loadLocalFile}
+		<ul class="sound-list">
+			{#each soundChips as chip (chip.id)}
+				{@const id = chip.id.toString(36).toUpperCase().padStart(2, '0')}
+				{@const name = chip.file?.name || chip.fileName}
+				{@const expanded = expandedChip === chip.id}
+				<li>
+					<div class="sound-row">
+						<button
+							class="sound-id"
+							aria-label={`Select sound ${id}`}
+							aria-pressed={activeNote === id}
+							title="Set as active note"
+							onclick={() => selectActiveNote(id)}
+						>
+							{id}
+						</button>
+						<button
+							class="sound-file"
+							disabled={!name}
+							title={name}
+							onclick={() => playAudio(chip.file ?? chip.fileName, chip.volume, chip)}
+						>
+							<Play size={13} fill="currentColor" />
+							<span class="truncate">{name || 'No file assigned'}</span>
+						</button>
+						<button
+							class="sound-settings"
+							aria-expanded={expanded}
+							aria-label={`Sound ${id} settings`}
+							onclick={() => (expandedChip = expanded ? null : chip.id)}
+						>
+							<ChevronDown size={16} class={expanded ? 'rotate-180' : ''} />
+						</button>
+					</div>
+					{#if expanded}
+						<div class="sound-options">
+							<label>
+								Label<input
+									class="music-input"
+									type="text"
+									bind:value={chip.label}
+								/>
+							</label>
+							<label>
+								Volume<input
+									class="music-input"
+									type="number"
+									min="0"
+									max="100"
+									bind:value={chip.volume}
+								/>
+							</label>
+							<label>
+								Position<input
+									class="music-input"
+									type="number"
+									bind:value={chip.position}
+								/>
+							</label>
+							<label>
+								Key binding<input
+									class="music-input"
+									value={keyBindings[id] || ''}
+									onkeydown={(event) => handleKeyInput(event, id)}
+									placeholder="Press key"
+									readonly
+								/>
+							</label>
+							{#if chip.file}
+								<button
+									class="music-btn-secondary"
+									onclick={() => changeFile(chip)}
+								>
+									Remove file
+								</button>
 							{:else}
-								<!-- For local charts without files, allow file upload -->
 								<input
 									type="file"
+									aria-label={`Choose sound ${id} file`}
 									accept="audio/*"
-									onchange={(e) => {
-										const target = e.target as HTMLInputElement;
-										if (target.files?.[0]) {
-											// Create a new array with updated chip
-											const updatedChips = soundChips.map((c) =>
-												c.id === chip.id
-													? new SoundChip(
-															c.label,
-															c.id,
-															c.volume,
-															c.position,
-															c.fileName,
-															target.files![0]
-														)
-													: c
-											);
-											store.currentSoundChip.set(updatedChips);
-										}
+									onchange={(event) => {
+										const file = event.currentTarget.files?.[0];
+										if (file) changeFile(chip, file);
 									}}
-									class="w-full text-sm {classes.input} file:mr-2 file:cursor-pointer file:rounded file:border-0 file:bg-blue-500 file:px-3 file:py-1 file:text-sm file:text-white hover:file:bg-blue-600"
 								/>
 							{/if}
+						</div>
+					{/if}
+				</li>
+			{/each}
+		</ul>
+	{:else}
+		<div class="overflow-auto" style="max-height: 80vh;">
+			<table class="w-full border-collapse">
+				<thead class={classes.tableHead}>
+					<tr>
+						<td class="w-[10%] border text-center {classes.border} {classes.text}">
+							Active
+						</td>
+						<td class="w-[12%] border text-center {classes.border} {classes.text}">
+							Label
+						</td>
+						<td class="w-[8%] border text-center {classes.border} {classes.text}">
+							ID
+						</td>
+						<td class="w-[12%] border text-center {classes.border} {classes.text}">
+							Volume
+						</td>
+						<td class="w-[12%] border text-center {classes.border} {classes.text}">
+							Position
+						</td>
+						<td class="w-[12%] border text-center {classes.border} {classes.text}">
+							Key Binding
+						</td>
+						<td class="w-[34%] border text-center {classes.border} {classes.text}">
+							File
 						</td>
 					</tr>
-				{/each}
-			</tbody>
-		</table>
-	</div>
+				</thead>
+				<tbody>
+					{#each soundChips as chip (chip.id)}
+						{@const chipId = chip.id.toString(36).toUpperCase().padStart(2, '0')}
+						<tr
+							class="{classes.tableRow} {activeNote === chipId
+								? 'ring-2 ring-blue-500'
+								: ''}"
+						>
+							<td class="border px-2 py-1 text-center {classes.border}">
+								<button
+									onclick={() => selectActiveNote(chipId)}
+									class="rounded-full border-2 {activeNote === chipId
+										? 'border-blue-500 bg-blue-500'
+										: 'border-gray-500'} h-5 w-5 hover:border-blue-400"
+									title="Set as active note"
+								>
+									{#if activeNote === chipId}
+										<span class="block h-3 w-3 rounded-full bg-white"></span>
+									{/if}
+								</button>
+							</td>
+							<td class="border px-2 py-1 {classes.border}">
+								<input
+									type="text"
+									value={chip.label}
+									onchange={(e) => {
+										const target = e.target as HTMLInputElement;
+										chip.label = target.value;
+									}}
+									class="w-full text-center {classes.input}"
+								/>
+							</td>
+							<td class="border px-2 py-1 text-center {classes.border}">
+								<span class="font-mono text-sm {classes.text}">{chipId}</span>
+							</td>
+							<td class="border px-2 py-1 {classes.border}">
+								<input
+									type="number"
+									value={chip.volume}
+									onchange={(e) => {
+										const target = e.target as HTMLInputElement;
+										chip.volume = parseInt(target.value);
+									}}
+									min="0"
+									max="100"
+									class="w-full text-center {classes.input}"
+								/>
+							</td>
+							<td class="border px-2 py-1 {classes.border}">
+								<input
+									type="number"
+									value={chip.position}
+									onchange={(e) => {
+										const target = e.target as HTMLInputElement;
+										chip.position = parseInt(target.value);
+									}}
+									class="w-full text-center {classes.input}"
+								/>
+							</td>
+							<td class="border px-2 py-1 {classes.border}">
+								<input
+									type="text"
+									value={keyBindings[chipId] || ''}
+									onkeydown={(e) => handleKeyInput(e, chipId)}
+									placeholder="Press key"
+									class="w-full text-center text-sm {classes.input}"
+									readonly
+								/>
+							</td>
+
+							<td class="border px-2 py-1 {classes.border}">
+								{#if simfileID && hasSimfile}
+									{#if chip.fileName}
+										<button
+											onclick={() => {
+												playAudio(chip.fileName, chip.volume, chip);
+											}}
+											class="flex-1 text-left {classes.link} underline"
+										>
+											{chip.fileName}
+										</button>
+									{:else}
+										<span class="text-sm italic {classes.textMuted}">
+											No file assigned
+										</span>
+									{/if}
+								{:else if chip.file}
+									<!-- For local charts with files -->
+									<div class="flex items-center space-x-2">
+										<button
+											onclick={() => {
+												if (chip.file) {
+													playAudio(chip.file, chip.volume);
+												}
+											}}
+											class="flex-1 text-left {classes.link} underline"
+										>
+											{typeof chip.file === 'string'
+												? chip.file
+												: chip.file.name}
+										</button>
+										<button
+											onclick={() => changeFile(chip)}
+											class="rounded border px-2 py-1 text-xs {classes.removeButton}"
+											title="Remove file"
+										>
+											✕
+										</button>
+									</div>
+								{:else}
+									<input
+										type="file"
+										accept="audio/*"
+										onchange={(e) => {
+											const target = e.target as HTMLInputElement;
+											if (target.files?.[0]) {
+												changeFile(chip, target.files[0]);
+											}
+										}}
+										class="w-full text-sm {classes.input} file:mr-2 file:cursor-pointer file:rounded file:border-0 file:bg-blue-500 file:px-3 file:py-1 file:text-sm file:text-white hover:file:bg-blue-600"
+									/>
+								{/if}
+							</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
+	{/if}
 </div>
 
 <!-- Toast notifications -->

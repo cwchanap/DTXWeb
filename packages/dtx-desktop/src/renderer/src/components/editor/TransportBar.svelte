@@ -11,7 +11,7 @@
 	let isPreviewing = $state(false);
 	let bpm = $state(120);
 	let measures = $state(0);
-	let zoom = $state(20);
+	let zoom = $state(25);
 
 	$effect(() => {
 		const u1 = store.isPreviewing.subscribe((v) => (isPreviewing = v));
@@ -36,29 +36,30 @@
 	};
 </script>
 
-<div
-	class="border-magenta bg-surface-2 flex h-16 items-center gap-6 border-t px-5"
-	style="box-shadow:0 -10px 30px -20px var(--color-magenta)"
->
+<div class="border-hairline bg-surface-1 flex h-16 shrink-0 items-center gap-7 border-t px-5">
 	<button
-		class="border-magenta text-magenta flex h-10 w-10 items-center justify-center rounded-full border disabled:opacity-40"
-		style="box-shadow:0 0 18px -4px var(--color-magenta)"
+		class="bg-magenta flex h-9 w-24 items-center justify-center gap-2 rounded-md text-sm font-semibold text-[#190b19] transition hover:brightness-110 disabled:opacity-50"
 		onclick={handlePlay}
 		disabled={!isEditorReady}
 		aria-label={isPreviewing ? 'Stop preview' : 'Play preview'}
 	>
-		{#if isPreviewing}<Square size={16} />{:else}<Play size={16} />{/if}
+		{#if isPreviewing}<Square size={15} fill="currentColor" /> Stop{:else}<Play
+				size={15}
+				fill="currentColor"
+			/> Play{/if}
 	</button>
-	<div class="flex flex-col">
-		<span class="font-display text-faint text-[9px] tracking-widest">BPM</span>
-		<span class="text-hi font-mono text-base">{bpm}</span>
+	<div class="flex items-baseline gap-2">
+		<span class="font-display text-base-text text-xs font-semibold tracking-wider">BPM</span>
+		<span class="text-hi font-mono-alt text-base font-semibold">{bpm}</span>
 	</div>
-	<div class="flex flex-col">
-		<span class="font-display text-faint text-[9px] tracking-widest">MEASURES</span>
-		<span class="text-hi font-mono text-base">{measures}</span>
+	<div class="flex items-baseline gap-2">
+		<span class="font-display text-base-text text-xs font-semibold tracking-wider">
+			MEASURES
+		</span>
+		<span class="text-hi font-mono-alt text-base font-semibold">{measures}</span>
 	</div>
 	<label
-		class="font-display text-dim ml-auto flex items-center gap-2 text-[10px] tracking-widest"
+		class="font-display text-base-text ml-auto flex items-center gap-3 text-xs font-semibold tracking-wider"
 	>
 		ZOOM
 		<input
@@ -69,7 +70,7 @@
 			oninput={handleZoom}
 			disabled={!isEditorReady}
 			aria-label="Zoom"
-			class="accent-cyan disabled:opacity-40"
+			class="accent-cyan w-32 disabled:opacity-50"
 		/>
 	</label>
 </div>

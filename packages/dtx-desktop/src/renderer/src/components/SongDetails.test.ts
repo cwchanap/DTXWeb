@@ -2624,8 +2624,12 @@ describe('SongDetails', () => {
 			const linked = makeLinkedSimFile();
 			request.resolve({ success: true, cloudSongData: linked });
 			await request.promise;
-			await tick();
-			expect(workspaceStore.linkSimFileToFolder).toHaveBeenCalledWith(first.path, linked);
+			// The awaited persistSongLink adds microtask hops past the fetch
+			// resolution, so a single tick() settles too early — wait for the
+			// guarded write itself instead of weakening the assertion.
+			await waitFor(() => {
+				expect(workspaceStore.linkSimFileToFolder).toHaveBeenCalledWith(first.path, linked);
+			});
 			expect(second.linkedSimFile).toBeNull();
 		});
 
@@ -3625,8 +3629,17 @@ describe('SongDetails – Drive backup panel', () => {
 		// SELECTION is cleared — proven by ID-derived UI disappearing, not
 		// the "not linked" text (that text also renders in the linked-id
 		// branch while the id remains set). Cleared selection: no unlink
-		// button / retain checkbox in the panel, no linked-song header.
+		// button / retain checkbox in the panel. (The details header now
+		// renders Open Editor unconditionally, so it no longer distinguishes
+		// cleared vs retained — the unlink-specific outcomes above do.)
 		await waitFor(() => {
+			expect(mockDesktopHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-1');
+			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'sim-1',
+				'user-1',
+				''
+			);
 			expect(workspaceStore.unlinkSimFileFromFolder).toHaveBeenCalledWith(
 				'/test/TestSong',
 				'sim-1'
@@ -3635,7 +3648,7 @@ describe('SongDetails – Drive backup panel', () => {
 				screen.queryByRole('button', { name: /Unlink Drive backup/i })
 			).not.toBeInTheDocument();
 			expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
-			expect(screen.queryByRole('button', { name: /Open Editor/i })).not.toBeInTheDocument();
+			expect(screen.getByRole('button', { name: /Open Editor/i })).toBeInTheDocument();
 			expect(screen.getByText(/Not linked to a Drive backup folder/)).toBeInTheDocument();
 		});
 	});

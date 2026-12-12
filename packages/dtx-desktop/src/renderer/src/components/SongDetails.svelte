@@ -385,6 +385,10 @@
 	// (and the direct-native unlink path) is only valid while no newer lookup
 	// has started.
 	let confirmedNullSeq = -1;
+	// True while a status lookup is in flight (initial or replacement).
+	// Unlink (either kind) is disabled+guarded until the fresh outcome
+	// lands: a pending replacement must never fall back to stale state.
+	let driveBackupLookupPending = $state(false);
 	const backupCandidate = $derived(
 		$workspaceStore.driveCandidates?.find((c) => c.path === song.path)
 	);
@@ -500,6 +504,7 @@
 			// Invalidate any in-flight lookup before clearing the panel.
 			statusRequestSeq += 1;
 			confirmedNullSeq = -1;
+			driveBackupLookupPending = false;
 			driveBackup = null;
 			driveBackupKey = null;
 			driveBackupNullKey = null;
@@ -518,6 +523,7 @@
 		// confirms null again.
 		driveBackupNullKey = null;
 		confirmedNullSeq = -1;
+		driveBackupLookupPending = true;
 		// Initiating scope: every commit below is discarded when the
 		// owner/workspace changed while the request was in flight.
 		const requestOwnerId = currentOwnerId;
@@ -532,6 +538,7 @@
 			try {
 				const info = await desktopHost.simfileDriveBackup(simfileId);
 				if (!stillScoped()) return;
+				driveBackupLookupPending = false;
 				driveBackup = info;
 				driveBackupKey = key;
 				driveBackupNullKey = info === null ? key : null;
@@ -540,6 +547,7 @@
 			} catch (error) {
 				if (!stillScoped()) return;
 				console.warn('Failed to load Drive backup status:', error);
+				driveBackupLookupPending = false;
 				driveBackup = null;
 				driveBackupKey = key;
 				driveBackupNullKey = null;
@@ -573,6 +581,9 @@
 		const targetPath = song.path;
 		const simfileId = song.linkedSimFileId ? String(song.linkedSimFileId) : null;
 		if (!targetPath || !simfileId) return;
+		// Pending (replacement) lookup: no unlink of either kind until the
+		// fresh outcome lands and re-enables the control.
+		if (driveBackupLookupPending) return;
 		const ownerAtStart = currentOwnerId;
 		const workspaceAtStart = currentWorkspacePath;
 		// Song-switch generation: A→B→A during the unlink must not clear or
@@ -1716,7 +1727,7 @@
 				<button
 					class="border-red/40 bg-red/10 text-red hover:bg-red/20 rounded-lg px-3 py-1.5 text-sm focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
 					onclick={handleBackupUnlink}
-					disabled={!song.path}
+					disabled={!song.path || driveBackupLookupPending}
 				>
 					{$_('googleDrive.backup.unlink')}
 				</button>
@@ -1792,7 +1803,7 @@
 			<button
 				class="border-red/40 bg-red/10 text-red hover:bg-red/20 rounded-lg px-3 py-1.5 text-sm focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
 				onclick={handleBackupUnlink}
-				disabled={!song.path}
+				disabled={!song.path || driveBackupLookupPending}
 			>
 				{$_('googleDrive.backup.unlink')}
 			</button>
@@ -1828,7 +1839,7 @@
 					<button
 						class="border-red/40 bg-red/10 text-red hover:bg-red/20 rounded-lg px-3 py-1.5 text-sm focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
 						onclick={handleBackupUnlink}
-						disabled={!song.path}
+						disabled={!song.path || driveBackupLookupPending}
 					>
 						{$_('googleDrive.backup.unlink')}
 					</button>
@@ -1895,7 +1906,7 @@
 			<button
 				class="border-red/40 bg-red/10 text-red hover:bg-red/20 rounded-lg px-3 py-1.5 text-sm focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
 				onclick={handleBackupUnlink}
-				disabled={!song.path}
+				disabled={!song.path || driveBackupLookupPending}
 			>
 				{$_('googleDrive.backup.unlink')}
 			</button>

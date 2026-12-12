@@ -3238,7 +3238,7 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 	});
 
-	it('a replacement lookup blocks direct unlink until fresh null confirms', async () => {
+	it('pending replacement lookup disables and guards unlink until fresh null confirms', async () => {
 		const replacement = deferred<null>();
 		workspaceState = {
 			...workspaceState,
@@ -3274,12 +3274,24 @@ describe('SongDetails – Drive backup panel', () => {
 		await tick();
 		await waitFor(() => expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledTimes(2));
 
-		// Attempting unlink while the replacement lookup is pending must not
-		// use the stale confirmed-null bypass: the server path runs instead.
+		// While the replacement lookup is pending, unlink is DISABLED and
+		// the handler is guarded: neither the server unlink nor the native
+		// removal may run (no stale-bypass direct path, no server path).
 		const unlinkBtn = screen.getByRole('button', { name: /Unlink Drive backup/i });
+		expect(unlinkBtn).toBeDisabled();
 		await fireEvent.click(unlinkBtn);
+		await tick();
+		expect(mockDesktopHost.unlinkBackupFolder).not.toHaveBeenCalled();
+		expect(mockDesktopHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
+
+		// Only the fresh outcome re-enables it: a fresh confirmed null
+		// restores the direct-native path (still no server unlink).
+		replacement.resolve(null);
+		const freshBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
+		await waitFor(() => expect(freshBtn).toBeEnabled());
+		await fireEvent.click(freshBtn);
 		await waitFor(() => {
-			expect(mockDesktopHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-1');
+			expect(mockDesktopHost.unlinkBackupFolder).not.toHaveBeenCalled();
 			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
 				'/test/TestSong',
 				'sim-1',
@@ -3287,7 +3299,6 @@ describe('SongDetails – Drive backup panel', () => {
 				''
 			);
 		});
-		replacement.resolve(null);
 	});
 
 	it('shows LINKED folder and unlinks through the server flow, clearing local link on success', async () => {

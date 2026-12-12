@@ -7,6 +7,8 @@
 	import { store } from '@dtx/common';
 	import { DTXFile } from '@dtx/common';
 
+	let { compact = false }: { compact?: boolean } = $props();
+
 	let dtxFile: DTXFile | null = $state(null);
 	let measureCount = $state(10);
 	let title = $state('');
@@ -99,10 +101,12 @@
 	});
 </script>
 
-<div class="flex flex-col space-y-2">
+<div class="flex flex-col space-y-2" class:chart-fields={compact}>
 	<!-- Text input fields (full width) -->
 	<div class="flex items-center space-x-2">
-		<label class="w-[15%] text-slate-300 2xl:w-1/3" for="title-input">Title:</label>
+		<label class="w-[15%] text-slate-300 2xl:w-1/3" for="title-input">
+			{compact ? 'Title' : 'Title:'}
+		</label>
 		<input
 			id="title-input"
 			class="music-input w-[85%] 2xl:w-2/3"
@@ -111,7 +115,9 @@
 		/>
 	</div>
 	<div class="flex items-center space-x-2">
-		<label class="w-[15%] text-slate-300 2xl:w-1/3" for="artist-input">Artist:</label>
+		<label class="w-[15%] text-slate-300 2xl:w-1/3" for="artist-input">
+			{compact ? 'Artist' : 'Artist:'}
+		</label>
 		<input
 			id="artist-input"
 			class="music-input w-[85%] 2xl:w-2/3"
@@ -120,7 +126,9 @@
 		/>
 	</div>
 	<div class="flex items-center space-x-2">
-		<label class="w-[15%] text-slate-300 2xl:w-1/3" for="comment-input">Comment:</label>
+		<label class="w-[15%] text-slate-300 2xl:w-1/3" for="comment-input">
+			{compact ? 'Comment' : 'Comment:'}
+		</label>
 		<input
 			id="comment-input"
 			class="music-input w-[85%] 2xl:w-2/3"
@@ -131,7 +139,9 @@
 
 	<!-- Numeric input fields (fixed width) -->
 	<div class="flex items-center space-x-2">
-		<label class="w-[15%] text-slate-300 2xl:w-1/3" for="bpm-input">BPM:</label>
+		<label class="w-[15%] text-slate-300 2xl:w-1/3" for="bpm-input">
+			{compact ? 'BPM' : 'BPM:'}
+		</label>
 		<input
 			id="bpm-input"
 			class="music-input w-24"
@@ -141,7 +151,9 @@
 		/>
 	</div>
 	<div class="flex items-center space-x-2">
-		<label class="w-[15%] text-slate-300 2xl:w-1/3" for="level-input">Level:</label>
+		<label class="w-[15%] text-slate-300 2xl:w-1/3" for="level-input">
+			{compact ? 'Level' : 'Level:'}
+		</label>
 		<input
 			id="level-input"
 			class="music-input w-24"
@@ -153,7 +165,7 @@
 	</div>
 	<div class="flex items-center space-x-2">
 		<label class="w-[15%] text-slate-300 2xl:w-1/3" for="measure-input">
-			Number of Measures:
+			{compact ? 'Measures' : 'Number of Measures:'}
 		</label>
 		<input
 			id="measure-input"
@@ -167,7 +179,9 @@
 		/>
 	</div>
 	<div class="flex items-center space-x-2">
-		<span id="grid-spacing-label" class="w-[15%] text-slate-300 2xl:w-1/3">Grid Spacing:</span>
+		<span id="grid-spacing-label" class="w-[15%] text-slate-300 2xl:w-1/3">
+			{compact ? 'Grid spacing' : 'Grid Spacing:'}
+		</span>
 		<div
 			role="group"
 			aria-labelledby="grid-spacing-label"
@@ -195,7 +209,9 @@
 		</div>
 	</div>
 	<div class="flex items-center space-x-2">
-		<label class="w-[15%] text-slate-300 2xl:w-1/3" for="cell-height-input">Cell Height:</label>
+		<label class="w-[15%] text-slate-300 2xl:w-1/3" for="cell-height-input">
+			{compact ? 'Cell height' : 'Cell Height:'}
+		</label>
 		<div class="flex items-center space-x-2">
 			<input
 				id="cell-height-input"
@@ -218,7 +234,9 @@
 		</div>
 	</div>
 	<div class="flex items-center space-x-2">
-		<label class="w-[15%] text-slate-300 2xl:w-1/3" for="goto-input">Go to Measure:</label>
+		<label class="w-[15%] text-slate-300 2xl:w-1/3" for="goto-input">
+			{compact ? 'Go to measure' : 'Go to Measure:'}
+		</label>
 		<div class="flex items-center space-x-2">
 			<input
 				id="goto-input"

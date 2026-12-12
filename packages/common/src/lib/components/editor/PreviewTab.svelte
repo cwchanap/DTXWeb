@@ -63,7 +63,7 @@
 	});
 </script>
 
-<div class="flex flex-col space-y-4">
+<div class="playback-fields flex flex-col space-y-4">
 	<div class="flex items-center space-x-2">
 		<label class="w-[15%] text-slate-300 2xl:w-1/3" for="speed-input">Play Speed:</label>
 		<input

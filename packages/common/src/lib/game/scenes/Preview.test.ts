@@ -3,6 +3,7 @@ import { EventBus } from '../EventBus';
 import EventType from '../EventType';
 import { get, writable } from 'svelte/store';
 import { Preview } from './Preview';
+import { DTXFile } from '../../chart/dtx';
 import { LaneMeasureNote } from '../../chart/note';
 import { XAaudioContext } from '$lib/browser/audioDecoder';
 import { getFileProvider } from '../../services/fileProvider';
@@ -11,6 +12,12 @@ type MockedFn = ReturnType<typeof vi.fn>;
 
 // Mock the store module that Preview.ts imports
 const mockStore = vi.hoisted(() => ({
+	currentDtxFile: {
+		subscribe: vi.fn((callback) => {
+			callback(null);
+			return vi.fn();
+		})
+	},
 	playSpeed: {
 		subscribe: vi.fn((callback) => {
 			callback(1);
@@ -823,6 +830,13 @@ describe('Preview Scene', () => {
 		expect(mockStore.playSpeed.subscribe).toHaveBeenCalled();
 	});
 
+	it('releases the play speed listener when leaving the editor', () => {
+		previewScene.init({ measureCount: 1, notes: {}, bpm: 120, bpmNotes: {}, startMeasure: 0 });
+		const unsubscribe = mockStore.playSpeed.subscribe.mock.results[0].value;
+		previewScene.shutdown();
+		expect(unsubscribe).toHaveBeenCalledOnce();
+	});
+
 	it('should handle play speed changes correctly', () => {
 		// Setup
 		const testData = {
@@ -997,6 +1011,53 @@ describe('Preview Scene', () => {
 			bpmNotes: {},
 			startMeasure: 0
 		};
+
+		it('keeps audio and drawn notes aligned across length and tempo changes', async () => {
+			const chart = new DTXFile(
+				'#BPM:120\n#00002:0.5\n#00003:F0\n#BPMAa:120\n#00108:00AA\n#00112:00000001'
+			);
+			await chart.parse();
+			mockStore.currentDtxFile.subscribe.mockImplementationOnce((callback) => {
+				callback(chart);
+				return vi.fn();
+			});
+			const notes: Record<string, LaneMeasureNote[]> = {};
+			for (const lane of chart.parseNotes()) (notes[lane.laneID] ??= []).push(lane);
+			previewScene.init({
+				...baseData,
+				measureCount: 2,
+				notes,
+				bpmNotes: chart.parseBPMChanges()
+			});
+
+			// Both measures are half length. The first lasts 0.5s at 240 BPM.
+			// In the second, 0.25s at 240 and 0.25s at 120 lead up to the snare.
+			expect(previewScene.getTimeElapsed(1, 0.75)).toBeCloseTo(1);
+			expect(previewScene.getTotalMeasureOffset(2)).toBeCloseTo(500);
+			previewScene.scheduleNotePlayback(notes['12'][0], 2, 0);
+			expect(previewScene.time.delayedCall).toHaveBeenCalledWith(1000, expect.any(Function));
+			previewScene['notesContainer'] = previewScene.add.container();
+			previewScene.drawNote(1, 0, 0.75, '01');
+			expect(previewScene.add.container).toHaveBeenLastCalledWith(
+				expect.any(Number),
+				previewScene.offsetY - 400
+			);
+		});
+
+		it('ignores undefined tempo references and carries the previous BPM into a later measure', () => {
+			previewScene.init({
+				...baseData,
+				notes: {
+					'08': [
+						new LaneMeasureNote(0, '08', [{ position: 0, noteID: '01' }]),
+						new LaneMeasureNote(1, '08', [{ position: 0.5, noteID: 'FF' }])
+					]
+				},
+				bpmNotes: { '01': 240 }
+			});
+			expect(previewScene.getCellHeight(1, 0)).toBeCloseTo(25);
+			expect(previewScene.getTimeElapsed(2)).toBeCloseTo(2);
+		});
 
 		it('should return 0 for measure 0 with no note offset', () => {
 			previewScene.init(baseData);
@@ -1439,10 +1500,20 @@ describe('Preview Scene', () => {
 			vi.useRealTimers();
 		});
 
+		it('registers note animations again when the editor opens in a fresh Phaser game', async () => {
+			for (const scene of [previewScene, new Preview()]) {
+				vi.spyOn(scene, 'drawPanel').mockImplementation(() => {});
+				vi.spyOn(scene, 'startPreview').mockImplementation(() => {});
+				await scene.create();
+				expect(scene.anims.create).toHaveBeenCalledWith(
+					expect.objectContaining({ key: 'note-12-base' })
+				);
+				scene.shutdown();
+			}
+		});
+
 		it('should set up containers, draw panel/notes, and emit SCENE_READY', async () => {
 			(previewScene['scene'] as any).isActive = vi.fn().mockReturnValue(false);
-			// Reset static flag so createNoteAnimations branch is exercised
-			(Preview as any).animationsCreated = false;
 
 			const createNoteAnimationsSpy = vi
 				.spyOn(previewScene as any, 'createNoteAnimations')
@@ -1464,7 +1535,6 @@ describe('Preview Scene', () => {
 			await previewScene.create();
 
 			expect(createNoteAnimationsSpy).toHaveBeenCalled();
-			expect((Preview as any).animationsCreated).toBe(true);
 			expect(drawPanelSpy).toHaveBeenCalled();
 			expect(drawNotesSpy).toHaveBeenCalled();
 			expect(startPreviewSpy).toHaveBeenCalled();
@@ -1489,7 +1559,7 @@ describe('Preview Scene', () => {
 		});
 
 		it('should run exactly one initial sound setup pass through startPreview', async () => {
-			(Preview as any).animationsCreated = true;
+			vi.mocked(previewScene.anims.exists).mockReturnValue(true);
 
 			const drawPanelSpy = vi
 				.spyOn(previewScene as any, 'drawPanel')
@@ -1517,9 +1587,9 @@ describe('Preview Scene', () => {
 			startPreviewWithoutSoundReloadSpy.mockRestore();
 		});
 
-		it('should skip createNoteAnimations when animationsCreated is already true', async () => {
+		it('reuses the current game’s animations on scene restart', async () => {
 			(previewScene['scene'] as any).isActive = vi.fn().mockReturnValue(false);
-			(Preview as any).animationsCreated = true;
+			vi.mocked(previewScene.anims.exists).mockReturnValue(true);
 
 			const createNoteAnimationsSpy = vi
 				.spyOn(previewScene as any, 'createNoteAnimations')
@@ -1563,7 +1633,7 @@ describe('Preview Scene', () => {
 			// init() is called before create() to mirror Phaser's lifecycle (init
 			// runs first, registering the SHUTDOWN/DESTROY listeners).
 			(previewScene['scene'] as any).isActive = vi.fn().mockReturnValue(false);
-			(Preview as any).animationsCreated = true;
+			vi.mocked(previewScene.anims.exists).mockReturnValue(true);
 
 			vi.spyOn(previewScene as any, 'drawPanel').mockImplementation(() => {});
 			vi.spyOn(previewScene as any, 'drawNotes').mockImplementation(() => {});
@@ -1607,7 +1677,7 @@ describe('Preview Scene', () => {
 			// init() is called before create() to mirror Phaser's lifecycle (init
 			// runs first, registering the SHUTDOWN/DESTROY listeners).
 			(previewScene['scene'] as any).isActive = vi.fn().mockReturnValue(false);
-			(Preview as any).animationsCreated = true;
+			vi.mocked(previewScene.anims.exists).mockReturnValue(true);
 
 			vi.spyOn(previewScene as any, 'drawPanel').mockImplementation(() => {});
 			vi.spyOn(previewScene as any, 'drawNotes').mockImplementation(() => {});
@@ -1652,7 +1722,7 @@ describe('Preview Scene', () => {
 			// init() is called before create() to mirror Phaser's lifecycle (init
 			// runs first, registering the SHUTDOWN/DESTROY listeners).
 			(previewScene['scene'] as any).isActive = vi.fn().mockReturnValue(false);
-			(Preview as any).animationsCreated = true;
+			vi.mocked(previewScene.anims.exists).mockReturnValue(true);
 
 			vi.spyOn(previewScene as any, 'drawPanel').mockImplementation(() => {});
 			vi.spyOn(previewScene as any, 'drawNotes').mockImplementation(() => {});
@@ -1696,6 +1766,13 @@ describe('Preview Scene', () => {
 	});
 
 	describe('updateData()', () => {
+		it('uses the latest difficulty when the desktop skin is still loading', () => {
+			const data = { bpm: 120, notes: {}, bpmNotes: {}, measureCount: 2, startMeasure: 0 };
+			previewScene.init(data);
+			previewScene.updateData({ ...data, bpm: 240 });
+			expect(previewScene.getTimeElapsed(1)).toBeCloseTo(1);
+		});
+
 		it('should update all fields, invalidate cache, and redraw', () => {
 			const mockContainer = { removeAll: vi.fn(), add: vi.fn() };
 			previewScene['gridContainer'] = mockContainer as any;
@@ -3075,6 +3152,25 @@ describe('Preview Scene', () => {
 			startMeasure: 0
 		};
 
+		it('schedules the backing track and hits again when the scrolling chart repeats', () => {
+			previewScene.init({
+				...baseData,
+				notes: {
+					'01': [new LaneMeasureNote(0, '01', [{ noteID: '01', position: 0 }])],
+					'12': [new LaneMeasureNote(0, '12', [{ noteID: '02', position: 0.25 }])]
+				}
+			});
+			previewScene['panelContainer'] = previewScene.add.container();
+			previewScene.createPreviewTween();
+			const config = vi.mocked(previewScene.tweens.add).mock
+				.calls[0][0] as Phaser.Types.Tweens.TweenBuilderConfig;
+			expect(config.loop).toBe(-1);
+			config.onLoop?.(previewScene['previewTween']!, [previewScene['panelContainer']]);
+			expect(previewScene.time.delayedCall).toHaveBeenCalledTimes(2);
+			expect(previewScene.time.delayedCall).toHaveBeenCalledWith(0, expect.any(Function));
+			expect(previewScene.time.delayedCall).toHaveBeenCalledWith(500, expect.any(Function));
+		});
+
 		it('should create a new tween and return it', () => {
 			previewScene.init(baseData);
 			previewScene['panelContainer'] = { setPosition: vi.fn(), y: 0 } as any;
@@ -3269,8 +3365,6 @@ describe('Preview Scene', () => {
 		beforeEach(() => {
 			// Set preview scene lane configs to a controlled subset
 			previewScene['laneConfigs'] = playableLaneConfigs as any;
-			// Reset animationsCreated flag to allow createNoteAnimations to run
-			(Preview as any).animationsCreated = false;
 		});
 
 		it('should call textures.get with DRUM_CHIPS asset name', () => {

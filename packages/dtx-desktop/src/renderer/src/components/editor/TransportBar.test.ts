@@ -41,7 +41,10 @@ describe('TransportBar', () => {
 
 	it('emits START_PREVIEW with bpm when play clicked', async () => {
 		render(TransportBar, { isEditorReady: true });
-		await fireEvent.click(screen.getByRole('button', { name: /play preview/i }));
+		const play = screen.getByRole('button', { name: /play preview/i });
+		expect(play).toHaveTextContent('Play');
+		await fireEvent.click(play);
+		expect(play).toHaveTextContent('Stop');
 		expect(mockEventBus.emit).toHaveBeenCalledWith('start-preview', 145);
 	});
 

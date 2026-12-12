@@ -125,7 +125,7 @@
 			editorMappingStore.setMappingWithMetadata(simFileId, song.path, songName);
 		}
 
-		const editorPath = `editor/${simFileId}`;
+		const editorPath = `editor/${encodeURIComponent(simFileId)}`;
 
 		// Close the song details first
 		workspaceStore.closeSongDetails();

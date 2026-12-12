@@ -120,12 +120,14 @@
 				console.log(
 					`Loaded ${result.data.length} simFiles ${result.fromCache ? 'from cache' : 'from server'}`
 				);
-
-				// Re-run device-link hydration + read-only discovery now that
-				// fetched display models are available. Discovery never
-				// writes; nothing links without explicit confirmation.
-				workspaceService.refreshDriveLinks();
 			}
+
+			// Re-run device-link hydration + read-only discovery now that the
+			// session is authenticated. Device links are local native state,
+			// so apply them even when the catalog fetch failed (display
+			// models then fall back to the v2 cache). Discovery never
+			// writes; nothing links without explicit confirmation.
+			workspaceService.refreshDriveLinks();
 		} catch (error) {
 			console.error('Failed to fetch simFile data:', error);
 			simFileStore.setError(

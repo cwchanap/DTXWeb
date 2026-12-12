@@ -392,6 +392,31 @@ describe('App lifecycle', () => {
 		});
 	});
 
+	it('still refreshes Drive links when the simfile fetch returns an error', async () => {
+		const { simFileService } = await import('./services/simFileService');
+		vi.mocked(simFileService.fetchUserSimFiles).mockResolvedValue({
+			data: [],
+			error: 'network down',
+			fromCache: false
+		});
+
+		render(App);
+
+		await waitFor(() => {
+			expect(mockAuthService.restoreSession).toHaveBeenCalledOnce();
+		});
+
+		authStore.setUser({ id: '1', email: 'test@test.com' });
+
+		// Device links are local native state: a failed catalog fetch must
+		// not block applying them (or the seeded Drive connection checks
+		// that depend on the linked model being present).
+		await waitFor(() => {
+			expect(mockWorkspaceService.refreshDriveLinks).toHaveBeenCalledOnce();
+		});
+		expect(get(simFileStore).error).toBe('network down');
+	});
+
 	it('sets simfile store error when fetchUserSimFiles rejects', async () => {
 		const { simFileService } = await import('./services/simFileService');
 		vi.mocked(simFileService.fetchUserSimFiles).mockRejectedValue(new Error('Network error'));

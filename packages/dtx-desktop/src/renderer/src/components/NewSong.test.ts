@@ -293,6 +293,48 @@ describe('NewSong', () => {
 			expect(state.libraryView).toEqual({ query: '', scrollTop: 0 });
 		});
 
+		it('stops loading ancestors when the workspace switches mid-expansion', async () => {
+			const closeSpy = vi.spyOn(workspaceStore, 'closeNewSongForm');
+			const revealSpy = vi.spyOn(workspaceStore, 'revealSong');
+			const parent = {
+				...treeNode('Parent', '/workspace/a/Parent'),
+				hasChildren: true
+			};
+			const intermediate = {
+				...treeNode('Nested', '/workspace/a/Parent/Nested'),
+				hasChildren: true
+			};
+			const expand = createDeferred<Array<ReturnType<typeof treeNode>>>();
+			workspaceStore.setPath('/workspace/a');
+			mockDesktopHost.pathExists.mockResolvedValue({ exists: false, error: 'not-found' });
+			mockDesktopHost.createSong.mockResolvedValue({
+				success: true,
+				songFolderPath: '/workspace/a/Parent/Nested/Daybreak'
+			});
+			mockDesktopHost.loadTreeStructure.mockImplementation((basePath: string) => {
+				if (basePath === '/workspace/a') return Promise.resolve([parent]);
+				if (basePath === parent.path) return expand.promise;
+				return Promise.resolve([]);
+			});
+			render(NewSong);
+			await waitFor(() => screen.getByText('Full path:'));
+			await fireEvent.input(screen.getByLabelText(/Song Name/i), {
+				target: { value: 'Daybreak' }
+			});
+			const form = screen.getByRole('button', { name: /Create Song/i }).closest('form');
+			await fireEvent.submit(form!);
+			await waitFor(() => {
+				expect(mockDesktopHost.loadTreeStructure).toHaveBeenCalledWith(parent.path);
+			});
+
+			workspaceStore.setPath('/workspace/b');
+			expand.resolve([intermediate]);
+			await waitFor(() => expect(closeSpy).toHaveBeenCalled());
+
+			expect(mockDesktopHost.loadTreeStructure).not.toHaveBeenCalledWith(intermediate.path);
+			expect(revealSpy).not.toHaveBeenCalled();
+		});
+
 		it('does not let an old-root post-create refresh overwrite a switched workspace', async () => {
 			const oldTree = [treeNode('Old song', '/workspace/a/old')];
 			const newTree = [treeNode('New root song', '/workspace/b/new')];

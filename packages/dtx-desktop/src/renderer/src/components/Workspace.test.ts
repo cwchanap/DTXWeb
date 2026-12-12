@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent } from '@testing-library/svelte';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/svelte';
 import type { SimfileModel } from '@dtx/common';
 import type { TreeNode, ShellSection } from '../stores/workspaceStore';
 
@@ -170,6 +170,28 @@ describe('Workspace – with workspace path', () => {
 		const input = screen.getByPlaceholderText(/search songs and folders/i);
 		await fireEvent.input(input, { target: { value: 'test query' } });
 		expect(screen.getByRole('button', { name: /clear search/i })).toBeInTheDocument();
+	});
+
+	it('scrolls the selected row into view after restoring the saved scroll offset', async () => {
+		const song = makeNode('SongA', '/ws/SongA', { containsDtxFiles: true });
+		vi.mocked(workspaceStore).setState({
+			path: '/workspace/test',
+			treeStructure: [song],
+			selectedSong: song,
+			libraryView: { query: '', scrollTop: 120 }
+		});
+		render(Workspace);
+		const contents = screen.getByRole('region', { name: 'Library contents' });
+		const row = document.createElement('button');
+		row.dataset.songPath = '/ws/SongA';
+		const scrollIntoView = vi.fn();
+		Object.defineProperty(row, 'scrollIntoView', { value: scrollIntoView });
+		contents.append(row);
+
+		// A library-view change re-runs the restore effect (as on a reveal remount).
+		vi.mocked(workspaceStore).setState({ libraryView: { query: '', scrollTop: 0 } });
+
+		await waitFor(() => expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' }));
 	});
 
 	it('hides clear search button when search is empty', () => {

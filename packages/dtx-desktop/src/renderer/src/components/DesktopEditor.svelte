@@ -67,6 +67,9 @@
 	let loadingChart = $state(false);
 	let readyEditor = $state.raw<Editor | null>(null);
 	let pendingImport: ChartImport | null = null;
+	// Editor instance parked while its NOTE_IMPORT restart is in flight; restored
+	// if the import fails validation (Editor reports instead of restarting).
+	let editorAwaitingReload: Editor | null = null;
 	const isEditorReady = $derived(readyEditor !== null && !loadingChart);
 
 	const SIDEBAR_WIDTH_STORAGE_KEY = 'desktop_editor_sidebar_width';
@@ -178,6 +181,12 @@
 
 	// Validation error handler
 	const handleValidationError = (message: string) => {
+		// A failed NOTE_IMPORT never restarts the Editor, so EDITOR_LOADED never
+		// fires; restore the parked editor or Play/Zoom stay disabled forever.
+		if (editorAwaitingReload) {
+			readyEditor = editorAwaitingReload;
+			editorAwaitingReload = null;
+		}
 		validationError = message;
 		// Auto-hide error after 5 seconds
 		if (validationErrorTimeout !== null) {
@@ -345,6 +354,7 @@
 		const editor = readyEditor;
 		const { notes, bpmNotes } = pendingImport;
 		pendingImport = null;
+		editorAwaitingReload = editor;
 		readyEditor = null;
 		EventBus.emit(EventType.NOTE_IMPORT, notes, bpmNotes);
 		// A paused Preview still has the previous difficulty's lanes and timing.
@@ -352,6 +362,7 @@
 	};
 
 	const handleEditorLoaded = (editor: Editor) => {
+		editorAwaitingReload = null;
 		readyEditor = editor;
 		importWhenReady();
 	};

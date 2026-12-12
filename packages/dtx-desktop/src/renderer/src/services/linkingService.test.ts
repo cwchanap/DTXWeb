@@ -376,15 +376,43 @@ describe('linkingService discovery', () => {
 			folderId: 'folder-1',
 			replace: false
 		});
-		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+		expect(mockHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
 			'/ws/SongA',
 			'sim-9',
 			'user-1',
 			'/ws'
 		);
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
 		expect(workspaceStore.applySongLinkIds).toHaveBeenCalledWith(
 			{ '/ws/SongA': 'sim-9' },
 			expect.any(Map)
+		);
+		expect(workspaceStore.removeDriveCandidate).toHaveBeenCalledWith('/ws/SongA');
+	});
+
+	it('confirmation preserves a newer manual device association instead of overwriting it', async () => {
+		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
+		// A manual link landed while the server write was in flight: the
+		// conditional native write reports the newer association preserved.
+		mockHost.setWorkspaceSongLinkIfCurrent.mockResolvedValueOnce('changed');
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({})],
+			[result({ linkedSimfileId: 'sim-9' })],
+			new Map()
+		);
+		const ok = await linkingService.confirmCandidate(candidate);
+		// The server association landed; only the device write stood down.
+		expect(ok).toBe(true);
+		expect(mockHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-9',
+			'user-1',
+			'/ws'
+		);
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalledWith(
+			{ '/ws/SongA': 'sim-9' },
+			expect.anything()
 		);
 		expect(workspaceStore.removeDriveCandidate).toHaveBeenCalledWith('/ws/SongA');
 	});
@@ -665,8 +693,9 @@ describe('linkingService discovery', () => {
 
 	it('switch during device persist: no store update and the batch stops', async () => {
 		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
-		mockHost.setWorkspaceSongLink.mockImplementation(async () => {
+		mockHost.setWorkspaceSongLinkIfCurrent.mockImplementation(async () => {
 			mockScope.userId = 'user-2';
+			return 'set';
 		});
 		const nodes = [makeNode({}), makeNode({ name: 'B', path: '/ws/B' })];
 		const candidates = linkingService.buildCandidates(
@@ -687,7 +716,7 @@ describe('linkingService discovery', () => {
 
 	it('device persist failure surfaces distinctly and applies no store state', async () => {
 		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
-		mockHost.setWorkspaceSongLink.mockRejectedValue(new Error('disk full'));
+		mockHost.setWorkspaceSongLinkIfCurrent.mockRejectedValue(new Error('disk full'));
 		const [candidate] = linkingService.buildCandidates(
 			[makeNode({})],
 			[result({ linkedSimfileId: 'sim-9' })],
@@ -702,7 +731,7 @@ describe('linkingService discovery', () => {
 
 	it('device persist rejection after a switch is suppressed, not surfaced as disk failure', async () => {
 		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
-		mockHost.setWorkspaceSongLink.mockImplementation(async () => {
+		mockHost.setWorkspaceSongLinkIfCurrent.mockImplementation(async () => {
 			mockScope.userId = 'user-2';
 			throw new Error('Song link was not saved because the account or workspace changed');
 		});

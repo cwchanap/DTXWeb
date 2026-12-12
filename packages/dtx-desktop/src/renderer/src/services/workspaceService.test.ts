@@ -761,6 +761,52 @@ describe('WorkspaceService', () => {
 			expect(workspaceStore.setDriveCandidates).not.toHaveBeenCalled();
 		});
 
+		it('offers cached-link restore after successful discovery for songs left without a usable id', async () => {
+			mockAuthState.user = { id: 'user-1' };
+			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {
+				callback(loadedState);
+				return vi.fn();
+			});
+			// Upgraded install: no native song_links, and discovery succeeds
+			// but the song is absent from the backup root (MISSING, no ids).
+			host.readWorkspaceSongLinks.mockResolvedValue({});
+			vi.mocked(linkingService.discoverCandidates).mockResolvedValue([
+				{
+					path: '/test/path/TestSong',
+					name: 'TestSong',
+					status: 'MISSING',
+					folderId: null,
+					folderName: null,
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			] as never);
+			const restoreCandidate = {
+				path: '/test/path/TestSong',
+				name: 'TestSong',
+				simfileId: 'sim-v2',
+				folderId: null,
+				folderName: null
+			};
+			vi.mocked(linkingService.collectRestoreCandidates).mockResolvedValue([
+				restoreCandidate
+			] as never);
+
+			await workspaceService.loadTreeStructure();
+
+			await vi.waitFor(() => {
+				expect(workspaceStore.setDriveRestoreCandidates).toHaveBeenCalledWith([
+					restoreCandidate
+				]);
+			});
+			expect(linkingService.collectRestoreCandidates).toHaveBeenCalledWith(
+				[expect.objectContaining({ path: '/test/path/TestSong' })],
+				expect.any(Function)
+			);
+		});
+
 		it('clears candidates for an empty view', async () => {
 			mockAuthState.user = { id: 'user-1' };
 			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {

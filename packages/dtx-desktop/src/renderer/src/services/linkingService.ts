@@ -356,8 +356,13 @@ export const linkingService = {
 		// it was pending: skip the native write and all store updates.
 		if (!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation))
 			return false;
+		// Conditional device write: a same-scope manual link that landed
+		// while the server write was in flight (batch confirmations hold no
+		// per-song lock) is preserved natively and reported 'changed'
+		// instead of being overwritten by this older candidate snapshot.
+		let writeStatus: string;
 		try {
-			await desktopHost.setWorkspaceSongLink(
+			writeStatus = await desktopHost.setWorkspaceSongLinkIfCurrent(
 				candidate.path,
 				simfileId,
 				expected.ownerId,
@@ -380,6 +385,13 @@ export const linkingService = {
 		}
 		if (!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation))
 			return false;
+		if (writeStatus === 'changed') {
+			// Newer device association preserved: apply nothing over it. The
+			// server association landed, so the candidate is consumed;
+			// rediscovery surfaces the divergence as an explicit conflict.
+			workspaceStore.removeDriveCandidate(candidate.path);
+			return true;
+		}
 		workspaceStore.applySongLinkIds({ [candidate.path]: simfileId }, modelsById());
 		workspaceStore.removeDriveCandidate(candidate.path);
 		return true;

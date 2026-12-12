@@ -223,12 +223,15 @@ export const linkingService = {
 	 * Runs read-only discovery for the loaded song nodes. Returns null when
 	 * the result went stale (owner/root/view changed mid-flight) or discovery
 	 * failed (e.g. wrong account / setup required) — callers must discard
-	 * null and change nothing.
+	 * null and change nothing. A SUPERSEDED request (newer discovery/status
+	 * request or a scope/view change) returns the distinct `'stale'`
+	 * outcome: callers must discard it without any fallback, clearing, or
+	 * further request that could cancel the newer one.
 	 */
 	discoverCandidates: async (
 		nodes: TreeNode[],
 		isCurrent: () => boolean
-	): Promise<DriveLinkCandidate[] | null> => {
+	): Promise<DriveLinkCandidate[] | null | 'stale'> => {
 		if (nodes.length === 0) return [];
 		// Per-request token: a newer same-scope discovery supersedes this
 		// one. Scope token: an A→B→A switch between checks also discards it.
@@ -245,7 +248,7 @@ export const linkingService = {
 			console.warn('Drive backup discovery unavailable:', error);
 			return null;
 		}
-		if (stale()) return null;
+		if (stale()) return 'stale';
 
 		const v2CandidateIdByPath = new Map<string, string>();
 		for (const node of nodes) {
@@ -267,7 +270,7 @@ export const linkingService = {
 			} catch {
 				candidate.candidateSimfileId = null;
 			}
-			if (stale()) return null;
+			if (stale()) return 'stale';
 		}
 		return candidates;
 	},

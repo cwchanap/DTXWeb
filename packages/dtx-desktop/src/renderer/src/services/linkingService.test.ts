@@ -207,8 +207,9 @@ describe('linkingService discovery', () => {
 		resolveSecond(rows);
 		await expect(second).resolves.toHaveLength(1);
 		resolveFirst(rows);
-		// The older response is stale even though the scope never changed.
-		await expect(first).resolves.toBeNull();
+		// The older response reports the DISTINCT stale outcome even though
+		// the scope never changed (callers must not treat it as failure).
+		await expect(first).resolves.toBe('stale');
 	});
 
 	it('an A→B→A switch discards the older request even with no new request', async () => {
@@ -226,7 +227,7 @@ describe('linkingService discovery', () => {
 		mockScope.userId = 'user-1';
 		mockScope.emit();
 		resolveRequest(rows);
-		await expect(pending).resolves.toBeNull();
+		await expect(pending).resolves.toBe('stale');
 	});
 
 	it('discoverCandidates owner-validates v2 candidates and drops wrong-account ids', async () => {
@@ -270,7 +271,7 @@ describe('linkingService discovery', () => {
 		let current = true;
 		const pending = linkingService.discoverCandidates([makeNode({})], () => current);
 		current = false;
-		expect(await pending).toBeNull();
+		expect(await pending).toBe('stale');
 	});
 
 	it('discoverCandidates discards an A→B→A response (identical values, superseded generation)', async () => {
@@ -290,7 +291,7 @@ describe('linkingService discovery', () => {
 		mockScope.path = '/ws';
 		mockScope.emit();
 		resolveDiscovery([result({ linkedSimfileId: 'sim-1' })]);
-		expect(await pending).toBeNull();
+		expect(await pending).toBe('stale');
 	});
 
 	it('confirmCandidates stops an A→B→A batch mid-flight and writes nothing locally', async () => {

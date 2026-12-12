@@ -3428,6 +3428,34 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 	});
 
+	it('shows unlink controls in the reconnect branch and unlinks via the server', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Backup Folder',
+			status: 'RECONNECT_REQUIRED'
+		});
+		mockDesktopHost.unlinkBackupFolder.mockResolvedValue(true);
+		mockDesktopHost.removeWorkspaceSongLink.mockResolvedValue('removed');
+		render(SongDetails, { props: { song: linkedSong() } });
+
+		// Reconnect branch still exposes retain + unlink controls; server
+		// unlink is ownership-only, so no live Drive grant is needed.
+		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
+		expect(unlinkBtn).toBeEnabled();
+		expect(screen.getByRole('checkbox')).toBeInTheDocument();
+		await fireEvent.click(unlinkBtn);
+		await waitFor(() => {
+			expect(mockDesktopHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-1');
+			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'sim-1',
+				'user-1',
+				''
+			);
+		});
+	});
+
 	it('discards late status and model responses after an account switch (no A data under B)', async () => {
 		const statusPending = deferred<{
 			simfileId: string;

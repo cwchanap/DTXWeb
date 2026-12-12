@@ -140,7 +140,7 @@ const driveFetch = async (input: string): Promise<Response> => {
 	const pageToken = parsed.searchParams.get('pageToken');
 	const offset = pageToken ? Number(pageToken.replace('offset-', '')) : 0;
 	let children: DriveEntry[];
-	const parentMatch = /'((?:\\.|[^'])*)' in parents/.exec(query);
+	const parentMatch = /'((?:\\.|[^'\\])*)' in parents/.exec(query);
 	if (parentMatch) {
 		const parentId = parentMatch[1].replace(/\\'/g, "'").replace(/\\\\/g, '\\');
 		children = [...driveEntries.values()].filter(

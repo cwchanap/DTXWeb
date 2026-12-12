@@ -780,7 +780,7 @@ describe('restore step (upgrade path)', () => {
 		mockScope.userId = 'user-1';
 		mockScope.path = '/ws';
 		mockScope.subWorkspace = null;
-		mockHost.setWorkspaceSongLink.mockResolvedValue(undefined);
+		mockHost.setWorkspaceSongLinkIfCurrent.mockResolvedValue('set');
 		// Default ownership validation succeeds for restore confirms.
 		mockHost.simfileDriveBackup.mockResolvedValue({
 			simfileId: 'sim-a',
@@ -853,7 +853,7 @@ describe('restore step (upgrade path)', () => {
 		expect(mockHost.simfileDriveBackup).not.toHaveBeenCalledWith('sim-d');
 		expect(mockHost.simfileDriveBackup).not.toHaveBeenCalledWith('sim-d-v2');
 		// Collection writes nothing.
-		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(mockHost.setWorkspaceSongLinkIfCurrent).not.toHaveBeenCalled();
 	});
 
 	it('confirm writes native links under the initiating scope and applies them', async () => {
@@ -861,7 +861,7 @@ describe('restore step (upgrade path)', () => {
 			offer({ folderId: 'folder-a', folderName: 'A' })
 		]);
 		expect(outcome).toEqual({ linked: ['/ws/A'], failed: [], stopped: false });
-		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+		expect(mockHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
 			'/ws/A',
 			'sim-a',
 			'user-1',
@@ -882,7 +882,7 @@ describe('restore step (upgrade path)', () => {
 		const outcome = await linkingService.confirmRestoreCandidates([offer()]);
 		expect(outcome.linked).toEqual([]);
 		expect(outcome.failed).toEqual(['/ws/A']);
-		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(mockHost.setWorkspaceSongLinkIfCurrent).not.toHaveBeenCalled();
 		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
 		// Zero writes; the stale offer set is cleared (never repopulated).
 		expect(workspaceStore.setDriveRestoreCandidates).toHaveBeenCalledWith([]);
@@ -893,7 +893,7 @@ describe('restore step (upgrade path)', () => {
 		const outcome = await linkingService.confirmRestoreCandidates([offer()]);
 		expect(outcome.linked).toEqual([]);
 		expect(outcome.failed).toEqual(['/ws/A']);
-		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(mockHost.setWorkspaceSongLinkIfCurrent).not.toHaveBeenCalled();
 		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
 		// The unowned offer is dropped, not re-offered.
 		expect(workspaceStore.setDriveRestoreCandidates).toHaveBeenCalledWith([]);
@@ -920,7 +920,7 @@ describe('restore step (upgrade path)', () => {
 		expect(collected?.[0]).toMatchObject({ ownerId: 'user-1', workspacePath: '/ws' });
 		const outcome = await linkingService.confirmRestoreCandidates(collected ?? []);
 		expect(outcome.linked).toEqual(['/ws/A']);
-		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+		expect(mockHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
 			'/ws/A',
 			'sim-a',
 			'user-1',
@@ -929,7 +929,7 @@ describe('restore step (upgrade path)', () => {
 	});
 
 	it('confirm stops without applying when the scope switches during persist', async () => {
-		mockHost.setWorkspaceSongLink.mockImplementation(async () => {
+		mockHost.setWorkspaceSongLinkIfCurrent.mockImplementation(async () => {
 			mockScope.userId = 'user-2';
 		});
 		const outcome = await linkingService.confirmRestoreCandidates(
@@ -953,7 +953,7 @@ describe('restore step (upgrade path)', () => {
 
 		expect(outcome.stopped).toBe(true);
 		expect(outcome.linked).toEqual([]);
-		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(mockHost.setWorkspaceSongLinkIfCurrent).not.toHaveBeenCalled();
 		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
 		expect(workspaceStore.setDriveRestoreCandidates).not.toHaveBeenCalled();
 	});
@@ -965,7 +965,7 @@ describe('restore step (upgrade path)', () => {
 		const failB = async (path: string) => {
 			if (path === '/ws/B') throw new Error('disk full');
 		};
-		mockHost.setWorkspaceSongLink.mockImplementation(failB);
+		mockHost.setWorkspaceSongLinkIfCurrent.mockImplementation(failB);
 		const outcome = await linkingService.confirmRestoreCandidates([capturedA, capturedB]);
 		expect(outcome).toEqual({ linked: ['/ws/A'], failed: ['/ws/B'], stopped: false });
 		// Remaining offers are re-keyed to the new offer-set identity.
@@ -976,19 +976,19 @@ describe('restore step (upgrade path)', () => {
 		expect(remaining[0].offerGeneration).toBe(linkingService.currentRestoreOfferGeneration());
 
 		vi.clearAllMocks();
-		mockHost.setWorkspaceSongLink.mockImplementation(failB);
+		mockHost.setWorkspaceSongLinkIfCurrent.mockImplementation(failB);
 		// Replaying the OLD captured offers is rejected as stale: no writes.
 		const replay = await linkingService.confirmRestoreCandidates([capturedA, capturedB]);
 		expect(replay.stopped).toBe(true);
 		expect(replay.linked).toEqual([]);
-		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(mockHost.setWorkspaceSongLinkIfCurrent).not.toHaveBeenCalled();
 		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
 
 		// The re-keyed remaining offer is still confirmable (write attempted).
 		const retry = await linkingService.confirmRestoreCandidates(remaining);
 		expect(retry.stopped).toBe(false);
 		expect(retry.failed).toEqual(['/ws/B']);
-		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+		expect(mockHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
 			'/ws/B',
 			'sim-b',
 			'user-1',
@@ -996,15 +996,54 @@ describe('restore step (upgrade path)', () => {
 		);
 	});
 
+	it('preserves a newer manual link landing during validation (conditional write changed)', async () => {
+		let resolveValidation!: (value: unknown) => void;
+		mockHost.simfileDriveBackup.mockReturnValueOnce(
+			new Promise<unknown>((resolve) => {
+				resolveValidation = resolve;
+			}) as never
+		);
+		// Native conditional write: a different existing association (the
+		// manual link) is preserved and reported 'changed'.
+		mockHost.setWorkspaceSongLinkIfCurrent.mockResolvedValue('changed');
+
+		const pending = linkingService.confirmRestoreCandidates([offer()]);
+		await vi.waitFor(() => expect(mockHost.simfileDriveBackup).toHaveBeenCalled());
+		resolveValidation({
+			simfileId: 'sim-a',
+			folderId: 'folder-a',
+			folderName: 'Folder A',
+			status: 'SETUP_REQUIRED'
+		});
+		const outcome = await pending;
+
+		expect(outcome.linked).toEqual([]);
+		expect(outcome.failed).toEqual([]);
+		expect(outcome.stopped).toBe(false);
+		expect(mockHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
+			'/ws/A',
+			'sim-a',
+			'user-1',
+			'/ws'
+		);
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		// The newer manual association is kept: no store apply for the
+		// stale offer, and it is dropped from the remaining offer set.
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		expect(workspaceStore.setDriveRestoreCandidates).toHaveBeenCalledWith([]);
+	});
+
 	it('a newer collection starting mid-confirm prevents the stale store update', async () => {
 		let resolvePersist!: () => void;
-		mockHost.setWorkspaceSongLink.mockReturnValueOnce(
+		mockHost.setWorkspaceSongLinkIfCurrent.mockReturnValueOnce(
 			new Promise<void>((resolve) => {
 				resolvePersist = resolve;
 			})
 		);
 		const pending = linkingService.confirmRestoreCandidates([offer()]);
-		await vi.waitFor(() => expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() =>
+			expect(mockHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledTimes(1)
+		);
 		// Newer same-scope collection while the persist is in flight.
 		await linkingService.collectRestoreCandidates([], () => true);
 		resolvePersist();
@@ -1018,13 +1057,15 @@ describe('restore step (upgrade path)', () => {
 
 	it('invalidating the offer set during an in-flight native write blocks its state update', async () => {
 		let resolvePersist!: () => void;
-		mockHost.setWorkspaceSongLink.mockReturnValueOnce(
+		mockHost.setWorkspaceSongLinkIfCurrent.mockReturnValueOnce(
 			new Promise<void>((resolve) => {
 				resolvePersist = resolve;
 			})
 		);
 		const pending = linkingService.confirmRestoreCandidates([offer()]);
-		await vi.waitFor(() => expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() =>
+			expect(mockHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledTimes(1)
+		);
 		// A successful discovery (or logout/view change) supersedes the set
 		// while the native write is already in flight.
 		linkingService.invalidateRestoreOfferSet();
@@ -1040,13 +1081,15 @@ describe('restore step (upgrade path)', () => {
 
 	it('an A→B→A subworkspace switch during confirm invalidates the batch', async () => {
 		let resolvePersist!: () => void;
-		mockHost.setWorkspaceSongLink.mockReturnValueOnce(
+		mockHost.setWorkspaceSongLinkIfCurrent.mockReturnValueOnce(
 			new Promise<void>((resolve) => {
 				resolvePersist = resolve;
 			})
 		);
 		const pending = linkingService.confirmRestoreCandidates([offer()]);
-		await vi.waitFor(() => expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() =>
+			expect(mockHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledTimes(1)
+		);
 		// Leave and return to the same subworkspace: every value comparison
 		// passes again, the scope generation must not.
 		mockScope.subWorkspace = 'sub-1';

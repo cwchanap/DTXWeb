@@ -587,6 +587,9 @@ export const linkingService = {
 		}
 
 		const linked: string[] = [];
+		// Offers superseded by a newer manual link ('changed' below): not
+		// restored, not failures, and dropped from the remaining set.
+		const superseded: string[] = [];
 		for (const candidate of validated) {
 			if (!isCurrent() || !scopeStillCurrent()) {
 				stopped = true;
@@ -595,9 +598,13 @@ export const linkingService = {
 			// Write ticket captured at invoke: the native write itself cannot
 			// be recalled once in flight, but its STATE update is applied only
 			// while this exact scope+offer generation is still current.
+			// The write is conditional: a manual link created during
+			// validation (different id, same scope) is preserved natively
+			// and reported 'changed' instead of being overwritten.
 			const writeTicket = { scopeGeneration: generation, offerGeneration };
+			let writeStatus: string;
 			try {
-				await desktopHost.setWorkspaceSongLink(
+				writeStatus = await desktopHost.setWorkspaceSongLinkIfCurrent(
 					candidate.path,
 					candidate.simfileId,
 					expected.ownerId,
@@ -617,6 +624,10 @@ export const linkingService = {
 				stopped = true;
 				break;
 			}
+			if (writeStatus === 'changed') {
+				superseded.push(candidate.path);
+				continue;
+			}
 			workspaceStore.applySongLinkIds(
 				{ [candidate.path]: candidate.simfileId },
 				modelsById()
@@ -635,7 +646,7 @@ export const linkingService = {
 		// before this confirmation must never replay as current.
 		const nextOfferGeneration = beginRestoreOfferCollection();
 		const remaining = validated
-			.filter((c) => !linked.includes(c.path))
+			.filter((c) => !linked.includes(c.path) && !superseded.includes(c.path))
 			.map((c) => ({ ...c, offerGeneration: nextOfferGeneration }));
 		workspaceStore.setDriveRestoreCandidates(remaining);
 		return { linked, failed, stopped };

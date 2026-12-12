@@ -123,6 +123,8 @@ describe('AppShell', () => {
 		const pane = screen.getByTestId('master-pane');
 		const first = document.createElement('button');
 		const second = document.createElement('button');
+		first.dataset.songPath = '/s';
+		second.dataset.songPath = '/second';
 		pane.append(first, second);
 		first.focus();
 		first.setAttribute('aria-current', 'true');
@@ -135,6 +137,35 @@ describe('AppShell', () => {
 		await tick();
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		expect(second).toHaveFocus();
+	});
+
+	it('resolves the replacement row before restoring focus', async () => {
+		window.innerWidth = 1200;
+		render(AppShell);
+		const pane = screen.getByTestId('master-pane');
+		const staleRow = document.createElement('button');
+		staleRow.dataset.songPath = '/s';
+		pane.append(staleRow);
+		staleRow.focus();
+		staleRow.setAttribute('aria-current', 'true');
+		selectAnySong();
+		await tick();
+
+		const replacementRow = document.createElement('button');
+		replacementRow.dataset.songPath = '/s';
+		staleRow.remove();
+		pane.append(replacementRow);
+
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		expect(replacementRow).toHaveFocus();
+	});
+
+	it('keeps a visible focus style on the detail focus target', () => {
+		selectAnySong();
+		render(AppShell);
+		expect(screen.getByRole('region', { name: 'Song details' })).toHaveClass(
+			'focus-visible:ring-2'
+		);
 	});
 
 	it('returns to the library from compact details with Escape', async () => {

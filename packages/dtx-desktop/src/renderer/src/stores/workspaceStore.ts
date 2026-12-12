@@ -112,6 +112,17 @@ function createWorkspaceStore() {
 		}));
 	};
 
+	const getRevealUpdates = (
+		state: WorkspaceState,
+		song: TreeNode
+	): Pick<WorkspaceState, 'activeSection' | 'treeStructure' | 'libraryView'> => ({
+		activeSection: 'library',
+		treeStructure: expandSongParents(state.treeStructure, song.path) ?? state.treeStructure,
+		libraryView: matchesLibrarySearch(song, state.libraryView.query.trim().toLowerCase())
+			? state.libraryView
+			: { ...initialState.libraryView }
+	});
+
 	return {
 		subscribe,
 		saveLibraryView: (libraryView: LibraryView) =>
@@ -191,20 +202,17 @@ function createWorkspaceStore() {
 				showNewSong: false
 			}));
 		},
+		revealSong: (song: TreeNode) => {
+			update((state) => ({
+				...state,
+				...getRevealUpdates(state, song),
+				showNewSong: false
+			}));
+		},
 		selectSong: (song: TreeNode, { reveal = false } = {}) => {
 			update((state) => ({
 				...state,
-				...(reveal && {
-					activeSection: 'library' as const,
-					treeStructure:
-						expandSongParents(state.treeStructure, song.path) ?? state.treeStructure,
-					libraryView: matchesLibrarySearch(
-						song,
-						state.libraryView.query.trim().toLowerCase()
-					)
-						? state.libraryView
-						: initialState.libraryView
-				}),
+				...(reveal ? getRevealUpdates(state, song) : {}),
 				selectionRevision: state.selectionRevision + 1,
 				selectedSong: song,
 				showNewSong: false,

@@ -311,11 +311,13 @@ export const groupNotesByLane = (notes: LaneMeasureNote[]): Record<string, LaneM
 export const buildTimingInput = (
 	dtx: DTXFile,
 	flat = dtx.parseNotes(),
-	notesByLane = groupNotesByLane(flat)
+	notesByLane = groupNotesByLane(flat),
+	requestedMeasureCount?: number
 ): TimingInput => {
 	const bpmValueMap = dtx.parseBPMChanges();
 
-	const measureCount = flat.reduce((max, n) => Math.max(max, n.measure), 0) + 1;
+	const noteMeasureCount = flat.reduce((max, n) => Math.max(max, n.measure), 0) + 1;
+	const measureCount = requestedMeasureCount ?? noteMeasureCount;
 
 	// Build the per-measure length array from channel 02 bar-length changes.
 	// DTX semantics: a change is sticky — it applies to its measure and every

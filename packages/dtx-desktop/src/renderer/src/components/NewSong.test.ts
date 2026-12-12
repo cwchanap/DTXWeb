@@ -208,11 +208,39 @@ describe('NewSong', () => {
 			});
 		});
 
+		it('clears a nonmatching saved filter so the created song is visible', async () => {
+			workspaceStore.setPath('/test/workspace');
+			workspaceStore.saveLibraryView({ query: 'hours', scrollTop: 125 });
+			mockDesktopHost.pathExists.mockResolvedValue({ exists: false, error: 'not-found' });
+			mockDesktopHost.createSong.mockResolvedValue({
+				success: true,
+				songFolderPath: '/test/workspace/Daybreak'
+			});
+			mockDesktopHost.loadTreeStructure.mockResolvedValue([
+				treeNode('Daybreak', '/test/workspace/Daybreak')
+			]);
+			render(NewSong);
+			await waitFor(() => screen.getByText('Full path:'));
+			await fireEvent.input(screen.getByLabelText(/Song Name/i), {
+				target: { value: 'Daybreak' }
+			});
+			const form = screen.getByRole('button', { name: /Create Song/i }).closest('form');
+			await fireEvent.submit(form!);
+
+			await waitFor(() => {
+				expect(get(workspaceStore).showNewSong).toBe(false);
+			});
+			expect(get(workspaceStore).libraryView).toEqual({ query: '', scrollTop: 0 });
+			expect(get(workspaceStore).selectedSong).toBeNull();
+		});
+
 		it('does not let an old-root post-create refresh overwrite a switched workspace', async () => {
 			const oldTree = [treeNode('Old song', '/workspace/a/old')];
 			const newTree = [treeNode('New root song', '/workspace/b/new')];
 			const refresh = createDeferred<typeof oldTree>();
 			const refreshSpy = vi.spyOn(workspaceService, 'loadTreeStructure');
+			const revealSpy = vi.spyOn(workspaceStore, 'revealSong');
+			const closeSpy = vi.spyOn(workspaceStore, 'closeNewSongForm');
 			workspaceStore.setPath('/workspace/a');
 			mockDesktopHost.loadTreeStructure.mockReturnValue(refresh.promise);
 			render(NewSong);
@@ -232,7 +260,11 @@ describe('NewSong', () => {
 			workspaceStore.setTreeStructure(newTree);
 			refresh.resolve(oldTree);
 			await refreshSpy.mock.results[0].value;
+			await waitFor(() => {
+				expect(closeSpy).toHaveBeenCalled();
+			});
 
+			expect(revealSpy).not.toHaveBeenCalled();
 			expect(get(workspaceStore).path).toBe('/workspace/b');
 			expect(get(workspaceStore).treeStructure).toEqual(newTree);
 		});

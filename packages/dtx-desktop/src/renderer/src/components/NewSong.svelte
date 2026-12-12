@@ -157,10 +157,15 @@
 
 		isCreating = true;
 		error = '';
+		const creationWorkspacePath = workspaceState.path;
+		const creationSubWorkspace = workspaceState.currentSubWorkspace;
 
 		try {
 			// Create the song using the consolidated IPC call
-			const result = await desktopHost.createSong({
+			const result = await desktopHost.createSong<{
+				success: boolean;
+				songFolderPath: string;
+			}>({
 				selectedPath,
 				sanitizedFolderName,
 				sanitizedSongName,
@@ -176,7 +181,21 @@
 			}
 			if (!componentMounted) return;
 
-			// Navigate back to workspace
+			// A restored search can hide the new folder; reveal it without opening details.
+			if (
+				workspaceState.path === creationWorkspacePath &&
+				workspaceState.currentSubWorkspace === creationSubWorkspace
+			) {
+				workspaceStore.revealSong({
+					name: sanitizedFolderName,
+					path: result.songFolderPath,
+					isExpanded: false,
+					isLoading: false,
+					children: [],
+					hasChildren: false,
+					songTitle: sanitizedSongName
+				});
+			}
 			workspaceStore.closeNewSongForm();
 		} catch (err) {
 			console.error('Failed to create song:', err);

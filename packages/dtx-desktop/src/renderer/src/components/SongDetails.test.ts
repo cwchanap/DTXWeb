@@ -96,7 +96,8 @@ const initialWorkspaceState = {
 	selectedSong: null as TreeNode | null,
 	showNewSong: false,
 	driveCandidates: [] as Array<Record<string, unknown>>,
-	driveLoadedSongCount: 0
+	driveLoadedSongCount: 0,
+	driveLinkMutationSeq: 0
 };
 let workspaceState = { ...initialWorkspaceState };
 const workspaceListeners: Array<(s: typeof workspaceState) => void> = [];
@@ -118,7 +119,16 @@ vi.mock('../stores/workspaceStore', () => ({
 		updateTreeNode: vi.fn(),
 		unlinkSimFileFromFolder: vi.fn(),
 		removeDriveCandidate: vi.fn(),
-		applySongLinkIds: vi.fn()
+		applySongLinkIds: vi.fn(),
+		// Mirror the real store: bump the mutation seq and notify so
+		// SongDetails' status effect can refetch after batch mutations.
+		bumpDriveLinkMutationSeq: vi.fn(() => {
+			workspaceState = {
+				...workspaceState,
+				driveLinkMutationSeq: (workspaceState.driveLinkMutationSeq ?? 0) + 1
+			};
+			workspaceListeners.forEach((cb) => cb(workspaceState));
+		})
 	}
 }));
 
@@ -3837,6 +3847,48 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 	});
 
+	it('refreshes a confirmed-null status after a batch confirmation creates the association', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValueOnce(null).mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'manual-1',
+			folderName: null,
+			status: 'LINKED'
+		});
+		mockDesktopHost.linkBackupFolder.mockResolvedValue({ success: true });
+		render(SongDetails, { props: { song: linkedSong() } });
+
+		// Status landed null (confirmed): the local unlink is available.
+		await screen.findByText(/Not linked to a Drive backup folder/);
+		expect(screen.getByRole('button', { name: /Unlink Drive backup/i })).toBeEnabled();
+		expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledTimes(1);
+
+		// The Workspace batch confirms this same song (service layer, no
+		// SongDetails involvement): a server association now exists.
+		const { linkingService } = await import('../services/linkingService');
+		const confirmed = await linkingService.confirmCandidate({
+			path: '/test/TestSong',
+			name: 'TestSong',
+			status: 'UNIQUE',
+			folderId: 'manual-1',
+			folderName: null,
+			linkedSimfileId: null,
+			candidates: [],
+			candidateSimfileId: 'sim-1',
+			conflictSimfileId: null
+		});
+		expect(confirmed).toBe(true);
+
+		// The panel refetches instead of keeping the stale confirmed-null…
+		await screen.findByText(/Linked to Drive backup folder/);
+		expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledTimes(2);
+
+		// …so unlink takes the server path and removes the association.
+		await fireEvent.click(screen.getByRole('button', { name: /Unlink Drive backup/i }));
+		await waitFor(() => {
+			expect(mockDesktopHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-1');
+		});
+	});
+
 	it('refreshes backup status on return from browser setup', async () => {
 		mockDesktopHost.simfileDriveBackup
 			.mockResolvedValueOnce({
@@ -3866,7 +3918,16 @@ describe('SongDetails – Drive backup panel', () => {
 
 	it('a delayed pre-link null status does not overwrite a manual link made while the lookup was pending', async () => {
 		const statusPending = deferred<null>();
-		mockDesktopHost.simfileDriveBackup.mockReturnValueOnce(statusPending.promise);
+		// Post-link refetches (mutation-seq invalidation) see the landed
+		// server association; only the pre-link read is delayed.
+		mockDesktopHost.simfileDriveBackup
+			.mockReturnValueOnce(statusPending.promise)
+			.mockResolvedValue({
+				simfileId: 'sim-1',
+				folderId: 'manual-1',
+				folderName: null,
+				status: 'LINKED'
+			});
 		render(SongDetails, { props: { song: linkedSong() } });
 
 		// The manual-link control is enabled while the initial status lookup

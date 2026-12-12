@@ -1002,6 +1002,33 @@ describe('linkBackupFolder', () => {
 		});
 	});
 
+	it('same-folder confirmation conflicts when the source changes during validation', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'song-2', false);
+		expect((await simfileDbRow(unlinkedSongId)).google_drive_source_folder_id).toBe('song-2');
+
+		// During the idempotent re-confirmation's validation walk, another
+		// client unlinks the simfile.
+		let unlinked = false;
+		driveFetchHook = async (url) => {
+			if (!unlinked && url.includes('/files/song-2')) {
+				unlinked = true;
+				await db
+					.prepare(
+						'UPDATE simfiles SET google_drive_source_folder_id = NULL WHERE id = ?'
+					)
+					.bind(unlinkedSongId)
+					.run();
+			}
+		};
+
+		const result = await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'song-2', false);
+
+		expect(unlinked).toBe(true);
+		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect((await simfileDbRow(unlinkedSongId)).google_drive_source_folder_id).toBeNull();
+	});
+
 	it('requires explicit replace to relink to a different folder, never overwriting silently', async () => {
 		await setRoot(ctxFor(OWNER_ID), 'root-1');
 		await linkFolder(ctxFor(OWNER_ID), unlinkedSongId, 'song-2', false);

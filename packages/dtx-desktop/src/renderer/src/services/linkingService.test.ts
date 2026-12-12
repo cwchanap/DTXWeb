@@ -33,6 +33,7 @@ vi.mock('../stores/workspaceStore', () => ({
 		),
 		applySongLinkIds: vi.fn(),
 		removeDriveCandidate: vi.fn(),
+		bumpDriveLinkMutationSeq: vi.fn(),
 		unlinkSimFileFromFolder: vi.fn(),
 		setDriveCandidates: vi.fn(),
 		clearDriveCandidates: vi.fn(),
@@ -388,6 +389,9 @@ describe('linkingService discovery', () => {
 			expect.any(Map)
 		);
 		expect(workspaceStore.removeDriveCandidate).toHaveBeenCalledWith('/ws/SongA');
+		// Signals SongDetails to invalidate any cached (confirmed-null)
+		// status for the selected song after this server mutation.
+		expect(workspaceStore.bumpDriveLinkMutationSeq).toHaveBeenCalledTimes(1);
 	});
 
 	it('confirmation preserves a newer manual device association instead of overwriting it', async () => {

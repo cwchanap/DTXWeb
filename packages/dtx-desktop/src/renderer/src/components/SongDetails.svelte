@@ -478,10 +478,14 @@
 		// Fetch token = song/scope key PLUS the current request generation.
 		// The token stored below is for the ACTIVE (incremented) generation,
 		// so a same-key effect re-run does not start a redundant lookup.
-		const fetchToken = `${key}\u0000${statusRequestSeq}\u0000${statusRefreshSeq}`;
+		// A batch confirmation can create this song's server association
+		// behind the panel's back (its confirmed-null must not survive):
+		// the store mutation seq folds into the token so it refetches.
+		const mutationSeq = $workspaceStore.driveLinkMutationSeq ?? 0;
+		const fetchToken = `${key}\u0000${statusRequestSeq}\u0000${statusRefreshSeq}\u0000${mutationSeq}`;
 		if (backupFetchToken === fetchToken) return;
 		const requestSeq = ++statusRequestSeq;
-		backupFetchToken = `${key}\u0000${requestSeq}\u0000${statusRefreshSeq}`;
+		backupFetchToken = `${key}\u0000${requestSeq}\u0000${statusRefreshSeq}\u0000${mutationSeq}`;
 		// A replacement lookup supersedes any previously confirmed null:
 		// direct-native unlink stays disabled until the fresh lookup
 		// confirms null again.

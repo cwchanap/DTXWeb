@@ -630,7 +630,14 @@ export const linkingService = {
 		}
 		// Keep only still-validated, current-scope offers that were not
 		// restored (failed/stopped rows; unowned ids were dropped above).
-		workspaceStore.setDriveRestoreCandidates(validated.filter((c) => !linked.includes(c.path)));
+		// Confirmation itself replaces/clears the set, so advance its
+		// identity and re-key the remaining offers: an offer captured
+		// before this confirmation must never replay as current.
+		const nextOfferGeneration = beginRestoreOfferCollection();
+		const remaining = validated
+			.filter((c) => !linked.includes(c.path))
+			.map((c) => ({ ...c, offerGeneration: nextOfferGeneration }));
+		workspaceStore.setDriveRestoreCandidates(remaining);
 		return { linked, failed, stopped };
 	},
 

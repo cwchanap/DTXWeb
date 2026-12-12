@@ -381,6 +381,10 @@
 	// account, workspace, or A→B→A) supersedes any response still in flight,
 	// so a stale null can never be recorded as confirmed-null.
 	let statusRequestSeq = 0;
+	// Sequence of the lookup that successfully confirmed null. Confirmed-null
+	// (and the direct-native unlink path) is only valid while no newer lookup
+	// has started.
+	let confirmedNullSeq = -1;
 	const backupCandidate = $derived(
 		$workspaceStore.driveCandidates?.find((c) => c.path === song.path)
 	);
@@ -495,20 +499,25 @@
 		if (!key || !simfileId || !$authStore.isAuthenticated) {
 			// Invalidate any in-flight lookup before clearing the panel.
 			statusRequestSeq += 1;
+			confirmedNullSeq = -1;
 			driveBackup = null;
 			driveBackupKey = null;
 			driveBackupNullKey = null;
 			driveBackupError = null;
 			return;
 		}
-		// Fetch token = song/scope key PLUS the current request generation:
-		// invalidation bumps statusRequestSeq, so returning to the same song
-		// key after unlink/relink/auth changes still starts a replacement
-		// lookup instead of skipping on the key alone.
+		// Fetch token = song/scope key PLUS the current request generation.
+		// The token stored below is for the ACTIVE (incremented) generation,
+		// so a same-key effect re-run does not start a redundant lookup.
 		const fetchToken = `${key}\u0000${statusRequestSeq}`;
 		if (backupFetchToken === fetchToken) return;
-		backupFetchToken = fetchToken;
 		const requestSeq = ++statusRequestSeq;
+		backupFetchToken = `${key}\u0000${requestSeq}`;
+		// A replacement lookup supersedes any previously confirmed null:
+		// direct-native unlink stays disabled until the fresh lookup
+		// confirms null again.
+		driveBackupNullKey = null;
+		confirmedNullSeq = -1;
 		// Initiating scope: every commit below is discarded when the
 		// owner/workspace changed while the request was in flight.
 		const requestOwnerId = currentOwnerId;
@@ -526,6 +535,7 @@
 				driveBackup = info;
 				driveBackupKey = key;
 				driveBackupNullKey = info === null ? key : null;
+				confirmedNullSeq = info === null ? requestSeq : -1;
 				driveBackupError = null;
 			} catch (error) {
 				if (!stillScoped()) return;
@@ -533,6 +543,7 @@
 				driveBackup = null;
 				driveBackupKey = key;
 				driveBackupNullKey = null;
+				confirmedNullSeq = -1;
 				driveBackupError =
 					'Could not verify Drive backup status. Unlinking will be verified with the server.';
 			}
@@ -578,7 +589,10 @@
 		const localOnly =
 			driveBackup === null &&
 			backupFetchCurrentKey !== null &&
-			driveBackupNullKey === backupFetchCurrentKey;
+			driveBackupNullKey === backupFetchCurrentKey &&
+			// ...and the null must belong to the ACTIVE lookup generation: a
+			// pending replacement blocks the direct-native path immediately.
+			confirmedNullSeq === statusRequestSeq;
 		const localActionKey = getLocalSongActionKey(song, $workspaceStore.path || '');
 		const localAction = beginLocalSongAction(localActionKey, 'backup');
 		if (!localAction) return;

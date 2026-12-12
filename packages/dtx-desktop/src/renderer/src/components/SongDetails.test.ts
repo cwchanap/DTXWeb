@@ -3019,6 +3019,7 @@ describe('SongDetails – Drive backup panel', () => {
 		// reset it between tests (this describe is a sibling of the main
 		// SongDetails describe, whose beforeEach does not run here).
 		pendingDeviceLinkStore.reset();
+		workspaceState = { ...initialWorkspaceState };
 		authListeners.length = 0;
 		authState = {
 			isAuthenticated: true,
@@ -3153,6 +3154,9 @@ describe('SongDetails – Drive backup panel', () => {
 		authState = { ...authState, isAuthenticated: false };
 		notifyAuthListeners();
 		await tick();
+		expect(
+			screen.queryByRole('button', { name: /Unlink Drive backup/i })
+		).not.toBeInTheDocument();
 		authState = { ...authState, isAuthenticated: true };
 		notifyAuthListeners();
 		await tick();
@@ -3196,6 +3200,94 @@ describe('SongDetails – Drive backup panel', () => {
 				''
 			);
 		});
+	});
+
+	it('an unrelated auth notification does not start a redundant lookup or stale a valid null', async () => {
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-2',
+					folderName: 'TestSong',
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		};
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue(null);
+		render(SongDetails, { props: { song: linkedSong() } });
+		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
+
+		// Same values, new store emission: must not start a second lookup
+		// (the token is stored for the active generation) or invalidate the
+		// confirmed null that is still the latest result.
+		authState = { ...authState };
+		notifyAuthListeners();
+		await tick();
+		expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledTimes(1);
+
+		await fireEvent.click(unlinkBtn);
+		await waitFor(() => {
+			expect(mockDesktopHost.unlinkBackupFolder).not.toHaveBeenCalled();
+			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalled();
+		});
+	});
+
+	it('a replacement lookup blocks direct unlink until fresh null confirms', async () => {
+		const replacement = deferred<null>();
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-2',
+					folderName: 'TestSong',
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		};
+		mockDesktopHost.simfileDriveBackup
+			.mockResolvedValueOnce(null)
+			.mockReturnValue(replacement.promise as never);
+		render(SongDetails, { props: { song: linkedSong() } });
+		await screen.findByRole('button', { name: /Unlink Drive backup/i });
+
+		// Sign out (invalidate) and back in: a replacement lookup starts.
+		authState = { ...authState, isAuthenticated: false };
+		notifyAuthListeners();
+		await tick();
+		expect(
+			screen.queryByRole('button', { name: /Unlink Drive backup/i })
+		).not.toBeInTheDocument();
+		authState = { ...authState, isAuthenticated: true };
+		notifyAuthListeners();
+		await tick();
+		await waitFor(() => expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledTimes(2));
+
+		// Attempting unlink while the replacement lookup is pending must not
+		// use the stale confirmed-null bypass: the server path runs instead.
+		const unlinkBtn = screen.getByRole('button', { name: /Unlink Drive backup/i });
+		await fireEvent.click(unlinkBtn);
+		await waitFor(() => {
+			expect(mockDesktopHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-1');
+			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'sim-1',
+				'user-1',
+				''
+			);
+		});
+		replacement.resolve(null);
 	});
 
 	it('shows LINKED folder and unlinks through the server flow, clearing local link on success', async () => {

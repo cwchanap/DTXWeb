@@ -156,7 +156,7 @@ describe('workspaceStore', () => {
 			expect(state.treeStructure[0].name).toBe('Song1');
 		});
 
-		it('should apply cached linkage data to nodes', () => {
+		it('does not hydrate identity from the v2 cache (candidates only)', () => {
 			const simFile = makeSimFile(1);
 			(linkageCacheService.getLinkage as ReturnType<typeof vi.fn>).mockImplementation(
 				(path: string) => {
@@ -171,27 +171,24 @@ describe('workspaceStore', () => {
 			workspaceStore.setTreeStructure(nodes);
 
 			const state = get(workspaceStore);
-			expect(state.treeStructure[0].linkedSimFileId).toBe('1');
-			expect(state.treeStructure[0].linkedSimFile).toEqual(simFile);
+			expect(state.treeStructure[0].linkedSimFileId).toBeUndefined();
+			expect(state.treeStructure[0].linkedSimFile).toBeUndefined();
 		});
 
-		it('should apply cached linkage recursively to nested nodes', () => {
+		it('applySongLinkIds applies device/server ids recursively with models', () => {
 			const simFile = makeSimFile(2);
-			(linkageCacheService.getLinkage as ReturnType<typeof vi.fn>).mockImplementation(
-				(path: string) => {
-					if (path === '/path/Parent/Child') {
-						return { linkedSimFileId: '2', cloudSongData: simFile };
-					}
-					return null;
-				}
-			);
-
 			const childNode = makeTreeNode('Child', '/path/Parent/Child');
 			const parentNode = { ...makeTreeNode('Parent', '/path/Parent'), children: [childNode] };
 			workspaceStore.setTreeStructure([parentNode]);
 
+			workspaceStore.applySongLinkIds(
+				{ '/path/Parent/Child': '2' },
+				new Map([['2', simFile]])
+			);
+
 			const state = get(workspaceStore);
 			expect(state.treeStructure[0].children[0].linkedSimFileId).toBe('2');
+			expect(state.treeStructure[0].children[0].linkedSimFile).toEqual(simFile);
 		});
 
 		it('should not apply linkage when no cache exists', () => {
@@ -282,9 +279,27 @@ describe('workspaceStore', () => {
 			expect(get(workspaceStore).path).toBeNull();
 		});
 
-		it('should clear the linkage cache', () => {
+		it('preserves the v2 candidate cache and clears drive candidates', () => {
+			workspaceStore.setDriveCandidates(
+				[
+					{
+						path: '/path/Song1',
+						name: 'Song1',
+						status: 'UNIQUE',
+						folderId: 'folder-1',
+						folderName: 'Song1',
+						linkedSimfileId: '1',
+						candidates: [],
+						candidateSimfileId: null,
+						conflictSimfileId: null
+					}
+				],
+				3
+			);
 			workspaceStore.clearWorkspace();
-			expect(linkageCacheService.clearCache).toHaveBeenCalled();
+			expect(linkageCacheService.clearCache).not.toHaveBeenCalled();
+			expect(get(workspaceStore).driveCandidates).toEqual([]);
+			expect(get(workspaceStore).driveLoadedSongCount).toBe(0);
 		});
 	});
 
@@ -494,6 +509,43 @@ describe('workspaceStore', () => {
 			workspaceStore.unlinkSimFileFromFolder('/path/Song1');
 
 			expect(linkageCacheService.removeLinkage).toHaveBeenCalledWith('/path/Song1');
+		});
+
+		it('changing the id without a loaded model clears the previous song model', () => {
+			workspaceStore.setTreeStructure([makeTreeNode('Song1', '/path/Song1')]);
+			workspaceStore.linkSimFileToFolder('/path/Song1', makeSimFile(1));
+
+			// Conflict resolution applies a different server id with no
+			// fetched model: the old song's metadata must not be retained.
+			workspaceStore.applySongLinkIds({ '/path/Song1': '2' }, new Map());
+
+			const state = get(workspaceStore);
+			expect(state.treeStructure[0].linkedSimFileId).toBe('2');
+			expect(state.treeStructure[0].linkedSimFile).toBeNull();
+		});
+
+		it('clears the selected song cloud identity on matching unlink only', () => {
+			const node = makeTreeNode('Song1', '/path/Song1');
+			workspaceStore.setTreeStructure([node]);
+			workspaceStore.linkSimFileToFolder('/path/Song1', makeSimFile(1));
+			workspaceStore.selectSong(get(workspaceStore).treeStructure[0]);
+
+			workspaceStore.unlinkSimFileFromFolder('/path/Song1', '1');
+
+			const state = get(workspaceStore);
+			expect(state.selectedSong?.linkedSimFileId).toBeNull();
+			expect(state.selectedSong?.linkedSimFile).toBeNull();
+		});
+
+		it('conditional unlink keeps a changed association', () => {
+			workspaceStore.setTreeStructure([makeTreeNode('Song1', '/path/Song1')]);
+			workspaceStore.linkSimFileToFolder('/path/Song1', makeSimFile(9));
+
+			workspaceStore.unlinkSimFileFromFolder('/path/Song1', 'sim-old');
+
+			const state = get(workspaceStore);
+			expect(state.treeStructure[0].linkedSimFileId).toBe('9');
+			expect(linkageCacheService.removeLinkage).not.toHaveBeenCalledWith('/path/Song1');
 		});
 	});
 

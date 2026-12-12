@@ -150,6 +150,51 @@ describe('SimFileService', () => {
 			expect(localStorageMock.removeItem).toHaveBeenCalledWith('simfiles_cache_timestamp_v2');
 		});
 
+		it('real clearCache removes simfiles entries but preserves dtx_linkage_cache_v2 byte-for-byte', () => {
+			// Real-path evidence (HPA-1191 Task 4 fix round 1): run the REAL
+			// simFileService.clearCache() against functional (Map-backed)
+			// storage seeded with both the disposable simfiles cache and the
+			// durable v2 linkage candidates. Only the simfiles keys may be
+			// removed; the linkage entry must survive byte-for-byte. (The
+			// TopToolbar test mocks this service, so it cannot prove this.)
+			const linkageEntry = JSON.stringify({
+				'/ws/SongA': { linkedSimFileId: 'sim-a', linkedAt: '', cloudSongData: null }
+			});
+			const store = new Map<string, string>([
+				['simfiles_cache_v2', JSON.stringify([{ id: 1, title: 'Cached Song' }])],
+				['simfiles_cache_timestamp_v2', Date.now().toString()],
+				['dtx_linkage_cache_v2', linkageEntry]
+			]);
+			localStorageMock.getItem.mockImplementation((key: string) => store.get(key) ?? null);
+			localStorageMock.setItem.mockImplementation((key: string, value: string) => {
+				store.set(key, value);
+			});
+			localStorageMock.removeItem.mockImplementation((key: string) => {
+				store.delete(key);
+			});
+			// Faithful localStorage semantics: clear() removes ALL keys. Without
+			// this, a regression calling localStorage.clear() in clearCache()
+			// would pass while wiping the linkage entry in the real app.
+			localStorageMock.clear.mockImplementation(() => {
+				store.clear();
+			});
+
+			simFileService.clearCache();
+
+			expect(store.has('simfiles_cache_v2')).toBe(false);
+			expect(store.has('simfiles_cache_timestamp_v2')).toBe(false);
+			expect(store.get('dtx_linkage_cache_v2')).toBe(linkageEntry);
+			expect(localStorageMock.removeItem).not.toHaveBeenCalledWith('dtx_linkage_cache_v2');
+			expect(localStorageMock.clear).not.toHaveBeenCalled();
+
+			// Restore default mock behavior for subsequent tests.
+			localStorageMock.getItem.mockReset();
+			localStorageMock.setItem.mockReset();
+			localStorageMock.removeItem.mockReset();
+			localStorageMock.clear.mockReset();
+			localStorageMock.getItem.mockReturnValue(null);
+		});
+
 		it('should refresh user simFiles by clearing cache and fetching new data', async () => {
 			const mockData = [{ id: 1, title: 'Refreshed Song' }];
 			host.fetchUserSimfiles.mockResolvedValue({

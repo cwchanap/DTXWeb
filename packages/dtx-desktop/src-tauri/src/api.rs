@@ -1,3 +1,7 @@
+use crate::api_contracts::{
+    CreateLinkedDraftInput, CreateLinkedDraftResult, DriveBackupDiscoveryResult,
+    DriveBackupStatusInfo, DriveFolderCandidate, LinkBackupFolderResult, SimfileDriveBackupInfo,
+};
 use crate::auth::AuthState;
 pub(crate) use crate::device_auth::api_base_url_from_values;
 use crate::error::{DesktopError, Result};
@@ -93,17 +97,47 @@ mutation UploadScores($input: UploadScoresInput!) {
 }
 "#;
 
+const DRIVE_BACKUP_STATUS_QUERY: &str =
+    include_str!("../graphql/drive-backup/drive-backup-status.graphql");
+
+const DISCOVER_BACKUP_FOLDERS_QUERY: &str =
+    include_str!("../graphql/drive-backup/discover-backup-folders.graphql");
+
+const SIMFILE_DRIVE_BACKUP_QUERY: &str =
+    include_str!("../graphql/drive-backup/simfile-drive-backup.graphql");
+
+/// API-side discovery path cap mirrored natively: larger batches are sent
+/// as sequential chunks, which must not mix server setting snapshots.
+const DISCOVERY_CHUNK_SIZE: usize = 1000;
+
+const LINK_BACKUP_FOLDER_MUTATION: &str =
+    include_str!("../graphql/drive-backup/link-backup-folder.graphql");
+
+const UNLINK_BACKUP_FOLDER_MUTATION: &str =
+    include_str!("../graphql/drive-backup/unlink-backup-folder.graphql");
+
+const CREATE_LINKED_DRAFT_MUTATION: &str =
+    include_str!("../graphql/drive-backup/create-linked-draft.graphql");
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ApiResultValue {
-    Success { data: Value },
-    Failure { error: String, code: Option<String> },
+    Success {
+        data: Value,
+    },
+    Failure {
+        error: String,
+        code: Option<String>,
+        /// GraphQL `extensions.existingSimfileId` when the server sent one
+        /// (HPA-1191 structured CONFLICTs name an owned holder row).
+        existing_simfile_id: Option<String>,
+    },
 }
 
 impl ApiResultValue {
     pub(crate) fn success_data(self) -> std::result::Result<Value, (String, Option<String>)> {
         match self {
             ApiResultValue::Success { data } => Ok(data),
-            ApiResultValue::Failure { error, code } => Err((error, code)),
+            ApiResultValue::Failure { error, code, .. } => Err((error, code)),
         }
     }
 }
@@ -155,6 +189,7 @@ pub async fn run_graphql_value(
             return ApiResultValue::Failure {
                 error: error.to_string(),
                 code: None,
+                existing_simfile_id: None,
             }
         }
     };
@@ -185,12 +220,14 @@ async fn run_graphql_value_with_client(
             return ApiResultValue::Failure {
                 error: format!("Request timed out after {API_REQUEST_TIMEOUT_MS}ms"),
                 code: None,
+                existing_simfile_id: None,
             }
         }
         Err(error) => {
             return ApiResultValue::Failure {
                 error: error.to_string(),
                 code: None,
+                existing_simfile_id: None,
             }
         }
     };
@@ -207,12 +244,14 @@ async fn run_graphql_value_with_client(
             return ApiResultValue::Failure {
                 error: status_text,
                 code: None,
+                existing_simfile_id: None,
             }
         }
         Err(error) => {
             return ApiResultValue::Failure {
                 error: error.to_string(),
                 code: None,
+                existing_simfile_id: None,
             }
         }
     };
@@ -224,7 +263,11 @@ async fn run_graphql_value_with_client(
             .or_else(|| body.get("message").and_then(Value::as_str))
             .map(str::to_string)
             .unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
-        return ApiResultValue::Failure { error, code: None };
+        return ApiResultValue::Failure {
+            error,
+            code: None,
+            existing_simfile_id: None,
+        };
     }
 
     if let Some(error) = body
@@ -244,9 +287,15 @@ async fn run_graphql_value_with_client(
             .as_ref()
             .map(|code| format!("{code}: {message}"))
             .unwrap_or_else(|| message.to_string());
+        let existing_simfile_id = error
+            .pointer("/extensions/existingSimfileId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
         return ApiResultValue::Failure {
             error: formatted,
             code,
+            existing_simfile_id,
         };
     }
 
@@ -762,6 +811,526 @@ pub async fn fetch_cloud_song_charts(app: AppHandle, cloud_song_id: Value) -> Re
     let base_url = api_base_url_from_env()?;
     let token = current_session_token(&app.state::<AuthState>()).await?;
     fetch_cloud_song_charts_impl(&base_url, &token, cloud_song_id).await
+}
+
+// ---------------------------------------------------------------------------
+// HPA-1191 Drive backup linkage (owner-only GraphQL operations over the
+// existing Bearer helpers; no direct renderer fetch, no CORS surface).
+// `setDriveBackupRoot` deliberately stays web-only — no command here sets it.
+// ---------------------------------------------------------------------------
+
+fn drive_field_error(value: &Value, field: &str) -> DesktopError {
+    DesktopError::Message(format!(
+        "Invalid Drive backup field {field}: {}",
+        value.get(field).unwrap_or(&Value::Null)
+    ))
+}
+
+fn drive_required_string(value: &Value, field: &str) -> Result<String> {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| drive_field_error(value, field))
+}
+
+fn drive_nullable_string(value: &Value, field: &str) -> Result<Option<String>> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(drive_field_error(value, field)),
+    }
+}
+
+fn drive_required_bool(value: &Value, field: &str) -> Result<bool> {
+    value
+        .get(field)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| drive_field_error(value, field))
+}
+
+pub(crate) fn drive_backup_status_from_graphql(value: &Value) -> Result<DriveBackupStatusInfo> {
+    Ok(DriveBackupStatusInfo {
+        status: drive_required_string(value, "status")?,
+        has_google_account: drive_required_bool(value, "hasGoogleAccount")?,
+        has_drive_readonly_scope: drive_required_bool(value, "hasDriveReadonlyScope")?,
+        has_refresh_token: drive_required_bool(value, "hasRefreshToken")?,
+        has_usable_access_token: drive_required_bool(value, "hasUsableAccessToken")?,
+        google_account_row_id: drive_nullable_string(value, "googleAccountRowId")?,
+        backup_root_folder_id: drive_nullable_string(value, "backupRootFolderId")?,
+        backup_root_folder_name: drive_nullable_string(value, "backupRootFolderName")?,
+    })
+}
+
+pub(crate) fn simfile_drive_backup_from_graphql(value: &Value) -> Result<SimfileDriveBackupInfo> {
+    Ok(SimfileDriveBackupInfo {
+        simfile_id: drive_required_string(value, "simfileId")?,
+        folder_id: drive_required_string(value, "folderId")?,
+        folder_name: drive_nullable_string(value, "folderName")?,
+        status: drive_required_string(value, "status")?,
+    })
+}
+
+fn discovery_result_from_graphql(value: &Value) -> Result<DriveBackupDiscoveryResult> {
+    let candidates = value
+        .get("candidates")
+        .and_then(Value::as_array)
+        .ok_or_else(|| drive_field_error(value, "candidates"))?
+        .iter()
+        .map(|candidate| {
+            Ok(DriveFolderCandidate {
+                folder_id: drive_required_string(candidate, "folderId")?,
+                folder_name: drive_required_string(candidate, "folderName")?,
+                linked_simfile_id: drive_nullable_string(candidate, "linkedSimfileId")?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(DriveBackupDiscoveryResult {
+        path: drive_required_string(value, "path")?,
+        status: drive_required_string(value, "status")?,
+        folder_id: drive_nullable_string(value, "folderId")?,
+        folder_name: drive_nullable_string(value, "folderName")?,
+        linked_simfile_id: drive_nullable_string(value, "linkedSimfileId")?,
+        candidates,
+    })
+}
+
+pub(crate) async fn drive_backup_status_impl(
+    base_url: &str,
+    token: &str,
+    account_id: Option<String>,
+) -> Result<DriveBackupStatusInfo> {
+    let data = graphql_data_with_url(
+        base_url,
+        token,
+        DRIVE_BACKUP_STATUS_QUERY,
+        json!({ "accountId": account_id }),
+    )
+    .await?;
+    let status = data
+        .get("driveBackupStatus")
+        .filter(|status| !status.is_null())
+        .ok_or_else(|| {
+            DesktopError::Message("Invalid driveBackupStatus in API response".to_string())
+        })?;
+    drive_backup_status_from_graphql(status)
+}
+
+#[tauri::command]
+pub async fn drive_backup_status(
+    app: AppHandle,
+    account_id: Option<String>,
+) -> Result<DriveBackupStatusInfo> {
+    let base_url = api_base_url_from_env()?;
+    let token = current_session_token(&app.state::<AuthState>()).await?;
+    drive_backup_status_impl(&base_url, &token, account_id).await
+}
+
+pub(crate) async fn simfile_drive_backup_impl(
+    base_url: &str,
+    token: &str,
+    simfile_id: &str,
+) -> Result<Option<SimfileDriveBackupInfo>> {
+    let data = graphql_data_with_url(
+        base_url,
+        token,
+        SIMFILE_DRIVE_BACKUP_QUERY,
+        json!({ "simfileId": simfile_id }),
+    )
+    .await?;
+    match data.get("simfileDriveBackup") {
+        Some(Value::Null) | None => Ok(None),
+        Some(backup) => Ok(Some(simfile_drive_backup_from_graphql(backup)?)),
+    }
+}
+
+#[tauri::command]
+pub async fn simfile_drive_backup(
+    app: AppHandle,
+    simfile_id: String,
+) -> Result<Option<SimfileDriveBackupInfo>> {
+    let base_url = api_base_url_from_env()?;
+    let token = current_session_token(&app.state::<AuthState>()).await?;
+    simfile_drive_backup_impl(&base_url, &token, &simfile_id).await
+}
+
+/// Computes the POSIX relative path of a local song folder against the native
+/// trusted workspace root. The path is canonicalized inside the workspace in
+/// Rust (never substring math on renderer input), so traversal/symlink
+/// escapes are rejected before anything reaches the API. Only the relative
+/// POSIX path is ever sent; absolute paths stay on this machine.
+pub(crate) async fn relative_posix_path_within_workspace(
+    song_path: &str,
+    workspace_root: &std::path::Path,
+) -> Result<String> {
+    let root_string = workspace_root.to_string_lossy().into_owned();
+    let canonical_target =
+        crate::filesystem::canonicalize_within_workspace(song_path, Some(&root_string)).await?;
+    let canonical_root =
+        crate::filesystem::simplify_canonical_path(fs::canonicalize(workspace_root).await?);
+    let relative = canonical_target
+        .strip_prefix(&canonical_root)
+        .map_err(|_| DesktopError::Message("Path is outside the workspace".to_string()))?;
+    if relative.as_os_str().is_empty() {
+        return Err(DesktopError::Message(
+            "Song path is the workspace root itself".to_string(),
+        ));
+    }
+    let mut segments = Vec::new();
+    for component in relative.components() {
+        let segment = component
+            .as_os_str()
+            .to_str()
+            .ok_or_else(|| DesktopError::Message("Song path is not valid UTF-8".to_string()))?;
+        if segment.is_empty() || segment == ".." {
+            return Err(DesktopError::Message(
+                "Path is outside the workspace".to_string(),
+            ));
+        }
+        segments.push(segment);
+    }
+    Ok(segments.join("/"))
+}
+
+/// Test-only convenience wrapper (the command passes its trusted
+/// account/workspace snapshot to the guarded variant directly).
+#[cfg(test)]
+pub(crate) async fn discover_backup_folders_impl(
+    base_url: &str,
+    token: &str,
+    song_paths: &[String],
+    workspace_root: &std::path::Path,
+) -> Result<Vec<DriveBackupDiscoveryResult>> {
+    discover_backup_folders_impl_guarded(base_url, token, song_paths, workspace_root, None, None)
+        .await
+}
+
+/// Chunk-guarded discovery: `guard` (when present) is re-evaluated before
+/// EVERY chunk against the account/workspace snapshot captured at command
+/// start. A change mid-batch aborts with an error instead of merging
+/// chunks issued under different roots/accounts into one result set —
+/// callers must rediscover under the new snapshot.
+///
+/// Each chunk response carries the server-side account+root snapshot it was
+/// computed against (`discoverBackupFolders` page). The first observed
+/// snapshot becomes the reference; every later chunk must match it exactly.
+/// A missing/malformed snapshot is treated as a mismatch, never as a
+/// disabled guard, so callers rediscover.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn discover_backup_folders_impl_guarded(
+    base_url: &str,
+    token: &str,
+    song_paths: &[String],
+    workspace_root: &std::path::Path,
+    guard: Option<&(dyn Fn() -> bool + Send + Sync)>,
+    settings_snapshot: Option<(&str, &str)>,
+) -> Result<Vec<DriveBackupDiscoveryResult>> {
+    // Paths that fail native containment never reach the API; they come back
+    // per-path INVALID (echoing the local input) so one bad entry cannot
+    // poison the whole loaded-library batch.
+    let mut results: Vec<Option<DriveBackupDiscoveryResult>> = vec![None; song_paths.len()];
+    let mut valid: Vec<(usize, String)> = Vec::new();
+    for (index, song_path) in song_paths.iter().enumerate() {
+        match relative_posix_path_within_workspace(song_path, workspace_root).await {
+            Ok(relative) => valid.push((index, relative)),
+            Err(_) => {
+                results[index] = Some(DriveBackupDiscoveryResult {
+                    path: song_path.clone(),
+                    status: "INVALID".to_string(),
+                    folder_id: None,
+                    folder_name: None,
+                    linked_simfile_id: None,
+                    candidates: Vec::new(),
+                });
+            }
+        }
+    }
+    // The API rejects batches over 1,000 paths (DISCOVERY_MAX_PATHS), so
+    // large libraries are sent as sequential chunks of at most that many —
+    // one batched GraphQL request per chunk — and merged back by input index.
+    // Reference snapshot: the optional expected pair is a strict lower
+    // bound; otherwise the first chunk's server snapshot becomes the
+    // reference. Later chunks must match exactly.
+    let mut reference_snapshot: Option<(String, String)> =
+        settings_snapshot.map(|(account, root)| (account.to_string(), root.to_string()));
+    for chunk in valid.chunks(DISCOVERY_CHUNK_SIZE) {
+        if let Some(guard) = guard {
+            if !guard() {
+                return Err(DesktopError::Message(
+                    "Drive backup account or workspace changed during discovery; retry".to_string(),
+                ));
+            }
+        }
+        let paths: Vec<&str> = chunk
+            .iter()
+            .map(|(_, relative)| relative.as_str())
+            .collect();
+        let result = graphql_result_with_url(
+            base_url,
+            token,
+            DISCOVER_BACKUP_FOLDERS_QUERY,
+            json!({ "paths": paths }),
+        )
+        .await?;
+        let data = match result {
+            ApiResultValue::Success { data } => data,
+            ApiResultValue::Failure { error, .. } => {
+                return Err(DesktopError::Message(error));
+            }
+        };
+        let page = data
+            .get("discoverBackupFolders")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                DesktopError::Message("Invalid discoverBackupFolders in API response".to_string())
+            })?;
+        let chunk_account = page
+            .get("googleAccountRowId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty());
+        let chunk_root = page
+            .get("backupRootFolderId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty());
+        let (Some(chunk_account), Some(chunk_root)) = (chunk_account, chunk_root) else {
+            // Missing snapshot is a mismatch: never merge unbound chunks.
+            return Err(DesktopError::Message(
+                "Drive backup configuration unavailable during discovery; retry".to_string(),
+            ));
+        };
+        match &reference_snapshot {
+            Some((expected_account, expected_root))
+                if expected_account == chunk_account && expected_root == chunk_root => {}
+            Some(_) => {
+                return Err(DesktopError::Message(
+                    "Drive backup configuration changed during discovery; retry".to_string(),
+                ));
+            }
+            None => {
+                reference_snapshot = Some((chunk_account.to_string(), chunk_root.to_string()));
+            }
+        }
+        let rows = page
+            .get("results")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                DesktopError::Message("Invalid discoverBackupFolders in API response".to_string())
+            })?;
+        if rows.len() != chunk.len() {
+            return Err(DesktopError::Message(
+                "Invalid discoverBackupFolders in API response".to_string(),
+            ));
+        }
+        for ((index, _), row) in chunk.iter().zip(rows.iter()) {
+            results[*index] = Some(discovery_result_from_graphql(row)?);
+        }
+    }
+    Ok(results
+        .into_iter()
+        .map(|result| result.expect("every discovery slot filled"))
+        .collect())
+}
+
+#[tauri::command]
+pub async fn discover_backup_folders(
+    app: AppHandle,
+    state: State<'_, WorkspaceRootState>,
+    song_paths: Vec<String>,
+) -> Result<Vec<DriveBackupDiscoveryResult>> {
+    let workspace_root = state.current()?;
+    let base_url = api_base_url_from_env()?;
+    // One locked snapshot binds the whole batch: token owner/generation
+    // plus this trusted root. Re-checked before every chunk below.
+    let auth_state = app.state::<AuthState>();
+    let (token, epoch) = auth_state.current_session_token_and_epoch().await?;
+    let generation = epoch.generation();
+    let auth_snapshot = (*auth_state).clone();
+    let workspace_snapshot: &WorkspaceRootState = &state;
+    let root_snapshot = workspace_root.clone();
+    let guard = move || {
+        auth_snapshot.matches_generation(generation)
+            && workspace_snapshot
+                .current_optional()
+                .as_deref()
+                .is_some_and(|current| current == root_snapshot.as_path())
+    };
+    // Server-side account/root snapshots arrive in each discovery chunk
+    // response; the first becomes the reference and every later chunk must
+    // match exactly (missing snapshots are rejected). No separate status
+    // round trip is needed.
+    discover_backup_folders_impl_guarded(
+        &base_url,
+        &token,
+        &song_paths,
+        &workspace_root,
+        Some(&guard),
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn link_backup_folder_impl(
+    base_url: &str,
+    token: &str,
+    simfile_id: &str,
+    folder_id: &str,
+    replace: bool,
+) -> Result<LinkBackupFolderResult> {
+    let result = graphql_result_with_url(
+        base_url,
+        token,
+        LINK_BACKUP_FOLDER_MUTATION,
+        json!({ "simfileId": simfile_id, "folderId": folder_id, "replace": replace }),
+    )
+    .await?;
+    let existing_simfile_id = match &result {
+        ApiResultValue::Failure {
+            existing_simfile_id,
+            ..
+        } => existing_simfile_id.clone(),
+        ApiResultValue::Success { .. } => None,
+    };
+    match result.success_data() {
+        Ok(data) => {
+            let backup = data
+                .get("linkBackupFolder")
+                .filter(|backup| !backup.is_null())
+                .ok_or_else(|| {
+                    DesktopError::Message("Invalid linkBackupFolder in API response".to_string())
+                })?;
+            Ok(LinkBackupFolderResult {
+                success: true,
+                data: Some(simfile_drive_backup_from_graphql(backup)?),
+                error: None,
+                code: None,
+                existing_simfile_id: None,
+            })
+        }
+        Err((error, code)) => Ok(LinkBackupFolderResult {
+            success: false,
+            data: None,
+            error: Some(error),
+            code,
+            existing_simfile_id,
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn link_backup_folder(
+    app: AppHandle,
+    simfile_id: String,
+    folder_id: String,
+    replace: bool,
+) -> Result<LinkBackupFolderResult> {
+    let base_url = api_base_url_from_env()?;
+    let token = current_session_token(&app.state::<AuthState>()).await?;
+    link_backup_folder_impl(&base_url, &token, &simfile_id, &folder_id, replace).await
+}
+
+pub(crate) async fn unlink_backup_folder_impl(
+    base_url: &str,
+    token: &str,
+    simfile_id: &str,
+) -> Result<bool> {
+    let data = graphql_data_with_url(
+        base_url,
+        token,
+        UNLINK_BACKUP_FOLDER_MUTATION,
+        json!({ "simfileId": simfile_id }),
+    )
+    .await?;
+    if data.get("unlinkBackupFolder").is_none() {
+        return Err(DesktopError::Message(
+            "Invalid unlinkBackupFolder in API response".to_string(),
+        ));
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn unlink_backup_folder(app: AppHandle, simfile_id: String) -> Result<bool> {
+    let base_url = api_base_url_from_env()?;
+    let token = current_session_token(&app.state::<AuthState>()).await?;
+    unlink_backup_folder_impl(&base_url, &token, &simfile_id).await
+}
+
+/// Metadata-only draft creation. Unlike `create_simfile_record_impl` this
+/// never reads local files and never uploads previews — the input carries no
+/// song path at all.
+pub(crate) async fn create_linked_draft_impl(
+    base_url: &str,
+    token: &str,
+    draft: CreateLinkedDraftInput,
+) -> Result<CreateLinkedDraftResult> {
+    let result = run_graphql_value(
+        base_url,
+        token,
+        &graphql_document(CREATE_LINKED_DRAFT_MUTATION),
+        json!({
+            "title": draft.title,
+            "artist": draft.artist,
+            "bpm": draft.bpm,
+            "displayId": draft.display_id,
+            "folderId": draft.folder_id,
+            "dtxFiles": draft.levels,
+        }),
+    )
+    .await;
+    let existing_simfile_id = match &result {
+        ApiResultValue::Failure {
+            existing_simfile_id,
+            ..
+        } => existing_simfile_id.clone(),
+        ApiResultValue::Success { .. } => None,
+    };
+    let data = match result.success_data() {
+        Ok(data) => data,
+        Err((error, code)) => {
+            return Ok(CreateLinkedDraftResult {
+                success: false,
+                simfile_id: None,
+                data: None,
+                error: Some(error),
+                code,
+                existing_simfile_id,
+            });
+        }
+    };
+    let simfile = data
+        .get("createLinkedDraft")
+        .filter(|simfile| !simfile.is_null())
+        .ok_or_else(|| {
+            DesktopError::Message("Invalid createLinkedDraft in API response".to_string())
+        })?;
+    let parsed = crate::simfile::native_simfile_from_graphql(simfile)?;
+    let simfile_id = parsed.id.to_string();
+    Ok(CreateLinkedDraftResult {
+        success: true,
+        simfile_id: Some(simfile_id),
+        data: Some(parsed),
+        error: None,
+        code: None,
+        existing_simfile_id: None,
+    })
+}
+
+#[tauri::command]
+pub async fn create_linked_draft(
+    app: AppHandle,
+    draft: CreateLinkedDraftInput,
+    expected_owner_id: String,
+) -> Result<CreateLinkedDraftResult> {
+    let base_url = api_base_url_from_env()?;
+    // Atomically bind the bearer to the expected owner from the same
+    // native session snapshot: a switch between the renderer invoke and
+    // token acquisition refuses here instead of creating under the new
+    // account while pending recovery stays bound to the old one.
+    let token = app
+        .state::<AuthState>()
+        .current_session_token_for_user(&expected_owner_id)
+        .await?;
+    create_linked_draft_impl(&base_url, &token, draft).await
 }
 
 /// Cheap defense-in-depth validation of the upload_scores payload at the IPC

@@ -34,6 +34,9 @@ vi.mock('../stores/authStore', () => ({
 	}
 }));
 
+const mockLinkingService = vi.hoisted(() => ({ invalidateRestoreOfferSet: vi.fn() }));
+vi.mock('./linkingService', () => ({ linkingService: mockLinkingService }));
+
 vi.mock('./sessionStorage', () => ({
 	storeSessionData: vi.fn(),
 	getStoredSessionData: vi.fn(),
@@ -48,7 +51,9 @@ vi.mock('../stores/workspaceStore', () => ({
 			callback({ treeStructure: [], path: null });
 			return vi.fn();
 		}),
-		setTreeStructure: vi.fn()
+		setTreeStructure: vi.fn(),
+		clearDriveCandidates: vi.fn(),
+		setDriveRestoreCandidates: vi.fn()
 	}
 }));
 
@@ -493,6 +498,16 @@ describe('authService', () => {
 			);
 		});
 
+		it('clears validated Drive restore offers on logout', async () => {
+			await authService.logout();
+
+			// Offers are bound to the signed-out account's validation scope:
+			// they must never survive into a later account's session, and
+			// in-flight confirmations are superseded.
+			expect(mockLinkingService.invalidateRestoreOfferSet).toHaveBeenCalledOnce();
+			expect(vi.mocked(workspaceStore).setDriveRestoreCandidates).toHaveBeenCalledWith([]);
+		});
+
 		it('removes cloud linkages from the workspace tree', async () => {
 			const treeNode = {
 				name: 'song-folder',
@@ -516,6 +531,9 @@ describe('authService', () => {
 					expect.objectContaining({ linkedSimFileId: null, linkedSimFile: null })
 				])
 			);
+			// Discovery candidates are dropped on logout while durable
+			// device links (native preferences) and v2 candidate ids survive.
+			expect(workspaceStore.clearDriveCandidates).toHaveBeenCalledOnce();
 		});
 
 		it('refuses a new login while logout is still canceling and allows it after', async () => {

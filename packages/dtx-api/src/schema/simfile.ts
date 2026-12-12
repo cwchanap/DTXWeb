@@ -550,7 +550,10 @@ builder.mutationField('createSimfile', (t) =>
 			ctx.inventoryLoader.clear(simfile.id);
 			ctx.inventoryExistenceLoader.clear(simfile.id);
 			ctx.chartLoader.clear(simfile.id);
-			return { ...simfile, dtxFiles };
+			// Never carry the private backup source into the general projection.
+			const { googleDriveSourceFolderId: omittedSource, ...general } = simfile;
+			void omittedSource;
+			return { ...general, dtxFiles };
 		}
 	})
 );
@@ -774,7 +777,10 @@ builder.mutationField('updateSimfile', (t) =>
 				ctx.inventoryLoader.clear(numeric);
 				ctx.inventoryExistenceLoader.clear(numeric);
 				ctx.chartLoader.clear(numeric);
-				return full ?? { ...updatedRow, dtxFiles: [] };
+				if (full) return full;
+				const { googleDriveSourceFolderId: omittedSource, ...general } = updatedRow;
+				void omittedSource;
+				return { ...general, dtxFiles: [] };
 			} catch (err) {
 				if (err instanceof Error && err.message.includes('not found')) {
 					throw new GraphQLError('Simfile not found', {

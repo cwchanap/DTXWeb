@@ -1,6 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { drizzle, type DrizzleD1Database } from 'drizzle-orm/d1';
-import type { SQLiteUpdateSetSource } from 'drizzle-orm/sqlite-core';
+import type { SQLiteColumn, SQLiteUpdateSetSource } from 'drizzle-orm/sqlite-core';
 import {
 	type SQL,
 	and,
@@ -16,7 +16,17 @@ import {
 	sql
 } from 'drizzle-orm';
 import { escapeLikePattern } from '../lib/escapeLikePattern';
-import { chartScores, dtxFiles, scores, simfileObjects, simfiles, userProfiles } from './schema';
+import { account as authAccount } from '../auth/schema';
+import type { GoogleAccountRow } from '../auth/driveToken';
+import {
+	chartScores,
+	driveBackupSettings,
+	dtxFiles,
+	scores,
+	simfileObjects,
+	simfiles,
+	userProfiles
+} from './schema';
 
 const drizzleSchema = {
 	simfiles,
@@ -24,7 +34,8 @@ const drizzleSchema = {
 	userProfiles,
 	chartScores,
 	scores,
-	simfileObjects
+	simfileObjects,
+	driveBackupSettings
 };
 
 export const createDrizzleDb = (db: D1Database): DrizzleD1Database<typeof drizzleSchema> =>
@@ -37,23 +48,93 @@ export type UserProfileRow = typeof userProfiles.$inferSelect;
 export type ChartScoreRow = typeof chartScores.$inferSelect;
 export type ScoreRow = typeof scores.$inferSelect;
 export type SimfileObjectRow = typeof simfileObjects.$inferSelect;
+export type DriveBackupSettingsRow = typeof driveBackupSettings.$inferSelect;
 
 type DtxFileSummary = Pick<DtxFileRow, 'id' | 'level' | 'label' | 'r2Key'>;
 
 /** Simfile with its chart rows. Published projections intentionally omit the
- * owner-only columns (userId/googleDriveFileId). */
-export type SimfileWithDtxFiles = Omit<SimfileRow, 'userId' | 'googleDriveFileId'> & {
+ * owner-only columns (userId/googleDriveFileId). The private backup source
+ * folder id (googleDriveSourceFolderId) is omitted entirely here — it is
+ * exposed only through the dedicated owner-only Drive backup operations. */
+export type SimfileWithDtxFiles = Omit<
+	SimfileRow,
+	'userId' | 'googleDriveFileId' | 'googleDriveSourceFolderId'
+> & {
 	userId?: string;
 	googleDriveFileId?: string | null;
 	dtxFiles: DtxFileSummary[];
 };
 
+/** Strips the private backup source from a full simfile row before it
+ * crosses into a general catalog projection. */
+const withoutDriveSource = (row: SimfileRow): Omit<SimfileRow, 'googleDriveSourceFolderId'> => {
+	const { googleDriveSourceFolderId: omitted, ...rest } = row;
+	void omitted;
+	return rest;
+};
+
+/** Snapshot of the owner's Drive backup settings a link/draft validated
+ * against. Guarded writes only proceed while this exact account+root pair
+ * is still the current settings row (fix round 1: closing the
+ * validation→write window where settings could change underneath). */
+export type DriveBackupSettingsGuard = {
+	userId: string;
+	googleAccountRowId: string;
+	backupRootFolderId: string;
+	/**
+	 * Full credential state the live token was bound to. When present, the
+	 * guarded write re-checks it in the SAME statement (EXISTS on the auth
+	 * account row), so a reset/reconnect that lands between live validation
+	 * and the write fails the write instead of persisting under a
+	 * superseded grant.
+	 */
+	credentialSnapshot?: GoogleAccountRow;
+};
+
+/** `column IS value`, or `column IS NULL` for a null snapshot field. */
+const eqOrNullColumn = (column: SQLiteColumn, value: unknown): SQL =>
+	value === null || value === undefined ? isNull(column) : eq(column, value as never);
+
+/** Account-row predicate matching the exact credential snapshot. */
+const credentialSnapshotCondition = (snapshot: GoogleAccountRow): SQL => {
+	const condition = and(
+		eq(authAccount.id, snapshot.id),
+		eq(authAccount.userId, snapshot.userId),
+		eqOrNullColumn(authAccount.scope, snapshot.scope),
+		eqOrNullColumn(authAccount.accessToken, snapshot.accessToken),
+		eqOrNullColumn(authAccount.refreshToken, snapshot.refreshToken),
+		eqOrNullColumn(authAccount.idToken, snapshot.idToken),
+		eqOrNullColumn(authAccount.accessTokenExpiresAt, snapshot.accessTokenExpiresAt),
+		eqOrNullColumn(authAccount.refreshTokenExpiresAt, snapshot.refreshTokenExpiresAt),
+		eqOrNullColumn(authAccount.updatedAt, snapshot.updatedAt)
+	);
+	return condition ?? sql`0 = 1`;
+};
+
+/** EXISTS predicate for embedding the credential snapshot in writes. */
+const credentialSnapshotExists = (snapshot: GoogleAccountRow): SQL =>
+	sql`EXISTS (SELECT 1 FROM ${authAccount} WHERE ${credentialSnapshotCondition(snapshot)})`;
+
 /** Narrow create payload: Google Drive ownership columns are only writable by
- * updateSimfileDriveFile. */
+ * updateSimfileDriveFile; the backup source is writable only by the
+ * dedicated draft/link operations (Task 2) via the optional field below —
+ * the general createSimfile mutation never sets it. */
 export type SimfileInsert = Omit<
 	typeof simfiles.$inferInsert,
-	'id' | 'googleDriveFileId' | 'isPublished' | 'createdAt' | 'updatedAt' | 'r2PreviewKey'
-> & { isPublished?: boolean };
+	| 'id'
+	| 'googleDriveFileId'
+	| 'googleDriveSourceFolderId'
+	| 'isPublished'
+	| 'createdAt'
+	| 'updatedAt'
+	| 'r2PreviewKey'
+> & {
+	isPublished?: boolean;
+	googleDriveSourceFolderId?: string | null;
+	/** When set (dedicated draft path only), the insert is guarded by this
+	 * settings snapshot via INSERT ... SELECT ... WHERE settings match. */
+	driveBackupSettingsGuard?: DriveBackupSettingsGuard;
+};
 
 export type SimfileUpdate = Partial<
 	Omit<
@@ -61,6 +142,7 @@ export type SimfileUpdate = Partial<
 		| 'id'
 		| 'userId'
 		| 'googleDriveFileId'
+		| 'googleDriveSourceFolderId'
 		| 'isPublished'
 		| 'createdAt'
 		| 'updatedAt'
@@ -106,7 +188,7 @@ export const getSimfile = async (
 		.where(eq(dtxFiles.simfileId, id))
 		.orderBy(asc(dtxFiles.id));
 
-	return { ...row, dtxFiles: dtx };
+	return { ...withoutDriveSource(row), dtxFiles: dtx };
 };
 
 export const getSimfileOwner = async (
@@ -356,6 +438,63 @@ export const createSimfile = async (db: D1Database, data: SimfileInsert): Promis
 	const displayId = data.displayId ?? null;
 	// CASE + scalar subquery allocate the per-user display id atomically with
 	// the insert, so concurrent creates cannot read the same MAX().
+	const displayIdExpr = sql`CASE
+		WHEN ${displayId} IS NULL OR ${displayId} = 0
+			THEN COALESCE((SELECT MAX(${simfiles.displayId}) FROM ${simfiles} WHERE ${simfiles.userId} = ${data.userId}), 0) + 1
+		ELSE ${displayId}
+	END`;
+
+	// Guarded insert (dedicated draft path): INSERT ... SELECT reads the
+	// settings row at execution time, so the row is created only while the
+	// validated account+root snapshot is still current. Zero rows back means
+	// the configuration changed after validation — callers map this to a
+	// structured CONFLICT and nothing was written.
+	const guard = data.driveBackupSettingsGuard;
+	if (guard) {
+		const [guarded] = await orm
+			.insert(simfiles)
+			.select((qb) =>
+				qb
+					.select({
+						id: sql`NULL`.as('id'),
+						title: sql`${data.title ?? ''}`.as('title'),
+						artist: sql`${data.artist ?? ''}`.as('artist'),
+						bpm: sql`${data.bpm}`.as('bpm'),
+						userId: driveBackupSettings.userId,
+						isPublished: sql`${data.isPublished ? 1 : 0}`.as('is_published'),
+						displayId: displayIdExpr.as('display_id'),
+						downloadUrl: sql`${data.downloadUrl ?? null}`.as('download_url'),
+						googleDriveFileId: sql`NULL`.as('google_drive_file_id'),
+						googleDriveSourceFolderId:
+							sql`${data.googleDriveSourceFolderId ?? null}`.as(
+								'google_drive_source_folder_id'
+							),
+						previewUrl: sql`${data.previewUrl ?? null}`.as('preview_url'),
+						r2PreviewKey: sql`NULL`.as('r2_preview_key'),
+						videoPreviewUrl: sql`${data.videoPreviewUrl ?? null}`.as(
+							'video_preview_url'
+						),
+						publishDate: sql`${data.publishDate ?? now}`.as('publish_date'),
+						createdAt: sql`${now}`.as('created_at'),
+						updatedAt: sql`${now}`.as('updated_at')
+					})
+					.from(driveBackupSettings)
+					.where(
+						and(
+							eq(driveBackupSettings.userId, guard.userId),
+							eq(driveBackupSettings.googleAccountRowId, guard.googleAccountRowId),
+							eq(driveBackupSettings.backupRootFolderId, guard.backupRootFolderId),
+							guard.credentialSnapshot
+								? credentialSnapshotExists(guard.credentialSnapshot)
+								: undefined
+						)
+					)
+			)
+			.returning();
+		if (!guarded) throw new Error('Drive backup configuration changed');
+		return guarded;
+	}
+
 	const [result] = await orm
 		.insert(simfiles)
 		.values({
@@ -364,12 +503,9 @@ export const createSimfile = async (db: D1Database, data: SimfileInsert): Promis
 			bpm: data.bpm,
 			userId: data.userId,
 			isPublished: data.isPublished ? 1 : 0,
-			displayId: sql`CASE
-				WHEN ${displayId} IS NULL OR ${displayId} = 0
-					THEN COALESCE((SELECT MAX(${simfiles.displayId}) FROM ${simfiles} WHERE ${simfiles.userId} = ${data.userId}), 0) + 1
-				ELSE ${displayId}
-			END`,
+			displayId: displayIdExpr,
 			downloadUrl: data.downloadUrl ?? null,
+			googleDriveSourceFolderId: data.googleDriveSourceFolderId ?? null,
 			previewUrl: data.previewUrl ?? null,
 			videoPreviewUrl: data.videoPreviewUrl ?? null,
 			publishDate: data.publishDate ?? now,
@@ -512,6 +648,277 @@ export const deleteSimfile = async (db: D1Database, id: number): Promise<void> =
 	] as const);
 	const simfileResult = results[results.length - 1];
 	if (simfileResult.meta.changes === 0) throw new Error('Simfile not found');
+};
+
+// ---------------------------------------------------------------------------
+// Drive backup settings and source linkage (HPA-1191)
+// ---------------------------------------------------------------------------
+
+export const getDriveBackupSettings = async (
+	db: D1Database,
+	userId: string
+): Promise<DriveBackupSettingsRow | null> => {
+	const [row] = await createDrizzleDb(db)
+		.select()
+		.from(driveBackupSettings)
+		.where(eq(driveBackupSettings.userId, userId))
+		.limit(1);
+	return row ?? null;
+};
+
+/**
+ * Atomic settings write: the account row id and backup root always land
+ * together. When `credentialSnapshot` is supplied (production root-save),
+ * BOTH the update and the first insert carry the full credential predicate
+ * in the same statement: the settings row may still reference this exact
+ * account row only while that row still carries the snapshot the live token
+ * was bound to. A reset/reconnect between validation and write therefore
+ * matches zero rows and throws instead of persisting under a superseded
+ * grant.
+ */
+export const upsertDriveBackupSettings = async (
+	db: D1Database,
+	data: {
+		userId: string;
+		googleAccountRowId: string;
+		backupRootFolderId: string;
+		credentialSnapshot?: GoogleAccountRow;
+		/**
+		 * Exact settings snapshot read at request start (`null` = expected
+		 * absent). The write replaces THAT snapshot only, so an explicit
+		 * switch to another OWNED live account is allowed while a
+		 * concurrent settings change still surfaces as a conflict.
+		 * `undefined` keeps the legacy no-snapshot behavior (seeding).
+		 */
+		expectedSettings?: {
+			googleAccountRowId: string;
+			backupRootFolderId: string;
+		} | null;
+	}
+): Promise<DriveBackupSettingsRow> => {
+	const orm = createDrizzleDb(db);
+	const credentials = data.credentialSnapshot;
+
+	if (credentials) {
+		if (data.expectedSettings === undefined) {
+			// Legacy/seeding call: update only while the row still points at
+			// this credential's account, else insert when absent.
+			const existing = await getDriveBackupSettings(db, data.userId);
+			if (existing) {
+				const [updated] = await orm
+					.update(driveBackupSettings)
+					.set({
+						googleAccountRowId: data.googleAccountRowId,
+						backupRootFolderId: data.backupRootFolderId
+					})
+					.where(
+						and(
+							eq(driveBackupSettings.userId, data.userId),
+							eq(driveBackupSettings.googleAccountRowId, credentials.id),
+							credentialSnapshotExists(credentials)
+						)
+					)
+					.returning();
+				if (!updated) throw new Error('Drive backup grant changed');
+				return updated;
+			}
+		} else if (data.expectedSettings !== null) {
+			// Replaces the exact settings snapshot captured at request start
+			// (any owned live account is allowed), while the target account's
+			// credentials must independently still match the live snapshot.
+			const expected = data.expectedSettings;
+			const [updated] = await orm
+				.update(driveBackupSettings)
+				.set({
+					googleAccountRowId: data.googleAccountRowId,
+					backupRootFolderId: data.backupRootFolderId
+				})
+				.where(
+					and(
+						eq(driveBackupSettings.userId, data.userId),
+						eq(driveBackupSettings.googleAccountRowId, expected.googleAccountRowId),
+						eq(driveBackupSettings.backupRootFolderId, expected.backupRootFolderId),
+						credentialSnapshotExists(credentials)
+					)
+				)
+				.returning();
+			if (!updated) throw new Error('Drive backup settings changed');
+			return updated;
+		}
+		// Expected-absent (or legacy absent): the insert itself carries the
+		// credential predicate. A row appearing concurrently is a conflict.
+		try {
+			const [inserted] = await orm
+				.insert(driveBackupSettings)
+				.select((qb) =>
+					qb
+						.select({
+							userId: sql`${data.userId}`.as('user_id'),
+							googleAccountRowId: sql`${data.googleAccountRowId}`.as(
+								'google_account_row_id'
+							),
+							backupRootFolderId: sql`${data.backupRootFolderId}`.as(
+								'backup_root_folder_id'
+							)
+						})
+						.from(authAccount)
+						.where(credentialSnapshotCondition(credentials))
+				)
+				.returning();
+			if (!inserted) throw new Error('Drive backup grant changed');
+			return inserted;
+		} catch (error) {
+			if (error instanceof Error && /UNIQUE/i.test(error.message)) {
+				throw new Error('Drive backup settings changed');
+			}
+			throw error;
+		}
+	}
+
+	const [result] = await orm
+		.insert(driveBackupSettings)
+		.values({
+			userId: data.userId,
+			googleAccountRowId: data.googleAccountRowId,
+			backupRootFolderId: data.backupRootFolderId
+		})
+		.onConflictDoUpdate({
+			target: driveBackupSettings.userId,
+			set: {
+				googleAccountRowId: sql`excluded.google_account_row_id`,
+				backupRootFolderId: sql`excluded.backup_root_folder_id`
+			}
+		})
+		.returning();
+	if (!result) throw new Error('Failed to save Drive backup settings');
+	return result;
+};
+
+/**
+ * Owned-simfile backup source lookup for the dedicated owner operation.
+ * Returns null when the simfile does not exist or is not owned (callers
+ * distinguish via getSimfileOwner); the source id itself is null when the
+ * simfile is unlinked.
+ */
+export const getOwnedSimfileDriveSource = async (
+	db: D1Database,
+	simfileId: number,
+	userId: string
+): Promise<{ simfileId: number; googleDriveSourceFolderId: string | null } | null> => {
+	const [row] = await createDrizzleDb(db)
+		.select({
+			simfileId: simfiles.id,
+			googleDriveSourceFolderId: simfiles.googleDriveSourceFolderId
+		})
+		.from(simfiles)
+		.where(and(eq(simfiles.id, simfileId), eq(simfiles.userId, userId)))
+		.limit(1);
+	return row ?? null;
+};
+
+/**
+ * Batched owner lookup from backup source folder ids to simfile ids, for
+ * discovery results. Chunked at 99 ids per statement (userId bind leaves
+ * 99 of D1's 100 bound parameters).
+ */
+export const findSimfileIdsByDriveSourceFolderIds = async (
+	db: D1Database,
+	userId: string,
+	folderIds: string[]
+): Promise<Map<string, number>> => {
+	const result = new Map<string, number>();
+	const uniqueIds = [...new Set(folderIds)].filter((id) => id.length > 0);
+	if (uniqueIds.length === 0) return result;
+	const orm = createDrizzleDb(db);
+	const CHUNK_SIZE = 99;
+	for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+		const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+		const rows = await orm
+			.select({
+				id: simfiles.id,
+				googleDriveSourceFolderId: simfiles.googleDriveSourceFolderId
+			})
+			.from(simfiles)
+			.where(
+				and(eq(simfiles.userId, userId), inArray(simfiles.googleDriveSourceFolderId, chunk))
+			);
+		for (const row of rows) {
+			if (row.googleDriveSourceFolderId) result.set(row.googleDriveSourceFolderId, row.id);
+		}
+	}
+	return result;
+};
+
+/**
+ * Sets (or clears, with null) the private backup source folder for an owned
+ * simfile. Only the source column and updated_at change — archive id/URL,
+ * charts, scores and R2 inventory rows are untouched. The partial unique
+ * index on (user_id, source) rejects a folder already linked to another of
+ * the owner's simfiles; callers map that violation to a structured CONFLICT.
+ *
+ * The update is conditional (fix round 1): it only lands while the source
+ * still equals `expectedSourceFolderId` — the value the caller read before
+ * validating — and, when a settings guard is supplied, while that exact
+ * account+root snapshot is still the current settings row. Two concurrent
+ * links therefore cannot both succeed: the loser matches zero rows and this
+ * throws `Drive backup source changed` / `Drive backup configuration
+ * changed` (callers map both to structured CONFLICT) instead of silently
+ * overwriting the winner.
+ */
+export const setSimfileDriveSource = async (
+	db: D1Database,
+	simfileId: number,
+	userId: string,
+	sourceFolderId: string | null,
+	guard: { expectedSourceFolderId: string | null; settings?: DriveBackupSettingsGuard }
+): Promise<SimfileRow> => {
+	const conditions: SQL[] = [
+		eq(simfiles.id, simfileId),
+		eq(simfiles.userId, userId),
+		// IS (not =) so a null expected source matches only an unlinked row.
+		sql`${simfiles.googleDriveSourceFolderId} IS ${guard.expectedSourceFolderId}`
+	];
+	if (guard.settings) {
+		const settings = guard.settings;
+		conditions.push(
+			sql`EXISTS (SELECT 1 FROM ${driveBackupSettings} WHERE ${driveBackupSettings.userId} = ${settings.userId} AND ${driveBackupSettings.googleAccountRowId} = ${settings.googleAccountRowId} AND ${driveBackupSettings.backupRootFolderId} = ${settings.backupRootFolderId})`
+		);
+		if (settings.credentialSnapshot) {
+			conditions.push(credentialSnapshotExists(settings.credentialSnapshot));
+		}
+	}
+	const [result] = await createDrizzleDb(db)
+		.update(simfiles)
+		.set({
+			googleDriveSourceFolderId: sourceFolderId,
+			updatedAt: new Date().toISOString()
+		})
+		.where(and(...conditions))
+		.returning();
+	if (result) return result;
+
+	// Zero rows updated: either the row is gone/not owned, the source moved
+	// under us, or the settings snapshot is stale. Re-read to classify so
+	// callers can return the right CONFLICT instead of a false NOT_FOUND
+	// (mirrors updateSimfileDriveFile's guard handling).
+	const owned = await getOwnedSimfileDriveSource(db, simfileId, userId);
+	if (!owned) throw new Error('Simfile not found');
+	if (guard.settings) {
+		const current = await getDriveBackupSettings(db, userId);
+		if (
+			!current ||
+			current.googleAccountRowId !== guard.settings.googleAccountRowId ||
+			current.backupRootFolderId !== guard.settings.backupRootFolderId
+		) {
+			throw new Error('Drive backup configuration changed');
+		}
+		// Settings still match but the write was rejected: the only
+		// remaining guard is the credential snapshot.
+		if (guard.settings.credentialSnapshot) {
+			throw new Error('Drive backup grant changed');
+		}
+	}
+	throw new Error('Drive backup source changed');
 };
 
 // ---------------------------------------------------------------------------
@@ -1058,7 +1465,7 @@ export const listUserScoredSimfiles = async (
 		.map((id) => simfileById.get(id))
 		.filter((row): row is SimfileRow => !!row)
 		.map((row) => ({
-			...row,
+			...withoutDriveSource(row),
 			dtxFiles: dtxRows
 				.filter((d) => d.simfileId === row.id)
 				.map((d) => ({ id: d.id, level: d.level, label: d.label, r2Key: d.r2Key }))

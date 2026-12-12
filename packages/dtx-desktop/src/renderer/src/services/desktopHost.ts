@@ -2,14 +2,20 @@ import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { listen as tauriListen } from '@tauri-apps/api/event';
 import { getVersion, getTauriVersion } from '@tauri-apps/api/app';
 import type {
+	CreateLinkedDraftInput,
+	CreateLinkedDraftResult,
 	CreateSimfileRecordInput,
 	CreateSimfileRecordResult,
 	DesktopAuthSession,
 	DeviceAuthorizationAttempt,
 	DeviceAuthorizationPoll,
+	DriveBackupDiscoveryResult,
+	DriveBackupStatusInfo,
 	DtxParseResult,
 	FetchCloudSongResult,
 	FetchUserSimfilesResult,
+	LinkBackupFolderResult,
+	SimfileDriveBackupInfo,
 	UpdateSimfileRecordInput,
 	UpdateSimfileRecordResult
 } from '$lib/lib/generated/native-api-contracts';
@@ -321,6 +327,49 @@ export const desktopHost = {
 	openExternalUrl: async (url: string): Promise<void> =>
 		await sendHost('open_external_url', { url }),
 
+	// Opens the fixed web account page for Drive backup setup. Native builds
+	// the URL from the configured web origin; no token travels in it.
+	openAccountDriveSettings: async (): Promise<void> =>
+		await invokeHost<void>('open_account_drive_settings'),
+
+	getDriveBackupStatus: async (accountId?: string): Promise<DriveBackupStatusInfo> =>
+		await invokeHost<DriveBackupStatusInfo>('drive_backup_status', {
+			accountId: accountId ?? null
+		}),
+
+	// Native canonicalizes each local song path against the trusted workspace
+	// root and sends POSIX relative paths only; outside paths return INVALID.
+	discoverBackupFolders: async (songPaths: string[]): Promise<DriveBackupDiscoveryResult[]> =>
+		await invokeHost<DriveBackupDiscoveryResult[]>('discover_backup_folders', { songPaths }),
+
+	simfileDriveBackup: async (simfileId: string): Promise<SimfileDriveBackupInfo | null> =>
+		await invokeHost<SimfileDriveBackupInfo | null>('simfile_drive_backup', { simfileId }),
+
+	linkBackupFolder: async (params: {
+		simfileId: string;
+		folderId: string;
+		replace: boolean;
+	}): Promise<LinkBackupFolderResult> =>
+		await invokeHost<LinkBackupFolderResult>('link_backup_folder', params),
+
+	unlinkBackupFolder: async (simfileId: string): Promise<boolean> =>
+		await invokeHost<boolean>('unlink_backup_folder', { simfileId }),
+
+	// Metadata-only draft: no local previews are uploaded (unlike
+	// createSimfileRecord), and the legacy publisher stays untouched.
+	// `expectedOwnerId` is the owner captured before the invoke: native
+	// verifies it against the same session snapshot the bearer comes from
+	// and refuses on mismatch, so a mid-invoke account switch cannot
+	// create under the new account while recovery stays bound to the old.
+	createLinkedDraft: async (
+		draft: CreateLinkedDraftInput,
+		expectedOwnerId: string
+	): Promise<CreateLinkedDraftResult> =>
+		await invokeHost<CreateLinkedDraftResult>('create_linked_draft', {
+			draft,
+			expectedOwnerId
+		}),
+
 	openFolder: async (folderPath: string): Promise<OpenFolderResult> =>
 		await invokeHost<OpenFolderResult>('open_folder', { folderPath }),
 
@@ -413,6 +462,60 @@ export const desktopHost = {
 
 	writeScoreSongLinks: async (links: Record<string, string>): Promise<void> =>
 		await sendHost('write_score_song_links', { links }),
+
+	// Scoped manual workspace song links: native derives the owner and
+	// trusted root itself. On writes the renderer passes the owner/root it
+	// captured before its awaited work as EXPECTED scope only — native
+	// compares them against the currently derived scope and refuses the
+	// write on mismatch, so renderer values are never identity.
+	readWorkspaceSongLinks: async (songPaths: string[]): Promise<Record<string, string>> =>
+		await invokeHost<Record<string, string>>('read_workspace_song_links', { songPaths }),
+
+	setWorkspaceSongLink: async (
+		songPath: string,
+		simfileId: string,
+		expectedOwnerId: string,
+		expectedWorkspaceRoot: string
+	): Promise<void> =>
+		await invokeHost<void>('set_workspace_song_link', {
+			songPath,
+			simfileId,
+			expectedOwnerId,
+			expectedWorkspaceRoot
+		}),
+
+	// Conditional retain set: writes only when the entry is absent or
+	// already points at simfileId. Resolves 'set', or 'changed' when a
+	// newer association exists (which is preserved, never overwritten).
+	setWorkspaceSongLinkIfCurrent: async (
+		songPath: string,
+		simfileId: string,
+		expectedOwnerId: string,
+		expectedWorkspaceRoot: string
+	): Promise<string> =>
+		await invokeHost<string>('set_workspace_song_link_if_current', {
+			songPath,
+			simfileId,
+			expectedOwnerId,
+			expectedWorkspaceRoot
+		}),
+
+	// Conditional remove: only deletes the entry when it still points at
+	// expectedSimfileId AND the natively derived scope still matches the
+	// initiating expected owner/root (native refuses otherwise).
+	// Resolves 'removed' | 'absent' | 'changed'.
+	removeWorkspaceSongLink: async (
+		songPath: string,
+		expectedSimfileId: string | undefined,
+		expectedOwnerId: string,
+		expectedWorkspaceRoot: string
+	): Promise<string> =>
+		await invokeHost<string>('remove_workspace_song_link', {
+			songPath,
+			expectedSimfileId: expectedSimfileId ?? null,
+			expectedOwnerId,
+			expectedWorkspaceRoot
+		}),
 
 	fetchCloudSong: async (cloudSongId: string): Promise<FetchCloudSongResult> =>
 		await invokeHost<FetchCloudSongResult>('fetch_cloud_song', { cloudSongId }),

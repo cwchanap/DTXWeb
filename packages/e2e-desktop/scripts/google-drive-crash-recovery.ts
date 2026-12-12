@@ -283,6 +283,27 @@ const seedRendererState = async (
 	if (installedDocumentToken !== previousDocumentToken) {
 		throw new Error('Failed to install the crash-recovery pre-refresh document token');
 	}
+	// Identity via durable native song_links (the v2 cache above is now
+	// display-only and joined by id after the native link is read).
+	await session.tauri.execute<void, [string, string, string, string]>(
+		(
+			{ core },
+			targetSongPath: string,
+			targetSimfileId: string,
+			targetExpectedOwnerId: string,
+			targetExpectedWorkspaceRoot: string
+		) =>
+			core.invoke('set_workspace_song_link', {
+				songPath: targetSongPath,
+				simfileId: targetSimfileId,
+				expectedOwnerId: targetExpectedOwnerId,
+				expectedWorkspaceRoot: targetExpectedWorkspaceRoot
+			}) as unknown as void,
+		fixture.songFolder,
+		simfileId,
+		e2eUserId,
+		fixture.workspaceRoot
+	);
 	await session.refresh();
 	await waitForReloadedWorkspace(session, previousDocumentToken);
 };

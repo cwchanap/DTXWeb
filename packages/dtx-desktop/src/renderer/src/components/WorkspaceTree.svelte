@@ -6,11 +6,9 @@
 		FolderOpen,
 		Loader,
 		Music,
-		Link,
-		Unlink
+		Link
 	} from '@lucide/svelte';
 	import { workspaceService } from '../services/workspaceService';
-	import { linkingService } from '../services/linkingService';
 	import type { TreeNode } from '../stores/workspaceStore';
 	import WorkspaceTree from './WorkspaceTree.svelte';
 
@@ -45,10 +43,8 @@
 		workspaceService.selectSong(song);
 	};
 
-	const handleUnlinkFolder = (event: Event, node: TreeNode) => {
-		event.stopPropagation(); // Prevent triggering the folder click
-		linkingService.unlinkSimFileFromFolder(node.path);
-	};
+	// No inline unlink: unlinking (with its R2-only retain choice) lives in
+	// SongDetails, where the full association context is visible.
 
 	const getIndentStyle = (level: number) => {
 		return `padding-left: ${level * 20}px`;
@@ -111,18 +107,6 @@
 					</div>
 				{/if}
 			</button>
-
-			<!-- Unlink Button (outside main button) -->
-			{#if node.containsDtxFiles && node.linkedSimFileId}
-				<button
-					class="border-red/40 bg-red/10 text-red hover:bg-red/20 flex h-5 w-5 items-center justify-center rounded-full"
-					onclick={(event) => handleUnlinkFolder(event, node)}
-					title="Unlink from cloud"
-					aria-label="Unlink folder from cloud simFile"
-				>
-					<Unlink size={10} />
-				</button>
-			{/if}
 		</div>
 
 		<!-- Render children if expanded (but not for folders containing .dtx files) -->

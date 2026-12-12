@@ -442,7 +442,8 @@ async fn run_graphql_value_extracts_first_graphql_error_code() {
         result,
         ApiResultValue::Failure {
             error: "FORBIDDEN: nope".to_string(),
-            code: Some("FORBIDDEN".to_string())
+            code: Some("FORBIDDEN".to_string()),
+            existing_simfile_id: None
         }
     );
 }
@@ -667,7 +668,7 @@ async fn run_graphql_value_extracts_error_field_on_non_success_status() {
     .await;
 
     assert!(
-        matches!(result, ApiResultValue::Failure { ref error, code: None } if error.contains("boom"))
+        matches!(result, ApiResultValue::Failure { ref error, code: None, .. } if error.contains("boom"))
     );
 }
 
@@ -690,7 +691,7 @@ async fn run_graphql_value_extracts_message_field_when_error_absent() {
     .await;
 
     assert!(
-        matches!(result, ApiResultValue::Failure { ref error, code: None } if error.contains("failed"))
+        matches!(result, ApiResultValue::Failure { ref error, code: None, .. } if error.contains("failed"))
     );
 }
 
@@ -713,7 +714,7 @@ async fn run_graphql_value_falls_back_to_http_status_without_error_fields() {
     .await;
 
     assert!(
-        matches!(result, ApiResultValue::Failure { ref error, code: None } if error.contains("502"))
+        matches!(result, ApiResultValue::Failure { ref error, code: None, .. } if error.contains("502"))
     );
 }
 
@@ -757,7 +758,7 @@ async fn run_graphql_value_returns_status_text_for_non_success_non_json_body() {
     .await;
 
     assert!(
-        matches!(result, ApiResultValue::Failure { ref error, code: None } if error.contains("Server"))
+        matches!(result, ApiResultValue::Failure { ref error, code: None, .. } if error.contains("Server"))
     );
 }
 
@@ -782,7 +783,7 @@ async fn run_graphql_value_surfaces_graphql_error_without_extensions_code() {
     .await;
 
     assert!(
-        matches!(result, ApiResultValue::Failure { ref error, code: None } if error.contains("Something went wrong"))
+        matches!(result, ApiResultValue::Failure { ref error, code: None, .. } if error.contains("Something went wrong"))
     );
 }
 
@@ -805,7 +806,7 @@ async fn run_graphql_value_falls_back_when_graphql_error_has_no_message() {
     .await;
 
     assert!(
-        matches!(result, ApiResultValue::Failure { ref error, code: None } if error.contains("GraphQL"))
+        matches!(result, ApiResultValue::Failure { ref error, code: None, .. } if error.contains("GraphQL"))
     );
 }
 
@@ -1237,6 +1238,7 @@ fn api_result_value_success_data_returns_error_tuple_for_failure() {
     let result = ApiResultValue::Failure {
         error: "boom".to_string(),
         code: Some("INTERNAL".to_string()),
+        existing_simfile_id: None,
     };
 
     let (error, code) = result.success_data().unwrap_err();
@@ -2432,4 +2434,682 @@ async fn authenticated_user_id_errors_when_user_id_is_empty() {
         error,
         crate::google_drive::DriveMetadataError::Authentication
     );
+}
+
+// ---------------------------------------------------------------------------
+// HPA-1191 Drive backup linkage commands.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn drive_backup_status_impl_parses_status_and_sends_bearer() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(header("authorization", "Bearer token-1"))
+        .and(body_partial_json(
+            json!({ "variables": { "accountId": "row-1" } }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "driveBackupStatus": {
+                "status": "READY",
+                "hasGoogleAccount": true,
+                "hasDriveReadonlyScope": true,
+                "hasRefreshToken": true,
+                "hasUsableAccessToken": true,
+                "googleAccountRowId": "row-1",
+                "backupRootFolderId": "root-1",
+                "backupRootFolderName": "Backup Root"
+            } }
+        })))
+        .mount(&server)
+        .await;
+
+    let status = drive_backup_status_impl(&server.uri(), "token-1", Some("row-1".to_string()))
+        .await
+        .expect("status");
+    assert_eq!(status.status, "READY");
+    assert_eq!(status.backup_root_folder_id.as_deref(), Some("root-1"));
+    let requests = server.received_requests().await.expect("received request");
+    let body: Value = serde_json::from_slice(&requests[0].body).expect("GraphQL JSON body");
+    assert!(body["query"]
+        .as_str()
+        .expect("query")
+        .contains("driveBackupStatus"));
+}
+
+#[tokio::test]
+async fn simfile_drive_backup_impl_maps_null_to_none_and_linked_row() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_partial_json(
+            json!({ "variables": { "simfileId": "42" } }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "simfileDriveBackup": null }
+        })))
+        .mount(&server)
+        .await;
+    let none = simfile_drive_backup_impl(&server.uri(), "token-1", "42")
+        .await
+        .expect("unlinked");
+    assert!(none.is_none());
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "simfileDriveBackup": {
+                "simfileId": "42", "folderId": "song-1", "folderName": "Song One", "status": "STALE"
+            } }
+        })))
+        .mount(&server)
+        .await;
+    let linked = simfile_drive_backup_impl(&server.uri(), "token-1", "42")
+        .await
+        .expect("linked")
+        .expect("some backup");
+    assert_eq!(linked.folder_id, "song-1");
+    assert_eq!(linked.status, "STALE");
+}
+
+#[tokio::test]
+async fn link_backup_folder_impl_surfaces_structured_conflict_with_existing_id() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_partial_json(json!({
+            "variables": { "simfileId": "7", "folderId": "song-1", "replace": false }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "errors": [{
+                "message": "Backup folder is already linked to another simfile",
+                "extensions": { "code": "CONFLICT", "existingSimfileId": "42" }
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    let result = link_backup_folder_impl(&server.uri(), "token-1", "7", "song-1", false)
+        .await
+        .expect("envelope");
+    assert!(!result.success);
+    assert_eq!(result.code.as_deref(), Some("CONFLICT"));
+    assert_eq!(result.existing_simfile_id.as_deref(), Some("42"));
+    assert!(result.data.is_none());
+}
+
+#[tokio::test]
+async fn link_backup_folder_impl_parses_success_and_unlink_returns_true() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "linkBackupFolder": {
+                "simfileId": "7", "folderId": "song-2", "folderName": "Song Two", "status": "LINKED"
+            } }
+        })))
+        .mount(&server)
+        .await;
+    let linked = link_backup_folder_impl(&server.uri(), "token-1", "7", "song-2", true)
+        .await
+        .expect("envelope");
+    assert!(linked.success);
+    assert_eq!(linked.data.expect("backup").folder_id, "song-2");
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "unlinkBackupFolder": null }
+        })))
+        .mount(&server)
+        .await;
+    assert!(unlink_backup_folder_impl(&server.uri(), "token-1", "7")
+        .await
+        .expect("unlink"));
+}
+
+fn draft_simfile_json() -> Value {
+    json!({
+        "id": "99", "displayId": 3, "title": "Draft", "artist": "Artist", "bpm": 140.0,
+        "userId": "user-1", "googleDriveFileId": null, "isPublished": false,
+        "downloadUrl": null, "previewUrl": null, "videoPreviewUrl": null,
+        "publishDate": "2026-01-01", "createdAt": "2026-01-01", "updatedAt": "2026-01-01",
+        "dtxFiles": [{ "id": "5", "level": 5.5, "label": "BSC" }]
+    })
+}
+
+#[tokio::test]
+async fn create_linked_draft_impl_is_metadata_only_with_fragment() {
+    use crate::api_contracts::{CreateLinkedDraftInput, CreateSimfileLevelInput};
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "createLinkedDraft": draft_simfile_json() }
+        })))
+        .mount(&server)
+        .await;
+
+    let result = create_linked_draft_impl(
+        &server.uri(),
+        "token-1",
+        CreateLinkedDraftInput {
+            title: "Draft".to_string(),
+            artist: "Artist".to_string(),
+            bpm: 140.0,
+            display_id: None,
+            folder_id: "song-2".to_string(),
+            levels: vec![CreateSimfileLevelInput {
+                label: "BSC".to_string(),
+                level: 5.5,
+                file_name: "basic.dtx".to_string(),
+            }],
+        },
+    )
+    .await
+    .expect("draft envelope");
+
+    assert!(result.success);
+    assert_eq!(result.simfile_id.as_deref(), Some("99"));
+    assert!(!result.data.expect("simfile").is_published);
+    // Exactly one GraphQL request: no upload/preview calls on the draft path.
+    let requests = server.received_requests().await.expect("received request");
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_slice(&requests[0].body).expect("GraphQL JSON body");
+    let query = body["query"].as_str().expect("query");
+    assert!(query.contains("createLinkedDraft"));
+    assert!(query.contains("fragment DesktopSimfileFull"));
+    assert_eq!(body["variables"]["folderId"], "song-2");
+    assert_eq!(body["variables"]["dtxFiles"][0]["fileName"], "basic.dtx");
+    assert!(body["variables"].get("songPath").is_none());
+}
+
+#[tokio::test]
+async fn create_linked_draft_impl_surfaces_conflict_existing_id() {
+    use crate::api_contracts::CreateLinkedDraftInput;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "errors": [{
+                "message": "Backup folder is already linked to another simfile",
+                "extensions": { "code": "CONFLICT", "existingSimfileId": "42" }
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    let result = create_linked_draft_impl(
+        &server.uri(),
+        "token-1",
+        CreateLinkedDraftInput {
+            title: "Draft".to_string(),
+            artist: "Artist".to_string(),
+            bpm: 120.0,
+            display_id: None,
+            folder_id: "song-1".to_string(),
+            levels: vec![],
+        },
+    )
+    .await
+    .expect("draft envelope");
+    assert!(!result.success);
+    assert_eq!(result.code.as_deref(), Some("CONFLICT"));
+    assert_eq!(result.existing_simfile_id.as_deref(), Some("42"));
+}
+
+#[tokio::test]
+async fn relative_posix_path_rejects_outside_root_and_root_itself() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let outside = tempfile::tempdir().expect("outside");
+    let song = workspace.path().join("Artist").join("Song");
+    fs::create_dir_all(&song).expect("song dir");
+
+    let relative =
+        relative_posix_path_within_workspace(song.to_str().expect("utf8"), workspace.path())
+            .await
+            .expect("inside path");
+    assert_eq!(relative, "Artist/Song");
+
+    assert!(
+        relative_posix_path_within_workspace(
+            outside.path().to_str().expect("utf8"),
+            workspace.path()
+        )
+        .await
+        .is_err(),
+        "paths outside the workspace root must be rejected"
+    );
+    assert!(
+        relative_posix_path_within_workspace(
+            workspace.path().to_str().expect("utf8"),
+            workspace.path()
+        )
+        .await
+        .is_err(),
+        "the workspace root itself has no relative song path"
+    );
+    // Traversal text must never resolve to a relative path either.
+    let traversal = workspace
+        .path()
+        .join("Artist")
+        .join("..")
+        .join("..")
+        .join("escape");
+    assert!(
+        relative_posix_path_within_workspace(traversal.to_str().expect("utf8"), workspace.path())
+            .await
+            .is_err(),
+        "traversal escaping the root must be rejected"
+    );
+}
+
+#[tokio::test]
+async fn discover_sends_relative_paths_only_and_marks_outside_invalid() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let outside = tempfile::tempdir().expect("outside");
+    let song = workspace.path().join("Artist").join("Song");
+    fs::create_dir_all(&song).expect("song dir");
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_partial_json(
+            json!({ "variables": { "paths": ["Artist/Song"] } }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "discoverBackupFolders": {
+                "googleAccountRowId": "row-1",
+                "backupRootFolderId": "root-1",
+                "results": [{
+                    "path": "Artist/Song", "status": "UNIQUE", "folderId": "song-1",
+                    "folderName": "Song", "linkedSimfileId": null, "candidates": []
+                }]
+            } }
+        })))
+        .mount(&server)
+        .await;
+
+    let results = discover_backup_folders_impl(
+        &server.uri(),
+        "token-1",
+        &[
+            song.to_str().expect("utf8").to_string(),
+            outside.path().to_str().expect("utf8").to_string(),
+        ],
+        workspace.path(),
+    )
+    .await
+    .expect("discovery");
+
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].status, "UNIQUE");
+    assert_eq!(results[0].path, "Artist/Song");
+    assert_eq!(results[1].status, "INVALID");
+    // Only the relative path was sent; the absolute outside path never left native.
+    let requests = server.received_requests().await.expect("received request");
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_slice(&requests[0].body).expect("GraphQL JSON body");
+    assert_eq!(body["variables"]["paths"], json!(["Artist/Song"]));
+    let raw_body = String::from_utf8_lossy(&requests[0].body);
+    assert!(!raw_body.contains(workspace.path().to_str().expect("utf8")));
+    assert!(!raw_body.contains(outside.path().to_str().expect("utf8")));
+}
+
+#[test]
+fn account_drive_settings_url_is_fixed_account_route_without_token() {
+    let _guard = crate::logout_env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let previous_api = std::env::var("VITE_DTX_API_URL").ok();
+    let previous_web = std::env::var("VITE_DTX_WEB_URL").ok();
+    std::env::set_var("VITE_DTX_API_URL", "https://api.example.com");
+    std::env::set_var("VITE_DTX_WEB_URL", "https://dtx.example.com");
+    let url = crate::auth::account_drive_settings_url().expect("settings url");
+    match previous_api {
+        Some(value) => std::env::set_var("VITE_DTX_API_URL", value),
+        None => std::env::remove_var("VITE_DTX_API_URL"),
+    }
+    match previous_web {
+        Some(value) => std::env::set_var("VITE_DTX_WEB_URL", value),
+        None => std::env::remove_var("VITE_DTX_WEB_URL"),
+    }
+    assert_eq!(url, "https://dtx.example.com/app/account");
+    assert!(!url.contains("token"));
+}
+
+/// Echoes one UNIQUE discovery row per requested path, so chunk-count and
+/// ordering assertions work for batches of any size. Each response carries
+/// the server account/root snapshot the chunk was computed against.
+struct EchoDiscoveryResponder;
+
+fn discovery_page(account: &str, root: &str, paths: &[Value]) -> Value {
+    let rows: Vec<Value> = paths
+        .iter()
+        .map(|path| {
+            json!({
+                "path": path,
+                "status": "UNIQUE",
+                "folderId": "folder-1",
+                "folderName": "Song",
+                "linkedSimfileId": null,
+                "candidates": []
+            })
+        })
+        .collect();
+    json!({
+        "data": { "discoverBackupFolders": {
+            "googleAccountRowId": account,
+            "backupRootFolderId": root,
+            "results": rows
+        }}
+    })
+}
+
+fn requested_paths(request: &wiremock::Request) -> Vec<Value> {
+    let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+    body.pointer("/variables/paths")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+impl wiremock::Respond for EchoDiscoveryResponder {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        let paths = requested_paths(request);
+        ResponseTemplate::new(200).set_body_json(discovery_page("row-1", "root-1", &paths))
+    }
+}
+
+#[tokio::test]
+async fn discover_chunks_batches_above_api_limit_and_merges_in_input_order() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let mut song_paths = Vec::new();
+    for index in 0..1005 {
+        let song = workspace.path().join(format!("Song{index}"));
+        fs::create_dir_all(&song).expect("song dir");
+        song_paths.push(song.to_str().expect("utf8").to_string());
+    }
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(EchoDiscoveryResponder)
+        .mount(&server)
+        .await;
+
+    let results =
+        discover_backup_folders_impl(&server.uri(), "token-1", &song_paths, workspace.path())
+            .await
+            .expect("discovery across chunks");
+
+    // Ordered merge across the chunk boundary (1000-path API limit).
+    assert_eq!(results.len(), 1005);
+    assert_eq!(results[0].path, "Song0");
+    assert_eq!(results[999].path, "Song999");
+    assert_eq!(results[1000].path, "Song1000");
+    assert_eq!(results[1004].path, "Song1004");
+    for (index, result) in results.iter().enumerate() {
+        assert_eq!(result.path, format!("Song{index}"));
+        assert_eq!(result.status, "UNIQUE");
+    }
+
+    // Exactly two GraphQL requests: 1000 paths, then the remaining 5 — and
+    // neither carries absolute workspace paths.
+    let requests = server.received_requests().await.expect("received requests");
+    assert_eq!(requests.len(), 2);
+    let first = requested_paths(&requests[0]);
+    let second = requested_paths(&requests[1]);
+    assert_eq!(first.len(), 1000);
+    assert_eq!(second.len(), 5);
+    let workspace_string = workspace.path().to_str().expect("utf8");
+    for request in &requests {
+        assert!(!String::from_utf8_lossy(&request.body).contains(workspace_string));
+    }
+}
+
+/// Flips the local snapshot guard on the first response, simulating an
+/// account/workspace switch landing between discovery chunks.
+struct FlipGuardResponder {
+    flipped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl wiremock::Respond for FlipGuardResponder {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        self.flipped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let paths = requested_paths(request);
+        ResponseTemplate::new(200).set_body_json(discovery_page("row-1", "root-1", &paths))
+    }
+}
+
+#[tokio::test]
+async fn discover_guarded_aborts_before_second_chunk_when_snapshot_changes() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let mut song_paths = Vec::new();
+    for index in 0..1005 {
+        let song = workspace.path().join(format!("Song{index}"));
+        fs::create_dir_all(&song).expect("song dir");
+        song_paths.push(song.to_str().expect("utf8").to_string());
+    }
+
+    let flipped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(FlipGuardResponder {
+            flipped: flipped.clone(),
+        })
+        .mount(&server)
+        .await;
+
+    let guard_flipped = flipped.clone();
+    let guard = move || !guard_flipped.load(std::sync::atomic::Ordering::SeqCst);
+    let result = discover_backup_folders_impl_guarded(
+        &server.uri(),
+        "token-1",
+        &song_paths,
+        workspace.path(),
+        Some(&guard),
+        None,
+    )
+    .await;
+
+    // The second chunk (the remaining 5 paths) is never sent: mixed-root
+    // results are rejected wholesale and the caller must rediscover.
+    let error = result.expect_err("mid-batch snapshot change must abort discovery");
+    assert!(
+        error.to_string().contains("changed during discovery"),
+        "unexpected error: {error}"
+    );
+    let requests = server.received_requests().await.expect("received requests");
+    assert_eq!(requests.len(), 1);
+}
+
+/// Serves discovery pages with a scripted server account/root snapshot per
+/// chunk (the last value repeats); optionally omits the snapshot fields.
+struct ChunkSnapshotResponder {
+    snapshots: Mutex<Vec<(String, String)>>,
+    include_snapshot: bool,
+}
+
+impl wiremock::Respond for ChunkSnapshotResponder {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        let paths = requested_paths(request);
+        let mut snapshots = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
+        let (account, root) = if snapshots.len() > 1 {
+            snapshots.remove(0)
+        } else {
+            snapshots.first().cloned().unwrap_or_default()
+        };
+        let mut page = discovery_page(&account, &root, &paths);
+        if !self.include_snapshot {
+            page["data"]["discoverBackupFolders"]
+                .as_object_mut()
+                .expect("page object")
+                .remove("googleAccountRowId");
+            page["data"]["discoverBackupFolders"]
+                .as_object_mut()
+                .expect("page object")
+                .remove("backupRootFolderId");
+        }
+        ResponseTemplate::new(200).set_body_json(page)
+    }
+}
+
+fn chunked_discovery_paths(workspace: &std::path::Path) -> Vec<String> {
+    let mut song_paths = Vec::new();
+    for index in 0..1005 {
+        let song = workspace.join(format!("Song{index}"));
+        fs::create_dir_all(&song).expect("song dir");
+        song_paths.push(song.to_str().expect("utf8").to_string());
+    }
+    song_paths
+}
+
+fn discovery_request_count(
+    requests: &[wiremock::Request],
+) -> impl Iterator<Item = &wiremock::Request> {
+    requests.iter().filter(|request| {
+        let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+        body.get("query")
+            .and_then(Value::as_str)
+            .is_some_and(|query| query.contains("discoverBackupFolders"))
+    })
+}
+
+#[tokio::test]
+async fn discover_server_snapshot_flip_between_chunks_rejects_mixed_results() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let song_paths = chunked_discovery_paths(workspace.path());
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ChunkSnapshotResponder {
+            snapshots: Mutex::new(vec![
+                ("row-1".to_string(), "root-1".to_string()),
+                ("row-1".to_string(), "root-2".to_string()),
+            ]),
+            include_snapshot: true,
+        })
+        .mount(&server)
+        .await;
+
+    // No expected snapshot passed: the first chunk's server snapshot is the
+    // reference; the second chunk mismatches it and the merge is rejected.
+    let result = discover_backup_folders_impl_guarded(
+        &server.uri(),
+        "token-1",
+        &song_paths,
+        workspace.path(),
+        None,
+        None,
+    )
+    .await;
+
+    let error = result.expect_err("server snapshot flip must reject mixed results");
+    assert!(
+        error.to_string().contains("changed during discovery"),
+        "unexpected error: {error}"
+    );
+    let requests = server.received_requests().await.expect("received requests");
+    assert_eq!(discovery_request_count(&requests).count(), 2);
+}
+
+#[tokio::test]
+async fn discover_explicit_expected_snapshot_mismatch_rejects_first_chunk() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let song_paths = chunked_discovery_paths(workspace.path());
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ChunkSnapshotResponder {
+            snapshots: Mutex::new(vec![("row-1".to_string(), "root-2".to_string())]),
+            include_snapshot: true,
+        })
+        .mount(&server)
+        .await;
+
+    let result = discover_backup_folders_impl_guarded(
+        &server.uri(),
+        "token-1",
+        &song_paths,
+        workspace.path(),
+        None,
+        Some(("row-1", "root-1")),
+    )
+    .await;
+
+    let error = result.expect_err("expected snapshot mismatch must abort");
+    assert!(
+        error.to_string().contains("changed during discovery"),
+        "unexpected error: {error}"
+    );
+    let requests = server.received_requests().await.expect("received requests");
+    assert_eq!(discovery_request_count(&requests).count(), 1);
+}
+
+#[tokio::test]
+async fn discover_missing_server_snapshot_is_a_mismatch_not_a_disabled_guard() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let song_paths = chunked_discovery_paths(workspace.path());
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ChunkSnapshotResponder {
+            snapshots: Mutex::new(vec![("row-1".to_string(), "root-1".to_string())]),
+            include_snapshot: false,
+        })
+        .mount(&server)
+        .await;
+
+    let result = discover_backup_folders_impl_guarded(
+        &server.uri(),
+        "token-1",
+        &song_paths,
+        workspace.path(),
+        None,
+        None,
+    )
+    .await;
+
+    let error = result.expect_err("missing snapshot must abort discovery");
+    assert!(
+        error.to_string().contains("unavailable during discovery"),
+        "unexpected error: {error}"
+    );
+    let requests = server.received_requests().await.expect("received requests");
+    assert_eq!(discovery_request_count(&requests).count(), 1);
+}
+
+#[tokio::test]
+async fn discover_stable_server_snapshot_merges_all_chunks() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let song_paths = chunked_discovery_paths(workspace.path());
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ChunkSnapshotResponder {
+            snapshots: Mutex::new(vec![("row-1".to_string(), "root-1".to_string())]),
+            include_snapshot: true,
+        })
+        .mount(&server)
+        .await;
+
+    let results = discover_backup_folders_impl_guarded(
+        &server.uri(),
+        "token-1",
+        &song_paths,
+        workspace.path(),
+        None,
+        None,
+    )
+    .await
+    .expect("stable snapshot merge");
+
+    assert_eq!(results.len(), 1005);
+    assert_eq!(results[0].path, "Song0");
+    assert_eq!(results[1004].path, "Song1004");
 }

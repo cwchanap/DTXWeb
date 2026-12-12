@@ -1,0 +1,164 @@
+# HPA-1191 Task 0 — Drive OAuth gate runbook
+
+Status: code slice implemented and dummy-token tested. **Live gate blocked**
+(no isolated Google Cloud test project/credentials in this environment; see
+"Live gate checklist"). No production OAuth configuration was changed.
+
+## Recorded current configuration
+
+- `packages/dtx-api/wrangler.jsonc` lines 101 (production) and 168 (pre-prod)
+  currently use the **same** Google OAuth client ID for both environments.
+  A second client in the same project would not isolate consent screen,
+  Drive API enablement, or publishing status, so the gate requires a
+  separate Google Cloud **test project** (not done here — needs an owner
+  with Google Cloud Console access).
+- Exact redirect URI to register for an isolated test client:
+  `https://api.pre-prod.dtx.hapadona.com/api/auth/callback/google`
+  (Better Auth base URL + `/callback/google` for the `google` provider).
+- Console facts still to record when the test project is provisioned:
+  user type (Internal/External), publishing status (Testing / In
+  production), client ID, enabled APIs (Google Drive API), authorized
+  scopes. External/Testing grants carrying Drive scopes expire their
+  refresh token after **seven days** — if the test project stays in
+  Testing, recurring reconnect (Account page → Reconnect Drive backup
+  access) is the supported path, and HPA-1046 must not promise unattended
+  publication beyond that expiry. In-production use requires verifying
+  restricted-scope/personal-use eligibility for `drive.readonly`.
+
+## Better Auth 1.7.29 behavior (verified against frozen installed source)
+
+Verified in `node_modules/better-auth` 1.7.29 after frozen install, against
+the design's pinned references (`account.ts`, `link-account.ts`, `utils.ts`):
+
+- `options.ts` now sets Google `accessType: 'offline'` (→ `access_type=offline`),
+  `account.encryptOAuthTokens: true`, `account.updateAccountOnSignIn: false`,
+  `accountLinking.allowDifferentEmails: false`, and
+  `disabledPaths: ['/get-access-token', '/refresh-token']` (404 over HTTP;
+  proven by integration test).
+- `setTokenUtil` encrypts access/refresh tokens before storage (XChaCha20-
+  Poly1305 under the auth secret); decryption falls back to plaintext only
+  for legacy values. Refresh without a replacement refresh token preserves
+  the already-stored (encrypted) refresh value verbatim.
+- **idToken exception:** 1.7.29 link-account writes `idToken` directly —
+  it is not encrypted by the flag. It is not a Drive credential; never log
+  or use it for Drive. The reset below clears legacy idTokens.
+- Trusted server-side Drive token resolution (`src/auth/driveToken.ts`)
+  never calls BA's writing `getAccessToken` for Drive tokens: the row is
+  selected by authenticated owner + provider `google` + Drive scope +
+  non-null refresh token, expiry is decided locally on that snapshot
+  (BA's five-second rule), unexpired tokens are decrypted read-only via
+  BA's `decryptOAuthToken` util, and refreshes go straight to Google's
+  token endpoint, persisted only through a conditional update requiring
+  the full selected credential snapshot to still match. No
+  browser/desktop token route exists.
+- Audit of other responses: `/list-accounts` strips token fields
+  (`parseAccountOutput`); `/account-info` requires a session and returns
+  provider profile only (no tokens). No custom token-returning endpoint.
+
+## Secrets (per isolated environment, before exposing Drive consent)
+
+- `BETTER_AUTH_SECRET`: strong, stable, set as a Worker secret
+  (`wrangler secret put BETTER_AUTH_SECRET --env pre-prod`), separate per
+  environment, never in D1 or wrangler.jsonc vars.
+- `GOOGLE_AUTH_CLIENT_SECRET`: the test project's OAuth client secret,
+  distinct from `BETTER_AUTH_SECRET`, also a Worker secret.
+- Secret loss: ciphertext becomes unreadable and sessions may be
+  invalidated. Recovery is deliberate: run the credential reset below,
+  then reconnect/sign in. No rotation infrastructure (by design).
+
+## Rollout order (isolated environment only; production separately authorized)
+
+Drive consent is **gated off by default in every environment**, on both
+sides: `PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED` (web) and
+`DRIVE_BACKUP_CONSENT_ENABLED` (API) are `"false"` in wrangler.jsonc for
+local, production, and pre-prod. The account page renders no consent
+action (and runs no probe) unless the web var is exactly `"true"`, and
+the API Worker rejects any direct Drive-scope request to
+`/api/auth/link-social` or `/api/auth/sign-in/social` with 403 unless
+the API var is exactly `"true"` — hiding the button is not the only
+defense. Gate matching normalizes joined scope strings (whitespace/
+comma tokens) and blocks every `auth/drive*` scope while gated off.
+The Task 0 REST probe (`GET /drive-backup/probe`, including its
+debug list/read operations) was **removed** in Task 1 and consolidated
+into the owner-only GraphQL operations (`driveBackupStatus`,
+`setDriveBackupRoot`, `discoverBackupFolders`, `simfileDriveBackup`):
+listing is now root-scoped discovery only, and there is no debug file
+read endpoint. Deploying this code alone never exposes Drive consent.
+
+1. Deploy the encrypted-writers code to the isolated environment first.
+   Confirm no older worker/preview sharing that D1 can still write
+   plaintext tokens (list Workers Builds previews for the env).
+2. Run the one-time Google credential reset (below) and verify the
+   sanitized remaining-credential count is 0.
+3. Only after step 2 is verified, enable consent for that isolated
+   environment: set both `DRIVE_BACKUP_CONSENT_ENABLED` (API Worker vars)
+   and `PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED` (web Worker vars) to
+   `"true"` for that environment and redeploy both Workers. Keep both
+   `"false"` in production until production rollout is separately
+   authorized and step 2 has been repeated there.
+4. Only then use Account → Enable/Reconnect Drive backup access. Fresh
+   consent must return a refresh token; wrong-account/denied consent stays
+   in setup/reconnect state (server verifies row by owner/provider/scope/
+   refresh token and a live Drive request, never callback parameters).
+   The account page displays success only after the owner-only GraphQL
+   `driveBackupStatus` query reports a live-validated grant; `?linked=google`
+   alone and Google-row existence are never treated as success. The grant
+   is `READY`/`ROOT_REQUIRED` only after a live read-only Drive request
+   succeeds with the resolved token; revoked grants (Drive 401/insufficient
+   permission, or token-endpoint `invalid_grant`) report
+   `RECONNECT_REQUIRED`, while transient provider failures report
+   `UNAVAILABLE`. `setDriveBackupRoot` then validates the chosen folder
+   live (folder MIME, not trashed, listable) before atomically saving
+   `drive_backup_settings`.
+
+### One-time reset (reviewed SQL; same statement as
+
+`src/scripts/resetGoogleCredentials.ts`, which is what the tests exercise)
+
+```bash
+# Pre-prod example; substitute the authorized isolated database name.
+wrangler d1 execute dtx-web-preprod --remote --command \
+  "UPDATE account SET access_token = NULL, refresh_token = NULL, id_token = NULL,
+     access_token_expires_at = NULL, refresh_token_expires_at = NULL, scope = NULL
+   WHERE provider_id = 'google'"
+
+# Sanitized verification (counts only, never token values):
+wrangler d1 execute dtx-web-preprod --remote --command \
+  "SELECT COUNT(*) AS remaining FROM account WHERE provider_id = 'google'
+     AND (access_token IS NOT NULL OR refresh_token IS NOT NULL OR id_token IS NOT NULL
+          OR access_token_expires_at IS NOT NULL OR refresh_token_expires_at IS NOT NULL
+          OR scope IS NOT NULL)"
+```
+
+This preserves account row IDs, provider subjects, user links, password
+credentials, users, sessions, and non-Google rows. Never run it on startup.
+It does **not** revoke grants at Google; revoke separately (Google Account
+→ third-party access) only if explicitly intended.
+
+### Reconnect procedure
+
+Account page → Reconnect Drive backup access → Google consent (prompt=
+consent, login hint = account email) → GraphQL `driveBackupStatus` (owner-only) reports a
+live-validated grant. Revoked/denied/wrong-account consent leaves it at
+`SETUP_REQUIRED`/`RECONNECT_REQUIRED`.
+
+## Live gate checklist (blocked — needs isolated test project + owner actions)
+
+- [ ] Provision separate Google Cloud test project: OAuth web client +
+      secret, exact redirect URI above, Drive API enabled; record user type,
+      publishing status, client/redirect in this file.
+- [ ] Set per-env `BETTER_AUTH_SECRET` + test `GOOGLE_AUTH_CLIENT_SECRET`
+      Worker secrets; confirm no older previews share the isolated D1.
+- [ ] Deploy slice to isolated pre-prod D1; run reset + verify count 0; only then set
+      `DRIVE_BACKUP_CONSENT_ENABLED=true` (API) and
+      `PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED=true` (web) for pre-prod.
+      (The Task 0 debug probe endpoint and its `DRIVE_BACKUP_DEBUG_ENABLED`
+      flag were removed in Task 1; use the GraphQL operations above.)
+- [ ] Matching-email test account: fresh consent after reset; nested synced
+      My Drive/Computers folder listing + file read; NFC/NFD name observation;
+      forced access-token expiry with no session (refresh path); repeat normal
+      Google/device login preserves grant; revoked/denied/wrong-account cases.
+- [ ] Inspect sanitized persistence booleans/counts after consent and after
+      refresh (encrypted, non-plaintext) — never token values in evidence.
+- [ ] Decide Testing (7-day refresh expiry, recurring reconnect) vs
+      In production eligibility before any production rollout.

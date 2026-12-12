@@ -45,6 +45,7 @@ const baseRow = {
 	displayId: 1,
 	downloadUrl: null,
 	googleDriveFileId: null,
+	googleDriveSourceFolderId: null,
 	previewUrl: null,
 	r2PreviewKey: null,
 	videoPreviewUrl: null,
@@ -60,6 +61,33 @@ describe('createSimfileWithDtx', () => {
 		expect(result.simfile).toEqual(baseRow);
 		expect(result.dtxFiles).toEqual([]);
 		expect(mockedCreateDtx).not.toHaveBeenCalled();
+		// The general create path never sets a backup source.
+		expect(mockedCreate).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ googleDriveSourceFolderId: null })
+		);
+	});
+
+	it('passes a Drive backup settings guard through to the insert', async () => {
+		mockedCreate.mockResolvedValue(baseRow);
+		const guard = { userId: 'u1', googleAccountRowId: 'row-1', backupRootFolderId: 'root-1' };
+		await createSimfileWithDtx({} as never, { ...baseArgs, driveBackupSettingsGuard: guard });
+		expect(mockedCreate).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ driveBackupSettingsGuard: guard })
+		);
+	});
+
+	it('passes an explicit backup source folder through to the insert', async () => {
+		mockedCreate.mockResolvedValue({ ...baseRow, googleDriveSourceFolderId: 'folder-1' });
+		await createSimfileWithDtx({} as never, {
+			...baseArgs,
+			googleDriveSourceFolderId: 'folder-1'
+		});
+		expect(mockedCreate).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ googleDriveSourceFolderId: 'folder-1' })
+		);
 	});
 
 	it('stores each chart with the exact key its upload will produce', async () => {

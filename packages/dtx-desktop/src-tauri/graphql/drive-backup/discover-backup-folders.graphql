@@ -1,0 +1,18 @@
+query DesktopDiscoverBackupFolders($paths: [String!]!) {
+	discoverBackupFolders(paths: $paths) {
+		googleAccountRowId
+		backupRootFolderId
+		results {
+			path
+			status
+			folderId
+			folderName
+			linkedSimfileId
+			candidates {
+				folderId
+				folderName
+				linkedSimfileId
+			}
+		}
+	}
+}

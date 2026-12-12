@@ -1,724 +1,1074 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { linkingService } from './linkingService';
-import { workspaceStore } from '../stores/workspaceStore';
-import type { TreeNode } from '../stores/workspaceStore';
-import type { SimfileModel } from '@dtx/common';
+import { linkingService, parseDriveFolderIdOrUrl } from './linkingService';
+import {
+	workspaceStore,
+	type DriveRestoreCandidate,
+	type TreeNode
+} from '../stores/workspaceStore';
+import { desktopHost } from './desktopHost';
+import { linkageCacheService } from './linkageCacheService';
+import type { DriveBackupDiscoveryResult } from '$lib/lib/generated/native-api-contracts';
 
-// Mock the workspace store
+const mockScope = vi.hoisted(() => {
+	const listeners: Array<() => void> = [];
+	return {
+		userId: 'user-1',
+		path: '/ws',
+		subWorkspace: null as string | null,
+		listeners,
+		emit: () => listeners.forEach((fire) => fire())
+	};
+});
+
 vi.mock('../stores/workspaceStore', () => ({
 	workspaceStore: {
-		linkSimFileToFolder: vi.fn(),
-		unlinkSimFileFromFolder: vi.fn()
+		subscribe: vi.fn(
+			(cb: (s: { path: string; currentSubWorkspace: string | null }) => void) => {
+				const fire = () =>
+					cb({ path: mockScope.path, currentSubWorkspace: mockScope.subWorkspace });
+				fire();
+				mockScope.listeners.push(fire);
+				return vi.fn();
+			}
+		),
+		applySongLinkIds: vi.fn(),
+		removeDriveCandidate: vi.fn(),
+		unlinkSimFileFromFolder: vi.fn(),
+		setDriveCandidates: vi.fn(),
+		clearDriveCandidates: vi.fn(),
+		setDriveRestoreCandidates: vi.fn()
 	}
 }));
 
-describe('LinkingService', () => {
+vi.mock('../stores/authStore', () => ({
+	authStore: {
+		subscribe: vi.fn((cb: (s: { user: { id: string } | null }) => void) => {
+			const fire = () => cb({ user: { id: mockScope.userId } });
+			fire();
+			mockScope.listeners.push(fire);
+			return vi.fn();
+		})
+	}
+}));
+
+const mockHost = vi.hoisted(() => ({
+	discoverBackupFolders: vi.fn(),
+	simfileDriveBackup: vi.fn(),
+	linkBackupFolder: vi.fn(),
+	unlinkBackupFolder: vi.fn(),
+	setWorkspaceSongLink: vi.fn(),
+	setWorkspaceSongLinkIfCurrent: vi.fn(),
+	removeWorkspaceSongLink: vi.fn(),
+	readWorkspaceSongLinks: vi.fn()
+}));
+vi.mock('./desktopHost', () => ({ desktopHost: mockHost }));
+
+vi.mock('../stores/simFileStore', () => ({
+	simFileStore: {
+		subscribe: vi.fn((cb: (s: unknown) => void) => {
+			cb({ userSimFiles: [] });
+			return vi.fn();
+		})
+	}
+}));
+
+const makeNode = (overrides: Partial<TreeNode> = {}): TreeNode => ({
+	name: 'SongA',
+	path: '/ws/SongA',
+	isExpanded: false,
+	isLoading: false,
+	children: [],
+	hasChildren: false,
+	containsDtxFiles: true,
+	songTitle: 'Song A',
+	linkedSimFileId: null,
+	linkedSimFile: null,
+	...overrides
+});
+
+const result = (
+	overrides: Partial<DriveBackupDiscoveryResult> = {}
+): DriveBackupDiscoveryResult => ({
+	path: 'SongA',
+	status: 'UNIQUE',
+	folderId: 'folder-1',
+	folderName: 'SongA',
+	linkedSimfileId: null,
+	candidates: [],
+	...overrides
+});
+
+describe('linkingService discovery', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mockScope.userId = 'user-1';
+		mockScope.path = '/ws';
+		mockScope.subWorkspace = null;
+		mockHost.setWorkspaceSongLink.mockResolvedValue(undefined);
+		mockHost.setWorkspaceSongLinkIfCurrent.mockResolvedValue('set');
+		mockHost.removeWorkspaceSongLink.mockResolvedValue('removed');
 	});
 
 	afterEach(() => {
-		vi.resetAllMocks();
+		vi.restoreAllMocks();
 	});
 
-	describe('normalizeTitle', () => {
-		it('should normalize ASCII titles correctly', () => {
-			expect(linkingService.normalizeTitle('Test Song!')).toBe('test song');
-			expect(linkingService.normalizeTitle('  Multiple   Spaces  ')).toBe('multiple spaces');
-			expect(linkingService.normalizeTitle('Special@#$%Characters')).toBe(
-				'specialcharacters'
+	it('collects loaded song nodes recursively (incl. subworkspace categories)', () => {
+		const child = makeNode({ name: 'Child', path: '/ws/DTXFiles.X/Child' });
+		const parent = makeNode({
+			name: 'DTXFiles.X',
+			path: '/ws/DTXFiles.X',
+			containsDtxFiles: false,
+			children: [child]
+		});
+		expect(linkingService.collectLoadedSongNodes([parent])).toEqual([child]);
+	});
+
+	it('builds an exact unique candidate preserving the server folder name (NFC/NFD safe)', () => {
+		const node = makeNode({});
+		const nfdName = 'Café'; // NFD folder name from Drive
+		const candidates = linkingService.buildCandidates(
+			[node],
+			[result({ folderName: nfdName, linkedSimfileId: 'sim-9' })],
+			new Map()
+		);
+		expect(candidates).toHaveLength(1);
+		expect(candidates[0].folderName).toBe(nfdName);
+		expect(candidates[0].linkedSimfileId).toBe('sim-9');
+		expect(linkingService.isBatchConfirmable(candidates[0])).toBe(true);
+	});
+
+	it('fresh install: unique folder without any candidate id is NOT batch-confirmable', () => {
+		const candidates = linkingService.buildCandidates([makeNode({})], [result()], new Map());
+		expect(candidates[0].candidateSimfileId).toBeNull();
+		expect(linkingService.isBatchConfirmable(candidates[0])).toBe(false);
+	});
+
+	it('v2 cache id becomes a candidate for a unique unlinked folder', () => {
+		const node = makeNode({});
+		const candidates = linkingService.buildCandidates(
+			[node],
+			[result()],
+			new Map([['/ws/SongA', 'sim-v2']])
+		);
+		expect(candidates[0].candidateSimfileId).toBe('sim-v2');
+		expect(linkingService.isBatchConfirmable(candidates[0])).toBe(true);
+	});
+
+	it('durable device id wins over a stale v2 candidate (discovery precedence)', () => {
+		const node = makeNode({ linkedSimFileId: 'sim-device' });
+		const candidates = linkingService.buildCandidates(
+			[node],
+			[result()],
+			new Map([['/ws/SongA', 'sim-stale-v2']])
+		);
+		expect(candidates[0].candidateSimfileId).toBe('sim-device');
+	});
+
+	it('flags a conflicting local association instead of overwriting it', () => {
+		const node = makeNode({ linkedSimFileId: 'sim-local' });
+		const candidates = linkingService.buildCandidates(
+			[node],
+			[result({ linkedSimfileId: 'sim-server' })],
+			new Map()
+		);
+		expect(candidates[0].conflictSimfileId).toBe('sim-local');
+		expect(linkingService.isBatchConfirmable(candidates[0])).toBe(false);
+	});
+
+	it('ambiguous and missing results are never batch-confirmable', () => {
+		const nodes = [makeNode({}), makeNode({ name: 'B', path: '/ws/B' })];
+		const candidates = linkingService.buildCandidates(
+			nodes,
+			[
+				result({
+					status: 'AMBIGUOUS',
+					folderId: null,
+					folderName: null,
+					candidates: [{ folderId: 'f1', folderName: 'SongA', linkedSimfileId: 'sim-1' }]
+				}),
+				result({ status: 'MISSING', folderId: null, folderName: null })
+			],
+			new Map()
+		);
+		expect(candidates.map((c) => linkingService.isBatchConfirmable(c))).toEqual([false, false]);
+	});
+
+	it('overlapping same-scope discoveries are latest-wins', async () => {
+		let resolveFirst!: (value: typeof rows) => void;
+		let resolveSecond!: (value: typeof rows) => void;
+		const rows = [result({ linkedSimfileId: 'sim-1' })];
+		mockHost.discoverBackupFolders
+			.mockReturnValueOnce(
+				new Promise<typeof rows>((resolve) => {
+					resolveFirst = resolve;
+				})
+			)
+			.mockReturnValueOnce(
+				new Promise<typeof rows>((resolve) => {
+					resolveSecond = resolve;
+				})
 			);
-		});
+		const node = makeNode({});
+		const first = linkingService.discoverCandidates([node], () => true);
+		const second = linkingService.discoverCandidates([node], () => true);
+		// Newer request completes first; its result is the one that applies.
+		resolveSecond(rows);
+		await expect(second).resolves.toHaveLength(1);
+		resolveFirst(rows);
+		// The older response reports the DISTINCT stale outcome even though
+		// the scope never changed (callers must not treat it as failure).
+		await expect(first).resolves.toBe('stale');
+	});
 
-		it('should preserve Japanese characters', () => {
-			// Hiragana
-			expect(linkingService.normalizeTitle('あいうえお')).toBe('あいうえお');
-			expect(linkingService.normalizeTitle('ひらがな！')).toBe('ひらがな');
-
-			// Katakana
-			expect(linkingService.normalizeTitle('アイウエオ')).toBe('アイウエオ');
-			expect(linkingService.normalizeTitle('カタカナ♪')).toBe('カタカナ');
-
-			// Kanji
-			expect(linkingService.normalizeTitle('桜')).toBe('桜');
-			expect(linkingService.normalizeTitle('音楽ゲーム')).toBe('音楽ゲーム');
-			expect(linkingService.normalizeTitle('日本語の歌')).toBe('日本語の歌');
-		});
-
-		it('should handle mixed Japanese and ASCII titles', () => {
-			expect(linkingService.normalizeTitle('BEMANI 音楽')).toBe('bemani 音楽');
-			expect(linkingService.normalizeTitle('DDR ダンスダンスレボリューション')).toBe(
-				'ddr ダンスダンスレボリューション'
+	it('a superseded discovery rejection reports stale, never failure', async () => {
+		let rejectFirst!: (error: Error) => void;
+		let resolveSecond!: (value: typeof rows) => void;
+		const rows = [result({ linkedSimfileId: 'sim-1' })];
+		mockHost.discoverBackupFolders
+			.mockReturnValueOnce(
+				new Promise<typeof rows>((_resolve, reject) => {
+					rejectFirst = reject;
+				})
+			)
+			.mockReturnValueOnce(
+				new Promise<typeof rows>((resolve) => {
+					resolveSecond = resolve;
+				})
 			);
-			expect(linkingService.normalizeTitle('Test 桜 Song!')).toBe('test 桜 song');
+		const first = linkingService.discoverCandidates([makeNode({})], () => true);
+		const second = linkingService.discoverCandidates([makeNode({})], () => true);
+		let secondSettled = false;
+		void second.then(() => {
+			secondSettled = true;
 		});
+		const scopeGeneration = linkingService.captureGeneration();
+		// Reject the OLDER request while the newer one is still in flight:
+		// this is the raced window where a `null` outcome would trigger the
+		// caller's restore fallback and cancel the newer discovery.
+		rejectFirst(new Error('network down'));
+		await expect(first).resolves.toBe('stale');
+		// The stale rejection must not settle the newer request, bump any
+		// generation, or surface as a failure (`null`) that fires fallback.
+		expect(secondSettled).toBe(false);
+		expect(linkingService.isGenerationCurrent(scopeGeneration)).toBe(true);
+		resolveSecond(rows);
+		await expect(second).resolves.toHaveLength(1);
+	});
 
-		it('should remove special characters but keep Japanese', () => {
-			expect(linkingService.normalizeTitle('音楽♪ゲーム！')).toBe('音楽ゲーム');
-			expect(linkingService.normalizeTitle('桜@#$%咲く')).toBe('桜咲く');
-			expect(linkingService.normalizeTitle('アニメ★ソング')).toBe('アニメソング');
+	it('an A→B→A switch discards the older request even with no new request', async () => {
+		let resolveRequest!: (value: typeof rows) => void;
+		const rows = [result({ linkedSimfileId: 'sim-1' })];
+		mockHost.discoverBackupFolders.mockReturnValueOnce(
+			new Promise<typeof rows>((resolve) => {
+				resolveRequest = resolve;
+			})
+		);
+		const pending = linkingService.discoverCandidates([makeNode({})], () => true);
+		// Leave and return to the same values while the request is pending.
+		mockScope.userId = 'user-2';
+		mockScope.emit();
+		mockScope.userId = 'user-1';
+		mockScope.emit();
+		resolveRequest(rows);
+		await expect(pending).resolves.toBe('stale');
+	});
+
+	it('discoverCandidates owner-validates v2 candidates and drops wrong-account ids', async () => {
+		const node = makeNode({});
+		mockHost.discoverBackupFolders.mockResolvedValue([result()]);
+		vi.spyOn(linkageCacheService, 'getLinkage').mockReturnValue({
+			linkedSimFileId: 'sim-foreign',
+			linkedAt: '2026-01-01T00:00:00.000Z',
+			cloudSongData: { id: 'sim-foreign' } as never
 		});
+		mockHost.simfileDriveBackup.mockRejectedValue(new Error('FORBIDDEN'));
 
-		it('should handle completely Japanese titles', () => {
-			expect(linkingService.normalizeTitle('千本桜')).toBe('千本桜');
-			expect(linkingService.normalizeTitle('ボーカロイド')).toBe('ボーカロイド');
-			expect(linkingService.normalizeTitle('はつねみく')).toBe('はつねみく');
+		const candidates = await linkingService.discoverCandidates([node], () => true);
+		expect(candidates).not.toBeNull();
+		expect(candidates![0].candidateSimfileId).toBeNull();
+	});
+
+	it('discoverCandidates keeps a v2 candidate the server confirms as owned', async () => {
+		const node = makeNode({});
+		mockHost.discoverBackupFolders.mockResolvedValue([result()]);
+		vi.spyOn(linkageCacheService, 'getLinkage').mockReturnValue({
+			linkedSimFileId: 'sim-own',
+			linkedAt: '2026-01-01T00:00:00.000Z',
+			cloudSongData: { id: 'sim-own' } as never
+		});
+		mockHost.simfileDriveBackup.mockResolvedValue(null);
+
+		const candidates = await linkingService.discoverCandidates([node], () => true);
+		expect(candidates![0].candidateSimfileId).toBe('sim-own');
+	});
+
+	it('discoverCandidates returns null when discovery fails (wrong account) and writes nothing', async () => {
+		mockHost.discoverBackupFolders.mockRejectedValue(new Error('SETUP_REQUIRED'));
+		const candidates = await linkingService.discoverCandidates([makeNode({})], () => true);
+		expect(candidates).toBeNull();
+		expect(mockHost.linkBackupFolder).not.toHaveBeenCalled();
+	});
+
+	it('discoverCandidates discards stale results when the view switched mid-flight', async () => {
+		mockHost.discoverBackupFolders.mockResolvedValue([result({ linkedSimfileId: 'sim-1' })]);
+		let current = true;
+		const pending = linkingService.discoverCandidates([makeNode({})], () => current);
+		current = false;
+		expect(await pending).toBe('stale');
+	});
+
+	it('discoverCandidates discards an A→B→A response (identical values, superseded generation)', async () => {
+		let resolveDiscovery: (rows: DriveBackupDiscoveryResult[]) => void = () => {};
+		mockHost.discoverBackupFolders.mockReturnValue(
+			new Promise((resolve) => {
+				resolveDiscovery = resolve;
+			})
+		);
+		const pending = linkingService.discoverCandidates([makeNode({})], () => true);
+		// Switch to another owner/workspace and back while in flight:
+		// every value comparison passes again, the generation must not.
+		mockScope.userId = 'user-2';
+		mockScope.path = '/ws-b';
+		mockScope.emit();
+		mockScope.userId = 'user-1';
+		mockScope.path = '/ws';
+		mockScope.emit();
+		resolveDiscovery([result({ linkedSimfileId: 'sim-1' })]);
+		expect(await pending).toBe('stale');
+	});
+
+	it('confirmCandidates stops an A→B→A batch mid-flight and writes nothing locally', async () => {
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({})],
+			[result({ linkedSimfileId: 'sim-9' })],
+			new Map()
+		);
+		let resolveLink: (value: { success: boolean }) => void = () => {};
+		mockHost.linkBackupFolder.mockReturnValue(
+			new Promise((resolve) => {
+				resolveLink = resolve;
+			})
+		);
+		const batch = linkingService.confirmCandidates([candidate], () => true);
+		mockScope.path = '/ws-b';
+		mockScope.emit();
+		mockScope.path = '/ws';
+		mockScope.emit();
+		resolveLink({ success: true });
+		const outcome = await batch;
+		expect(outcome.stopped).toBe(true);
+		expect(outcome.linked).toEqual([]);
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+	});
+
+	it('explicit confirmation links via the server then persists the device link', async () => {
+		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({})],
+			[result({ linkedSimfileId: 'sim-9' })],
+			new Map()
+		);
+		const ok = await linkingService.confirmCandidate(candidate);
+		expect(ok).toBe(true);
+		expect(mockHost.linkBackupFolder).toHaveBeenCalledWith({
+			simfileId: 'sim-9',
+			folderId: 'folder-1',
+			replace: false
+		});
+		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-9',
+			'user-1',
+			'/ws'
+		);
+		expect(workspaceStore.applySongLinkIds).toHaveBeenCalledWith(
+			{ '/ws/SongA': 'sim-9' },
+			expect.any(Map)
+		);
+		expect(workspaceStore.removeDriveCandidate).toHaveBeenCalledWith('/ws/SongA');
+	});
+
+	it('failed confirmation keeps the candidate and writes no device link', async () => {
+		mockHost.linkBackupFolder.mockResolvedValue({ success: false, error: 'CONFLICT' });
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({})],
+			[result({ linkedSimfileId: 'sim-9' })],
+			new Map()
+		);
+		expect(await linkingService.confirmCandidate(candidate)).toBe(false);
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+	});
+
+	it('explicit relink passes replace:true to the server contract', async () => {
+		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({ linkedSimFileId: 'sim-9' })],
+			[result({ folderId: 'folder-new', linkedSimfileId: 'sim-9' })],
+			new Map()
+		);
+		const stale = { ...candidate, conflictSimfileId: 'sim-9' };
+		expect(await linkingService.confirmCandidate(stale, 'folder-new', { replace: true })).toBe(
+			true
+		);
+		expect(mockHost.linkBackupFolder).toHaveBeenCalledWith({
+			simfileId: 'sim-9',
+			folderId: 'folder-new',
+			replace: true
 		});
 	});
 
-	describe('getFoldersWithSongs', () => {
-		it('should extract folders with DTX files and song titles', () => {
-			const mockNodes: TreeNode[] = [
-				{
-					name: 'Regular Folder',
-					path: '/path/regular',
-					isExpanded: false,
-					isLoading: false,
-					children: [],
-					hasChildren: false,
-					containsDtxFiles: false
-				},
-				{
-					name: 'Song Folder',
-					path: '/path/song',
-					isExpanded: false,
-					isLoading: false,
-					children: [],
-					hasChildren: false,
-					containsDtxFiles: true,
-					songTitle: 'Test Song'
-				},
-				{
-					name: 'DTX Folder No Title',
-					path: '/path/dtx-no-title',
-					isExpanded: false,
-					isLoading: false,
-					children: [],
-					hasChildren: false,
-					containsDtxFiles: true,
-					songTitle: null
-				}
-			];
-
-			const result = linkingService.getFoldersWithSongs(mockNodes);
-			expect(result).toHaveLength(1);
-			expect(result[0].name).toBe('Song Folder');
-			expect(result[0].songTitle).toBe('Test Song');
-		});
-
-		it('should recursively search through children', () => {
-			const mockNodes: TreeNode[] = [
-				{
-					name: 'Parent Folder',
-					path: '/path/parent',
-					isExpanded: false,
-					isLoading: false,
-					children: [
-						{
-							name: 'Child Song',
-							path: '/path/parent/child',
-							isExpanded: false,
-							isLoading: false,
-							children: [],
-							hasChildren: false,
-							containsDtxFiles: true,
-							songTitle: 'Child Song Title'
-						}
-					],
-					hasChildren: true,
-					containsDtxFiles: false
-				}
-			];
-
-			const result = linkingService.getFoldersWithSongs(mockNodes);
-			expect(result).toHaveLength(1);
-			expect(result[0].name).toBe('Child Song');
-		});
+	it('confirmCandidates only confirms batch-confirmable rows', async () => {
+		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
+		const nodes = [makeNode({}), makeNode({ name: 'B', path: '/ws/B' })];
+		const candidates = linkingService.buildCandidates(
+			nodes,
+			[
+				result({ linkedSimfileId: 'sim-1' }),
+				result({ path: 'B', status: 'MISSING', folderId: null, folderName: null })
+			],
+			new Map()
+		);
+		const outcome = await linkingService.confirmCandidates(candidates);
+		expect(outcome).toEqual({ linked: ['/ws/SongA'], failed: [], stopped: false });
+		expect(mockHost.linkBackupFolder).toHaveBeenCalledTimes(1);
 	});
 
-	describe('findMatchingSimFile', () => {
-		const mockSimFiles: SimfileModel[] = [
-			{
-				id: 1,
-				title: 'Test Song',
-				artist: 'Test Artist',
-				bpm: 120,
-				previewUrl: null,
-				downloadUrl: null,
-				isPublished: true,
-				displayId: null,
-				publishDate: '2024-01-01',
-				videoPreviewUrl: null,
-				createdAt: '2024-01-01T00:00:00Z',
-				updatedAt: '2024-01-01T00:00:00Z',
-				userId: 'test-user-id',
-				googleDriveFileId: null,
-				dtxFiles: []
-			},
-			{
-				id: 2,
-				title: 'Test Song Extended Version',
-				artist: 'Test Artist',
-				bpm: 120,
-				previewUrl: null,
-				downloadUrl: null,
-				isPublished: true,
-				displayId: null,
-				publishDate: '2024-01-01',
-				videoPreviewUrl: null,
-				createdAt: '2024-01-01T00:00:00Z',
-				updatedAt: '2024-01-01T00:00:00Z',
-				userId: 'test-user-id',
-				googleDriveFileId: null,
-				dtxFiles: []
+	it('unlink clears the local association only after server success', async () => {
+		mockHost.unlinkBackupFolder.mockResolvedValue(true);
+		const ok = await linkingService.unlinkDriveFolder({
+			path: '/ws/SongA',
+			linkedSimFileId: 'sim-9'
+		});
+		expect(ok).toBe('removed');
+		expect(mockHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-9');
+		expect(mockHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-9',
+			'user-1',
+			'/ws'
+		);
+		expect(workspaceStore.unlinkSimFileFromFolder).toHaveBeenCalledWith('/ws/SongA', 'sim-9');
+	});
+
+	it('server unlink failure is reported distinctly and retains the local link', async () => {
+		mockHost.unlinkBackupFolder.mockRejectedValue(new Error('network'));
+		const ok = await linkingService.unlinkDriveFolder({
+			path: '/ws/SongA',
+			linkedSimFileId: 'sim-9'
+		});
+		expect(ok).toBe('server-failed');
+		expect(mockHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+	});
+
+	it('device removal failure after server success is reported distinctly', async () => {
+		mockHost.unlinkBackupFolder.mockResolvedValue(true);
+		mockHost.removeWorkspaceSongLink.mockRejectedValue(new Error('disk full'));
+		const ok = await linkingService.unlinkDriveFolder({
+			path: '/ws/SongA',
+			linkedSimFileId: 'sim-9'
+		});
+		expect(ok).toBe('device-failed');
+		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+	});
+
+	it('race: association changed during unlink — outcome changed keeps in-memory link', async () => {
+		mockHost.unlinkBackupFolder.mockResolvedValue(true);
+		// Native conditional remove reports the entry now points elsewhere.
+		mockHost.removeWorkspaceSongLink.mockResolvedValue('changed');
+		const ok = await linkingService.unlinkDriveFolder({
+			path: '/ws/SongA',
+			linkedSimFileId: 'sim-9'
+		});
+		expect(ok).toBe('changed');
+		expect(mockHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-9',
+			'user-1',
+			'/ws'
+		);
+		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+	});
+
+	it('absent native entry (server-restored link) reconciles the tree after unlink', async () => {
+		mockHost.unlinkBackupFolder.mockResolvedValue(true);
+		mockHost.removeWorkspaceSongLink.mockResolvedValue('absent');
+		const ok = await linkingService.unlinkDriveFolder({
+			path: '/ws/SongA',
+			linkedSimFileId: 'sim-9'
+		});
+		expect(ok).toBe('absent');
+		// Absent ≠ changed: the stale in-memory link is cleared (matching id).
+		expect(workspaceStore.unlinkSimFileFromFolder).toHaveBeenCalledWith('/ws/SongA', 'sim-9');
+	});
+
+	it('batch stops when the guard goes stale during the first candidate', async () => {
+		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
+		const nodes = [makeNode({}), makeNode({ name: 'B', path: '/ws/B' })];
+		const candidates = linkingService.buildCandidates(
+			nodes,
+			[result({ linkedSimfileId: 'sim-1' }), result({ path: 'B', linkedSimfileId: 'sim-2' })],
+			new Map()
+		);
+		// True for the loop-top check, false from then on: the first
+		// candidate's post-server-write guard rejects its local writes.
+		const isCurrent = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+		const outcome = await linkingService.confirmCandidates(candidates, isCurrent);
+		expect(outcome).toEqual({ linked: [], failed: ['/ws/SongA'], stopped: true });
+		expect(mockHost.linkBackupFolder).toHaveBeenCalledTimes(1);
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+	});
+
+	it('batch: switch DURING a pending server request → no native write, no store update, stops', async () => {
+		let resolveLink!: (value: { success: boolean }) => void;
+		mockHost.linkBackupFolder.mockReturnValue(
+			new Promise((resolve) => {
+				resolveLink = resolve;
+			})
+		);
+		const nodes = [makeNode({}), makeNode({ name: 'B', path: '/ws/B' })];
+		const candidates = linkingService.buildCandidates(
+			nodes,
+			[result({ linkedSimfileId: 'sim-1' }), result({ path: 'B', linkedSimfileId: 'sim-2' })],
+			new Map()
+		);
+		let current = true;
+		const batch = linkingService.confirmCandidates(candidates, () => current);
+		// Server request for the first candidate is now pending; flip context.
+		await vi.waitFor(() => expect(mockHost.linkBackupFolder).toHaveBeenCalledTimes(1));
+		current = false;
+		resolveLink({ success: true });
+		const outcome = await batch;
+		expect(outcome.stopped).toBe(true);
+		expect(outcome.linked).toEqual([]);
+		// The stale candidate produced NEITHER the native write NOR store
+		// updates, and the second candidate was never attempted.
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		expect(mockHost.linkBackupFolder).toHaveBeenCalledTimes(1);
+	});
+
+	it('retainLocal keeps the R2-only device link after server unlink', async () => {
+		mockHost.unlinkBackupFolder.mockResolvedValue(true);
+		const ok = await linkingService.unlinkDriveFolder(
+			{ path: '/ws/SongA', linkedSimFileId: 'sim-9' },
+			{ retainLocal: true }
+		);
+		expect(ok).toBe('retained');
+		// The scoped device id is persisted BEFORE retention is reported,
+		// so a server-restored in-memory link survives reload as R2-only.
+		expect(mockHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-9',
+			'user-1',
+			'/ws'
+		);
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(mockHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).toHaveBeenCalledWith('/ws/SongA');
+	});
+
+	it('retainLocal preserves a newer association reported changed', async () => {
+		mockHost.unlinkBackupFolder.mockResolvedValue(true);
+		mockHost.setWorkspaceSongLinkIfCurrent.mockResolvedValue('changed');
+		const ok = await linkingService.unlinkDriveFolder(
+			{ path: '/ws/SongA', linkedSimFileId: 'sim-9' },
+			{ retainLocal: true }
+		);
+		expect(ok).toBe('changed');
+		// The newer association is never overwritten and no state is cleared.
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+	});
+
+	it('retainLocal reports device-failed (not retained) when the device persist fails', async () => {
+		mockHost.unlinkBackupFolder.mockResolvedValue(true);
+		mockHost.setWorkspaceSongLinkIfCurrent.mockRejectedValue(new Error('disk full'));
+		const ok = await linkingService.unlinkDriveFolder(
+			{ path: '/ws/SongA', linkedSimFileId: 'sim-9' },
+			{ retainLocal: true }
+		);
+		expect(ok).toBe('device-failed');
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+	});
+
+	it('localOnly unlink removes the device link directly without a server unlink', async () => {
+		const ok = await linkingService.unlinkDriveFolder(
+			{ path: '/ws/SongA', linkedSimFileId: 'sim-9' },
+			{ localOnly: true }
+		);
+		expect(ok).toBe('removed');
+		expect(mockHost.unlinkBackupFolder).not.toHaveBeenCalled();
+		expect(mockHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-9',
+			'user-1',
+			'/ws'
+		);
+	});
+
+	it('switch during server unlink: no native remove and no store update (stale)', async () => {
+		mockHost.unlinkBackupFolder.mockImplementation(async () => {
+			mockScope.userId = 'user-2';
+			return true;
+		});
+		const ok = await linkingService.unlinkDriveFolder({
+			path: '/ws/SongA',
+			linkedSimFileId: 'sim-9'
+		});
+		expect(ok).toBe('stale');
+		// The switch is detected immediately after the server await: the new
+		// scope's device entry is never touched and no view state changes.
+		expect(mockHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+	});
+
+	it('switch during native remove: stale suppresses the shared-store mutation', async () => {
+		mockHost.unlinkBackupFolder.mockResolvedValue(true);
+		mockHost.removeWorkspaceSongLink.mockImplementation(
+			async (_path: string, _id: string, ownerId: string) => {
+				// Native remove lands under the initiating scope, then the
+				// selection view switches before the response is applied.
+				mockScope.userId = 'user-2';
+				return ownerId === 'user-1' ? 'removed' : 'changed';
 			}
+		);
+		const ok = await linkingService.unlinkDriveFolder({
+			path: '/ws/SongA',
+			linkedSimFileId: 'sim-9'
+		});
+		expect(ok).toBe('stale');
+		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+	});
+
+	it('switch during retain persist: stale suppresses retention state', async () => {
+		mockHost.unlinkBackupFolder.mockResolvedValue(true);
+		mockHost.setWorkspaceSongLinkIfCurrent.mockImplementation(async () => {
+			mockScope.userId = 'user-2';
+			return 'set';
+		});
+		const ok = await linkingService.unlinkDriveFolder(
+			{ path: '/ws/SongA', linkedSimFileId: 'sim-9' },
+			{ retainLocal: true }
+		);
+		expect(ok).toBe('stale');
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+	});
+
+	it('switch during device persist: no store update and the batch stops', async () => {
+		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
+		mockHost.setWorkspaceSongLink.mockImplementation(async () => {
+			mockScope.userId = 'user-2';
+		});
+		const nodes = [makeNode({}), makeNode({ name: 'B', path: '/ws/B' })];
+		const candidates = linkingService.buildCandidates(
+			nodes,
+			[result({ linkedSimfileId: 'sim-1' }), result({ path: 'B', linkedSimfileId: 'sim-2' })],
+			new Map()
+		);
+		const outcome = await linkingService.confirmCandidates(
+			candidates,
+			() => mockScope.userId === 'user-1'
+		);
+		expect(outcome.stopped).toBe(true);
+		expect(outcome.linked).toEqual([]);
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+		expect(mockHost.linkBackupFolder).toHaveBeenCalledTimes(1);
+	});
+
+	it('device persist failure surfaces distinctly and applies no store state', async () => {
+		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
+		mockHost.setWorkspaceSongLink.mockRejectedValue(new Error('disk full'));
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({})],
+			[result({ linkedSimfileId: 'sim-9' })],
+			new Map()
+		);
+		await expect(linkingService.confirmCandidate(candidate)).rejects.toThrow(
+			'could not be saved on this device'
+		);
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+	});
+
+	it('device persist rejection after a switch is suppressed, not surfaced as disk failure', async () => {
+		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
+		mockHost.setWorkspaceSongLink.mockImplementation(async () => {
+			mockScope.userId = 'user-2';
+			throw new Error('Song link was not saved because the account or workspace changed');
+		});
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({})],
+			[result({ linkedSimfileId: 'sim-9' })],
+			new Map()
+		);
+		await expect(linkingService.confirmCandidate(candidate)).resolves.toBe(false);
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+	});
+
+	it('confirmCandidate refuses to bypass a conflicting local association', async () => {
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({ linkedSimFileId: 'sim-local' })],
+			[result({ linkedSimfileId: 'sim-server' })],
+			new Map()
+		);
+		expect(await linkingService.confirmCandidate(candidate)).toBe(false);
+		expect(mockHost.linkBackupFolder).not.toHaveBeenCalled();
+	});
+
+	it('resolveConflict with the server link replaces the device link explicitly', async () => {
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({ linkedSimFileId: 'sim-local' })],
+			[result({ linkedSimfileId: 'sim-server' })],
+			new Map()
+		);
+		expect(await linkingService.resolveConflict(candidate, true)).toBe(true);
+		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-server',
+			'user-1',
+			'/ws'
+		);
+		expect(workspaceStore.applySongLinkIds).toHaveBeenCalledWith(
+			{ '/ws/SongA': 'sim-server' },
+			expect.any(Map)
+		);
+	});
+});
+
+describe('parseDriveFolderIdOrUrl (manual entry validation)', () => {
+	it('accepts bare ids and recognized Drive folder URLs', () => {
+		expect(parseDriveFolderIdOrUrl('folder-1')).toBe('folder-1');
+		expect(parseDriveFolderIdOrUrl('https://drive.google.com/drive/folders/folder-1')).toBe(
+			'folder-1'
+		);
+		expect(
+			parseDriveFolderIdOrUrl('https://drive.google.com/drive/folders/folder-1?usp=sharing')
+		).toBe('folder-1');
+		expect(parseDriveFolderIdOrUrl('https://www.drive.google.com/file/d/folder-9/view')).toBe(
+			'folder-9'
+		);
+		expect(parseDriveFolderIdOrUrl('https://drive.google.com/open?id=folder-7')).toBe(
+			'folder-7'
+		);
+	});
+
+	it('rejects non-Google, insecure, spaced, and malformed values', () => {
+		expect(parseDriveFolderIdOrUrl('https://evil.example/drive/folders/folder-1')).toBeNull();
+		expect(
+			parseDriveFolderIdOrUrl('http://drive.google.com/drive/folders/folder-1')
+		).toBeNull();
+		expect(parseDriveFolderIdOrUrl('not a folder!!')).toBeNull();
+		expect(parseDriveFolderIdOrUrl('')).toBeNull();
+		expect(parseDriveFolderIdOrUrl('https://drive.google.com/drive/folders/')).toBeNull();
+	});
+});
+
+describe('restore step (upgrade path)', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mockScope.userId = 'user-1';
+		mockScope.path = '/ws';
+		mockScope.subWorkspace = null;
+		mockHost.setWorkspaceSongLink.mockResolvedValue(undefined);
+		// Default ownership validation succeeds for restore confirms.
+		mockHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-a',
+			folderId: 'folder-a',
+			folderName: 'Folder A',
+			status: 'SETUP_REQUIRED'
+		});
+	});
+
+	const offer = (overrides: Partial<DriveRestoreCandidate> = {}): DriveRestoreCandidate => ({
+		path: '/ws/A',
+		name: 'A',
+		simfileId: 'sim-a',
+		folderId: null,
+		folderName: null,
+		ownerId: 'user-1',
+		workspacePath: '/ws',
+		offerGeneration: linkingService.currentRestoreOfferGeneration(),
+		...overrides
+	});
+
+	it('collect offers exactly the owner-validated v2 ids (device ids skipped)', async () => {
+		const v2 = new Map([
+			['/ws/A', 'sim-a'],
+			['/ws/B', 'sim-foreign'],
+			['/ws/D', 'sim-d-v2']
+		]);
+		vi.spyOn(linkageCacheService, 'getLinkage').mockImplementation((path: string) =>
+			v2.has(path)
+				? ({
+						linkedSimFileId: v2.get(path),
+						linkedAt: '2026-01-01T00:00:00.000Z',
+						cloudSongData: { id: v2.get(path) }
+					} as never)
+				: null
+		);
+		mockHost.simfileDriveBackup.mockImplementation(async (id: string) => {
+			if (id === 'sim-a') {
+				return {
+					simfileId: 'sim-a',
+					folderId: 'folder-a',
+					folderName: 'Folder A',
+					status: 'SETUP_REQUIRED'
+				};
+			}
+			throw new Error('FORBIDDEN');
+		});
+		const nodes = [
+			makeNode({ name: 'A', path: '/ws/A' }),
+			makeNode({ name: 'B', path: '/ws/B' }),
+			makeNode({ name: 'C', path: '/ws/C' }),
+			makeNode({ name: 'D', path: '/ws/D', linkedSimFileId: 'sim-d' })
 		];
 
-		it('should find exact matches', () => {
-			const mockFolder: TreeNode = {
-				name: 'Test Folder',
-				path: '/path/test',
-				isExpanded: false,
-				isLoading: false,
-				children: [],
-				hasChildren: false,
-				containsDtxFiles: true,
-				songTitle: 'Test Song'
-			};
+		const candidates = await linkingService.collectRestoreCandidates(nodes, () => true);
 
-			const result = linkingService.findMatchingSimFile(mockFolder, mockSimFiles);
-			expect(result).toBeTruthy();
-			expect(result?.title).toBe('Test Song');
-		});
-
-		it('should find fuzzy matches when exact match not found', () => {
-			const mockFolder: TreeNode = {
-				name: 'Test Folder',
-				path: '/path/test',
-				isExpanded: false,
-				isLoading: false,
-				children: [],
-				hasChildren: false,
-				containsDtxFiles: true,
-				songTitle: 'Test Song'
-			};
-
-			const simFilesWithoutExact = mockSimFiles.slice(1); // Remove exact match
-			const result = linkingService.findMatchingSimFile(mockFolder, simFilesWithoutExact);
-			expect(result).toBeTruthy();
-			expect(result?.title).toBe('Test Song Extended Version');
-		});
-
-		it('should return null when no match found', () => {
-			const mockFolder: TreeNode = {
-				name: 'Test Folder',
-				path: '/path/test',
-				isExpanded: false,
-				isLoading: false,
-				children: [],
-				hasChildren: false,
-				containsDtxFiles: true,
-				songTitle: 'Completely Different Song'
-			};
-
-			const result = linkingService.findMatchingSimFile(mockFolder, mockSimFiles);
-			expect(result).toBeNull();
-		});
-
-		it('should find the best match when multiple fuzzy matches exist', () => {
-			const mockFolder: TreeNode = {
-				name: 'Test Folder',
-				path: '/path/test',
-				isExpanded: false,
-				isLoading: false,
-				children: [],
-				hasChildren: false,
-				containsDtxFiles: true,
-				songTitle: 'Test Song Extended'
-			};
-
-			const result = linkingService.findMatchingSimFile(mockFolder, mockSimFiles);
-			expect(result).toBeTruthy();
-			expect(result?.title).toBe('Test Song Extended Version'); // Should pick the better match
-		});
-
-		it('should match Japanese titles exactly', () => {
-			const japaneseSimFiles: SimfileModel[] = [
-				{
-					id: 1,
-					title: '千本桜',
-					artist: 'Test Artist',
-					bpm: 120,
-					previewUrl: null,
-					downloadUrl: null,
-					isPublished: true,
-					displayId: null,
-					publishDate: '2024-01-01',
-					videoPreviewUrl: null,
-					createdAt: '2024-01-01T00:00:00Z',
-					updatedAt: '2024-01-01T00:00:00Z',
-					userId: 'test-user-id',
-					googleDriveFileId: null,
-					dtxFiles: []
-				},
-				{
-					id: 2,
-					title: 'ボーカロイド',
-					artist: 'Test Artist',
-					bpm: 120,
-					previewUrl: null,
-					downloadUrl: null,
-					isPublished: true,
-					displayId: null,
-					publishDate: '2024-01-01',
-					videoPreviewUrl: null,
-					createdAt: '2024-01-01T00:00:00Z',
-					updatedAt: '2024-01-01T00:00:00Z',
-					userId: 'test-user-id',
-					googleDriveFileId: null,
-					dtxFiles: []
-				}
-			];
-
-			const mockFolder: TreeNode = {
-				name: 'Japanese Song Folder',
-				path: '/path/japanese',
-				isExpanded: false,
-				isLoading: false,
-				children: [],
-				hasChildren: false,
-				containsDtxFiles: true,
-				songTitle: '千本桜'
-			};
-
-			const result = linkingService.findMatchingSimFile(mockFolder, japaneseSimFiles);
-			expect(result).toBeTruthy();
-			expect(result?.title).toBe('千本桜');
-		});
-
-		it('should match mixed Japanese and ASCII titles', () => {
-			const mixedSimFiles: SimfileModel[] = [
-				{
-					id: 1,
-					title: 'BEMANI 音楽',
-					artist: 'Test Artist',
-					bpm: 120,
-					previewUrl: null,
-					downloadUrl: null,
-					isPublished: true,
-					displayId: null,
-					publishDate: '2024-01-01',
-					videoPreviewUrl: null,
-					createdAt: '2024-01-01T00:00:00Z',
-					updatedAt: '2024-01-01T00:00:00Z',
-					userId: 'test-user-id',
-					googleDriveFileId: null,
-					dtxFiles: []
-				}
-			];
-
-			const mockFolder: TreeNode = {
-				name: 'Mixed Song Folder',
-				path: '/path/mixed',
-				isExpanded: false,
-				isLoading: false,
-				children: [],
-				hasChildren: false,
-				containsDtxFiles: true,
-				songTitle: 'BEMANI 音楽'
-			};
-
-			const result = linkingService.findMatchingSimFile(mockFolder, mixedSimFiles);
-			expect(result).toBeTruthy();
-			expect(result?.title).toBe('BEMANI 音楽');
-		});
-	});
-
-	describe('autoLinkSimFilesToFolders', () => {
-		it('should link matching folders to simFiles', () => {
-			const mockSimFiles: SimfileModel[] = [
-				{
-					id: 1,
-					title: 'Test Song',
-					artist: 'Test Artist',
-					bpm: 120,
-					previewUrl: null,
-					downloadUrl: null,
-					isPublished: true,
-					displayId: null,
-					publishDate: '2024-01-01',
-					videoPreviewUrl: null,
-					createdAt: '2024-01-01T00:00:00Z',
-					updatedAt: '2024-01-01T00:00:00Z',
-					userId: 'test-user-id',
-					googleDriveFileId: null,
-					dtxFiles: []
-				}
-			];
-
-			const mockFolders: TreeNode[] = [
-				{
-					name: 'Test Folder',
-					path: '/path/test',
-					isExpanded: false,
-					isLoading: false,
-					children: [],
-					hasChildren: false,
-					containsDtxFiles: true,
-					songTitle: 'Test Song'
-				}
-			];
-
-			linkingService.autoLinkSimFilesToFolders(mockSimFiles, mockFolders);
-
-			expect(workspaceStore.linkSimFileToFolder).toHaveBeenCalledWith(
-				'/path/test',
-				mockSimFiles[0]
-			);
-		});
-
-		it('should not link already linked folders', () => {
-			const mockSimFiles: SimfileModel[] = [
-				{
-					id: 1,
-					title: 'Test Song',
-					artist: 'Test Artist',
-					bpm: 120,
-					previewUrl: null,
-					downloadUrl: null,
-					isPublished: true,
-					displayId: null,
-					publishDate: '2024-01-01',
-					videoPreviewUrl: null,
-					createdAt: '2024-01-01T00:00:00Z',
-					updatedAt: '2024-01-01T00:00:00Z',
-					userId: 'test-user-id',
-					googleDriveFileId: null,
-					dtxFiles: []
-				}
-			];
-
-			const mockFolders: TreeNode[] = [
-				{
-					name: 'Test Folder',
-					path: '/path/test',
-					isExpanded: false,
-					isLoading: false,
-					children: [],
-					hasChildren: false,
-					containsDtxFiles: true,
-					songTitle: 'Test Song',
-					linkedSimFileId: '2' // Already linked to another simFile
-				}
-			];
-
-			linkingService.autoLinkSimFilesToFolders(mockSimFiles, mockFolders);
-
-			expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalled();
-		});
-	});
-
-	describe('linkSimFilesToNewNodes', () => {
-		it('should link newly loaded folders to simFiles', () => {
-			const mockSimFiles: SimfileModel[] = [
-				{
-					id: 1,
-					title: 'New Song',
-					artist: 'Test Artist',
-					bpm: 120,
-					previewUrl: null,
-					downloadUrl: null,
-					isPublished: true,
-					displayId: null,
-					publishDate: '2024-01-01',
-					videoPreviewUrl: null,
-					createdAt: '2024-01-01T00:00:00Z',
-					updatedAt: '2024-01-01T00:00:00Z',
-					userId: 'test-user-id',
-					googleDriveFileId: null,
-					dtxFiles: []
-				}
-			];
-
-			const mockNewNodes: TreeNode[] = [
-				{
-					name: 'New Folder',
-					path: '/path/new',
-					isExpanded: false,
-					isLoading: false,
-					children: [],
-					hasChildren: false,
-					containsDtxFiles: true,
-					songTitle: 'New Song'
-				}
-			];
-
-			linkingService.linkSimFilesToNewNodes(mockSimFiles, mockNewNodes);
-
-			expect(workspaceStore.linkSimFileToFolder).toHaveBeenCalledWith(
-				'/path/new',
-				mockSimFiles[0]
-			);
-		});
-	});
-
-	describe('findMatchingFolder', () => {
-		const mockFolders: TreeNode[] = [
+		expect(candidates).toEqual([
 			{
-				name: 'Song Folder',
-				path: '/path/song',
-				isExpanded: false,
-				isLoading: false,
-				children: [],
-				hasChildren: false,
-				containsDtxFiles: true,
-				songTitle: 'Test Song'
-			},
-			{
-				name: 'Another Folder',
-				path: '/path/another',
-				isExpanded: false,
-				isLoading: false,
-				children: [],
-				hasChildren: false,
-				containsDtxFiles: true,
-				songTitle: null
+				path: '/ws/A',
+				name: 'A',
+				simfileId: 'sim-a',
+				folderId: 'folder-a',
+				folderName: 'Folder A',
+				ownerId: 'user-1',
+				workspacePath: '/ws',
+				offerGeneration: expect.any(Number)
 			}
-		];
-
-		it('returns null when simFile has no title', () => {
-			const simFile = {
-				id: 1,
-				title: null as unknown as string,
-				artist: 'Artist',
-				bpm: 120,
-				previewUrl: null,
-				downloadUrl: null,
-				isPublished: true,
-				displayId: null,
-				publishDate: '2024-01-01',
-				videoPreviewUrl: null,
-				createdAt: '2024-01-01T00:00:00Z',
-				updatedAt: '2024-01-01T00:00:00Z',
-				userId: 'user-id',
-				googleDriveFileId: null,
-				dtxFiles: []
-			};
-
-			const result = linkingService.findMatchingFolder(simFile, mockFolders);
-			expect(result).toBeNull();
-		});
-
-		it('returns exact matching folder by title', () => {
-			const simFile = {
-				id: 1,
-				title: 'Test Song',
-				artist: 'Artist',
-				bpm: 120,
-				previewUrl: null,
-				downloadUrl: null,
-				isPublished: true,
-				displayId: null,
-				publishDate: '2024-01-01',
-				videoPreviewUrl: null,
-				createdAt: '2024-01-01T00:00:00Z',
-				updatedAt: '2024-01-01T00:00:00Z',
-				userId: 'user-id',
-				googleDriveFileId: null,
-				dtxFiles: []
-			};
-
-			const result = linkingService.findMatchingFolder(simFile, mockFolders);
-			expect(result).not.toBeNull();
-			expect(result?.songTitle).toBe('Test Song');
-		});
-
-		it('returns fuzzy matching folder when no exact match', () => {
-			const simFile = {
-				id: 1,
-				title: 'Test Song Extended',
-				artist: 'Artist',
-				bpm: 120,
-				previewUrl: null,
-				downloadUrl: null,
-				isPublished: true,
-				displayId: null,
-				publishDate: '2024-01-01',
-				videoPreviewUrl: null,
-				createdAt: '2024-01-01T00:00:00Z',
-				updatedAt: '2024-01-01T00:00:00Z',
-				userId: 'user-id',
-				googleDriveFileId: null,
-				dtxFiles: []
-			};
-
-			const result = linkingService.findMatchingFolder(simFile, mockFolders);
-			expect(result?.songTitle).toBe('Test Song');
-		});
-
-		it('returns null when no folder matches', () => {
-			const simFile = {
-				id: 1,
-				title: 'Completely Different Song XYZ',
-				artist: 'Artist',
-				bpm: 120,
-				previewUrl: null,
-				downloadUrl: null,
-				isPublished: true,
-				displayId: null,
-				publishDate: '2024-01-01',
-				videoPreviewUrl: null,
-				createdAt: '2024-01-01T00:00:00Z',
-				updatedAt: '2024-01-01T00:00:00Z',
-				userId: 'user-id',
-				googleDriveFileId: null,
-				dtxFiles: []
-			};
-
-			const result = linkingService.findMatchingFolder(simFile, mockFolders);
-			expect(result).toBeNull();
-		});
-
-		it('skips folders without songTitle during matching', () => {
-			const foldersWithoutTitles: TreeNode[] = [
-				{
-					name: 'No Title',
-					path: '/path/notitle',
-					isExpanded: false,
-					isLoading: false,
-					children: [],
-					hasChildren: false,
-					containsDtxFiles: true,
-					songTitle: null
-				}
-			];
-			const simFile = {
-				id: 1,
-				title: 'Any Song',
-				artist: 'Artist',
-				bpm: 120,
-				previewUrl: null,
-				downloadUrl: null,
-				isPublished: true,
-				displayId: null,
-				publishDate: '2024-01-01',
-				videoPreviewUrl: null,
-				createdAt: '2024-01-01T00:00:00Z',
-				updatedAt: '2024-01-01T00:00:00Z',
-				userId: 'user-id',
-				googleDriveFileId: null,
-				dtxFiles: []
-			};
-
-			const result = linkingService.findMatchingFolder(simFile, foldersWithoutTitles);
-			expect(result).toBeNull();
-		});
+		]);
+		// Device-linked D never reaches validation with either id.
+		expect(mockHost.simfileDriveBackup).not.toHaveBeenCalledWith('sim-d');
+		expect(mockHost.simfileDriveBackup).not.toHaveBeenCalledWith('sim-d-v2');
+		// Collection writes nothing.
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
 	});
 
-	describe('findMatchingSimFile - null songTitle', () => {
-		it('returns null when folder has no songTitle', () => {
-			const folderWithNoTitle: TreeNode = {
-				name: 'Empty Folder',
-				path: '/path/empty',
-				isExpanded: false,
-				isLoading: false,
-				children: [],
-				hasChildren: false,
-				containsDtxFiles: true,
-				songTitle: null
-			};
-
-			const result = linkingService.findMatchingSimFile(folderWithNoTitle, []);
-			expect(result).toBeNull();
-		});
+	it('confirm writes native links under the initiating scope and applies them', async () => {
+		const outcome = await linkingService.confirmRestoreCandidates([
+			offer({ folderId: 'folder-a', folderName: 'A' })
+		]);
+		expect(outcome).toEqual({ linked: ['/ws/A'], failed: [], stopped: false });
+		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/A',
+			'sim-a',
+			'user-1',
+			'/ws'
+		);
+		expect(workspaceStore.applySongLinkIds).toHaveBeenCalledWith(
+			{ '/ws/A': 'sim-a' },
+			expect.any(Map)
+		);
+		expect(workspaceStore.setDriveRestoreCandidates).toHaveBeenCalledWith([]);
 	});
 
-	describe('linkSimFileToFolder', () => {
-		it('calls workspaceStore.linkSimFileToFolder with correct arguments', () => {
-			const simFile = {
-				id: 1,
-				title: 'Test Song',
-				artist: 'Test Artist',
-				bpm: 120,
-				previewUrl: null,
-				downloadUrl: null,
-				isPublished: true,
-				displayId: null,
-				publishDate: '2024-01-01',
-				videoPreviewUrl: null,
-				createdAt: '2024-01-01T00:00:00Z',
-				updatedAt: '2024-01-01T00:00:00Z',
-				userId: 'test-user-id',
-				googleDriveFileId: null,
-				dtxFiles: []
-			};
-
-			linkingService.linkSimFileToFolder(simFile, '/path/to/folder');
-
-			expect(workspaceStore.linkSimFileToFolder).toHaveBeenCalledWith(
-				'/path/to/folder',
-				simFile
-			);
-		});
+	it('confirm under another account writes nothing for its stale offers', async () => {
+		// Offers collected (and owner-validated) under user-1, then a
+		// logout -> login-as-user-2 sequence: confirming them under B must
+		// never write A's catalog id into B's device map.
+		mockScope.userId = 'user-2';
+		const outcome = await linkingService.confirmRestoreCandidates([offer()]);
+		expect(outcome.linked).toEqual([]);
+		expect(outcome.failed).toEqual(['/ws/A']);
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		// Zero writes; the stale offer set is cleared (never repopulated).
+		expect(workspaceStore.setDriveRestoreCandidates).toHaveBeenCalledWith([]);
 	});
 
-	describe('calculateSimilarity', () => {
-		it('should calculate similarity correctly', () => {
-			expect(linkingService.calculateSimilarity('test', 'test')).toBe(1);
-			expect(linkingService.calculateSimilarity('test', 'testing')).toBeGreaterThan(0.5);
-			expect(linkingService.calculateSimilarity('abc', 'xyz')).toBeLessThan(0.5);
-		});
-
-		it('should return 1 when both strings are empty', () => {
-			expect(linkingService.calculateSimilarity('', '')).toBe(1);
-		});
+	it('drops offers the current account no longer owns (batch revalidation)', async () => {
+		mockHost.simfileDriveBackup.mockRejectedValue(new Error('FORBIDDEN'));
+		const outcome = await linkingService.confirmRestoreCandidates([offer()]);
+		expect(outcome.linked).toEqual([]);
+		expect(outcome.failed).toEqual(['/ws/A']);
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		// The unowned offer is dropped, not re-offered.
+		expect(workspaceStore.setDriveRestoreCandidates).toHaveBeenCalledWith([]);
 	});
 
-	describe('unlinkSimFileFromFolder', () => {
-		it('should call workspaceStore.unlinkSimFileFromFolder with the folder path', () => {
-			linkingService.unlinkSimFileFromFolder('/path/to/folder');
-			expect(workspaceStore.unlinkSimFileFromFolder).toHaveBeenCalledWith('/path/to/folder');
+	it('switching back re-scopes: a fresh collection confirms under its owner', async () => {
+		vi.spyOn(linkageCacheService, 'getLinkage').mockReturnValue({
+			linkedSimFileId: 'sim-a',
+			linkedAt: '2026-01-01T00:00:00.000Z',
+			cloudSongData: { id: 'sim-a' }
+		} as never);
+		mockHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-a',
+			folderId: 'folder-a',
+			folderName: 'Folder A',
+			status: 'SETUP_REQUIRED'
 		});
+		// Back as user-1: the re-collected offer is bound to user-1 again.
+		mockScope.userId = 'user-1';
+		const collected = await linkingService.collectRestoreCandidates(
+			[makeNode({ name: 'A', path: '/ws/A' })],
+			() => true
+		);
+		expect(collected?.[0]).toMatchObject({ ownerId: 'user-1', workspacePath: '/ws' });
+		const outcome = await linkingService.confirmRestoreCandidates(collected ?? []);
+		expect(outcome.linked).toEqual(['/ws/A']);
+		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/A',
+			'sim-a',
+			'user-1',
+			'/ws'
+		);
 	});
 
-	describe('linkSimFilesToNewNodes - already linked folder', () => {
-		it('should skip folders that already have a linked simFile', () => {
-			const mockSimFiles: SimfileModel[] = [
-				{
-					id: 1,
-					title: 'Song',
-					artist: 'Artist',
-					bpm: 120,
-					previewUrl: null,
-					downloadUrl: null,
-					isPublished: true,
-					displayId: null,
-					publishDate: '2024-01-01',
-					videoPreviewUrl: null,
-					createdAt: '2024-01-01T00:00:00Z',
-					updatedAt: '2024-01-01T00:00:00Z',
-					userId: 'user',
-					googleDriveFileId: null,
-					dtxFiles: []
-				}
-			];
-
-			const alreadyLinkedNode: TreeNode = {
-				name: 'Linked Folder',
-				path: '/path/linked',
-				isExpanded: false,
-				isLoading: false,
-				children: [],
-				hasChildren: false,
-				containsDtxFiles: true,
-				songTitle: 'Song',
-				linkedSimFileId: 'already-linked-id'
-			};
-
-			linkingService.linkSimFilesToNewNodes(mockSimFiles, [alreadyLinkedNode]);
-
-			// Already linked folder should be skipped — no new link call
-			expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalled();
+	it('confirm stops without applying when the scope switches during persist', async () => {
+		mockHost.setWorkspaceSongLink.mockImplementation(async () => {
+			mockScope.userId = 'user-2';
 		});
+		const outcome = await linkingService.confirmRestoreCandidates(
+			[offer(), offer({ path: '/ws/B', name: 'B', simfileId: 'sim-b' })],
+			() => mockScope.userId === 'user-1'
+		);
+		expect(outcome.stopped).toBe(true);
+		expect(outcome.linked).toEqual([]);
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		// Conditional final update: nothing is repopulated after the switch.
+		expect(workspaceStore.setDriveRestoreCandidates).not.toHaveBeenCalled();
+	});
+
+	it('an older offer set cannot confirm after a newer collection', async () => {
+		const oldOffer = offer();
+		// A newer collection bumps the offer-set generation (empty batch is
+		// still a collection initiation).
+		await linkingService.collectRestoreCandidates([], () => true);
+
+		const outcome = await linkingService.confirmRestoreCandidates([oldOffer]);
+
+		expect(outcome.stopped).toBe(true);
+		expect(outcome.linked).toEqual([]);
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		expect(workspaceStore.setDriveRestoreCandidates).not.toHaveBeenCalled();
+	});
+
+	it('replaying a pre-confirmation offer is stale after confirmation changes the set', async () => {
+		const capturedA = offer();
+		const capturedB = offer({ path: '/ws/B', name: 'B', simfileId: 'sim-b' });
+		const oldGeneration = capturedA.offerGeneration;
+		const failB = async (path: string) => {
+			if (path === '/ws/B') throw new Error('disk full');
+		};
+		mockHost.setWorkspaceSongLink.mockImplementation(failB);
+		const outcome = await linkingService.confirmRestoreCandidates([capturedA, capturedB]);
+		expect(outcome).toEqual({ linked: ['/ws/A'], failed: ['/ws/B'], stopped: false });
+		// Remaining offers are re-keyed to the new offer-set identity.
+		const remaining =
+			vi.mocked(workspaceStore.setDriveRestoreCandidates).mock.calls.at(-1)?.[0] ?? [];
+		expect(remaining.map((c) => c.path)).toEqual(['/ws/B']);
+		expect(remaining[0].offerGeneration).not.toBe(oldGeneration);
+		expect(remaining[0].offerGeneration).toBe(linkingService.currentRestoreOfferGeneration());
+
+		vi.clearAllMocks();
+		mockHost.setWorkspaceSongLink.mockImplementation(failB);
+		// Replaying the OLD captured offers is rejected as stale: no writes.
+		const replay = await linkingService.confirmRestoreCandidates([capturedA, capturedB]);
+		expect(replay.stopped).toBe(true);
+		expect(replay.linked).toEqual([]);
+		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+
+		// The re-keyed remaining offer is still confirmable (write attempted).
+		const retry = await linkingService.confirmRestoreCandidates(remaining);
+		expect(retry.stopped).toBe(false);
+		expect(retry.failed).toEqual(['/ws/B']);
+		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+			'/ws/B',
+			'sim-b',
+			'user-1',
+			'/ws'
+		);
+	});
+
+	it('a newer collection starting mid-confirm prevents the stale store update', async () => {
+		let resolvePersist!: () => void;
+		mockHost.setWorkspaceSongLink.mockReturnValueOnce(
+			new Promise<void>((resolve) => {
+				resolvePersist = resolve;
+			})
+		);
+		const pending = linkingService.confirmRestoreCandidates([offer()]);
+		await vi.waitFor(() => expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledTimes(1));
+		// Newer same-scope collection while the persist is in flight.
+		await linkingService.collectRestoreCandidates([], () => true);
+		resolvePersist();
+		const outcome = await pending;
+
+		expect(outcome.stopped).toBe(true);
+		expect(outcome.linked).toEqual([]);
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		expect(workspaceStore.setDriveRestoreCandidates).not.toHaveBeenCalled();
+	});
+
+	it('invalidating the offer set during an in-flight native write blocks its state update', async () => {
+		let resolvePersist!: () => void;
+		mockHost.setWorkspaceSongLink.mockReturnValueOnce(
+			new Promise<void>((resolve) => {
+				resolvePersist = resolve;
+			})
+		);
+		const pending = linkingService.confirmRestoreCandidates([offer()]);
+		await vi.waitFor(() => expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledTimes(1));
+		// A successful discovery (or logout/view change) supersedes the set
+		// while the native write is already in flight.
+		linkingService.invalidateRestoreOfferSet();
+		resolvePersist();
+		const outcome = await pending;
+
+		expect(outcome.stopped).toBe(true);
+		// The write itself cannot be recalled natively; its state update and
+		// the final offer repopulation must not happen.
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		expect(workspaceStore.setDriveRestoreCandidates).not.toHaveBeenCalled();
+	});
+
+	it('an A→B→A subworkspace switch during confirm invalidates the batch', async () => {
+		let resolvePersist!: () => void;
+		mockHost.setWorkspaceSongLink.mockReturnValueOnce(
+			new Promise<void>((resolve) => {
+				resolvePersist = resolve;
+			})
+		);
+		const pending = linkingService.confirmRestoreCandidates([offer()]);
+		await vi.waitFor(() => expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledTimes(1));
+		// Leave and return to the same subworkspace: every value comparison
+		// passes again, the scope generation must not.
+		mockScope.subWorkspace = 'sub-1';
+		mockScope.emit();
+		mockScope.subWorkspace = 'sub-2';
+		mockScope.emit();
+		mockScope.subWorkspace = null;
+		mockScope.emit();
+		resolvePersist();
+		const outcome = await pending;
+
+		expect(outcome.stopped).toBe(true);
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		expect(workspaceStore.setDriveRestoreCandidates).not.toHaveBeenCalled();
+	});
+});
+
+describe('no title/fuzzy auto-link surface remains', () => {
+	it('linkingService exposes no fuzzy/title matching helpers', () => {
+		expect(linkingService).not.toHaveProperty('autoLinkSimFilesToFolders');
+		expect(linkingService).not.toHaveProperty('findMatchingSimFile');
+		expect(linkingService).not.toHaveProperty('isFuzzyMatch');
+		expect(linkingService).not.toHaveProperty('normalizeTitle');
 	});
 });

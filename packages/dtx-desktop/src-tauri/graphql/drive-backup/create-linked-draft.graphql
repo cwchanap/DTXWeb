@@ -1,0 +1,19 @@
+mutation DesktopCreateLinkedDraft(
+	$title: String
+	$artist: String
+	$bpm: Float!
+	$folderId: String!
+	$displayId: Int
+	$dtxFiles: [DtxFileInput!]
+) {
+	createLinkedDraft(
+		title: $title
+		artist: $artist
+		bpm: $bpm
+		folderId: $folderId
+		displayId: $displayId
+		dtxFiles: $dtxFiles
+	) {
+		...DesktopSimfileFull
+	}
+}

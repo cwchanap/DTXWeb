@@ -57,6 +57,7 @@ fn write_then_read_round_trips() {
             detail_pane_width: 500.0,
             detail_pane_visible: false,
             score_links: HashMap::new(),
+            song_links: HashMap::new(),
         },
     )
     .unwrap();
@@ -151,6 +152,7 @@ fn write_clamps_out_of_range_width() {
             detail_pane_width: 5000.0,
             detail_pane_visible: true,
             score_links: HashMap::new(),
+            song_links: HashMap::new(),
         },
     )
     .unwrap();
@@ -163,6 +165,7 @@ fn write_clamps_out_of_range_width() {
             detail_pane_width: 10.0,
             detail_pane_visible: true,
             score_links: HashMap::new(),
+            song_links: HashMap::new(),
         },
     )
     .unwrap();
@@ -192,6 +195,7 @@ fn write_then_read_score_links_round_trips() {
             detail_pane_width: 420.0,
             detail_pane_visible: true,
             score_links: links,
+            song_links: HashMap::new(),
         },
     )
     .unwrap();
@@ -286,6 +290,7 @@ fn write_score_song_links_preserves_existing_ui_prefs() {
         detail_pane_width: 500.0,
         detail_pane_visible: false,
         score_links: HashMap::new(),
+        song_links: HashMap::new(),
     })
     .expect("write prefs");
 
@@ -353,6 +358,7 @@ fn concurrent_write_preferences_and_score_links_no_lost_updates() {
         detail_pane_width: 400.0,
         detail_pane_visible: true,
         score_links: HashMap::new(),
+        song_links: HashMap::new(),
     })
     .expect("seed prefs");
     write_score_song_links(HashMap::from([("seed".to_string(), "1".to_string())]))
@@ -373,6 +379,7 @@ fn concurrent_write_preferences_and_score_links_no_lost_updates() {
                 detail_pane_width: 400.0 + (i as f64),
                 detail_pane_visible: true,
                 score_links: HashMap::new(),
+                song_links: HashMap::new(),
             })
             .expect("write_preferences in thread A");
         }
@@ -564,6 +571,7 @@ fn write_migrates_legacy_to_new_path_and_removes_legacy() {
         detail_pane_width: 500.0,
         detail_pane_visible: true,
         score_links: HashMap::new(), // empty → merge preserves legacy links
+        song_links: HashMap::new(),
     })
     .expect("write preferences");
 
@@ -583,4 +591,838 @@ fn write_migrates_legacy_to_new_path_and_removes_legacy() {
         Some("1"),
         "score_links should migrate from legacy to new path"
     );
+}
+
+// ---------------------------------------------------------------------------
+// song_links: scoped manual workspace links (HPA-1191 Task 3)
+// ---------------------------------------------------------------------------
+
+fn canonical_dir(path: &std::path::Path) -> std::path::PathBuf {
+    crate::filesystem::canonicalize_path_sync(path).expect("canonical test dir")
+}
+
+#[tokio::test]
+async fn song_link_round_trips_and_is_scoped_to_owner_and_root() {
+    let data = TempDir::new().unwrap();
+    let root_one = TempDir::new().unwrap();
+    let root_two = TempDir::new().unwrap();
+    let song_one = root_one.path().join("DTXFiles.Main").join("SongA");
+    fs::create_dir_all(&song_one).unwrap();
+    let song_two = root_two.path().join("DTXFiles.Main").join("SongA");
+    fs::create_dir_all(&song_two).unwrap();
+    let root_one = canonical_dir(root_one.path());
+    let root_two = canonical_dir(root_two.path());
+    let song_one_string = song_one.to_string_lossy().into_owned();
+    let song_two_string = song_two.to_string_lossy().into_owned();
+
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root_one,
+        "user-a",
+        &root_one,
+        &song_one_string,
+        "sim-1",
+    )
+    .await
+    .unwrap();
+
+    let read = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root_one,
+        std::slice::from_ref(&song_one_string),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        read.get(&song_one_string).map(String::as_str),
+        Some("sim-1")
+    );
+
+    // Another owner and another root (same relative path) see nothing.
+    let other_owner = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-b",
+        &root_one,
+        std::slice::from_ref(&song_one_string),
+    )
+    .await
+    .unwrap();
+    assert!(other_owner.is_empty());
+    let other_root = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root_two,
+        std::slice::from_ref(&song_two_string),
+    )
+    .await
+    .unwrap();
+    assert!(other_root.is_empty());
+
+    // Writing the second root's entry never disturbs the first root's.
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root_two,
+        "user-a",
+        &root_two,
+        &song_two_string,
+        "sim-2",
+    )
+    .await
+    .unwrap();
+    let reread = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root_one,
+        std::slice::from_ref(&song_one_string),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reread.get(&song_one_string).map(String::as_str),
+        Some("sim-1")
+    );
+}
+
+#[tokio::test]
+async fn song_link_remove_is_single_entry_and_idempotent() {
+    let data = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    let song_a = root.path().join("SongA");
+    let song_b = root.path().join("SongB");
+    fs::create_dir_all(&song_a).unwrap();
+    fs::create_dir_all(&song_b).unwrap();
+    let root = canonical_dir(root.path());
+    let (a, b) = (
+        song_a.to_string_lossy().into_owned(),
+        song_b.to_string_lossy().into_owned(),
+    );
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        "user-a",
+        &root,
+        &a,
+        "sim-a",
+    )
+    .await
+    .unwrap();
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        "user-a",
+        &root,
+        &b,
+        "sim-b",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &a,
+            Some("sim-a")
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_REMOVED
+    );
+    // Deliberate remove again: idempotent, reports absent.
+    assert_eq!(
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &a,
+            Some("sim-a")
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_ABSENT
+    );
+
+    let read = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        &[a.clone(), b.clone()],
+    )
+    .await
+    .unwrap();
+    assert!(!read.contains_key(&a));
+    assert_eq!(read.get(&b).map(String::as_str), Some("sim-b"));
+}
+
+#[tokio::test]
+async fn song_link_conditional_retain_survives_reload() {
+    let data = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    let song = root.path().join("SongA");
+    fs::create_dir_all(&song).unwrap();
+    let root = canonical_dir(root.path());
+    let song = song.to_string_lossy().into_owned();
+
+    // Seed the association (server link already present on this device).
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        "user-a",
+        &root,
+        &song,
+        "sim-9",
+    )
+    .await
+    .unwrap();
+
+    // Unlink-with-retain: conditional write of the same id.
+    assert_eq!(
+        set_workspace_song_link_if_current_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            "sim-9",
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_SET
+    );
+    // Reload (fresh read from disk): the retained R2-only association
+    // survived, which the previous mocked-write test could not prove.
+    let reloaded = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        std::slice::from_ref(&song),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reloaded.get(&song).map(String::as_str), Some("sim-9"));
+
+    // Server-restored link (no device entry yet): retention still writes.
+    assert_eq!(
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            Some("sim-9"),
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_REMOVED
+    );
+    assert_eq!(
+        set_workspace_song_link_if_current_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            "sim-9",
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_SET
+    );
+    let reloaded = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        std::slice::from_ref(&song),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reloaded.get(&song).map(String::as_str), Some("sim-9"));
+}
+
+#[tokio::test]
+async fn song_link_conditional_retain_preserves_newer_association() {
+    let data = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    let song = root.path().join("SongA");
+    fs::create_dir_all(&song).unwrap();
+    let root = canonical_dir(root.path());
+    let song = song.to_string_lossy().into_owned();
+
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        "user-a",
+        &root,
+        &song,
+        "sim-9",
+    )
+    .await
+    .unwrap();
+    // A newer association lands while the unlink is pending.
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        "user-a",
+        &root,
+        &song,
+        "sim-new",
+    )
+    .await
+    .unwrap();
+
+    // The delayed retain of the old id must not overwrite it.
+    assert_eq!(
+        set_workspace_song_link_if_current_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            "sim-9",
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_SET_CHANGED
+    );
+    let reloaded = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        std::slice::from_ref(&song),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reloaded.get(&song).map(String::as_str), Some("sim-new"));
+}
+
+#[tokio::test]
+async fn song_link_outside_root_is_rejected_on_set_and_skipped_on_read() {
+    let data = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    fs::create_dir_all(outside.path().join("SongX")).unwrap();
+    let root = canonical_dir(root.path());
+    let outside_string = outside.path().join("SongX").to_string_lossy().into_owned();
+
+    assert!(set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        "user-a",
+        &root,
+        &outside_string,
+        "sim-x",
+    )
+    .await
+    .is_err());
+    // Remove/read of an outside path are harmless no-ops.
+    assert_eq!(
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &outside_string,
+            None
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_ABSENT
+    );
+    let read =
+        read_workspace_song_links_impl(Some(data.path()), None, "user-a", &root, &[outside_string])
+            .await
+            .unwrap();
+    assert!(read.is_empty());
+}
+
+// Holds the process-global HOME lock across awaits so parallel tests cannot
+// observe the temporary HOME — same rationale as the auth tests in lib.rs.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn song_link_writers_preserve_layout_and_score_links() {
+    let _guard = home_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let home_dir = TempDir::new().unwrap();
+    let _home = HomeEnvGuard::replace(home_dir.path());
+    let data_dir = dirs::data_dir().expect("data_dir under temp HOME");
+    let root = TempDir::new().unwrap();
+    fs::create_dir_all(root.path().join("SongA")).unwrap();
+    let root = canonical_dir(root.path());
+    let song = root.join("SongA").to_string_lossy().into_owned();
+
+    // Seed layout + score links at the real preferences path.
+    write_preferences_to(
+        &preferences_path(&data_dir),
+        &Preferences {
+            detail_pane_width: 500.0,
+            detail_pane_visible: false,
+            score_links: HashMap::from([("score-key".to_string(), "7".to_string())]),
+            song_links: HashMap::new(),
+        },
+    )
+    .unwrap();
+
+    set_workspace_song_link_impl(
+        Some(&data_dir),
+        Some(home_dir.path()),
+        "user-a",
+        &root,
+        "user-a",
+        &root,
+        &song,
+        "sim-1",
+    )
+    .await
+    .unwrap();
+    let prefs = read_preferences();
+    assert_eq!(prefs.detail_pane_width, 500.0);
+    assert!(!prefs.detail_pane_visible);
+    assert_eq!(
+        prefs.score_links.get("score-key").map(String::as_str),
+        Some("7")
+    );
+    assert_eq!(prefs.song_links.len(), 1);
+
+    // The UI layout writer (empty maps) preserves both link maps.
+    write_preferences(Preferences {
+        detail_pane_width: 550.0,
+        detail_pane_visible: true,
+        score_links: HashMap::new(),
+        song_links: HashMap::new(),
+    })
+    .unwrap();
+    let prefs = read_preferences();
+    assert_eq!(
+        prefs.score_links.get("score-key").map(String::as_str),
+        Some("7")
+    );
+    assert_eq!(prefs.song_links.len(), 1);
+
+    // The score-link writer likewise preserves song_links.
+    write_score_song_links(HashMap::from([("score-2".to_string(), "8".to_string())])).unwrap();
+    let prefs = read_preferences();
+    assert_eq!(prefs.song_links.len(), 1);
+    assert_eq!(prefs.detail_pane_width, 550.0);
+}
+
+#[test]
+fn song_link_concurrent_layout_and_entry_writes_lose_no_entries() {
+    let _guard = home_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let home_dir = TempDir::new().unwrap();
+    let _home = HomeEnvGuard::replace(home_dir.path());
+    let data_dir = dirs::data_dir().expect("data_dir under temp HOME");
+    let root = TempDir::new().unwrap();
+    let root = canonical_dir(root.path());
+    let mut song_paths = Vec::new();
+    for i in 0..20 {
+        let dir = root.join(format!("Song{i}"));
+        fs::create_dir_all(&dir).unwrap();
+        song_paths.push(dir.to_string_lossy().into_owned());
+    }
+
+    let data_dir_a = data_dir.clone();
+    let handle_a = std::thread::spawn(move || {
+        for i in 0..50 {
+            write_preferences(Preferences {
+                detail_pane_width: 400.0 + (i as f64),
+                detail_pane_visible: true,
+                score_links: HashMap::new(),
+                song_links: HashMap::new(),
+            })
+            .expect("write_preferences");
+        }
+        let _ = data_dir_a;
+    });
+
+    let root_b = root.clone();
+    let paths_b = song_paths.clone();
+    let data_b = data_dir.clone();
+    let home_b = home_dir.path().to_path_buf();
+    let handle_b = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for (i, path) in paths_b.iter().enumerate() {
+            runtime
+                .block_on(set_workspace_song_link_impl(
+                    Some(&data_b),
+                    Some(&home_b),
+                    "user-a",
+                    &root_b,
+                    "user-a",
+                    &root_b,
+                    path,
+                    &format!("sim-{i}"),
+                ))
+                .expect("set song link");
+        }
+    });
+
+    handle_a.join().expect("layout thread");
+    handle_b.join().expect("song-link thread");
+
+    // Every distinct single-entry write survived the concurrent layout RMWs.
+    let prefs = read_preferences();
+    assert_eq!(
+        prefs.song_links.len(),
+        song_paths.len(),
+        "concurrent song-link entries were lost: {:?}",
+        prefs.song_links.keys().collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn song_link_conditional_remove_only_removes_the_expected_id() {
+    let data = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    fs::create_dir_all(root.path().join("SongA")).unwrap();
+    let root = canonical_dir(root.path());
+    let song = root.join("SongA").to_string_lossy().into_owned();
+
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        "user-a",
+        &root,
+        &song,
+        "sim-old",
+    )
+    .await
+    .unwrap();
+    // While an unlink of sim-old is pending, a NEW association (sim-new) is
+    // created for the same path. The conditional remove for sim-old must
+    // leave sim-new untouched.
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        "user-a",
+        &root,
+        &song,
+        "sim-new",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            Some("sim-old")
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_CHANGED
+    );
+    let read = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        std::slice::from_ref(&song),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read.get(&song).map(String::as_str), Some("sim-new"));
+
+    // Removing with the current expected id succeeds.
+    assert_eq!(
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            Some("sim-new")
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_REMOVED
+    );
+    // With no device entry left, the same remove reports absent (the
+    // server-restored case the renderer reconciles from).
+    assert_eq!(
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            Some("sim-new")
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_ABSENT
+    );
+}
+
+#[tokio::test]
+async fn song_link_remove_refuses_mismatched_expected_scope_and_preserves_new_scope() {
+    let data = TempDir::new().unwrap();
+    let root_a = TempDir::new().unwrap();
+    let root_b = TempDir::new().unwrap();
+    fs::create_dir_all(root_a.path().join("SongA")).unwrap();
+    fs::create_dir_all(root_b.path().join("SongA")).unwrap();
+    let root_a = canonical_dir(root_a.path());
+    let root_b = canonical_dir(root_b.path());
+    let song_a = root_a.join("SongA").to_string_lossy().into_owned();
+    let song_b = root_b.join("SongA").to_string_lossy().into_owned();
+
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root_a,
+        "user-a",
+        &root_a,
+        &song_a,
+        "sim-a",
+    )
+    .await
+    .unwrap();
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-b",
+        &root_b,
+        "user-b",
+        &root_b,
+        &song_b,
+        "sim-b",
+    )
+    .await
+    .unwrap();
+
+    // A delayed remove captured under user-a/root-a lands after the switch
+    // to user-b/root-b: refused before touching preferences, and the new
+    // scope's entry (same relative path shape under the other root) is
+    // intact — as is the initiating scope's entry.
+    assert!(remove_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-b",
+        &root_b,
+        "user-a",
+        &root_a,
+        &song_b,
+        Some("sim-b"),
+    )
+    .await
+    .is_err());
+    // Same owner, wrong root is likewise refused.
+    assert!(remove_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-b",
+        &root_b,
+        "user-b",
+        &root_a,
+        &song_b,
+        Some("sim-b"),
+    )
+    .await
+    .is_err());
+
+    let read_b = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-b",
+        &root_b,
+        std::slice::from_ref(&song_b),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read_b.get(&song_b).map(String::as_str), Some("sim-b"));
+    let read_a = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root_a,
+        std::slice::from_ref(&song_a),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read_a.get(&song_a).map(String::as_str), Some("sim-a"));
+}
+
+// The scoped read must take the same preferences_write_lock as the writers:
+// while the lock is held, a read blocks; it proceeds once released.
+#[allow(clippy::await_holding_lock)]
+#[test]
+fn song_link_scoped_read_waits_for_preferences_write_lock() {
+    let data = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    fs::create_dir_all(root.path().join("SongA")).unwrap();
+    let root = canonical_dir(root.path());
+    let song = root.join("SongA").to_string_lossy().into_owned();
+    let data_path = data.path().to_path_buf();
+
+    let guard = lock_unpoisoned(preferences_write_lock());
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let reader = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime
+            .block_on(read_workspace_song_links_impl(
+                Some(&data_path),
+                None,
+                "user-a",
+                &root,
+                std::slice::from_ref(&song),
+            ))
+            .unwrap();
+        done_tx.send(()).unwrap();
+    });
+    started_rx.recv().unwrap();
+    // The read cannot complete while the write lock is held.
+    assert!(
+        done_rx
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_err(),
+        "scoped read completed while preferences_write_lock was held"
+    );
+    drop(guard);
+    done_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("scoped read should complete after lock release");
+    reader.join().unwrap();
+}
+
+// A write whose expected scope no longer matches the derived scope (the
+// account/workspace switched while the renderer request was in flight)
+// must be refused and must write nothing under either scope.
+#[tokio::test]
+async fn song_link_set_refuses_mismatched_expected_scope() {
+    let data = TempDir::new().unwrap();
+    let root_one = TempDir::new().unwrap();
+    let root_two = TempDir::new().unwrap();
+    fs::create_dir_all(root_one.path().join("SongA")).unwrap();
+    let root_one = canonical_dir(root_one.path());
+    let root_two = canonical_dir(root_two.path());
+    let song = root_one.join("SongA").to_string_lossy().into_owned();
+
+    // Derived owner switched to user-b after the renderer captured user-a.
+    assert!(set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-b",
+        &root_one,
+        "user-a",
+        &root_one,
+        &song,
+        "sim-1",
+    )
+    .await
+    .is_err());
+    // Derived root switched to root_two after capture of root_one.
+    assert!(set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root_two,
+        "user-a",
+        &root_one,
+        &song,
+        "sim-1",
+    )
+    .await
+    .is_err());
+
+    // Nothing was written under either scope.
+    for (user_id, root) in [
+        ("user-a", &root_one),
+        ("user-b", &root_one),
+        ("user-a", &root_two),
+    ] {
+        let read = read_workspace_song_links_impl(
+            Some(data.path()),
+            None,
+            user_id,
+            root,
+            std::slice::from_ref(&song),
+        )
+        .await
+        .unwrap();
+        assert!(
+            read.is_empty(),
+            "unexpected entry for {user_id} at {root:?}"
+        );
+    }
+
+    // A non-canonical spelling of the SAME root still matches (expected
+    // roots are canonicalized before comparison).
+    let non_canonical_root = root_one.join("SongA").join("..");
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root_one,
+        "user-a",
+        &non_canonical_root,
+        &song,
+        "sim-1",
+    )
+    .await
+    .unwrap();
+    let read = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root_one,
+        std::slice::from_ref(&song),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read.get(&song).map(String::as_str), Some("sim-1"));
 }

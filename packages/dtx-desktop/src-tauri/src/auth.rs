@@ -46,6 +46,10 @@ impl AuthSessionEpoch {
     pub(crate) fn user_id(&self) -> &str {
         &self.user_id
     }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
 }
 
 impl AuthState {
@@ -96,6 +100,63 @@ impl AuthState {
             .ok_or_else(|| DesktopError::Message("No authenticated session".to_string()))
     }
 
+    /// Bearer token + owner identity from ONE locked session snapshot,
+    /// verified against the owner the renderer captured before invoking.
+    /// An account switch landing between the renderer invoke and this
+    /// acquisition refuses instead of executing under the new account:
+    /// the token returned here is always provably the expected owner's.
+    pub(crate) async fn current_session_token_for_user(
+        &self,
+        expected_user_id: &str,
+    ) -> Result<String> {
+        let session = self.current_session.lock().await;
+        let session = session
+            .as_ref()
+            .ok_or_else(|| DesktopError::Message("No authenticated session".to_string()))?;
+        if session.user.id.trim() != expected_user_id.trim() {
+            return Err(DesktopError::Message(
+                "Account changed before the request could start; nothing was created".to_string(),
+            ));
+        }
+        if session.session_token.trim().is_empty() {
+            return Err(DesktopError::Message(
+                "No authenticated session".to_string(),
+            ));
+        }
+        Ok(session.session_token.clone())
+    }
+
+    /// Token + epoch from ONE locked snapshot (see
+    /// `current_session_token_for_user`): discovery binds every chunk to
+    /// this pair and re-checks the generation between chunks.
+    pub(crate) async fn current_session_token_and_epoch(
+        &self,
+    ) -> Result<(String, AuthSessionEpoch)> {
+        let session = self.current_session.lock().await;
+        let session = session
+            .as_ref()
+            .ok_or_else(|| DesktopError::Message("No authenticated session".to_string()))?;
+        if session.session_token.trim().is_empty() || session.user.id.trim().is_empty() {
+            return Err(DesktopError::Message(
+                "No authenticated session".to_string(),
+            ));
+        }
+        Ok((
+            session.session_token.clone(),
+            AuthSessionEpoch {
+                user_id: session.user.id.trim().to_string(),
+                generation: self.session_generation.load(Ordering::SeqCst),
+            },
+        ))
+    }
+
+    /// Synchronous generation check for snapshot guards evaluated between
+    /// awaited chunks: every session change bumps the generation, so
+    /// equality proves no logout/login/switch landed since capture.
+    pub(crate) fn matches_generation(&self, generation: u64) -> bool {
+        self.session_generation.load(Ordering::SeqCst) == generation
+    }
+
     /// Returns the authenticated Drumery user identifier from native state.
     #[allow(dead_code)]
     pub async fn current_user_id(&self) -> Option<String> {
@@ -116,7 +177,11 @@ impl AuthState {
     }
 
     pub(crate) async fn set_current_auth_session(&self, session: Option<DesktopAuthSession>) {
-        *self.current_session.lock().await = session;
+        // Hold the session lock across the generation bump so an epoch
+        // reader (which loads the generation under the same lock) never
+        // pairs a new session with the previous generation.
+        let mut current = self.current_session.lock().await;
+        *current = session;
         self.session_generation.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -460,6 +525,29 @@ pub(crate) async fn logout_session_impl<R: Runtime>(app: AppHandle<R>) -> Result
 #[tauri::command]
 pub async fn open_external_url(app: AppHandle, url: String) -> Result<()> {
     open_external_url_impl(&app, &url)
+}
+
+/// Opens the fixed web account page (Drive backup setup lives there) in the
+/// user's browser, where the existing browser auth flow applies. The URL is
+/// assembled natively from the configured web origin — the renderer supplies
+/// nothing, and no session/bearer token is ever placed in the URL.
+#[tauri::command]
+pub async fn open_account_drive_settings(app: AppHandle) -> Result<()> {
+    open_account_drive_settings_impl(&app)
+}
+
+pub(crate) fn open_account_drive_settings_impl<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
+    let url = account_drive_settings_url()?;
+    open_external_url_impl(app, &url)
+}
+
+pub(crate) fn account_drive_settings_url() -> Result<String> {
+    let base_url = api_base_url_from_values(config_env!("VITE_DTX_API_URL").as_deref())?;
+    let origin = match config_env!("VITE_DTX_WEB_URL") {
+        Some(web_url) => web_origin_from_values(Some(&web_url))?,
+        None => infer_web_origin_from_api_url(&base_url)?,
+    };
+    Ok(format!("{origin}/app/account"))
 }
 
 pub(crate) fn open_external_url_impl<R: Runtime>(app: &AppHandle<R>, raw_url: &str) -> Result<()> {

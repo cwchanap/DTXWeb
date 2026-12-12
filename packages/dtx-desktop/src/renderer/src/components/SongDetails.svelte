@@ -2,6 +2,10 @@
 	import { Music, X, Link, Search, Upload } from '@lucide/svelte';
 	import { _ } from 'svelte-i18n';
 	import { workspaceStore, type TreeNode } from '$lib/stores/workspaceStore';
+	import {
+		pendingDeviceLinkStore,
+		pendingDeviceLinkKey
+	} from '$lib/stores/pendingDeviceLinkStore';
 	import { settingsStore } from '$lib/stores/settingsStore';
 	import { editorMappingStore } from '$lib/stores/editorMappingStore';
 	import { authStore } from '$lib/stores/authStore';
@@ -15,8 +19,10 @@
 	import type {
 		CreateSimfileRecordInput,
 		DtxParseResult,
+		SimfileDriveBackupInfo,
 		UpdateSimfileRecordInput
 	} from '$lib/lib/generated/native-api-contracts';
+	import { linkingService, parseDriveFolderIdOrUrl } from '$lib/services/linkingService';
 	import { googleDriveService, type SongSaveOutcome } from '$lib/services/googleDriveService';
 	import {
 		getActiveGoogleDriveOperationForSimfile,
@@ -283,6 +289,7 @@
 	const currentLocalSongAction = $derived(localSongActions.get(currentLocalSongActionKey));
 	const isUploading = $derived(currentLocalSongAction?.kind === 'create');
 	const isUpdating = $derived(currentLocalSongAction?.kind === 'update');
+	const isBackupActionInProgress = $derived(currentLocalSongAction?.kind === 'backup');
 	const isDriveActionInProgress = $derived(currentLocalSongAction?.kind === 'drive');
 	const currentDriveOperation = $derived(
 		getActiveGoogleDriveOperationForSimfile($googleDriveStore, currentSimfileId)
@@ -324,6 +331,508 @@
 			};
 		}
 		workspaceStore.mergeGoogleDriveFields(targetPath, simfileId, fields);
+	};
+
+	// Drive backup (source-folder) state. The server association is read by
+	// catalog id even when the local path is missing, so a stale/relink
+	// state can be shown instead of silently implying "unlinked".
+	// A server record created moments ago whose device-link write failed:
+	// retrying the create would duplicate the record, so recovery re-links
+	// THIS id instead (see handleRetryPendingDeviceLink). Entries live in a
+	// module-level store keyed by owner + workspace + song path: they survive
+	// this component unmounting, several songs can be pending at once, and an
+	// account/workspace switch hides (never executes) another scope's entry.
+	const currentOwnerId = $derived($authStore.user?.id ? String($authStore.user.id) : '');
+	const currentWorkspacePath = $derived($workspaceStore.path || '');
+	const pendingDeviceLink = $derived(
+		$pendingDeviceLinkStore.get(
+			pendingDeviceLinkKey(currentOwnerId, currentWorkspacePath, song.path)
+		)
+	);
+
+	const recordPendingDeviceLink = (
+		ownerId: string,
+		workspacePath: string,
+		path: string,
+		simfileId: string,
+		model: SimfileModel,
+		messageKey: 'googleDrive.songDetails.draftSaved' | 'googleDrive.songDetails.published'
+	): void => {
+		pendingDeviceLinkStore.set({
+			ownerId,
+			workspacePath,
+			path,
+			simfileId,
+			model,
+			messageKey,
+			error: null
+		});
+	};
+	let driveBackup = $state<SimfileDriveBackupInfo | null>(null);
+	let driveBackupKey = $state<string | null>(null);
+	// Set ONLY when the lookup successfully confirmed there is no Drive
+	// source (`null`). A failed lookup leaves this null: it must never be
+	// mistaken for confirmed-null and bypass the server unlink.
+	let driveBackupNullKey = $state<string | null>(null);
+	let driveBackupError = $state<string | null>(null);
+	let retainLocalOnUnlink = $state(false);
+	let backupFetchToken = '';
+	// Monotonic per-request sequence: a newer status lookup (new selection,
+	// account, workspace, or A→B→A) supersedes any response still in flight,
+	// so a stale null can never be recorded as confirmed-null.
+	let statusRequestSeq = 0;
+	// Sequence of the lookup that successfully confirmed null. Confirmed-null
+	// (and the direct-native unlink path) is only valid while no newer lookup
+	// has started.
+	let confirmedNullSeq = -1;
+	// True while a status lookup is in flight (initial or replacement).
+	// Unlink (either kind) is disabled+guarded until the fresh outcome
+	// lands: a pending replacement must never fall back to stale state.
+	let driveBackupLookupPending = $state(false);
+	const backupCandidate = $derived(
+		$workspaceStore.driveCandidates?.find((c) => c.path === song.path)
+	);
+	// Scoped by initiating owner + workspace as well as path + simfile id:
+	// a late response from account A must never render under account B when
+	// the same song stays selected across a logout/login.
+	const backupFetchCurrentKey = $derived(
+		song.linkedSimFileId
+			? `${currentOwnerId}\u0000${currentWorkspacePath}\u0000${song.path}\u0000${song.linkedSimFileId}`
+			: null
+	);
+
+	// Awaited: manual links must not present as durably saved until the
+	// native device-link write actually succeeds. Resolves false on failure.
+	// The expected scope is captured by the caller before its awaited work
+	// (defaults: the scope at persist entry) and enforced natively against
+	// the derived AuthState/WorkspaceRootState. The post-await revalidation
+	// covers a switch landing while the write was in flight: even a write
+	// that landed under the expected scope reports false once the current
+	// scope differs, so callers make no UI/store updates under the new
+	// scope (create-flow recovery stays recorded under the expected scope).
+	const persistSongLink = async (
+		path: string,
+		simfileId: string,
+		expectedOwnerId: string = currentOwnerId,
+		expectedWorkspacePath: string = currentWorkspacePath
+	): Promise<boolean> => {
+		try {
+			await desktopHost.setWorkspaceSongLink(
+				path,
+				simfileId,
+				expectedOwnerId,
+				expectedWorkspacePath
+			);
+		} catch (error) {
+			console.warn('Failed to persist device song link:', error);
+			return false;
+		}
+		return expectedOwnerId === currentOwnerId && expectedWorkspacePath === currentWorkspacePath;
+	};
+
+	// Recovery for a just-created record whose device-link write failed:
+	// retry ONLY the native persist for the already-created id (never a
+	// second server create), then mark the node linked.
+	const handleRetryPendingDeviceLink = async (): Promise<void> => {
+		const pending = pendingDeviceLink;
+		if (!pending) return;
+		// Execute recovery only in the scope that created the record: after
+		// an account/workspace switch this entry is hidden, and even a stale
+		// click must never write the previous owner's id for the new owner.
+		if (pending.ownerId !== currentOwnerId || pending.workspacePath !== currentWorkspacePath) {
+			return;
+		}
+		const pendingKey = pendingDeviceLinkKey(
+			pending.ownerId,
+			pending.workspacePath,
+			pending.path
+		);
+		const localActionKey = getLocalSongActionKey(song, $workspaceStore.path || '');
+		const localAction = beginLocalSongAction(localActionKey, 'create');
+		if (!localAction) return;
+		pendingDeviceLinkStore.setError(pendingKey, null);
+		try {
+			const persisted = await persistSongLink(
+				pending.path,
+				pending.simfileId,
+				pending.ownerId,
+				pending.workspacePath
+			);
+			// Scope switched while the persist was in flight: leave the
+			// pending entry intact for its own scope (never clear it, never
+			// apply its model to the new scope's tree/selection here).
+			if (
+				pending.ownerId !== currentOwnerId ||
+				pending.workspacePath !== currentWorkspacePath
+			) {
+				return;
+			}
+			if (!persisted) {
+				pendingDeviceLinkStore.setError(
+					pendingKey,
+					'The link on this device could not be saved. Try again.'
+				);
+				return;
+			}
+			workspaceStore.linkSimFileToFolder(pending.path, pending.model);
+			pendingDeviceLinkStore.clear(pendingKey);
+			if (song.path === pending.path) {
+				song = {
+					...song,
+					linkedSimFileId: pending.simfileId,
+					linkedSimFile: pending.model
+				};
+				primarySaveSuccess = {
+					simfileId: pending.simfileId,
+					messageKey: pending.messageKey
+				};
+				uploadErrorsBySong = withoutMapKey(
+					uploadErrorsBySong,
+					getPrimaryOutcomeKey(song, $workspaceStore.path || '')
+				);
+			}
+		} finally {
+			finishLocalSongAction(localActionKey, localAction);
+		}
+	};
+
+	$effect(() => {
+		const key = backupFetchCurrentKey;
+		const simfileId = song.linkedSimFileId ? String(song.linkedSimFileId) : null;
+		const path = song.path;
+		if (!key || !simfileId || !$authStore.isAuthenticated) {
+			// Invalidate any in-flight lookup before clearing the panel.
+			statusRequestSeq += 1;
+			confirmedNullSeq = -1;
+			driveBackupLookupPending = false;
+			driveBackup = null;
+			driveBackupKey = null;
+			driveBackupNullKey = null;
+			driveBackupError = null;
+			return;
+		}
+		// Fetch token = song/scope key PLUS the current request generation.
+		// The token stored below is for the ACTIVE (incremented) generation,
+		// so a same-key effect re-run does not start a redundant lookup.
+		const fetchToken = `${key}\u0000${statusRequestSeq}`;
+		if (backupFetchToken === fetchToken) return;
+		const requestSeq = ++statusRequestSeq;
+		backupFetchToken = `${key}\u0000${requestSeq}`;
+		// A replacement lookup supersedes any previously confirmed null:
+		// direct-native unlink stays disabled until the fresh lookup
+		// confirms null again.
+		driveBackupNullKey = null;
+		confirmedNullSeq = -1;
+		driveBackupLookupPending = true;
+		// Initiating scope: every commit below is discarded when the
+		// owner/workspace changed while the request was in flight.
+		const requestOwnerId = currentOwnerId;
+		const requestWorkspacePath = currentWorkspacePath;
+		const stillScoped = () =>
+			statusRequestSeq === requestSeq &&
+			currentOwnerId === requestOwnerId &&
+			currentWorkspacePath === requestWorkspacePath &&
+			song.path === path &&
+			String(song.linkedSimFileId) === simfileId;
+		void (async () => {
+			try {
+				const info = await desktopHost.simfileDriveBackup(simfileId);
+				if (!stillScoped()) return;
+				driveBackupLookupPending = false;
+				driveBackup = info;
+				driveBackupKey = key;
+				driveBackupNullKey = info === null ? key : null;
+				confirmedNullSeq = info === null ? requestSeq : -1;
+				driveBackupError = null;
+			} catch (error) {
+				if (!stillScoped()) return;
+				console.warn('Failed to load Drive backup status:', error);
+				driveBackupLookupPending = false;
+				driveBackup = null;
+				driveBackupKey = key;
+				driveBackupNullKey = null;
+				confirmedNullSeq = -1;
+				driveBackupError =
+					'Could not verify Drive backup status. Unlinking will be verified with the server.';
+			}
+		})();
+		// ID-only device link (no fetched model yet): load display data.
+		if (!song.linkedSimFile) {
+			void (async () => {
+				try {
+					const result = await desktopHost.fetchCloudSong(simfileId);
+					if (!stillScoped()) return;
+					if (result.success && result.cloudSongData) {
+						const model = result.cloudSongData as SimfileModel;
+						song = { ...song, linkedSimFile: model };
+						workspaceStore.updateTreeNode(path, {
+							linkedSimFileId: simfileId,
+							linkedSimFile: model
+						});
+					}
+				} catch (error) {
+					console.warn('Failed to load linked cloud song:', error);
+				}
+			})();
+		}
+	});
+
+	const handleBackupUnlink = async (): Promise<void> => {
+		const targetPath = song.path;
+		const simfileId = song.linkedSimFileId ? String(song.linkedSimFileId) : null;
+		if (!targetPath || !simfileId) return;
+		// Pending (replacement) lookup: no unlink of either kind until the
+		// fresh outcome lands and re-enables the control.
+		if (driveBackupLookupPending) return;
+		const ownerAtStart = currentOwnerId;
+		const workspaceAtStart = currentWorkspacePath;
+		// Song-switch generation: A→B→A during the unlink must not clear or
+		// error the newly selected song's status panel.
+		const selectionToken = selectionGeneration;
+		const selectionStillCurrent = () =>
+			selectionGeneration === selectionToken &&
+			song.path === targetPath &&
+			String(song.linkedSimFileId) === simfileId;
+		// Server successfully confirmed there is no Drive source for this
+		// record (completed fetch returned null): the link is known R2-only,
+		// so removal is a direct native remove with no server unlink needed.
+		// A failed lookup is NOT confirmed-null and must take the server path.
+		const localOnly =
+			driveBackup === null &&
+			backupFetchCurrentKey !== null &&
+			driveBackupNullKey === backupFetchCurrentKey &&
+			// ...and the null must belong to the ACTIVE lookup generation: a
+			// pending replacement blocks the direct-native path immediately.
+			confirmedNullSeq === statusRequestSeq;
+		const localActionKey = getLocalSongActionKey(song, $workspaceStore.path || '');
+		const localAction = beginLocalSongAction(localActionKey, 'backup');
+		if (!localAction) return;
+		driveBackupError = null;
+		try {
+			const outcome = await linkingService.unlinkDriveFolder(
+				{ path: targetPath, linkedSimFileId: simfileId },
+				{ retainLocal: retainLocalOnUnlink, localOnly }
+			);
+			// Scope or selection switched while the unlink was in flight:
+			// apply nothing (no error banner, no status/selection change)
+			// under the new owner, workspace, or song.
+			if (
+				outcome === 'stale' ||
+				currentOwnerId !== ownerAtStart ||
+				currentWorkspacePath !== workspaceAtStart ||
+				!selectionStillCurrent()
+			) {
+				return;
+			}
+			if (outcome === 'server-failed') {
+				driveBackupError = 'Drive backup unlink failed on the server. Your link was kept.';
+				return;
+			}
+			if (outcome === 'device-failed') {
+				driveBackupError = localOnly
+					? 'This device’s link could not be removed. Nothing was changed on the server.'
+					: 'The Drive backup was removed, but this device’s link could not be updated.';
+				return;
+			}
+			driveBackup = null;
+			// Clear the selected song ONLY for removed/absent outcomes, and
+			// only when it still points at the unlinked id: 'changed' (new
+			// association mid-request) and 'retained' (explicit R2-only
+			// choice) both preserve the selection.
+			if (
+				(outcome === 'removed' || outcome === 'absent') &&
+				song.path === targetPath &&
+				String(song.linkedSimFileId) === simfileId
+			) {
+				song = { ...song, linkedSimFileId: null, linkedSimFile: null };
+			}
+		} finally {
+			finishLocalSongAction(localActionKey, localAction);
+		}
+	};
+
+	const runBackupAction = async (action: () => Promise<boolean>): Promise<boolean> => {
+		const localActionKey = getLocalSongActionKey(song, $workspaceStore.path || '');
+		const localAction = beginLocalSongAction(localActionKey, 'backup');
+		if (!localAction) return false;
+		driveBackupError = null;
+		try {
+			return await action();
+		} catch (error) {
+			driveBackupError =
+				error instanceof Error ? error.message : 'Drive backup action failed';
+			return false;
+		} finally {
+			finishLocalSongAction(localActionKey, localAction);
+		}
+	};
+
+	const handleBackupLinkToFolder = (folderId: string | null): void => {
+		const candidate = backupCandidate;
+		const simfileId = song.linkedSimFileId ? String(song.linkedSimFileId) : null;
+		// Selected-record links (ambiguous choices, manual folder ID) need
+		// no discovery candidate: the current record's id is the target.
+		if (!folderId || (!candidate && !simfileId)) return;
+		const targetPath = song.path;
+		const ownerAtStart = currentOwnerId;
+		const workspaceAtStart = currentWorkspacePath;
+		// Song-switch generation: A→B→A within one request must not pass
+		// the value-only path/owner/workspace checks below.
+		const selectionToken = selectionGeneration;
+		void runBackupAction(async () => {
+			// Relink/replace uses the known catalog id explicitly; a plain
+			// candidate confirm uses the server/v2 candidate id. When this
+			// simfile already has a (stale) source, the user-confirmed relink
+			// must carry explicit replacement intent or the server rejects it.
+			const effective = simfileId
+				? candidate
+					? { ...candidate, linkedSimfileId: simfileId, candidateSimfileId: null }
+					: {
+							path: targetPath,
+							name: song.name,
+							status: 'UNIQUE',
+							folderId,
+							folderName: null,
+							linkedSimfileId: simfileId,
+							candidates: [],
+							candidateSimfileId: null,
+							conflictSimfileId: null
+						}
+				: candidate!;
+			const replace = !!simfileId && driveBackup !== null;
+			const ok = await linkingService.confirmCandidate(effective, folderId, {
+				replace,
+				isCurrent: () =>
+					selectionGeneration === selectionToken &&
+					currentOwnerId === ownerAtStart &&
+					currentWorkspacePath === workspaceAtStart &&
+					song.path === targetPath
+			});
+			if (
+				ok &&
+				selectionGeneration === selectionToken &&
+				song.path === targetPath &&
+				currentOwnerId === ownerAtStart &&
+				currentWorkspacePath === workspaceAtStart
+			) {
+				driveBackup = {
+					simfileId: effective.linkedSimfileId ?? effective.candidateSimfileId ?? '',
+					folderId,
+					folderName: effective.folderName ?? candidate?.folderName ?? null,
+					status: 'LINKED'
+				};
+				driveBackupKey = backupFetchCurrentKey;
+				driveBackupNullKey = null;
+			}
+			return ok;
+		});
+	};
+
+	const handleCreateLinkedDraftForFolder = (folderId: string | null): void => {
+		if (!folderId || !song.path) return;
+		// Already-created record awaiting device-link recovery (in this
+		// owner/workspace scope): re-link it via the banner instead of
+		// creating a duplicate draft.
+		if (pendingDeviceLink) return;
+		const targetPath = song.path;
+		const ownerId = currentOwnerId;
+		const workspacePath = currentWorkspacePath;
+		void runBackupAction(async () => {
+			await ensureParsedForCurrentSong(targetPath);
+			// Guard immediately before the server create: the identity at
+			// this point is the one the request executes under. A switch
+			// during parsing aborts the create instead of creating the
+			// record ambiguously (under either account); pending recovery
+			// below is bound to this post-parse identity.
+			const createOwnerId = currentOwnerId;
+			const createWorkspacePath = currentWorkspacePath;
+			if (createOwnerId !== ownerId || createWorkspacePath !== workspacePath) {
+				throw new Error(
+					'Account or workspace changed while preparing this song. Nothing was created; please try again.'
+				);
+			}
+			const result = await desktopHost.createLinkedDraft(
+				{
+					title: String(song.songTitle || song.name || ''),
+					artist: String(parsedLocalData.artist || ''),
+					bpm: Number(parsedLocalData.bpm || 0),
+					displayId: null,
+					folderId,
+					levels: Array.isArray(parsedLocalData.levels)
+						? parsedLocalData.levels.map((level) => ({
+								label: String(level.label || ''),
+								level: Number(level.level || 0),
+								fileName: String(level.fileName || '')
+							}))
+						: []
+				},
+				createOwnerId
+			);
+			if (!result.success || !result.data) {
+				throw new Error(result.error || 'Failed to create linked draft');
+			}
+			const model = result.data as unknown as SimfileModel;
+			const newId = result.simfileId || String(model.id);
+			if (!(await persistSongLink(targetPath, newId, createOwnerId, createWorkspacePath))) {
+				// Keep the created id for recovery instead of throwing it
+				// away: a retry must re-link this record, not create another.
+				// Bound to the identity the server request actually used.
+				recordPendingDeviceLink(
+					createOwnerId,
+					createWorkspacePath,
+					targetPath,
+					newId,
+					model,
+					'googleDrive.songDetails.draftSaved'
+				);
+				return false;
+			}
+			workspaceStore.linkSimFileToFolder(targetPath, model);
+			if (song.path === targetPath) {
+				song = { ...song, linkedSimFileId: newId, linkedSimFile: model };
+				driveBackup = {
+					simfileId: newId,
+					folderId,
+					folderName: backupCandidate?.folderName ?? null,
+					status: 'LINKED'
+				};
+				driveBackupNullKey = null;
+			}
+			workspaceStore.removeDriveCandidate(targetPath);
+			return true;
+		});
+	};
+
+	// Manual folder-ID/URL entry: validated with the same parser the API
+	// accepts, then either linked to the selected record (explicit replace
+	// intent preserved inside handleBackupLinkToFolder), used to create a
+	// draft when no record exists yet, or opened in Drive.
+	let manualFolderInput = $state('');
+	const manualFolderId = $derived(parseDriveFolderIdOrUrl(manualFolderInput));
+
+	const openDriveFolder = (folderIdInput: string): void => {
+		const folderId = parseDriveFolderIdOrUrl(folderIdInput);
+		if (!folderId) return;
+		void desktopHost
+			.openExternalUrl(`https://drive.google.com/drive/folders/${folderId}`)
+			.catch((error) => {
+				console.warn('Failed to open Drive backup folder:', error);
+			});
+	};
+
+	const handleManualFolderLink = (): void => {
+		if (!manualFolderId) return;
+		if (song.linkedSimFileId) {
+			handleBackupLinkToFolder(manualFolderId);
+		} else {
+			handleCreateLinkedDraftForFolder(manualFolderId);
+		}
+	};
+
+	const handleOpenAccountDriveSettings = (): void => {
+		void desktopHost.openAccountDriveSettings().catch((error) => {
+			console.warn('Failed to open Drive backup settings:', error);
+		});
 	};
 
 	// Settings store subscription for export directory
@@ -430,8 +939,21 @@
 		const targetSong = song;
 		const targetPath = song.path;
 		const workspacePath = $workspaceStore.path || '';
+		const ownerId = currentOwnerId;
 		const localActionKey = getLocalSongActionKey(targetSong, workspacePath);
 		const primaryOutcomeKey = getPrimaryOutcomeKey(targetSong, workspacePath);
+		// A previous attempt already created the server record and only its
+		// device-link write failed: never create a second record — the
+		// recovery banner re-links the existing id.
+		if (pendingDeviceLinkStore.getFor(ownerId, workspacePath, targetPath)) {
+			const outcome = {
+				id: ++primaryOutcomeSequence,
+				message:
+					'This song was already saved on the server. Use “Link existing song on this device” instead of creating it again.'
+			};
+			uploadErrorsBySong = new Map(uploadErrorsBySong).set(primaryOutcomeKey, outcome);
+			return;
+		}
 		const localAction = beginLocalSongAction(localActionKey, 'create');
 		if (!localAction) return;
 		const selectionToken = selectionGeneration;
@@ -473,6 +995,20 @@
 
 			const outcome = await googleDriveService.saveAndUpload({
 				save: async () => {
+					// Guard immediately before the server create (after the
+					// parse await above): the identity at this point is the
+					// one the request executes under. A switch during
+					// parsing aborts the create instead of creating the
+					// record ambiguously (under either account); pending
+					// recovery below is bound to this post-parse identity.
+					const createOwnerId = currentOwnerId;
+					const createWorkspacePath = currentWorkspacePath;
+					if (createOwnerId !== ownerId || createWorkspacePath !== workspacePath) {
+						return {
+							success: false,
+							error: 'Account or workspace changed while preparing this song. Nothing was created; please try again.'
+						};
+					}
 					const result = await desktopHost.createSimfileRecord(simfileData);
 					if (!result.success || !result.data) {
 						return {
@@ -483,6 +1019,45 @@
 
 					const linkedSimfile = result.data;
 					const savedSimfileId = result.simfileId || String(result.data.id);
+					// Record preview warnings FIRST (append, never overwrite) so
+					// they survive even when the device-link persist below fails.
+					if (result.warnings && result.warnings.length > 0) {
+						console.warn('Preview upload warnings:', result.warnings);
+						uploadWarningsBySong = new Map(uploadWarningsBySong).set(
+							primaryOutcomeKey,
+							[
+								...(uploadWarningsBySong.get(primaryOutcomeKey) ?? []),
+								...result.warnings
+							]
+						);
+					}
+					// Persist the device link BEFORE marking anything linked.
+					// On failure the save reports failure, the node stays
+					// unlinked, and the created id is kept for the recovery
+					// action (a retry must not create a second record).
+					if (
+						!(await persistSongLink(
+							targetPath,
+							savedSimfileId,
+							createOwnerId,
+							createWorkspacePath
+						))
+					) {
+						recordPendingDeviceLink(
+							createOwnerId,
+							createWorkspacePath,
+							targetPath,
+							savedSimfileId,
+							linkedSimfile,
+							published
+								? 'googleDrive.songDetails.published'
+								: 'googleDrive.songDetails.draftSaved'
+						);
+						return {
+							success: false,
+							error: 'Song saved on the server, but the link on this device could not be saved.'
+						};
+					}
 					targetSong.linkedSimFileId = savedSimfileId;
 					targetSong.linkedSimFile = linkedSimfile;
 					workspaceStore.linkSimFileToFolder(targetPath, linkedSimfile);
@@ -501,14 +1076,6 @@
 								? 'googleDrive.songDetails.published'
 								: 'googleDrive.songDetails.draftSaved'
 						};
-					}
-
-					if (result.warnings && result.warnings.length > 0) {
-						console.warn('Preview upload warnings:', result.warnings);
-						uploadWarningsBySong = new Map(uploadWarningsBySong).set(
-							primaryOutcomeKey,
-							[...result.warnings]
-						);
 					}
 
 					return { success: true, simfileId: savedSimfileId };
@@ -641,6 +1208,26 @@
 
 			if (!selectedSong || !song.path) return;
 
+			// Capture the target identity BEFORE any await: `song` is the
+			// component prop and changes when the user selects another song
+			// mid-flight. Writes always target the captured path; selection
+			// UI state is touched only if the selection is unchanged.
+			const targetSong = song;
+			const targetPath = song.path;
+			const targetOwnerId = currentOwnerId;
+			const targetWorkspacePath = currentWorkspacePath;
+			const selectionToken = selectionGeneration;
+			const stillCurrent = () =>
+				isSelectionCurrent({
+					generation: selectionGeneration,
+					token: selectionToken,
+					currentPath: song.path,
+					targetPath
+				}) &&
+				song === targetSong &&
+				currentOwnerId === targetOwnerId &&
+				currentWorkspacePath === targetWorkspacePath;
+
 			isLinking = true;
 			linkingError = null;
 			linkingSuccess = false;
@@ -650,12 +1237,27 @@
 
 				if (result.success && result.cloudSongData) {
 					const linkedSimfile = result.cloudSongData;
+					// Manual link: durable only once the native write succeeds;
+					// on failure surface the error and do not mark it linked.
+					if (
+						!(await persistSongLink(
+							targetPath,
+							String(linkedSimfile.id),
+							targetOwnerId,
+							targetWorkspacePath
+						))
+					) {
+						throw new Error(
+							'Song found, but the link on this device could not be saved.'
+						);
+					}
+					// Store is keyed by the captured path, so this is correct
+					// even if the selection moved on.
+					workspaceStore.linkSimFileToFolder(targetPath, linkedSimfile);
+					if (!stillCurrent()) return;
 					linkingSuccess = true;
 					song.linkedSimFileId = String(linkedSimfile.id);
 					song.linkedSimFile = linkedSimfile;
-
-					// Update the workspace store (this will automatically cache to localStorage)
-					workspaceStore.linkSimFileToFolder(song.path, linkedSimfile);
 
 					// Hide success message after 3 seconds
 					setTimeout(() => {
@@ -665,6 +1267,7 @@
 					throw new Error(result.error || 'Failed to link song to cloud');
 				}
 			} catch (error) {
+				if (!stillCurrent()) return;
 				console.error('Error linking song to cloud:', error);
 				linkingError =
 					error instanceof Error ? error.message : 'Failed to link song to cloud';
@@ -746,6 +1349,15 @@
 						...targetSong.linkedSimFile,
 						...(result.data || {})
 					};
+					// Persist before marking linked (see create path): failure
+					// surfaces through the update error banner instead of a
+					// console-only warning.
+					if (!(await persistSongLink(targetPath, simfileId))) {
+						return {
+							success: false,
+							error: 'Song updated on the server, but the link on this device could not be saved.'
+						};
+					}
 					targetSong.linkedSimFile = updatedSimfile;
 					workspaceStore.linkSimFileToFolder(targetPath, updatedSimfile);
 					if (
@@ -1091,6 +1703,266 @@
 		onRetry={handleRetryDriveUpload}
 		onCreateReplacement={handleCreateReplacementDriveFile}
 	/>
+{/if}
+
+{#if $authStore.isAuthenticated && (song.path || song.linkedSimFileId)}
+	<section
+		class="border-hairline bg-surface-1 m-4 space-y-2 rounded-lg border p-3"
+		aria-labelledby="drive-backup-title"
+	>
+		<h3 id="drive-backup-title" class="text-hi text-sm font-medium">
+			{$_('googleDrive.backup.title')}
+		</h3>
+		<p class="text-dim text-xs">{$_('googleDrive.backup.separateFromPublished')}</p>
+
+		{#if isBackupActionInProgress}
+			<p class="text-cyan text-sm">{$_('googleDrive.backup.working')}</p>
+		{:else if driveBackupError}
+			<p class="text-red text-sm">{driveBackupError}</p>
+			{#if song.linkedSimFileId && driveBackupKey === backupFetchCurrentKey}
+				<label class="text-dim flex items-center gap-2 text-xs">
+					<input type="checkbox" bind:checked={retainLocalOnUnlink} />
+					{$_('googleDrive.backup.retainLocal')}
+				</label>
+				<button
+					class="border-red/40 bg-red/10 text-red hover:bg-red/20 rounded-lg px-3 py-1.5 text-sm focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+					onclick={handleBackupUnlink}
+					disabled={!song.path || driveBackupLookupPending}
+				>
+					{$_('googleDrive.backup.unlink')}
+				</button>
+			{/if}
+		{:else if backupCandidate?.conflictSimfileId}
+			<p class="text-yellow text-sm">{$_('googleDrive.backup.conflict')}</p>
+			<div class="flex flex-wrap gap-2">
+				<button
+					class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none"
+					onclick={() => void linkingService.resolveConflict(backupCandidate, true)}
+				>
+					{$_('googleDrive.backup.useCloudLink')}
+				</button>
+				<button
+					class="border-hairline rounded-lg border px-3 py-1.5 text-sm focus:outline-none"
+					onclick={() => void linkingService.resolveConflict(backupCandidate, false)}
+				>
+					{$_('googleDrive.backup.keepDeviceLink')}
+				</button>
+			</div>
+		{:else if driveBackup && driveBackupKey === backupFetchCurrentKey && (driveBackup.status === 'LINKED' || driveBackup.status === 'STALE')}
+			{#if driveBackup.status === 'LINKED'}
+				<p class="text-green text-sm">
+					{$_('googleDrive.backup.linked', {
+						values: { name: driveBackup.folderName ?? driveBackup.folderId }
+					})}
+				</p>
+			{:else}
+				<p class="text-yellow text-sm">
+					{$_('googleDrive.backup.stale', {
+						values: { name: driveBackup.folderName ?? driveBackup.folderId }
+					})}
+				</p>
+				<p class="text-dim text-xs">{$_('googleDrive.backup.pendingSync')}</p>
+				{#if backupCandidate?.status === 'UNIQUE' && backupCandidate.folderId}
+					<button
+						class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none"
+						onclick={() => handleBackupLinkToFolder(backupCandidate.folderId)}
+					>
+						{$_('googleDrive.backup.relink')}
+					</button>
+				{:else if backupCandidate?.status === 'AMBIGUOUS'}
+					<!-- Stale record with ambiguous matches: relink THIS record
+						to an explicitly chosen candidate folder. -->
+					<p class="text-yellow text-sm">{$_('googleDrive.backup.ambiguous')}</p>
+					<div class="space-y-1">
+						{#each backupCandidate.candidates as option (option.folderId)}
+							<div class="flex flex-wrap items-center gap-2">
+								<span class="text-hi text-sm">
+									{option.folderName ?? option.folderId}
+								</span>
+								<button
+									class="bg-magenta rounded-lg px-2 py-1 text-xs font-medium text-[#16001a] hover:opacity-90 focus:outline-none"
+									onclick={() => handleBackupLinkToFolder(option.folderId)}
+								>
+									{$_('googleDrive.backup.relink')}
+								</button>
+							</div>
+						{/each}
+					</div>
+				{/if}
+			{/if}
+			<button
+				class="border-hairline rounded-lg border px-3 py-1.5 text-sm focus:outline-none"
+				onclick={() => openDriveFolder(driveBackup.folderId)}
+			>
+				{$_('googleDrive.backup.openFolder')}
+			</button>
+			<label class="text-dim flex items-center gap-2 text-xs">
+				<input type="checkbox" bind:checked={retainLocalOnUnlink} />
+				{$_('googleDrive.backup.retainLocal')}
+			</label>
+			<button
+				class="border-red/40 bg-red/10 text-red hover:bg-red/20 rounded-lg px-3 py-1.5 text-sm focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+				onclick={handleBackupUnlink}
+				disabled={!song.path || driveBackupLookupPending}
+			>
+				{$_('googleDrive.backup.unlink')}
+			</button>
+		{:else if driveBackup && driveBackupKey === backupFetchCurrentKey && driveBackup.status !== 'LINKED' && driveBackup.status !== 'STALE'}
+			<p class="text-yellow text-sm">{$_('googleDrive.backup.reconnectRequired')}</p>
+			<button
+				class="border-hairline rounded-lg border px-3 py-1.5 text-sm focus:outline-none"
+				onclick={handleOpenAccountDriveSettings}
+			>
+				{$_('googleDrive.backup.openSettings')}
+			</button>
+		{:else if backupCandidate?.status === 'UNIQUE' && backupCandidate.folderId}
+			<p class="text-dim text-sm">
+				{$_('googleDrive.backup.exactMatch', {
+					values: { name: backupCandidate.folderName ?? backupCandidate.folderId }
+				})}
+			</p>
+			{#if song.linkedSimFileId || backupCandidate.linkedSimfileId || backupCandidate.candidateSimfileId}
+				<button
+					class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none"
+					onclick={() => handleBackupLinkToFolder(backupCandidate.folderId)}
+				>
+					{$_('googleDrive.backup.linkFolder')}
+				</button>
+				{#if song.linkedSimFileId}
+					<!-- Manual catalog link with no Drive source yet: unlinking
+						must remain available here (with the retain choice), not
+						only link-or-nothing. -->
+					<label class="text-dim flex items-center gap-2 text-xs">
+						<input type="checkbox" bind:checked={retainLocalOnUnlink} />
+						{$_('googleDrive.backup.retainLocal')}
+					</label>
+					<button
+						class="border-red/40 bg-red/10 text-red hover:bg-red/20 rounded-lg px-3 py-1.5 text-sm focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+						onclick={handleBackupUnlink}
+						disabled={!song.path || driveBackupLookupPending}
+					>
+						{$_('googleDrive.backup.unlink')}
+					</button>
+				{/if}
+			{:else}
+				<button
+					class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none"
+					onclick={() => handleCreateLinkedDraftForFolder(backupCandidate.folderId)}
+				>
+					{$_('googleDrive.backup.createDraft')}
+				</button>
+			{/if}
+			<p class="text-dim text-xs">{$_('googleDrive.backup.pendingSync')}</p>
+		{:else if backupCandidate?.status === 'AMBIGUOUS'}
+			<p class="text-yellow text-sm">{$_('googleDrive.backup.ambiguous')}</p>
+			<div class="space-y-1">
+				{#each backupCandidate.candidates as option (option.folderId)}
+					<div class="flex flex-wrap items-center gap-2">
+						<span class="text-hi text-sm">{option.folderName ?? option.folderId}</span>
+						{#if song.linkedSimFileId}
+							<!-- Attach this ambiguous folder to the CURRENT record. -->
+							<button
+								class="border-hairline rounded-lg border px-2 py-1 text-xs focus:outline-none"
+								onclick={() => handleBackupLinkToFolder(option.folderId)}
+							>
+								{$_('googleDrive.backup.linkFolder')}
+							</button>
+						{:else if option.linkedSimfileId}
+							<button
+								class="border-hairline rounded-lg border px-2 py-1 text-xs focus:outline-none"
+								onclick={() =>
+									void runBackupAction(() =>
+										linkingService.confirmCandidate(
+											{
+												...backupCandidate,
+												linkedSimfileId: option.linkedSimfileId,
+												candidateSimfileId: null
+											},
+											option.folderId,
+											{ replace: driveBackup !== null }
+										)
+									)}
+							>
+								{$_('googleDrive.backup.linkFolder')}
+							</button>
+						{:else}
+							<button
+								class="border-hairline rounded-lg border px-2 py-1 text-xs focus:outline-none"
+								onclick={() => handleCreateLinkedDraftForFolder(option.folderId)}
+							>
+								{$_('googleDrive.backup.createDraft')}
+							</button>
+						{/if}
+					</div>
+				{/each}
+			</div>
+		{:else if song.linkedSimFileId && driveBackupKey === backupFetchCurrentKey}
+			<p class="text-dim text-sm">{$_('googleDrive.backup.notLinked')}</p>
+			<p class="text-dim text-xs">{$_('googleDrive.backup.pendingSync')}</p>
+			<label class="text-dim flex items-center gap-2 text-xs">
+				<input type="checkbox" bind:checked={retainLocalOnUnlink} />
+				{$_('googleDrive.backup.retainLocal')}
+			</label>
+			<button
+				class="border-red/40 bg-red/10 text-red hover:bg-red/20 rounded-lg px-3 py-1.5 text-sm focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+				onclick={handleBackupUnlink}
+				disabled={!song.path || driveBackupLookupPending}
+			>
+				{$_('googleDrive.backup.unlink')}
+			</button>
+		{:else}
+			<p class="text-dim text-sm">{$_('googleDrive.backup.notLinked')}</p>
+			<p class="text-dim text-xs">{$_('googleDrive.backup.pendingSync')}</p>
+		{/if}
+
+		<!-- Manual folder ID/URL: validated before any link/open action. -->
+		<div class="flex flex-wrap items-end gap-2">
+			<div class="min-w-48 flex-1">
+				<label for="manual-drive-folder-input" class="text-dim text-xs">
+					{$_('googleDrive.backup.manualFolder')}
+				</label>
+				<input
+					id="manual-drive-folder-input"
+					type="text"
+					bind:value={manualFolderInput}
+					placeholder="https://drive.google.com/drive/folders/…"
+					class="border-hairline bg-surface-2 text-hi mt-1 w-full rounded-md border px-2 py-1.5 text-sm focus:outline-none"
+				/>
+			</div>
+			<button
+				class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+				onclick={handleManualFolderLink}
+				disabled={!manualFolderId}
+			>
+				{$_('googleDrive.backup.manualLink')}
+			</button>
+			<button
+				class="border-hairline rounded-lg border px-3 py-1.5 text-sm focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+				onclick={() => manualFolderId && openDriveFolder(manualFolderId)}
+				disabled={!manualFolderId}
+			>
+				{$_('googleDrive.backup.openFolder')}
+			</button>
+		</div>
+	</section>
+{/if}
+
+{#if pendingDeviceLink && pendingDeviceLink.path === song.path && pendingDeviceLink.simfileId !== song.linkedSimFileId && $authStore.isAuthenticated}
+	<div class="border-amber/40 bg-amber/10 m-4 space-y-2 rounded-lg border p-3">
+		<p class="text-amber text-sm">{$_('googleDrive.backup.deviceLinkFailed')}</p>
+		{#if pendingDeviceLink.error}
+			<p class="text-red text-sm">{pendingDeviceLink.error}</p>
+		{/if}
+		<button
+			class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none disabled:opacity-50"
+			onclick={handleRetryPendingDeviceLink}
+			disabled={isUploading}
+		>
+			{isUploading
+				? $_('googleDrive.backup.working')
+				: $_('googleDrive.backup.retryDeviceLink')}
+		</button>
+	</div>
 {/if}
 
 {#if uploadWarnings.length > 0 && $authStore.isAuthenticated}

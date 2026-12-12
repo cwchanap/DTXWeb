@@ -12,15 +12,8 @@ vi.mock('../services/workspaceService', () => ({
 	}
 }));
 
-vi.mock('../services/linkingService', () => ({
-	linkingService: {
-		unlinkSimFileFromFolder: vi.fn()
-	}
-}));
-
 import WorkspaceTree from './WorkspaceTree.svelte';
 import { workspaceService } from '../services/workspaceService';
-import { linkingService } from '../services/linkingService';
 
 const makeNode = (overrides: Partial<TreeNode> = {}): TreeNode => ({
 	name: 'Test Folder',
@@ -43,7 +36,6 @@ describe('WorkspaceTree', () => {
 		vi.mocked(workspaceService.expandTreeNode).mockReset();
 		vi.mocked(workspaceService.expandTreeNode).mockResolvedValue(undefined);
 		vi.mocked(workspaceService.selectSong).mockReset();
-		vi.mocked(linkingService.unlinkSimFileFromFolder).mockReset();
 	});
 
 	afterEach(() => {
@@ -116,32 +108,13 @@ describe('WorkspaceTree', () => {
 		expect(screen.queryByText('Linked')).not.toBeInTheDocument();
 	});
 
-	it('shows unlink button when node has linkedSimFileId', () => {
+	it('shows no inline unlink button for linked nodes (unlink lives in SongDetails)', () => {
 		const nodes = [makeNode({ containsDtxFiles: true, linkedSimFileId: 'sim-123' })];
-		render(WorkspaceTree, { props: { nodes } });
-		expect(
-			screen.getByRole('button', { name: /Unlink folder from cloud simFile/i })
-		).toBeInTheDocument();
-	});
-
-	it('does not show unlink button when node has no linkedSimFileId', () => {
-		const nodes = [makeNode({ containsDtxFiles: true, linkedSimFileId: null })];
 		render(WorkspaceTree, { props: { nodes } });
 		expect(
 			screen.queryByRole('button', { name: /Unlink folder from cloud simFile/i })
 		).not.toBeInTheDocument();
-	});
-
-	it('calls unlinkSimFileFromFolder when unlink button is clicked', async () => {
-		const nodes = [
-			makeNode({ path: '/song', containsDtxFiles: true, linkedSimFileId: 'sim-123' })
-		];
-		render(WorkspaceTree, { props: { nodes } });
-		const unlinkBtn = screen.getByRole('button', {
-			name: /Unlink folder from cloud simFile/i
-		});
-		await fireEvent.click(unlinkBtn);
-		expect(linkingService.unlinkSimFileFromFolder).toHaveBeenCalledWith('/song');
+		expect(screen.getByText('Linked')).toBeInTheDocument();
 	});
 
 	it('renders children of expanded folder', () => {

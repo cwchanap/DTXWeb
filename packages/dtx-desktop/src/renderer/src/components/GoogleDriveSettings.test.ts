@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/svelte';
+import { cleanup, render, screen, waitFor, fireEvent } from '@testing-library/svelte';
 import en from '../lib/i18n/locales/en.json';
 import jp from '../lib/i18n/locales/jp.json';
 
@@ -34,6 +34,12 @@ const mockService = vi.hoisted(() => ({
 
 vi.mock('../services/googleDriveService', () => ({ googleDriveService: mockService }));
 
+const mockDesktopHost = vi.hoisted(() => ({
+	getDriveBackupStatus: vi.fn(),
+	openAccountDriveSettings: vi.fn()
+}));
+vi.mock('../services/desktopHost', () => ({ desktopHost: mockDesktopHost }));
+
 import GoogleDriveSettings from './GoogleDriveSettings.svelte';
 import { googleDriveStore } from '../stores/googleDriveStore';
 import { authStore } from '../stores/authStore';
@@ -45,6 +51,17 @@ describe('GoogleDriveSettings', () => {
 		googleDriveStore.reset();
 		authStore.setUser({ id: 'user-id', email: 'user@example.com' });
 		mockService.refreshConnection.mockResolvedValue(null);
+		mockDesktopHost.getDriveBackupStatus.mockResolvedValue({
+			status: 'SETUP_REQUIRED',
+			hasGoogleAccount: false,
+			hasDriveReadonlyScope: false,
+			hasRefreshToken: false,
+			hasUsableAccessToken: false,
+			googleAccountRowId: null,
+			backupRootFolderId: null,
+			backupRootFolderName: null
+		});
+		mockDesktopHost.openAccountDriveSettings.mockResolvedValue(undefined);
 	});
 
 	afterEach(() => cleanup());
@@ -184,5 +201,64 @@ describe('GoogleDriveSettings', () => {
 		expect(
 			screen.queryByRole('button', { name: 'Connect Google Drive' })
 		).not.toBeInTheDocument();
+	});
+});
+
+describe('GoogleDriveSettings – Drive backup setup', () => {
+	beforeEach(() => {
+		messages = en;
+		vi.clearAllMocks();
+		googleDriveStore.reset();
+		authStore.setUser({ id: 'user-id', email: 'user@example.com' });
+		mockService.refreshConnection.mockResolvedValue(null);
+	});
+
+	it('shows READY status with the root name, separate from the legacy publisher', async () => {
+		mockDesktopHost.getDriveBackupStatus.mockResolvedValue({
+			status: 'READY',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'row-1',
+			backupRootFolderId: 'root-1',
+			backupRootFolderName: 'My Backups'
+		});
+		render(GoogleDriveSettings);
+		expect(await screen.findByText('Drive backup is ready.')).toBeInTheDocument();
+		expect(screen.getByText(/Backup root: My Backups/)).toBeInTheDocument();
+		// Legacy publisher actions remain untouched.
+		expect(screen.getByRole('button', { name: 'Connect Google Drive' })).toBeInTheDocument();
+	});
+
+	it('opens web setup through the native helper and refreshes status after return', async () => {
+		mockDesktopHost.getDriveBackupStatus
+			.mockResolvedValueOnce({
+				status: 'SETUP_REQUIRED',
+				hasGoogleAccount: false,
+				hasDriveReadonlyScope: false,
+				hasRefreshToken: false,
+				hasUsableAccessToken: false,
+				googleAccountRowId: null,
+				backupRootFolderId: null,
+				backupRootFolderName: null
+			})
+			.mockResolvedValue({
+				status: 'READY',
+				hasGoogleAccount: true,
+				hasDriveReadonlyScope: true,
+				hasRefreshToken: true,
+				hasUsableAccessToken: true,
+				googleAccountRowId: 'row-1',
+				backupRootFolderId: 'root-1',
+				backupRootFolderName: 'My Backups'
+			});
+		render(GoogleDriveSettings);
+		expect(await screen.findByText('Drive backup is not set up yet.')).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: 'Open Drive backup setup' }));
+		expect(mockDesktopHost.openAccountDriveSettings).toHaveBeenCalledOnce();
+		await waitFor(() => {
+			expect(screen.getByText('Drive backup is ready.')).toBeInTheDocument();
+		});
 	});
 });

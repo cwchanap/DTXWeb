@@ -1,294 +1,742 @@
-import { workspaceStore, type TreeNode } from '../stores/workspaceStore';
+import { get } from 'svelte/store';
+import {
+	workspaceStore,
+	type DriveLinkCandidate,
+	type DriveRestoreCandidate,
+	type TreeNode
+} from '../stores/workspaceStore';
+import { authStore } from '../stores/authStore';
+import { simFileStore } from '../stores/simFileStore';
+import { linkageCacheService } from './linkageCacheService';
+import { desktopHost } from './desktopHost';
+import type { DriveBackupDiscoveryResult } from '$lib/lib/generated/native-api-contracts';
 import type { SimfileModel } from '@dtx/common';
 
-export const linkingService = {
-	/**
-	 * Automatically links remote simFiles to local folders based on song title matching
-	 * @param remoteSimFiles Array of remote simFiles from the API
-	 * @param localFolders Array of local folder TreeNodes with song titles
-	 */
-	autoLinkSimFilesToFolders: (remoteSimFiles: SimfileModel[], localFolders: TreeNode[]): void => {
-		console.log('Starting automatic linking process...');
-		console.log(
-			`Remote simFiles: ${remoteSimFiles.length}, Local folders: ${localFolders.length}`
-		);
+// Scope captured before any await, passed to the native write as the
+// comparison-only expected scope (native re-derives identity and refuses
+// on mismatch if the account/workspace switched mid-flight).
+const currentExpectedScope = (): { ownerId: string; workspacePath: string } => ({
+	ownerId: String(get(authStore).user?.id ?? ''),
+	workspacePath: get(workspaceStore).path || ''
+});
 
-		// Get folders that contain DTX files and have song titles
-		const foldersWithSongs = linkingService.getFoldersWithSongs(localFolders);
-		console.log(`Folders with songs: ${foldersWithSongs.length}`);
+// Two monotonic generations:
+// - scope generation: bumped on every owner/workspace switch (observed via
+//   store subscriptions, so a switch that lands and returns inside one
+//   request window — A→B→A with identical values — is still detected).
+//   Dependent writes use it to reject a superseded view.
+// - request generation: bumped on EVERY discovery/status request
+//   initiation, so overlapping same-scope requests are latest-wins.
+//   Read responses carrying a stale request generation are discarded.
+let scopeGeneration = 0;
+let requestGeneration = 0;
+const scopeKeyOf = (scope: { ownerId: string; workspacePath: string }): string =>
+	`${scope.ownerId}${String.fromCharCode(0)}${scope.workspacePath}${String.fromCharCode(0)}${
+		get(workspaceStore).currentSubWorkspace ?? ''
+	}`;
+let trackedScopeKey: string | null = null;
+let scopeTracking = false;
+let scopeSubscriptionsInstalled = false;
+const noteLinkingScope = (): void => {
+	if (!scopeTracking) return;
+	const key = scopeKeyOf(currentExpectedScope());
+	if (trackedScopeKey === null) {
+		trackedScopeKey = key;
+		return;
+	}
+	if (key !== trackedScopeKey) {
+		trackedScopeKey = key;
+		scopeGeneration += 1;
+	}
+};
+// Installed lazily on the first generation read: subscribing at module
+// evaluation would read the stores before consumer test mocks initialize
+// them. The synchronous initial emission is ignored; the first capture
+// establishes the baseline.
+const ensureScopeSubscriptions = (): void => {
+	if (scopeSubscriptionsInstalled) return;
+	scopeSubscriptionsInstalled = true;
+	authStore.subscribe(noteLinkingScope);
+	workspaceStore.subscribe(noteLinkingScope);
+	scopeTracking = true;
+};
 
-		let linkCount = 0;
+/** Captures the current scope generation (write-flow stale-view guard). */
+export const captureScopeGeneration = (): number => {
+	ensureScopeSubscriptions();
+	noteLinkingScope();
+	return scopeGeneration;
+};
 
-		// Try to find the best matching remote simFile for each local folder
-		foldersWithSongs.forEach((folder) => {
-			// Skip if folder is already linked
-			if (folder.linkedSimFileId) {
-				console.log(
-					`Folder "${folder.name}" is already linked to simFile ID ${folder.linkedSimFileId}`
-				);
-				return;
-			}
+export const isScopeGenerationCurrent = (generation: number): boolean => {
+	ensureScopeSubscriptions();
+	noteLinkingScope();
+	return generation === scopeGeneration;
+};
 
-			const matchingSimFile = linkingService.findMatchingSimFile(folder, remoteSimFiles);
-			if (matchingSimFile) {
-				console.log(
-					`Linking folder "${folder.name}" to simFile "${matchingSimFile.title}"`
-				);
-				workspaceStore.linkSimFileToFolder(folder.path, matchingSimFile);
-				linkCount++;
+/**
+ * Starts a read request and returns its per-request generation. Every
+ * discovery/status initiation bumps the counter; a response may commit
+ * only while its token is still the latest (see isLinkingRequestCurrent).
+ */
+export const captureLinkingGeneration = (): number => {
+	ensureScopeSubscriptions();
+	noteLinkingScope();
+	requestGeneration += 1;
+	return requestGeneration;
+};
+
+export const isLinkingRequestCurrent = (generation: number): boolean => {
+	ensureScopeSubscriptions();
+	return generation === requestGeneration;
+};
+
+// Restore-offer set generation: bumped on EVERY collection initiation.
+// Candidates carry the generation they were collected under; confirmation
+// refuses candidates from a superseded set and guards its writes/store
+// update against a newer collection starting mid-flight.
+let restoreOfferGeneration = 0;
+const beginRestoreOfferCollection = (): number => {
+	restoreOfferGeneration += 1;
+	return restoreOfferGeneration;
+};
+const isRestoreOfferGenerationCurrent = (generation: number): boolean =>
+	generation === restoreOfferGeneration;
+/** Current offer-set generation (read-only; used by confirmation/tests). */
+export const currentRestoreOfferGeneration = (): number => restoreOfferGeneration;
+
+/**
+ * Marks the current restore-offer set as superseded/cleared. Bumps the
+ * offer generation so any late confirmation (including one with a native
+ * write already in flight) fails its post-await guard and cannot apply or
+ * repopulate state. Call wherever offers are cleared outside a collection.
+ */
+export const invalidateRestoreOfferSet = (): void => {
+	beginRestoreOfferCollection();
+};
+
+const modelsById = (): Map<string, SimfileModel> => {
+	const map = new Map<string, SimfileModel>();
+	for (const simFile of get(simFileStore).userSimFiles) {
+		map.set(String(simFile.id), simFile);
+	}
+	return map;
+};
+
+const DRIVE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+const DRIVE_HOSTS = new Set(['drive.google.com', 'www.drive.google.com']);
+
+/**
+ * Parses a user-supplied Drive folder ID or recognized Drive URL into a
+ * bare folder ID (same shapes the API accepts). Pure string handling —
+ * nothing is fetched. Returns null for anything else, so manual-link and
+ * open actions only ever act on a validated ID.
+ */
+export const parseDriveFolderIdOrUrl = (input: string): string | null => {
+	const trimmed = input.trim();
+	if (!trimmed || trimmed.length > 2048 || /\s/.test(trimmed)) return null;
+	if (DRIVE_ID_PATTERN.test(trimmed)) return trimmed;
+	if (!trimmed.startsWith('https://')) return null;
+	let url: URL;
+	try {
+		url = new URL(trimmed);
+	} catch {
+		return null;
+	}
+	if (url.username || url.password || !DRIVE_HOSTS.has(url.hostname)) return null;
+	const segments = url.pathname
+		.split('/')
+		.filter((segment) => segment.length > 0)
+		.map((segment) => {
+			try {
+				return decodeURIComponent(segment);
+			} catch {
+				return segment;
 			}
 		});
+	for (let i = 0; i < segments.length - 1; i += 1) {
+		if (segments[i] === 'folders' || segments[i] === 'd') {
+			const candidate = segments[i + 1];
+			return DRIVE_ID_PATTERN.test(candidate) ? candidate : null;
+		}
+	}
+	const queryId = url.searchParams.get('id');
+	if (queryId && DRIVE_ID_PATTERN.test(queryId)) return queryId;
+	return null;
+};
 
-		console.log(`Successfully linked ${linkCount} simFiles to local folders`);
-	},
+/**
+ * Drive-backup discovery + explicit-link orchestration.
+ *
+ * Discovery NEVER writes: it only produces candidates. A link is created or
+ * restored on the server exclusively through explicit confirmation of a
+ * unique folder with an owned candidate id. The old title/fuzzy auto-link
+ * paths are gone; v2-cache ids are one-time candidates (owner-validated
+ * before use), never authoritative identity.
+ */
+export const linkingService = {
+	/** Current scope generation (bumped on owner/workspace switches). */
+	captureGeneration: captureScopeGeneration,
+	/** Whether a captured scope generation is still current. */
+	isGenerationCurrent: isScopeGenerationCurrent,
+	/** Current restore-offer-set generation (see confirmRestoreCandidates). */
+	currentRestoreOfferGeneration,
+	/** Mark the current restore-offer set as superseded/cleared. */
+	invalidateRestoreOfferSet,
 
-	/**
-	 * Recursively extracts all folders that contain DTX files and have song titles
-	 * @param nodes Array of TreeNodes to search
-	 * @returns Array of TreeNodes that contain DTX files and have song titles
-	 */
-	getFoldersWithSongs: (nodes: TreeNode[]): TreeNode[] => {
+	/** Loaded song folders (nodes with DTX files) anywhere in the tree. */
+	collectLoadedSongNodes: (nodes: TreeNode[]): TreeNode[] => {
 		const result: TreeNode[] = [];
-
 		const traverse = (nodeList: TreeNode[]) => {
 			nodeList.forEach((node) => {
-				// Add folders that contain DTX files and have song titles
-				if (node.containsDtxFiles && node.songTitle) {
-					result.push(node);
-				}
-
-				// Recursively check children
-				if (node.children && node.children.length > 0) {
-					traverse(node.children);
-				}
+				if (node.containsDtxFiles) result.push(node);
+				if (node.children.length > 0) traverse(node.children);
 			});
 		};
-
 		traverse(nodes);
 		return result;
 	},
 
 	/**
-	 * Finds a local folder that matches the given remote simFile by song title
-	 * @param simFile Remote simFile to match
-	 * @param localFolders Array of local folders with song titles
-	 * @returns Matching TreeNode or null if no match found
+	 * Pure mapping from native discovery rows (zipped with the song nodes by
+	 * index — native guarantees input order) to candidate rows. A local
+	 * device link that disagrees with the server-linked id is a conflict,
+	 * never silently overwritten.
 	 */
-	findMatchingFolder: (simFile: SimfileModel, localFolders: TreeNode[]): TreeNode | null => {
-		if (!simFile.title) {
+	buildCandidates: (
+		nodes: TreeNode[],
+		results: DriveBackupDiscoveryResult[],
+		v2CandidateIdByPath: Map<string, string>
+	): DriveLinkCandidate[] => {
+		if (nodes.length !== results.length) return [];
+		return nodes.map((node, index) => {
+			const result = results[index];
+			const localId = node.linkedSimFileId ? String(node.linkedSimFileId) : null;
+			const linkedId = result.linkedSimfileId ? String(result.linkedSimfileId) : null;
+			return {
+				path: node.path,
+				name: node.name,
+				status: result.status,
+				folderId: result.folderId,
+				folderName: result.folderName,
+				linkedSimfileId: linkedId,
+				candidates: result.candidates.map((c) => ({
+					folderId: c.folderId,
+					folderName: c.folderName,
+					linkedSimfileId: c.linkedSimfileId ? String(c.linkedSimfileId) : null
+				})),
+				// Discovery precedence: the durable device id (native
+				// song_links, already applied to the node) wins over the
+				// disposable v2 cache id, which may be stale.
+				candidateSimfileId:
+					result.status === 'UNIQUE' && !linkedId
+						? (localId ?? v2CandidateIdByPath.get(node.path) ?? null)
+						: null,
+				conflictSimfileId: localId && linkedId && localId !== linkedId ? localId : null
+			};
+		});
+	},
+
+	/**
+	 * Batch-confirmable rows: an exact unique folder plus an owned candidate
+	 * id (server-linked or owner-validated v2), with no local conflict.
+	 * Ambiguous, missing, invalid, and conflicting rows always need an
+	 * individual explicit choice.
+	 */
+	isBatchConfirmable: (candidate: DriveLinkCandidate): boolean =>
+		candidate.status === 'UNIQUE' &&
+		candidate.conflictSimfileId === null &&
+		!!candidate.folderId &&
+		!!(candidate.linkedSimfileId ?? candidate.candidateSimfileId),
+
+	/**
+	 * Runs read-only discovery for the loaded song nodes. Returns null when
+	 * the result went stale (owner/root/view changed mid-flight) or discovery
+	 * failed (e.g. wrong account / setup required) — callers must discard
+	 * null and change nothing. A SUPERSEDED request (newer discovery/status
+	 * request or a scope/view change) returns the distinct `'stale'`
+	 * outcome: callers must discard it without any fallback, clearing, or
+	 * further request that could cancel the newer one.
+	 */
+	discoverCandidates: async (
+		nodes: TreeNode[],
+		isCurrent: () => boolean
+	): Promise<DriveLinkCandidate[] | null | 'stale'> => {
+		if (nodes.length === 0) return [];
+		// Per-request token: a newer same-scope discovery supersedes this
+		// one. Scope token: an A→B→A switch between checks also discards it.
+		const scopeToken = captureScopeGeneration();
+		const requestToken = captureLinkingGeneration();
+		const stale = () =>
+			!isCurrent() ||
+			!isScopeGenerationCurrent(scopeToken) ||
+			!isLinkingRequestCurrent(requestToken);
+		let results: DriveBackupDiscoveryResult[];
+		try {
+			results = await desktopHost.discoverBackupFolders(nodes.map((n) => n.path));
+		} catch (error) {
+			// A rejection after this request was superseded is still a STALE
+			// outcome, never a failure: returning null here would trigger the
+			// caller's restore fallback and cancel the newer request.
+			if (stale()) return 'stale';
+			console.warn('Drive backup discovery unavailable:', error);
 			return null;
 		}
+		if (stale()) return 'stale';
 
-		// Normalize the simFile title for comparison
-		const normalizedSimFileTitle = linkingService.normalizeTitle(simFile.title);
+		const v2CandidateIdByPath = new Map<string, string>();
+		for (const node of nodes) {
+			const cached = linkageCacheService.getLinkage(node.path);
+			if (cached?.linkedSimFileId) {
+				v2CandidateIdByPath.set(node.path, String(cached.linkedSimFileId));
+			}
+		}
+		const candidates = linkingService.buildCandidates(nodes, results, v2CandidateIdByPath);
+		if (candidates.length === 0 && nodes.length > 0) return null;
 
-		// Try to find exact match first
-		let match = localFolders.find((folder) => {
-			if (!folder.songTitle) return false;
-			const normalizedFolderTitle = linkingService.normalizeTitle(folder.songTitle);
-			return normalizedFolderTitle === normalizedSimFileTitle;
-		});
+		// Owner-validate v2 candidates once: a successful read (linked or
+		// unlinked) proves the id is an owned catalog row; FORBIDDEN /
+		// NOT_FOUND drops the candidate.
+		for (const candidate of candidates) {
+			if (!candidate.candidateSimfileId) continue;
+			try {
+				await desktopHost.simfileDriveBackup(candidate.candidateSimfileId);
+			} catch {
+				candidate.candidateSimfileId = null;
+			}
+			if (stale()) return 'stale';
+		}
+		return candidates;
+	},
 
-		// console.log('Exact match:', match, simFile.title, normalizedSimFileTitle);
-
-		// If no exact match, try fuzzy matching
-		if (!match) {
-			match = localFolders.find((folder) => {
-				if (!folder.songTitle) return false;
-				return linkingService.isFuzzyMatch(simFile.title, folder.songTitle);
+	/**
+	 * Explicitly links one confirmed candidate through the server.
+	 * `options.replace` carries explicit replacement intent for a
+	 * user-confirmed relink of a simfile that already has a (stale) source;
+	 * the server rejects a different-folder link without it.
+	 * `options.isCurrent` (view/owner generation) is rechecked after the
+	 * server write and again before the store updates: a switch while the
+	 * server request was pending must not produce the native device write
+	 * or any store mutation under the new context.
+	 */
+	confirmCandidate: async (
+		candidate: DriveLinkCandidate,
+		folderId: string | null = candidate.folderId,
+		options: { replace?: boolean; isCurrent?: () => boolean } = {}
+	): Promise<boolean> => {
+		const simfileId = candidate.linkedSimfileId ?? candidate.candidateSimfileId;
+		if (!simfileId || !folderId) return false;
+		// A conflicting local association must be resolved explicitly first
+		// (resolveConflict), unless this confirmation is for the local id
+		// itself (an explicit relink of the device-linked song).
+		if (candidate.conflictSimfileId && simfileId !== candidate.conflictSimfileId) return false;
+		const isCurrent = options.isCurrent ?? (() => true);
+		const generation = captureScopeGeneration();
+		const expected = currentExpectedScope();
+		// The captured scope is re-verified after EVERY await: a native
+		// scope rejection (account/workspace switch while the server call
+		// or the device persist was in flight) suppresses all success
+		// state below, even when the caller's view guard still passes.
+		const scopeStillCurrent = () => {
+			const now = currentExpectedScope();
+			return now.ownerId === expected.ownerId && now.workspacePath === expected.workspacePath;
+		};
+		try {
+			const result = await desktopHost.linkBackupFolder({
+				simfileId,
+				folderId,
+				replace: options.replace ?? false
 			});
+			if (!result.success) return false;
+		} catch (error) {
+			console.warn('Drive backup link failed:', error);
+			return false;
 		}
-
-		return match || null;
+		// The server write landed, but the view/owner may have changed while
+		// it was pending: skip the native write and all store updates.
+		if (!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation))
+			return false;
+		try {
+			await desktopHost.setWorkspaceSongLink(
+				candidate.path,
+				simfileId,
+				expected.ownerId,
+				expected.workspacePath
+			);
+		} catch (error) {
+			// A rejection after a scope switch (native expected-scope guard)
+			// is stale-view noise, not a disk failure: suppress it so no
+			// error/state surfaces under the new owner or view.
+			if (!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation))
+				return false;
+			// Disk failure is surfaced distinctly from server-linked
+			// success: the server link exists (rediscovery restores it),
+			// but this confirmation must not present as fully linked —
+			// no store application, and callers show the device error.
+			console.warn('Failed to persist device song link:', error);
+			throw new Error(
+				'Drive backup link was saved on the server, but could not be saved on this device.'
+			);
+		}
+		if (!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation))
+			return false;
+		workspaceStore.applySongLinkIds({ [candidate.path]: simfileId }, modelsById());
+		workspaceStore.removeDriveCandidate(candidate.path);
+		return true;
 	},
 
 	/**
-	 * Finds a remote simFile that matches the given local folder by song title
-	 * @param folder Local folder to match
-	 * @param remoteSimFiles Array of remote simFiles
-	 * @returns Matching SimfileModel or null if no match found
+	 * Confirms every batch-confirmable candidate, in order. `isCurrent` is
+	 * rechecked before EACH write: when the owner or view changed mid-batch,
+	 * the remaining confirmations are aborted (`stopped: true`) instead of
+	 * writing associations the user is no longer viewing.
 	 */
-	findMatchingSimFile: (
-		folder: TreeNode,
-		remoteSimFiles: SimfileModel[]
-	): SimfileModel | null => {
-		if (!folder.songTitle) {
-			return null;
-		}
-
-		// Normalize the folder title for comparison
-		const normalizedFolderTitle = linkingService.normalizeTitle(folder.songTitle);
-
-		// Try to find exact match first
-		let match = remoteSimFiles.find((simFile) => {
-			if (!simFile.title) return false;
-			const normalizedSimFileTitle = linkingService.normalizeTitle(simFile.title);
-			return normalizedSimFileTitle === normalizedFolderTitle;
-		});
-
-		// If no exact match, try fuzzy matching and find the best match
-		if (!match) {
-			let bestMatch: SimfileModel | null = null;
-			let bestSimilarity = 0;
-
-			remoteSimFiles.forEach((simFile) => {
-				if (!simFile.title) return;
-
-				if (linkingService.isFuzzyMatch(folder.songTitle!, simFile.title)) {
-					const similarity = linkingService.calculateSimilarity(
-						linkingService.normalizeTitle(folder.songTitle!),
-						linkingService.normalizeTitle(simFile.title)
-					);
-
-					if (similarity > bestSimilarity) {
-						bestSimilarity = similarity;
-						bestMatch = simFile;
-					}
-				}
-			});
-
-			match = bestMatch;
-		}
-
-		return match || null;
-	},
-
-	/**
-	 * Normalizes a title for comparison by removing special characters, extra spaces, and converting to lowercase
-	 * Preserves Japanese characters (hiragana, katakana, kanji) and ASCII alphanumeric characters
-	 * @param title Title to normalize
-	 * @returns Normalized title
-	 */
-	normalizeTitle: (title: string): string => {
-		return title
-			.toLowerCase()
-			.replace(/[^\w\s\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF]/g, '') // Remove special characters but keep Japanese
-			.replace(/\s+/g, ' ') // Replace multiple spaces with single space
-			.trim();
-	},
-
-	/**
-	 * Performs fuzzy matching between two titles
-	 * @param title1 First title
-	 * @param title2 Second title
-	 * @returns True if titles are considered a fuzzy match
-	 */
-	isFuzzyMatch: (title1: string, title2: string): boolean => {
-		const normalized1 = linkingService.normalizeTitle(title1);
-		const normalized2 = linkingService.normalizeTitle(title2);
-
-		// Check if one title contains the other
-		if (normalized1.includes(normalized2) || normalized2.includes(normalized1)) {
-			return true;
-		}
-
-		// Check similarity using Levenshtein distance
-		const similarity = linkingService.calculateSimilarity(normalized1, normalized2);
-		// console.log('Similarity:', similarity, normalized1, normalized2);
-		return similarity > 0.95; // 80% similarity threshold
-	},
-
-	/**
-	 * Calculates similarity between two strings using Levenshtein distance
-	 * @param str1 First string
-	 * @param str2 Second string
-	 * @returns Similarity ratio between 0 and 1
-	 */
-	calculateSimilarity: (str1: string, str2: string): number => {
-		const maxLength = Math.max(str1.length, str2.length);
-		if (maxLength === 0) return 1;
-
-		const distance = linkingService.levenshteinDistance(str1, str2);
-		return (maxLength - distance) / maxLength;
-	},
-
-	/**
-	 * Calculates Levenshtein distance between two strings
-	 * @param str1 First string
-	 * @param str2 Second string
-	 * @returns Levenshtein distance
-	 */
-	levenshteinDistance: (str1: string, str2: string): number => {
-		const matrix = Array(str2.length + 1)
-			.fill(null)
-			.map(() => Array(str1.length + 1).fill(null));
-
-		for (let i = 0; i <= str1.length; i++) {
-			matrix[0][i] = i;
-		}
-
-		for (let j = 0; j <= str2.length; j++) {
-			matrix[j][0] = j;
-		}
-
-		for (let j = 1; j <= str2.length; j++) {
-			for (let i = 1; i <= str1.length; i++) {
-				const indicator = str1[i - 1] === str2[j - 1] ? 0 : 1;
-				matrix[j][i] = Math.min(
-					matrix[j][i - 1] + 1, // deletion
-					matrix[j - 1][i] + 1, // insertion
-					matrix[j - 1][i - 1] + indicator // substitution
-				);
+	confirmCandidates: async (
+		candidates: DriveLinkCandidate[],
+		isCurrent: () => boolean = () => true
+	): Promise<{ linked: string[]; failed: string[]; stopped: boolean }> => {
+		const linked: string[] = [];
+		const failed: string[] = [];
+		let stopped = false;
+		const generation = captureScopeGeneration();
+		const current = () => isCurrent() && isScopeGenerationCurrent(generation);
+		for (const candidate of candidates) {
+			if (!linkingService.isBatchConfirmable(candidate)) continue;
+			if (!current()) {
+				stopped = true;
+				break;
+			}
+			let ok = false;
+			try {
+				ok = await linkingService.confirmCandidate(candidate, candidate.folderId, {
+					isCurrent: current
+				});
+			} catch {
+				// Device-persist failure surfaced distinctly: the candidate
+				// counts as failed (server link exists; rediscovery restores).
+				ok = false;
+			}
+			(ok ? linked : failed).push(candidate.path);
+			// A switch during this candidate's server request aborts the
+			// remainder (confirmCandidate already skipped its local writes).
+			if (!current()) {
+				stopped = true;
+				break;
 			}
 		}
-
-		return matrix[str2.length][str1.length];
+		return { linked, failed, stopped };
 	},
 
-	/**
-	 * Manually links a simFile to a folder
-	 * @param simFile SimFile to link
-	 * @param folderPath Path of the folder to link to
-	 */
-	linkSimFileToFolder: (simFile: SimfileModel, folderPath: string): void => {
-		console.log(`Manually linking simFile "${simFile.title}" to folder "${folderPath}"`);
-		workspaceStore.linkSimFileToFolder(folderPath, simFile);
-	},
-
-	/**
-	 * Unlinks a simFile from a folder
-	 * @param folderPath Path of the folder to unlink from
-	 */
-	unlinkSimFileFromFolder: (folderPath: string): void => {
-		console.log(`Unlinking simFile from folder "${folderPath}"`);
-		workspaceStore.unlinkSimFileFromFolder(folderPath);
-	},
-
-	/**
-	 * Links simFiles to a specific set of newly loaded nodes (more efficient for partial updates)
-	 * @param remoteSimFiles Array of remote simFiles from the API
-	 * @param newNodes Array of newly loaded TreeNodes
-	 */
-	linkSimFilesToNewNodes: (remoteSimFiles: SimfileModel[], newNodes: TreeNode[]): void => {
-		console.log('Linking simFiles to newly loaded nodes...');
-		console.log(`Remote simFiles: ${remoteSimFiles.length}, New nodes: ${newNodes.length}`);
-
-		// Get folders that contain DTX files and have song titles from the new nodes
-		const newFoldersWithSongs = linkingService.getFoldersWithSongs(newNodes);
-		console.log(`New folders with songs: ${newFoldersWithSongs.length}`);
-
-		let linkCount = 0;
-
-		// Try to find the best matching remote simFile for each newly loaded folder
-		newFoldersWithSongs.forEach((folder) => {
-			// Skip if folder is already linked
-			if (folder.linkedSimFileId) {
-				console.log(
-					`Newly loaded folder "${folder.name}" is already linked to simFile ID ${folder.linkedSimFileId}`
+	/** Explicit resolution of a conflicting local association. */
+	resolveConflict: async (
+		candidate: DriveLinkCandidate,
+		useServerLink: boolean
+	): Promise<boolean> => {
+		if (useServerLink && candidate.linkedSimfileId) {
+			const expected = currentExpectedScope();
+			const generation = captureScopeGeneration();
+			try {
+				await desktopHost.setWorkspaceSongLink(
+					candidate.path,
+					candidate.linkedSimfileId,
+					expected.ownerId,
+					expected.workspacePath
 				);
-				return;
+			} catch (error) {
+				console.warn('Failed to persist resolved song link:', error);
+				return false;
 			}
+			const now = currentExpectedScope();
+			if (
+				now.ownerId !== expected.ownerId ||
+				now.workspacePath !== expected.workspacePath ||
+				!isScopeGenerationCurrent(generation)
+			) {
+				return false;
+			}
+			workspaceStore.applySongLinkIds(
+				{ [candidate.path]: candidate.linkedSimfileId },
+				modelsById()
+			);
+		}
+		workspaceStore.removeDriveCandidate(candidate.path);
+		return true;
+	},
 
-			const matchingSimFile = linkingService.findMatchingSimFile(folder, remoteSimFiles);
-			if (matchingSimFile) {
-				console.log(
-					`Linking newly loaded folder "${folder.name}" to simFile "${matchingSimFile.title}"`
+	/**
+	 * Upgrade restore step, collection phase: previously-linked songs whose
+	 * link exists only as a disposable v2-cache id (native song_links is
+	 * empty on upgraded installs, and discovery may be gated off). Each id
+	 * is validated as owned through simfileDriveBackup — an ownership-only
+	 * check that succeeds without a live Drive grant/root readiness — and
+	 * only validated ids are offered. Durable device ids already applied
+	 * to the node take precedence and are never re-offered. Writes nothing.
+	 * Returns null when the scope went stale mid-validation.
+	 */
+	collectRestoreCandidates: async (
+		nodes: TreeNode[],
+		isCurrent: () => boolean
+	): Promise<DriveRestoreCandidate[] | null> => {
+		const scopeToken = captureScopeGeneration();
+		const requestToken = captureLinkingGeneration();
+		const offerGeneration = beginRestoreOfferCollection();
+		const expected = currentExpectedScope();
+		const candidates: DriveRestoreCandidate[] = [];
+		for (const node of nodes) {
+			if (node.linkedSimFileId) continue;
+			const cached = linkageCacheService.getLinkage(node.path);
+			const simfileId = cached?.linkedSimFileId ? String(cached.linkedSimFileId) : null;
+			if (!simfileId) continue;
+			try {
+				const info = await desktopHost.simfileDriveBackup(simfileId);
+				candidates.push({
+					path: node.path,
+					name: node.name,
+					simfileId,
+					folderId: info?.folderId ?? null,
+					folderName: info?.folderName ?? null,
+					// Bind the offer to the scope that validated it: it can
+					// only ever be confirmed under that same owner+workspace.
+					ownerId: expected.ownerId,
+					workspacePath: expected.workspacePath,
+					offerGeneration
+				});
+			} catch {
+				// Not owned (FORBIDDEN/NOT_FOUND): never offered for restore.
+			}
+			// A newer collection or a scope/view switch discards this one.
+			if (
+				!isCurrent() ||
+				!isScopeGenerationCurrent(scopeToken) ||
+				!isLinkingRequestCurrent(requestToken) ||
+				!isRestoreOfferGenerationCurrent(offerGeneration)
+			)
+				return null;
+		}
+		return candidates;
+	},
+
+	/**
+	 * Restore confirm phase: revalidates current server ownership of each
+	 * offered id (batch), writes validated ids into native song_links
+	 * (scoped, expected-scope checked), and applies them to the tree.
+	 * Scope is re-verified after every await; a switch stops the batch and
+	 * returns WITHOUT touching the store, so a stale offer set can never be
+	 * repopulated under another account/workspace.
+	 */
+	confirmRestoreCandidates: async (
+		candidates: DriveRestoreCandidate[],
+		isCurrent: () => boolean = () => true
+	): Promise<{ linked: string[]; failed: string[]; stopped: boolean }> => {
+		const expected = currentExpectedScope();
+		const generation = captureScopeGeneration();
+		const offerGeneration = restoreOfferGeneration;
+		const scopeStillCurrent = () => {
+			const now = currentExpectedScope();
+			return (
+				now.ownerId === expected.ownerId &&
+				now.workspacePath === expected.workspacePath &&
+				isScopeGenerationCurrent(generation) &&
+				isRestoreOfferGenerationCurrent(offerGeneration)
+			);
+		};
+		// The candidates must still be the CURRENT offer set: an older
+		// confirmation must never write or overwrite a newer collection.
+		if (candidates.some((candidate) => candidate.offerGeneration !== offerGeneration)) {
+			return {
+				linked: [],
+				failed: candidates.map((candidate) => candidate.path),
+				stopped: true
+			};
+		}
+		// Batch validation first: an offer must still be owned by the
+		// CURRENT server account immediately before any write. Offers that
+		// fail (or were bound to another scope) are dropped, never written.
+		const validated: DriveRestoreCandidate[] = [];
+		const failed: string[] = [];
+		let stopped = false;
+		for (const candidate of candidates) {
+			if (!isCurrent() || !scopeStillCurrent()) {
+				stopped = true;
+				break;
+			}
+			if (
+				candidate.ownerId !== expected.ownerId ||
+				candidate.workspacePath !== expected.workspacePath
+			) {
+				failed.push(candidate.path);
+				continue;
+			}
+			try {
+				// Owner-scoped server read: throws FORBIDDEN/NOT_FOUND when
+				// the id is no longer owned (null still proves ownership).
+				await desktopHost.simfileDriveBackup(candidate.simfileId);
+				validated.push(candidate);
+			} catch {
+				failed.push(candidate.path);
+			}
+			if (!isCurrent() || !scopeStillCurrent()) {
+				stopped = true;
+				break;
+			}
+		}
+		if (stopped) {
+			// A switch mid-validation: never rewrite the store (logout
+			// already cleared it; the next scope owns its own offers).
+			return { linked: [], failed, stopped: true };
+		}
+
+		const linked: string[] = [];
+		for (const candidate of validated) {
+			if (!isCurrent() || !scopeStillCurrent()) {
+				stopped = true;
+				break;
+			}
+			// Write ticket captured at invoke: the native write itself cannot
+			// be recalled once in flight, but its STATE update is applied only
+			// while this exact scope+offer generation is still current.
+			const writeTicket = { scopeGeneration: generation, offerGeneration };
+			try {
+				await desktopHost.setWorkspaceSongLink(
+					candidate.path,
+					candidate.simfileId,
+					expected.ownerId,
+					expected.workspacePath
 				);
-				workspaceStore.linkSimFileToFolder(folder.path, matchingSimFile);
-				linkCount++;
+			} catch (error) {
+				console.warn('Failed to restore device song link:', error);
+				failed.push(candidate.path);
+				continue;
 			}
-		});
+			if (
+				!isCurrent() ||
+				!scopeStillCurrent() ||
+				!isScopeGenerationCurrent(writeTicket.scopeGeneration) ||
+				!isRestoreOfferGenerationCurrent(writeTicket.offerGeneration)
+			) {
+				stopped = true;
+				break;
+			}
+			workspaceStore.applySongLinkIds(
+				{ [candidate.path]: candidate.simfileId },
+				modelsById()
+			);
+			linked.push(candidate.path);
+		}
+		if (!isCurrent() || !scopeStillCurrent()) {
+			// The final store update is conditional too: a stale batch must
+			// not repopulate offers after a logout/account/workspace switch.
+			return { linked: [], failed, stopped: true };
+		}
+		// Keep only still-validated, current-scope offers that were not
+		// restored (failed/stopped rows; unowned ids were dropped above).
+		// Confirmation itself replaces/clears the set, so advance its
+		// identity and re-key the remaining offers: an offer captured
+		// before this confirmation must never replay as current.
+		const nextOfferGeneration = beginRestoreOfferCollection();
+		const remaining = validated
+			.filter((c) => !linked.includes(c.path))
+			.map((c) => ({ ...c, offerGeneration: nextOfferGeneration }));
+		workspaceStore.setDriveRestoreCandidates(remaining);
+		return { linked, failed, stopped };
+	},
 
-		console.log(`Successfully linked ${linkCount} simFiles to newly loaded folders`);
+	/**
+	 * The single async unlink flow used by SongDetails: clear the server
+	 * source first; only on success drop the matching local association
+	 * (unless the user explicitly retains the R2-only device link).
+	 *
+	 * Returns the removal outcome so callers clear their own selection
+	 * state ONLY for 'removed'/'absent': 'changed' (a new association was
+	 * created mid-request) preserves the local selection; 'retained' means
+	 * the user explicitly kept the R2-only device link; 'stale' means the
+	 * owner/workspace switched (value- or generation-wise) while an await
+	 * was in flight — no store/tree state may change under the new view.
+	 * 'server-failed' (server unlink failed; local link untouched) and
+	 * 'device-failed' (server unlink succeeded; this device's entry could
+	 * not be updated/retained) are distinct so callers surface the right
+	 * failure and keep the selection either way.
+	 */
+	unlinkDriveFolder: async (
+		node: Pick<TreeNode, 'path' | 'linkedSimFileId'>,
+		options: { retainLocal?: boolean; localOnly?: boolean } = {}
+	): Promise<
+		'removed' | 'absent' | 'changed' | 'server-failed' | 'device-failed' | 'retained' | 'stale'
+	> => {
+		const simfileId = node.linkedSimFileId ? String(node.linkedSimFileId) : null;
+		if (!simfileId) return 'device-failed';
+		// Initiating scope, verified natively at removal time: a switch
+		// during the server unlink must not delete the new scope's entry.
+		const expected = currentExpectedScope();
+		const generation = captureScopeGeneration();
+		// Re-verified after EVERY await, before any store/tree update. The
+		// generation catches an A→B→A switch that restores the same values.
+		const scopeStillCurrent = () => {
+			const now = currentExpectedScope();
+			return (
+				now.ownerId === expected.ownerId &&
+				now.workspacePath === expected.workspacePath &&
+				isScopeGenerationCurrent(generation)
+			);
+		};
+		if (!options.localOnly) {
+			try {
+				await desktopHost.unlinkBackupFolder(simfileId);
+			} catch (error) {
+				if (!scopeStillCurrent()) return 'stale';
+				console.warn('Drive backup unlink failed; local link retained:', error);
+				return 'server-failed';
+			}
+			if (!scopeStillCurrent()) return 'stale';
+		}
+		if (options.retainLocal) {
+			// Persist the scoped device id BEFORE reporting retention: a
+			// server-restored (in-memory-only) link otherwise vanishes on
+			// reload instead of surviving as the retained R2-only link.
+			// Conditional: a newer association created while the unlink
+			// was pending is preserved ('changed'), never overwritten.
+			let retainStatus: string;
+			try {
+				retainStatus = await desktopHost.setWorkspaceSongLinkIfCurrent(
+					node.path,
+					simfileId,
+					expected.ownerId,
+					expected.workspacePath
+				);
+			} catch (error) {
+				if (!scopeStillCurrent()) return 'stale';
+				console.warn('Failed to persist retained device song link:', error);
+				return 'device-failed';
+			}
+			if (!scopeStillCurrent()) return 'stale';
+			if (retainStatus === 'changed') return 'changed';
+			workspaceStore.removeDriveCandidate(node.path);
+			return 'retained';
+		}
+		// 'removed' (matched entry deleted) and 'absent' (no device entry —
+		// link was server-restored; reconcile tree to the just-unlinked
+		// server state) both clear the matching in-memory link. 'changed'
+		// preserves it; a native failure preserves everything.
+		let status: string;
+		try {
+			status = await desktopHost.removeWorkspaceSongLink(
+				node.path,
+				simfileId,
+				expected.ownerId,
+				expected.workspacePath
+			);
+		} catch (error) {
+			if (!scopeStillCurrent()) return 'stale';
+			console.warn('Failed to remove device song link:', error);
+			return 'device-failed';
+		}
+		if (!scopeStillCurrent()) return 'stale';
+		if (status === 'removed' || status === 'absent') {
+			workspaceStore.unlinkSimFileFromFolder(node.path, simfileId);
+			workspaceStore.removeDriveCandidate(node.path);
+			return status;
+		}
+		workspaceStore.removeDriveCandidate(node.path);
+		return 'changed';
 	}
 };

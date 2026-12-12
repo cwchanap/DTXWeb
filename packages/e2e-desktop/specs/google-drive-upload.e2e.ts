@@ -7,6 +7,7 @@ import { $, browser, expect } from '@wdio/globals';
 import { waitForUiDisplayed } from '../support/app';
 import {
 	configureGoogleDriveE2e,
+	seedWorkspaceSongLink,
 	snapshotGoogleDriveE2e,
 	type E2eDriveControl,
 	type E2eDriveSnapshot
@@ -128,6 +129,9 @@ const openAuthenticatedLinkedSong = async ({
 					}
 				})
 			);
+			// Display-only model: the app joins this by id solely because the
+			// native song link below establishes identity (the v2 cache no
+			// longer hydrates identity on its own).
 			localStorage.setItem(
 				'dtx_linkage_cache_v2',
 				JSON.stringify({
@@ -145,6 +149,13 @@ const openAuthenticatedLinkedSong = async ({
 			songPath: fixture.songFolder,
 			userId: e2eUserId
 		}
+	);
+	// Identity via durable native song_links, read by the app on tree load.
+	await seedWorkspaceSongLink(
+		fixture.songFolder,
+		String(simfileId),
+		e2eUserId,
+		fixture.workspaceRoot
 	);
 	await browser.refresh();
 	await waitForUiDisplayed('input[placeholder="Search songs and folders..."]', {

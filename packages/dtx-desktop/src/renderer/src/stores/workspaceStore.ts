@@ -17,6 +17,50 @@ export interface TreeNode {
 	linkedSimFile?: SimfileModel | null; // Full linked remote simFile data
 }
 
+export interface DriveFolderCandidateVm {
+	folderId: string;
+	folderName: string | null;
+	linkedSimfileId: string | null;
+}
+
+/**
+ * One discovered Drive-backup candidate row for a loaded local song folder.
+ * Discovery never writes: a row becomes a real link only through explicit
+ * confirmation (`linkedSimfileId` from the server, or an owner-validated
+ * v2-cache `candidateSimfileId`).
+ */
+export interface DriveLinkCandidate {
+	path: string;
+	name: string;
+	status: string;
+	folderId: string | null;
+	folderName: string | null;
+	linkedSimfileId: string | null;
+	candidates: DriveFolderCandidateVm[];
+	candidateSimfileId: string | null;
+	/** Local device link id when it disagrees with the server-linked id. */
+	conflictSimfileId: string | null;
+}
+
+/**
+ * One previously-linked song offered by the restore step (upgrade path):
+ * an owner-validated id that is not yet in native song_links. Nothing is
+ * written until the user confirms the restore preview.
+ */
+export interface DriveRestoreCandidate {
+	path: string;
+	name: string;
+	simfileId: string;
+	folderId: string | null;
+	folderName: string | null;
+	/** Account that owner-validated this id when it was collected. */
+	ownerId: string;
+	/** Workspace root the validation ran under. */
+	workspacePath: string;
+	/** Offer-set generation: a newer collection supersedes this offer. */
+	offerGeneration: number;
+}
+
 export interface WorkspaceState {
 	path: string | null;
 	// The native bookmark id of the current trusted root, or null when the
@@ -33,6 +77,9 @@ export interface WorkspaceState {
 	showCloudSongDetails: boolean;
 	showNewSong: boolean;
 	activeSection: ShellSection;
+	driveCandidates: DriveLinkCandidate[];
+	driveLoadedSongCount: number;
+	driveRestoreCandidates: DriveRestoreCandidate[];
 }
 
 export type GoogleDriveFields = {
@@ -52,7 +99,10 @@ const initialState: WorkspaceState = {
 	selectedCloudSimFile: null,
 	showCloudSongDetails: false,
 	showNewSong: false,
-	activeSection: 'library'
+	activeSection: 'library',
+	driveCandidates: [],
+	driveLoadedSongCount: 0,
+	driveRestoreCandidates: []
 };
 
 // Helper function to update tree nodes recursively
@@ -99,35 +149,62 @@ function createWorkspaceStore() {
 		setSubWorkspaces: (subWorkspaces: string[]) =>
 			update((state) => ({ ...state, subWorkspaces, error: null })),
 		setTreeStructure: (treeStructure: TreeNode[]) => {
-			// Recursive function to apply cached linkage to all nodes
-			const applyCachedLinkageRecursive = (nodes: TreeNode[]): TreeNode[] => {
-				return nodes.map((node) => {
-					const cachedLinkage = linkageCacheService.getLinkage(node.path);
-
-					let enrichedNode = { ...node };
-
-					if (cachedLinkage) {
-						enrichedNode = {
-							...enrichedNode,
-							linkedSimFileId: String(cachedLinkage.linkedSimFileId), // Ensure it's a string
-							linkedSimFile: cachedLinkage.cloudSongData
+			// The v2 linkage cache is disposable display data only; it never
+			// hydrates identity. Real links arrive via native song_links,
+			// server discovery, or explicit user confirmation.
+			update((state) => {
+				return { ...state, treeStructure, error: null };
+			});
+		},
+		setDriveCandidates: (candidates: DriveLinkCandidate[], loadedSongCount: number) =>
+			update((state) => ({
+				...state,
+				driveCandidates: candidates,
+				driveLoadedSongCount: loadedSongCount
+			})),
+		clearDriveCandidates: () =>
+			update((state) => ({ ...state, driveCandidates: [], driveLoadedSongCount: 0 })),
+		setDriveRestoreCandidates: (candidates: DriveRestoreCandidate[]) =>
+			update((state) => ({ ...state, driveRestoreCandidates: candidates })),
+		removeDriveCandidate: (folderPath: string) =>
+			update((state) => ({
+				...state,
+				driveCandidates: state.driveCandidates.filter((c) => c.path !== folderPath)
+			})),
+		applySongLinkIds: (
+			linksByPath: Record<string, string>,
+			modelsById: Map<string, SimfileModel>
+		) => {
+			update((state) => {
+				const applyNode = (node: TreeNode): TreeNode => {
+					const simfileId = linksByPath[node.path];
+					let next = node;
+					if (simfileId) {
+						// Never pair a new id with the previous song's model:
+						// keep the existing model only when it belongs to the
+						// same simfile; otherwise clear it (SongDetails
+						// refetches by id).
+						const keepModel =
+							node.linkedSimFile && String(node.linkedSimFile.id) === simfileId
+								? node.linkedSimFile
+								: null;
+						next = {
+							...node,
+							linkedSimFileId: simfileId,
+							linkedSimFile: modelsById.get(simfileId) ?? keepModel
 						};
 					}
-
-					// Recursively apply to children
-					if (node.children.length > 0) {
-						enrichedNode.children = applyCachedLinkageRecursive(node.children);
+					if (next.children.length > 0) {
+						next = { ...next, children: next.children.map(applyNode) };
 					}
-
-					return enrichedNode;
-				});
-			};
-
-			// Load cached linkage data and apply to tree nodes recursively
-			const enrichedTreeStructure = applyCachedLinkageRecursive(treeStructure);
-
-			update((state) => {
-				return { ...state, treeStructure: enrichedTreeStructure, error: null };
+					return next;
+				};
+				const treeStructure = state.treeStructure.map(applyNode);
+				const selectedSong =
+					state.selectedSong && linksByPath[state.selectedSong.path]
+						? applyNode(state.selectedSong)
+						: state.selectedSong;
+				return { ...state, treeStructure, selectedSong };
 			});
 		},
 		updateTreeNode: (nodePath: string, updates: Partial<TreeNode>) => {
@@ -140,10 +217,15 @@ function createWorkspaceStore() {
 		setError: (error: string) => update((state) => ({ ...state, error })),
 		clearWorkspace: () => {
 			localStorage.removeItem('workspace_path');
-			// Also clear linkage cache when workspace is cleared
-			linkageCacheService.clearCache();
+			// The disposable v2 linkage cache is deliberately NOT cleared:
+			// its ids survive as one-time discovery candidates (owner-validated
+			// before any use). Durable native song_links live outside
+			// localStorage entirely and are likewise preserved.
 			update((state) => ({
 				...state,
+				driveCandidates: [],
+				driveLoadedSongCount: 0,
+				driveRestoreCandidates: [],
 				path: null,
 				rootId: null,
 				currentSubWorkspace: null,
@@ -282,17 +364,39 @@ function createWorkspaceStore() {
 				return { ...state, treeStructure, selectedSong };
 			});
 		},
-		unlinkSimFileFromFolder: (folderPath: string) => {
-			// Remove from localStorage cache
-			linkageCacheService.removeLinkage(folderPath);
-
-			update((state) => ({
-				...state,
-				treeStructure: updateTreeNodeRecursive(state.treeStructure, folderPath, {
-					linkedSimFileId: null,
-					linkedSimFile: null
-				})
-			}));
+		unlinkSimFileFromFolder: (folderPath: string, expectedSimfileId?: string) => {
+			// With an expected id, only clear when the node still points at
+			// that simfile — an association changed while an async unlink
+			// was pending must survive.
+			update((state) => {
+				let cleared = false;
+				const clearNode = (node: TreeNode): TreeNode => {
+					let next = node;
+					if (
+						node.path === folderPath &&
+						(!expectedSimfileId || node.linkedSimFileId === expectedSimfileId)
+					) {
+						cleared = true;
+						next = { ...node, linkedSimFileId: null, linkedSimFile: null };
+					}
+					if (next.children.length > 0) {
+						next = { ...next, children: next.children.map(clearNode) };
+					}
+					return next;
+				};
+				const treeStructure = state.treeStructure.map(clearNode);
+				if (!cleared) return state;
+				linkageCacheService.removeLinkage(folderPath);
+				// The mounted selection must not keep the unlinked cloud
+				// identity either (its async status/model commits are also
+				// scope-guarded in SongDetails).
+				const selectedSong =
+					state.selectedSong?.path === folderPath &&
+					(!expectedSimfileId || state.selectedSong.linkedSimFileId === expectedSimfileId)
+						? { ...state.selectedSong, linkedSimFileId: null, linkedSimFile: null }
+						: state.selectedSong;
+				return { ...state, treeStructure, selectedSong };
+			});
 		},
 		setActiveSection: (section: ShellSection) =>
 			update((state) => {

@@ -24,18 +24,33 @@ export const createAuthOptions = (config: AuthConfig): BetterAuthOptions => {
 			enabled: true,
 			disableSignUp: true
 		},
+		// Token-returning routes stay disabled, and so does /account-info:
+		// Better Auth 1.7.29 shares the same unconditional refresh writer
+		// between /get-access-token and /account-info, so the latter would
+		// restore cleared/overwritten credentials. No app caller uses it;
+		// trusted server code resolves Drive tokens locally instead.
+		disabledPaths: ['/get-access-token', '/refresh-token', '/account-info'],
 		socialProviders: {
 			google: {
 				clientId: config.googleClientId,
 				clientSecret: config.googleClientSecret,
+				// Offline access so Google issues a refresh token on consent flows.
+				accessType: 'offline',
 				disableSignUp: true,
 				disableImplicitSignUp: true
 			}
 		},
 		account: {
+			// 1.7.29 encrypts access/refresh tokens via setTokenUtil, but writes
+			// idToken directly (plaintext). It is not a Drive credential; the
+			// one-time credential reset clears legacy idTokens. No custom crypto.
+			encryptOAuthTokens: true,
+			// Ordinary sign-in must not overwrite/skip backfill of stored tokens.
+			updateAccountOnSignIn: false,
 			accountLinking: {
 				enabled: true,
-				disableImplicitLinking: true
+				disableImplicitLinking: true,
+				allowDifferentEmails: false
 			}
 		},
 		advanced: {

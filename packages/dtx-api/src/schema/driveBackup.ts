@@ -1,0 +1,1144 @@
+import { GraphQLError } from 'graphql';
+import {
+	findSimfileIdsByDriveSourceFolderIds,
+	getDriveBackupSettings,
+	getOwnedSimfileDriveSource,
+	getSimfileOwner,
+	setSimfileDriveSource,
+	upsertDriveBackupSettings,
+	type DriveBackupSettingsGuard,
+	type DriveBackupSettingsRow
+} from '../db/queries';
+import { createSimfileWithDtx } from '../services/createSimfile';
+import { DtxFileInput, SimfileRef } from './simfile';
+import {
+	hasDriveReadonlyScope,
+	probeDriveGrant,
+	runWithDriveToken,
+	selectOwnedGoogleAccount,
+	type DriveOpResult,
+	type GoogleAccountRow
+} from '../auth/driveToken';
+import {
+	getDriveFolder,
+	isDriveFolder,
+	listAllDriveChildFolders,
+	parseDriveFolderIdOrUrl,
+	resolveBackupPaths,
+	type BackupPathResolution,
+	type DriveFileSummary,
+	type DriveFolderSummary
+} from '../services/driveBackup';
+import { builder } from './builder';
+import type { Ctx } from '../context';
+
+/**
+ * Owner-only HPA-1191 Drive backup operations (Task 1): grant/root status,
+ * root selection, read-only folder discovery, and per-simfile backup
+ * status. The owner always comes from the authenticated session — never
+ * from an argument. No operation here writes to Drive, and discovery
+ * never writes anywhere. The private source folder id is exposed only
+ * through these dedicated operations, never on the general Simfile type.
+ */
+
+// --- enums ---
+
+const DRIVE_BACKUP_STATUS_VALUES = [
+	'SETUP_REQUIRED',
+	'RECONNECT_REQUIRED',
+	'UNAVAILABLE',
+	'ROOT_REQUIRED',
+	'ROOT_INVALID',
+	'READY'
+] as const;
+export const DriveBackupStatusEnum = builder.enumType('DriveBackupStatusValue', {
+	values: DRIVE_BACKUP_STATUS_VALUES
+});
+type DriveBackupStatusValue = (typeof DRIVE_BACKUP_STATUS_VALUES)[number];
+
+const SIMFILE_DRIVE_BACKUP_STATUS_VALUES = [
+	'LINKED',
+	'STALE',
+	'SETUP_REQUIRED',
+	'RECONNECT_REQUIRED',
+	'UNAVAILABLE'
+] as const;
+export const SimfileDriveBackupStatusEnum = builder.enumType('SimfileDriveBackupStatus', {
+	values: SIMFILE_DRIVE_BACKUP_STATUS_VALUES
+});
+type SimfileDriveBackupStatus = (typeof SIMFILE_DRIVE_BACKUP_STATUS_VALUES)[number];
+
+export const DriveBackupDiscoveryStatusEnum = builder.enumType('DriveBackupDiscoveryStatus', {
+	values: ['UNIQUE', 'AMBIGUOUS', 'MISSING', 'INVALID'] as const
+});
+
+// --- object types ---
+
+type DriveBackupStatusInfo = {
+	status: DriveBackupStatusValue;
+	hasGoogleAccount: boolean;
+	hasDriveReadonlyScope: boolean;
+	hasRefreshToken: boolean;
+	hasUsableAccessToken: boolean;
+	googleAccountRowId: string | null;
+	backupRootFolderId: string | null;
+	backupRootFolderName: string | null;
+};
+
+const DriveBackupStatusRef = builder
+	.objectRef<DriveBackupStatusInfo>('DriveBackupStatus')
+	.implement({
+		fields: (t) => ({
+			status: t.field({ type: DriveBackupStatusEnum, resolve: (info) => info.status }),
+			hasGoogleAccount: t.exposeBoolean('hasGoogleAccount'),
+			hasDriveReadonlyScope: t.exposeBoolean('hasDriveReadonlyScope'),
+			hasRefreshToken: t.exposeBoolean('hasRefreshToken'),
+			hasUsableAccessToken: t.exposeBoolean('hasUsableAccessToken'),
+			googleAccountRowId: t.id({
+				nullable: true,
+				resolve: (info) => info.googleAccountRowId
+			}),
+			backupRootFolderId: t.id({
+				nullable: true,
+				resolve: (info) => info.backupRootFolderId
+			}),
+			backupRootFolderName: t.string({
+				nullable: true,
+				resolve: (info) => info.backupRootFolderName
+			})
+		})
+	});
+
+type SimfileDriveBackupInfo = {
+	simfileId: string;
+	folderId: string;
+	folderName: string | null;
+	status: SimfileDriveBackupStatus;
+};
+
+const SimfileDriveBackupRef = builder
+	.objectRef<SimfileDriveBackupInfo>('SimfileDriveBackup')
+	.implement({
+		fields: (t) => ({
+			simfileId: t.exposeID('simfileId'),
+			folderId: t.exposeID('folderId'),
+			folderName: t.string({ nullable: true, resolve: (info) => info.folderName }),
+			status: t.field({ type: SimfileDriveBackupStatusEnum, resolve: (info) => info.status })
+		})
+	});
+
+type DriveFolderCandidateInfo = {
+	folderId: string;
+	folderName: string;
+	linkedSimfileId: string | null;
+};
+
+const DriveFolderCandidateRef = builder
+	.objectRef<DriveFolderCandidateInfo>('DriveFolderCandidate')
+	.implement({
+		fields: (t) => ({
+			folderId: t.exposeID('folderId'),
+			folderName: t.exposeString('folderName'),
+			linkedSimfileId: t.id({ nullable: true, resolve: (c) => c.linkedSimfileId })
+		})
+	});
+
+type DriveBackupDiscoveryResultInfo = {
+	path: string;
+	status: 'UNIQUE' | 'AMBIGUOUS' | 'MISSING' | 'INVALID';
+	folderId: string | null;
+	folderName: string | null;
+	linkedSimfileId: string | null;
+	candidates: DriveFolderCandidateInfo[];
+};
+
+const DriveBackupDiscoveryResultRef = builder
+	.objectRef<DriveBackupDiscoveryResultInfo>('DriveBackupDiscoveryResult')
+	.implement({
+		fields: (t) => ({
+			path: t.exposeString('path'),
+			status: t.field({
+				type: DriveBackupDiscoveryStatusEnum,
+				resolve: (r) => r.status
+			}),
+			folderId: t.id({ nullable: true, resolve: (r) => r.folderId }),
+			folderName: t.string({ nullable: true, resolve: (r) => r.folderName }),
+			linkedSimfileId: t.id({ nullable: true, resolve: (r) => r.linkedSimfileId }),
+			candidates: t.field({ type: [DriveFolderCandidateRef], resolve: (r) => r.candidates })
+		})
+	});
+
+/**
+ * One discovery chunk response. Carries the server-side account+root
+ * snapshot the chunk was computed against, so the desktop client can reject
+ * a merged result set when the configuration changed between chunks (or
+ * when a response omits the snapshot).
+ */
+type DriveBackupDiscoveryPageInfo = {
+	googleAccountRowId: string;
+	backupRootFolderId: string;
+	results: DriveBackupDiscoveryResultInfo[];
+};
+
+const DriveBackupDiscoveryPageRef = builder
+	.objectRef<DriveBackupDiscoveryPageInfo>('DriveBackupDiscoveryPage')
+	.implement({
+		fields: (t) => ({
+			googleAccountRowId: t.id({ resolve: (page) => page.googleAccountRowId }),
+			backupRootFolderId: t.id({ resolve: (page) => page.backupRootFolderId }),
+			results: t.field({
+				type: [DriveBackupDiscoveryResultRef],
+				resolve: (page) => page.results
+			})
+		})
+	});
+
+// --- helpers ---
+
+const nonEmpty = (value: string | undefined | null): string | null =>
+	typeof value === 'string' && value.length > 0 ? value : null;
+
+const driveOpError = (message: string, code: string): GraphQLError =>
+	new GraphQLError(message, { extensions: { code } });
+
+/** Proves a folder is list-readable; an incomplete first page still proves readability. */
+const folderIsReadable = async (accessToken: string, folderId: string) => {
+	const listed = await listAllDriveChildFolders(accessToken, folderId, fetch, 1);
+	if (listed.kind === 'ok' || listed.kind === 'incomplete') return { kind: 'ok' as const };
+	return { kind: listed.kind };
+};
+
+type RootLiveState =
+	{ state: 'valid'; folderName: string | null } | { state: 'invalid'; folderName: string | null };
+
+/** Live-validates a configured root folder (exists, is an untrashed folder, listable). */
+const checkConfiguredRoot = async (
+	accessToken: string,
+	rootFolderId: string
+): Promise<DriveOpResult<RootLiveState>> => {
+	const result = await getDriveFolder(accessToken, rootFolderId);
+	if (result.kind === 'not-found')
+		return { kind: 'ok', value: { state: 'invalid', folderName: null } };
+	if (result.kind !== 'ok') return { kind: result.kind };
+	const { folder } = result;
+	if (!isDriveFolder(folder)) {
+		return { kind: 'ok', value: { state: 'invalid', folderName: nonEmpty(folder.name) } };
+	}
+	const readable = await folderIsReadable(accessToken, folder.id);
+	if (readable.kind !== 'ok') return { kind: readable.kind };
+	return { kind: 'ok', value: { state: 'valid', folderName: nonEmpty(folder.name) } };
+};
+
+const settingsForRow = (
+	settings: DriveBackupSettingsRow | null,
+	googleAccountRowId: string
+): DriveBackupSettingsRow | null =>
+	settings && settings.googleAccountRowId === googleAccountRowId ? settings : null;
+
+const throwForRunFailure = (kind: string, context: string): never => {
+	switch (kind) {
+		case 'setup-required':
+			throw driveOpError('Drive backup account is not connected', 'SETUP_REQUIRED');
+		case 'reconnect-required':
+			throw driveOpError('Drive backup access needs to be reconnected', 'RECONNECT_REQUIRED');
+		default:
+			throw driveOpError(`Drive backup ${context} is unavailable`, 'UNAVAILABLE');
+	}
+};
+
+// --- Query.driveBackupStatus ---
+
+const computeDriveBackupStatus = async (
+	ctx: Ctx,
+	accountIdArg: string | null | undefined
+): Promise<DriveBackupStatusInfo> => {
+	const userId = ctx.user!.id;
+	const settings = await getDriveBackupSettings(ctx.db, userId);
+	// An explicit account scopes the probe to that owned row (no silent
+	// fallback); without one, the configured account (if any) wins, then
+	// the owner's first Google row — the pre-root consent state. If the
+	// configured row was deleted (e.g. the user reconnected and got a new
+	// row), fall back to the owner's current row so status surfaces its id
+	// and the replacement root can be saved; the stale settings row simply
+	// no longer matches (`settingsForRow` below), yielding ROOT_REQUIRED
+	// for the replacement account instead of an unrecoverable setup state.
+	const selectedAccountId = accountIdArg ?? settings?.googleAccountRowId;
+	let row = await selectOwnedGoogleAccount(ctx.env, userId, selectedAccountId);
+	if (!row && !accountIdArg && settings) {
+		row = await selectOwnedGoogleAccount(ctx.env, userId, undefined);
+	}
+	if (!row) {
+		return {
+			status: 'SETUP_REQUIRED',
+			hasGoogleAccount: false,
+			hasDriveReadonlyScope: false,
+			hasRefreshToken: false,
+			hasUsableAccessToken: false,
+			googleAccountRowId: null,
+			backupRootFolderId: null,
+			backupRootFolderName: null
+		};
+	}
+	const base = {
+		hasGoogleAccount: true,
+		hasDriveReadonlyScope: hasDriveReadonlyScope(row.scope),
+		hasRefreshToken: Boolean(row.refreshToken),
+		googleAccountRowId: row.id
+	};
+	const configured = settingsForRow(settings, row.id);
+
+	if (!configured) {
+		// Pre-root (or a differently-selected account): live-validate the
+		// grant itself through the reused Task 0 probe path.
+		const probe = await probeDriveGrant(ctx.env, userId, row.id);
+		const status: DriveBackupStatusValue =
+			probe.status === 'ready'
+				? 'ROOT_REQUIRED'
+				: probe.status === 'setup-required'
+					? 'SETUP_REQUIRED'
+					: probe.status === 'reconnect-required'
+						? 'RECONNECT_REQUIRED'
+						: 'UNAVAILABLE';
+		return {
+			status,
+			hasGoogleAccount: probe.hasGoogleAccount,
+			hasDriveReadonlyScope: probe.hasDriveReadonlyScope,
+			hasRefreshToken: probe.hasRefreshToken,
+			hasUsableAccessToken: probe.hasUsableAccessToken,
+			googleAccountRowId: row.id,
+			backupRootFolderId: null,
+			backupRootFolderName: null
+		};
+	}
+
+	const run = await runWithDriveToken(ctx.env, userId, row.id, {}, (token) =>
+		checkConfiguredRoot(token, configured.backupRootFolderId)
+	);
+	if (run.kind === 'ok') {
+		return {
+			...base,
+			status: run.value.state === 'valid' ? 'READY' : 'ROOT_INVALID',
+			hasUsableAccessToken: true,
+			backupRootFolderId: configured.backupRootFolderId,
+			backupRootFolderName: run.value.folderName
+		};
+	}
+	if (run.kind === 'reconnect-required') {
+		return {
+			...base,
+			hasDriveReadonlyScope: run.hasDriveReadonlyScope,
+			hasRefreshToken: run.hasRefreshToken,
+			status: 'RECONNECT_REQUIRED',
+			hasUsableAccessToken: false,
+			backupRootFolderId: configured.backupRootFolderId,
+			backupRootFolderName: null
+		};
+	}
+	if (run.kind === 'setup-required') {
+		return {
+			status: 'SETUP_REQUIRED',
+			hasGoogleAccount: false,
+			hasDriveReadonlyScope: false,
+			hasRefreshToken: false,
+			hasUsableAccessToken: false,
+			googleAccountRowId: null,
+			backupRootFolderId: configured.backupRootFolderId,
+			backupRootFolderName: null
+		};
+	}
+	return {
+		...base,
+		status: 'UNAVAILABLE',
+		hasUsableAccessToken: false,
+		backupRootFolderId: configured.backupRootFolderId,
+		backupRootFolderName: null
+	};
+};
+
+builder.queryField('driveBackupStatus', (t) =>
+	t.field({
+		type: DriveBackupStatusRef,
+		args: { accountId: t.arg.id({ required: false }) },
+		authScopes: { user: true },
+		resolve: async (_root, args, ctx) =>
+			computeDriveBackupStatus(ctx, args.accountId ?? undefined)
+	})
+);
+
+// --- Mutation.setDriveBackupRoot ---
+
+type SetRootLiveState =
+	| { valid: true; folderId: string; folderName: string | null }
+	| { valid: false; reason: 'not-found' | 'trashed' | 'not-folder' };
+
+builder.mutationField('setDriveBackupRoot', (t) =>
+	t.field({
+		type: DriveBackupStatusRef,
+		args: {
+			accountId: t.arg.id({ required: true }),
+			folderIdOrUrl: t.arg.string({ required: true })
+		},
+		authScopes: { user: true },
+		resolve: async (_root, args, ctx) => {
+			const userId = ctx.user!.id;
+			const folderId = parseDriveFolderIdOrUrl(args.folderIdOrUrl);
+			if (!folderId) {
+				throw driveOpError(
+					'Folder must be a Google Drive folder ID or Drive folder URL',
+					'BAD_USER_INPUT'
+				);
+			}
+			const rowAtStart = await selectOwnedGoogleAccount(
+				ctx.env,
+				userId,
+				String(args.accountId)
+			);
+			if (!rowAtStart) {
+				// Wrong-owner/unknown account: setup-required, no fallback, no write.
+				return {
+					status: 'SETUP_REQUIRED' as DriveBackupStatusValue,
+					hasGoogleAccount: false,
+					hasDriveReadonlyScope: false,
+					hasRefreshToken: false,
+					hasUsableAccessToken: false,
+					googleAccountRowId: null,
+					backupRootFolderId: null,
+					backupRootFolderName: null
+				} satisfies DriveBackupStatusInfo;
+			}
+			// Exact settings snapshot at request start: the atomic write only
+			// replaces THIS row (while independently verifying the selected
+			// account's live credentials), so switching to another owned live
+			// account is allowed and a concurrent settings change conflicts.
+			const settingsAtStart = await getDriveBackupSettings(ctx.db, userId);
+			const run = await runWithDriveToken(
+				ctx.env,
+				userId,
+				rowAtStart.id,
+				{},
+				async (token): Promise<DriveOpResult<SetRootLiveState>> => {
+					const result = await getDriveFolder(token, folderId);
+					if (result.kind === 'not-found') {
+						return { kind: 'ok', value: { valid: false, reason: 'not-found' } };
+					}
+					if (result.kind !== 'ok') return { kind: result.kind };
+					const { folder } = result;
+					if (folder.trashed)
+						return { kind: 'ok', value: { valid: false, reason: 'trashed' } };
+					if (!isDriveFolder(folder)) {
+						return { kind: 'ok', value: { valid: false, reason: 'not-folder' } };
+					}
+					const readable = await folderIsReadable(token, folder.id);
+					if (readable.kind !== 'ok') return { kind: readable.kind };
+					return {
+						kind: 'ok',
+						value: {
+							valid: true,
+							folderId: folder.id,
+							folderName: nonEmpty(folder.name)
+						}
+					};
+				}
+			);
+			const failure = (status: DriveBackupStatusValue): DriveBackupStatusInfo => ({
+				status,
+				hasGoogleAccount: true,
+				hasDriveReadonlyScope: hasDriveReadonlyScope(rowAtStart.scope),
+				hasRefreshToken: Boolean(rowAtStart.refreshToken),
+				hasUsableAccessToken: false,
+				googleAccountRowId: rowAtStart.id,
+				backupRootFolderId: null,
+				backupRootFolderName: null
+			});
+			if (run.kind === 'reconnect-required') return failure('RECONNECT_REQUIRED');
+			if (run.kind === 'setup-required') return failure('SETUP_REQUIRED');
+			if (run.kind !== 'ok') return failure('UNAVAILABLE');
+			if (!run.value.valid) {
+				const message =
+					run.value.reason === 'not-found'
+						? 'Drive folder was not found for the selected account'
+						: run.value.reason === 'trashed'
+							? 'Drive folder is trashed; choose a folder that is not in trash'
+							: 'Drive selection is not a folder';
+				throw driveOpError(message, 'BAD_USER_INPUT');
+			}
+
+			// The settings write itself carries the credential predicate:
+			// the row may only be saved while the account row still carries
+			// exactly the snapshot the minted token was bound to. A reset or
+			// reconnect between the live read and this write matches zero
+			// rows and surfaces as CONFLICT with nothing persisted.
+			let saved;
+			try {
+				saved = await upsertDriveBackupSettings(ctx.db, {
+					userId,
+					googleAccountRowId: run.grantSnapshot.id,
+					backupRootFolderId: run.value.folderId,
+					credentialSnapshot: run.grantSnapshot,
+					expectedSettings: settingsAtStart
+						? {
+								googleAccountRowId: settingsAtStart.googleAccountRowId,
+								backupRootFolderId: settingsAtStart.backupRootFolderId
+							}
+						: null
+				});
+			} catch (error) {
+				if (
+					isGuardFailure(error, 'Drive backup grant changed') ||
+					isGuardFailure(error, 'Drive backup settings changed') ||
+					isGuardFailure(error, 'Drive backup configuration changed')
+				) {
+					throw driveOpError(
+						'Drive backup grant or settings changed during root save; retry',
+						'CONFLICT'
+					);
+				}
+				throw error;
+			}
+			return {
+				status: 'READY' as DriveBackupStatusValue,
+				hasGoogleAccount: true,
+				hasDriveReadonlyScope: true,
+				hasRefreshToken: true,
+				hasUsableAccessToken: true,
+				googleAccountRowId: saved.googleAccountRowId,
+				backupRootFolderId: saved.backupRootFolderId,
+				backupRootFolderName: run.value.folderName
+			} satisfies DriveBackupStatusInfo;
+		}
+	})
+);
+
+// --- Query.discoverBackupFolders ---
+
+class DriveListFailure extends Error {
+	constructor(
+		readonly kind: 'unauthorized' | 'authorization-rejected' | 'unavailable' | 'incomplete'
+	) {
+		super(`Drive child listing failed: ${kind}`);
+	}
+}
+
+const DISCOVERY_MAX_PATHS = 1000;
+
+builder.queryField('discoverBackupFolders', (t) =>
+	t.field({
+		type: DriveBackupDiscoveryPageRef,
+		args: { paths: t.arg.stringList({ required: true }) },
+		authScopes: { user: true },
+		resolve: async (_root, args, ctx) => {
+			const userId = ctx.user!.id;
+			const paths = args.paths ?? [];
+			if (paths.length > DISCOVERY_MAX_PATHS) {
+				throw driveOpError(
+					`Too many paths for one discovery request (max ${DISCOVERY_MAX_PATHS})`,
+					'BAD_USER_INPUT'
+				);
+			}
+			const settings = await getDriveBackupSettings(ctx.db, userId);
+			if (!settings) {
+				throw driveOpError('Drive backup root is not configured', 'SETUP_REQUIRED');
+			}
+			type DiscoveryOutcome =
+				| { outcome: 'resolutions'; resolutions: BackupPathResolution[] }
+				| { outcome: 'root-invalid' };
+			const run = await runWithDriveToken(
+				ctx.env,
+				userId,
+				settings.googleAccountRowId,
+				{},
+				async (token): Promise<DriveOpResult<DiscoveryOutcome>> => {
+					// Validate the configured root live first (same check as
+					// status/root selection) — a trashed/missing/non-folder
+					// root must reject the configuration, never silently
+					// resolve paths against a stored id.
+					const rootCheck = await checkConfiguredRoot(token, settings.backupRootFolderId);
+					if (rootCheck.kind !== 'ok') return { kind: rootCheck.kind };
+					if (rootCheck.value.state === 'invalid') {
+						return { kind: 'ok', value: { outcome: 'root-invalid' } };
+					}
+					try {
+						const resolutions = await resolveBackupPaths(
+							async (folderId): Promise<DriveFileSummary[]> => {
+								const listed = await listAllDriveChildFolders(
+									token,
+									folderId,
+									fetch
+								);
+								if (listed.kind === 'ok') return listed.files;
+								throw new DriveListFailure(listed.kind);
+							},
+							settings.backupRootFolderId,
+							paths
+						);
+						return { kind: 'ok', value: { outcome: 'resolutions', resolutions } };
+					} catch (error) {
+						if (error instanceof DriveListFailure) {
+							return {
+								kind: error.kind === 'incomplete' ? 'unavailable' : error.kind
+							};
+						}
+						return { kind: 'unavailable' };
+					}
+				}
+			);
+			const outcome: DiscoveryOutcome =
+				run.kind === 'ok' ? run.value : throwForRunFailure(run.kind, 'discovery');
+
+			// Recheck live current settings before using ANY outcome —
+			// including the ROOT_INVALID error below: a root/account change
+			// landed while validation of the old root was in flight must
+			// surface as CONFLICT (retry against the new configuration),
+			// never as a stale instruction to choose a new root.
+			const current = await getDriveBackupSettings(ctx.db, userId);
+			if (
+				!current ||
+				current.googleAccountRowId !== settings.googleAccountRowId ||
+				current.backupRootFolderId !== settings.backupRootFolderId
+			) {
+				throw driveOpError(
+					'Drive backup configuration changed during discovery; retry',
+					'CONFLICT'
+				);
+			}
+			if (outcome.outcome === 'root-invalid') {
+				throw driveOpError(
+					'Configured Drive backup root is no longer available; choose a new backup root',
+					'ROOT_INVALID'
+				);
+			}
+			const resolutions = outcome.resolutions;
+
+			const folderIds: string[] = [];
+			for (const resolution of resolutions) {
+				if (resolution.status === 'unique') folderIds.push(resolution.folderId);
+				if (resolution.status === 'ambiguous') {
+					for (const candidate of resolution.candidates)
+						folderIds.push(candidate.folderId);
+				}
+			}
+			const linkedByFolder = await findSimfileIdsByDriveSourceFolderIds(
+				ctx.db,
+				userId,
+				folderIds
+			);
+			const linkedId = (folderId: string): string | null => {
+				const id = linkedByFolder.get(folderId);
+				return id === undefined ? null : String(id);
+			};
+
+			return {
+				googleAccountRowId: settings.googleAccountRowId,
+				backupRootFolderId: settings.backupRootFolderId,
+				results: resolutions.map((resolution): DriveBackupDiscoveryResultInfo => {
+					switch (resolution.status) {
+						case 'unique':
+							return {
+								path: resolution.path,
+								status: 'UNIQUE',
+								folderId: resolution.folderId,
+								folderName: resolution.folderName,
+								linkedSimfileId: linkedId(resolution.folderId),
+								candidates: []
+							};
+						case 'ambiguous':
+							return {
+								path: resolution.path,
+								status: 'AMBIGUOUS',
+								folderId: null,
+								folderName: null,
+								linkedSimfileId: null,
+								candidates: resolution.candidates.map((candidate) => ({
+									folderId: candidate.folderId,
+									folderName: candidate.folderName,
+									linkedSimfileId: linkedId(candidate.folderId)
+								}))
+							};
+						case 'invalid':
+							return {
+								path: resolution.path,
+								status: 'INVALID',
+								folderId: null,
+								folderName: null,
+								linkedSimfileId: null,
+								candidates: []
+							};
+						default:
+							return {
+								path: resolution.path,
+								status: 'MISSING',
+								folderId: null,
+								folderName: null,
+								linkedSimfileId: null,
+								candidates: []
+							};
+					}
+				})
+			};
+		}
+	})
+);
+
+// --- Query.simfileDriveBackup ---
+
+/**
+ * Live ancestry check for a persisted source folder: the folder itself and
+ * every ancestor up to (and including) the configured root must be
+ * readable, untrashed folders. A folder that moved out of the root, was
+ * trashed, or no longer resolves is invalid (STALE), never linked.
+ */
+const checkSourceAncestry = async (
+	accessToken: string,
+	sourceFolderId: string,
+	rootFolderId: string
+): Promise<DriveOpResult<{ valid: boolean; folderName: string | null }>> => {
+	const first = await getDriveFolder(accessToken, sourceFolderId);
+	if (first.kind === 'not-found')
+		return { kind: 'ok', value: { valid: false, folderName: null } };
+	if (first.kind !== 'ok') return { kind: first.kind };
+	const folderName = nonEmpty(first.folder.name);
+	if (!isDriveFolder(first.folder)) {
+		return { kind: 'ok', value: { valid: false, folderName } };
+	}
+	if (first.folder.id === rootFolderId) {
+		return { kind: 'ok', value: { valid: true, folderName } };
+	}
+	const atRoot = async (): Promise<
+		DriveOpResult<{ valid: boolean; folderName: string | null }>
+	> => {
+		const root = await getDriveFolder(accessToken, rootFolderId);
+		if (root.kind === 'not-found') return { kind: 'ok', value: { valid: false, folderName } };
+		if (root.kind !== 'ok') return { kind: root.kind };
+		return { kind: 'ok', value: { valid: isDriveFolder(root.folder), folderName } };
+	};
+	const visited = new Set<string>([first.folder.id]);
+	let current: DriveFolderSummary = first.folder;
+	for (;;) {
+		const parents = current.parents ?? [];
+		if (parents.length === 0) return { kind: 'ok', value: { valid: false, folderName } };
+		const parentId = parents[0];
+		if (parentId === rootFolderId) return atRoot();
+		if (visited.has(parentId)) return { kind: 'ok', value: { valid: false, folderName } };
+		visited.add(parentId);
+		const parent = await getDriveFolder(accessToken, parentId);
+		if (parent.kind === 'not-found') return { kind: 'ok', value: { valid: false, folderName } };
+		if (parent.kind !== 'ok') return { kind: parent.kind };
+		if (!isDriveFolder(parent.folder)) {
+			return { kind: 'ok', value: { valid: false, folderName } };
+		}
+		current = parent.folder;
+	}
+};
+
+builder.queryField('simfileDriveBackup', (t) =>
+	t.field({
+		type: SimfileDriveBackupRef,
+		nullable: true,
+		args: { simfileId: t.arg.id({ required: true }) },
+		authScopes: (_root, args) => ({ owner: { simfileId: String(args.simfileId) } }),
+		resolve: async (_root, args, ctx) => {
+			const numeric = Number(args.simfileId);
+			if (!Number.isSafeInteger(numeric) || numeric <= 0) {
+				throw driveOpError('Invalid simfile id', 'BAD_USER_INPUT');
+			}
+			const userId = ctx.user!.id;
+			const owned = await getOwnedSimfileDriveSource(ctx.db, numeric, userId);
+			if (!owned) {
+				// Distinguish missing from non-owner without leaking the folder.
+				const ownerEntry = await getSimfileOwner(ctx.db, numeric);
+				if (!ownerEntry) throw driveOpError('Simfile not found', 'NOT_FOUND');
+				throw driveOpError('Forbidden', 'FORBIDDEN');
+			}
+			const folderId = owned.googleDriveSourceFolderId;
+			if (!folderId) return null;
+
+			const info = (
+				status: SimfileDriveBackupStatus,
+				folderName: string | null
+			): SimfileDriveBackupInfo => ({
+				simfileId: String(numeric),
+				folderId,
+				folderName,
+				status
+			});
+
+			const settings = await getDriveBackupSettings(ctx.db, userId);
+			if (!settings) return info('SETUP_REQUIRED', null);
+			const row = await selectOwnedGoogleAccount(
+				ctx.env,
+				userId,
+				settings.googleAccountRowId
+			);
+			if (!row) return info('SETUP_REQUIRED', null);
+
+			const run = await runWithDriveToken(ctx.env, userId, row.id, {}, (token) =>
+				checkSourceAncestry(token, folderId, settings.backupRootFolderId)
+			);
+			// Recheck live current settings before reporting readiness: a
+			// root/account change landed while the ancestry walk ran must
+			// not surface LINKED (or any status) for the old configuration.
+			const currentSettings = await getDriveBackupSettings(ctx.db, userId);
+			if (
+				!currentSettings ||
+				currentSettings.googleAccountRowId !== settings.googleAccountRowId ||
+				currentSettings.backupRootFolderId !== settings.backupRootFolderId
+			) {
+				throw driveOpError(
+					'Drive backup configuration changed during the status check; retry',
+					'CONFLICT'
+				);
+			}
+			if (run.kind === 'ok') {
+				return info(run.value.valid ? 'LINKED' : 'STALE', run.value.folderName);
+			}
+			if (run.kind === 'reconnect-required') return info('RECONNECT_REQUIRED', null);
+			if (run.kind === 'setup-required') return info('SETUP_REQUIRED', null);
+			return info('UNAVAILABLE', null);
+		}
+	})
+);
+
+// --- Mutation.linkBackupFolder / unlinkBackupFolder / createLinkedDraft ---
+//
+// Explicit-confirmation writes only. Link/relink never overwrites silently:
+// relinking an already-linked simfile to a different folder requires
+// `replace: true`, and a folder already held by another owned simfile is a
+// structured CONFLICT (existingSimfileId only ever names an owned row).
+// Unlink clears the source column only. The draft forces unpublished with
+// null download/preview/archive URLs and attaches the source in the initial
+// insert — no R2 or inventory writes anywhere on these paths.
+
+type SourceConflictExtensions = { code: 'CONFLICT'; existingSimfileId?: string };
+
+/** Structured CONFLICT for the partial-unique (user, source) collision. */
+const sourceConflictError = (message: string, existingSimfileId?: string): GraphQLError => {
+	const extensions: SourceConflictExtensions = { code: 'CONFLICT' };
+	if (existingSimfileId) extensions.existingSimfileId = existingSimfileId;
+	return new GraphQLError(message, { extensions });
+};
+
+/** True when an error (including wrapped causes) is the backup-source unique violation. */
+const isDriveSourceUniqueViolation = (error: unknown): boolean => {
+	const seen = new Set<unknown>();
+	let current: unknown = error;
+	while (current instanceof Error && !seen.has(current)) {
+		seen.add(current);
+		if (
+			current.message.includes('idx_simfiles_user_drive_source') ||
+			/UNIQUE constraint failed:.*google_drive_source_folder_id/i.test(current.message)
+		) {
+			return true;
+		}
+		current = current.cause;
+	}
+	return false;
+};
+
+const requireOwnedSimfileSource = async (
+	ctx: Ctx,
+	numeric: number,
+	userId: string
+): Promise<{ simfileId: number; googleDriveSourceFolderId: string | null }> => {
+	const owned = await getOwnedSimfileDriveSource(ctx.db, numeric, userId);
+	if (owned) return owned;
+	// Distinguish missing from non-owner without leaking anything.
+	const ownerEntry = await getSimfileOwner(ctx.db, numeric);
+	if (!ownerEntry) throw driveOpError('Simfile not found', 'NOT_FOUND');
+	throw driveOpError('Forbidden', 'FORBIDDEN');
+};
+
+/**
+ * Validates a candidate source folder against the CURRENT settings: the
+ * folder and every ancestor up to the configured root must be readable,
+ * untrashed folders under the selected account. Settings are rechecked
+ * after the live walk so a mid-flight root/account change surfaces as
+ * CONFLICT instead of being acted on.
+ */
+const isGuardFailure = (error: unknown, fragment: string): boolean =>
+	error instanceof Error && error.message.includes(fragment);
+
+const validateLinkedSourceFolder = async (
+	ctx: Ctx,
+	userId: string,
+	sourceFolderId: string
+): Promise<{
+	folderName: string | null;
+	settingsGuard: DriveBackupSettingsGuard;
+	grantSnapshot: GoogleAccountRow;
+}> => {
+	const settings = await getDriveBackupSettings(ctx.db, userId);
+	if (!settings) {
+		throw driveOpError('Drive backup root is not configured', 'SETUP_REQUIRED');
+	}
+	const row = await selectOwnedGoogleAccount(ctx.env, userId, settings.googleAccountRowId);
+	if (!row) {
+		throw driveOpError('Drive backup account is not connected', 'SETUP_REQUIRED');
+	}
+	const run = await runWithDriveToken(ctx.env, userId, row.id, {}, (token) =>
+		checkSourceAncestry(token, sourceFolderId, settings.backupRootFolderId)
+	);
+	const current = await getDriveBackupSettings(ctx.db, userId);
+	if (
+		!current ||
+		current.googleAccountRowId !== settings.googleAccountRowId ||
+		current.backupRootFolderId !== settings.backupRootFolderId
+	) {
+		throw driveOpError(
+			'Drive backup configuration changed during validation; retry',
+			'CONFLICT'
+		);
+	}
+	const validated = run.kind === 'ok' ? run.value : throwForRunFailure(run.kind, 'validation');
+	const grantSnapshot =
+		run.kind === 'ok' ? run.grantSnapshot : throwForRunFailure(run.kind, 'validation');
+	if (!validated.valid) {
+		throw driveOpError(
+			'Backup folder is not available under the current Drive backup root',
+			'BAD_USER_INPUT'
+		);
+	}
+	return {
+		folderName: validated.folderName,
+		grantSnapshot,
+		// Snapshot the write must still match (fix round 1): the conditional
+		// update/insert re-checks this exact account+root at write time.
+		settingsGuard: {
+			userId,
+			googleAccountRowId: settings.googleAccountRowId,
+			backupRootFolderId: settings.backupRootFolderId,
+			// The WHOLE predicate (settings identity + live credential
+			// snapshot) is re-checked inside the conditional write.
+			credentialSnapshot: grantSnapshot
+		}
+	};
+};
+
+const linkedInfo = (
+	numeric: number,
+	folderId: string,
+	folderName: string | null
+): SimfileDriveBackupInfo => ({
+	simfileId: String(numeric),
+	folderId,
+	folderName,
+	status: 'LINKED'
+});
+
+builder.mutationField('linkBackupFolder', (t) =>
+	t.field({
+		type: SimfileDriveBackupRef,
+		args: {
+			simfileId: t.arg.id({ required: true }),
+			folderId: t.arg.string({ required: true }),
+			replace: t.arg.boolean({ required: true })
+		},
+		authScopes: (_root, args) => ({ owner: { simfileId: String(args.simfileId) } }),
+		resolve: async (_root, args, ctx) => {
+			const numeric = Number(args.simfileId);
+			if (!Number.isSafeInteger(numeric) || numeric <= 0) {
+				throw driveOpError('Invalid simfile id', 'BAD_USER_INPUT');
+			}
+			const folderId = parseDriveFolderIdOrUrl(args.folderId);
+			if (!folderId) {
+				throw driveOpError(
+					'Folder must be a Google Drive folder ID or Drive folder URL',
+					'BAD_USER_INPUT'
+				);
+			}
+			const userId = ctx.user!.id;
+			const owned = await requireOwnedSimfileSource(ctx, numeric, userId);
+			const currentSource = owned.googleDriveSourceFolderId;
+
+			if (currentSource !== folderId) {
+				// Another owned simfile already holding this folder blocks the
+				// link regardless of `replace` — replace only governs THIS
+				// simfile's existing link, never stealing another record's.
+				const holders = await findSimfileIdsByDriveSourceFolderIds(ctx.db, userId, [
+					folderId
+				]);
+				const holderId = holders.get(folderId);
+				if (holderId !== undefined) {
+					throw sourceConflictError(
+						'Backup folder is already linked to another simfile',
+						String(holderId)
+					);
+				}
+				if (currentSource && !args.replace) {
+					throw sourceConflictError(
+						'Simfile is already linked to a different backup folder; pass replace to relink'
+					);
+				}
+			}
+
+			// Idempotent same-folder link still proves current-root readiness.
+			const { folderName, settingsGuard } = await validateLinkedSourceFolder(
+				ctx,
+				userId,
+				folderId
+			);
+
+			if (currentSource !== folderId) {
+				try {
+					// Conditional write (fix round 1): only lands while the source
+					// still equals the value read above AND the validated
+					// settings snapshot is still current — a concurrent link or
+					// settings change between validation and write surfaces as
+					// CONFLICT instead of silently overwriting.
+					await setSimfileDriveSource(ctx.db, numeric, userId, folderId, {
+						expectedSourceFolderId: currentSource,
+						settings: settingsGuard
+					});
+				} catch (error) {
+					if (
+						isGuardFailure(error, 'Drive backup configuration changed') ||
+						isGuardFailure(error, 'Drive backup grant changed')
+					) {
+						throw driveOpError(
+							'Drive backup configuration or grant changed during link; retry',
+							'CONFLICT'
+						);
+					}
+					if (isGuardFailure(error, 'Drive backup source changed')) {
+						throw sourceConflictError(
+							'Simfile backup link changed during link; reload and retry'
+						);
+					}
+					if (isDriveSourceUniqueViolation(error)) {
+						// Lost a concurrent link race: name the owned holder if any.
+						const holders = await findSimfileIdsByDriveSourceFolderIds(ctx.db, userId, [
+							folderId
+						]);
+						const holderId = holders.get(folderId);
+						throw sourceConflictError(
+							'Backup folder is already linked to another simfile',
+							holderId === undefined ? undefined : String(holderId)
+						);
+					}
+					throw error;
+				}
+			}
+			return linkedInfo(numeric, folderId, folderName);
+		}
+	})
+);
+
+builder.mutationField('unlinkBackupFolder', (t) =>
+	t.field({
+		type: SimfileDriveBackupRef,
+		nullable: true,
+		args: { simfileId: t.arg.id({ required: true }) },
+		authScopes: (_root, args) => ({ owner: { simfileId: String(args.simfileId) } }),
+		resolve: async (_root, args, ctx) => {
+			const numeric = Number(args.simfileId);
+			if (!Number.isSafeInteger(numeric) || numeric <= 0) {
+				throw driveOpError('Invalid simfile id', 'BAD_USER_INPUT');
+			}
+			const userId = ctx.user!.id;
+			// Ownership is the only gate: unlink must stay possible even when
+			// the folder moved, was trashed, or the root/account changed.
+			// Clearing the source is idempotent and touches nothing else;
+			// success reads back as null (no backup linked), like the query.
+			const owned = await requireOwnedSimfileSource(ctx, numeric, userId);
+			try {
+				// Conditional on the source value just read: a concurrent link
+				// landing between read and write is a CONFLICT, not cleared.
+				await setSimfileDriveSource(ctx.db, numeric, userId, null, {
+					expectedSourceFolderId: owned.googleDriveSourceFolderId
+				});
+			} catch (error) {
+				if (isGuardFailure(error, 'Drive backup source changed')) {
+					throw sourceConflictError(
+						'Simfile backup link changed during unlink; reload and retry'
+					);
+				}
+				throw error;
+			}
+			return null;
+		}
+	})
+);
+
+builder.mutationField('createLinkedDraft', (t) =>
+	t.field({
+		type: SimfileRef,
+		args: {
+			title: t.arg.string({ required: false }),
+			artist: t.arg.string({ required: false }),
+			bpm: t.arg.float({ required: true }),
+			folderId: t.arg.string({ required: true }),
+			displayId: t.arg.int({ required: false }),
+			dtxFiles: t.arg({ type: [DtxFileInput], required: false })
+		},
+		authScopes: { user: true },
+		resolve: async (_root, args, ctx) => {
+			const folderId = parseDriveFolderIdOrUrl(args.folderId);
+			if (!folderId) {
+				throw driveOpError(
+					'Folder must be a Google Drive folder ID or Drive folder URL',
+					'BAD_USER_INPUT'
+				);
+			}
+			if (!Number.isFinite(args.bpm)) {
+				throw driveOpError('Invalid bpm', 'BAD_USER_INPUT');
+			}
+			const userId = ctx.user!.id;
+			const { settingsGuard } = await validateLinkedSourceFolder(ctx, userId, folderId);
+			let created: Awaited<ReturnType<typeof createSimfileWithDtx>>;
+			try {
+				created = await createSimfileWithDtx(ctx.db, {
+					userId,
+					title: args.title ?? '',
+					artist: args.artist ?? '',
+					bpm: args.bpm,
+					// Pure metadata-only draft: never published, no public URLs.
+					isPublished: false,
+					displayId: args.displayId ?? null,
+					downloadUrl: null,
+					previewUrl: null,
+					videoPreviewUrl: null,
+					// Fix round 1: the initial insert only lands while the
+					// validated settings snapshot is still current.
+					driveBackupSettingsGuard: settingsGuard,
+					googleDriveSourceFolderId: folderId,
+					dtxFiles: (args.dtxFiles ?? []).map((f) => ({
+						label: f.label,
+						level: f.level,
+						fileName: f.fileName
+					}))
+				});
+			} catch (error) {
+				if (
+					isGuardFailure(error, 'Drive backup configuration changed') ||
+					isGuardFailure(error, 'Drive backup grant changed')
+				) {
+					throw driveOpError(
+						'Drive backup configuration or grant changed during draft creation; retry',
+						'CONFLICT'
+					);
+				}
+				if (isDriveSourceUniqueViolation(error)) {
+					// A rolled-back draft (or a pre-existing holder) is never
+					// reported as success; the caller reloads/discovers and
+					// retries. Chart-count heuristics are never used.
+					const holders = await findSimfileIdsByDriveSourceFolderIds(ctx.db, userId, [
+						folderId
+					]);
+					const holderId = holders.get(folderId);
+					throw sourceConflictError(
+						'Backup folder is already linked to another simfile',
+						holderId === undefined ? undefined : String(holderId)
+					);
+				}
+				throw error;
+			}
+
+			ctx.inventoryLoader.clear(created.simfile.id);
+			ctx.inventoryExistenceLoader.clear(created.simfile.id);
+			ctx.chartLoader.clear(created.simfile.id);
+			// Never carry the private backup source into the general projection.
+			const { googleDriveSourceFolderId: omittedSource, ...general } = created.simfile;
+			void omittedSource;
+			return { ...general, dtxFiles: created.dtxFiles };
+		}
+	})
+);

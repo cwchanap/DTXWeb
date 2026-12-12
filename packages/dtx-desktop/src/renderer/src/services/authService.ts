@@ -10,10 +10,10 @@ import type { DesktopAuthSession, DesktopAuthUser } from '$lib/lib/generated/nat
 import { simFileService } from './simFileService';
 import { simFileStore } from '../stores/simFileStore';
 import { workspaceStore, type WorkspaceState, type TreeNode } from '../stores/workspaceStore';
-import { linkageCacheService } from './linkageCacheService';
 import { desktopHost, type DeviceAuthorizationPoll } from './desktopHost';
 import { googleDriveService } from './googleDriveService';
 import { googleDriveStore } from '../stores/googleDriveStore';
+import { linkingService } from './linkingService';
 
 const toRendererUser = (user: DesktopAuthUser): User => ({
 	id: user.id,
@@ -46,10 +46,20 @@ const manualAuthorizationMessage = (verificationUri: string, userCode: string): 
 	`Open ${verificationUri} and enter code ${userCode} to finish signing in.`;
 
 /**
- * Clears local-cloud file linkages while preserving workspace structure.
+ * Clears in-memory local-cloud file linkages while preserving workspace
+ * structure. Durable native song_links preferences and the disposable v2
+ * candidate cache intentionally survive logout: v2 ids are re-validated
+ * as one-time candidates on the next discovery, and native preferences
+ * are owner/root scoped so another account can never read them.
  */
 const clearCloudLinkages = (): void => {
-	linkageCacheService.clearCache();
+	workspaceStore.clearDriveCandidates();
+	// Restore offers were owner-validated under the signed-out account:
+	// never leave them confirmable (and writing) under the next account.
+	// Supersede the offer identity too, so a confirmation in flight cannot
+	// apply its state after logout.
+	linkingService.invalidateRestoreOfferSet();
+	workspaceStore.setDriveRestoreCandidates([]);
 
 	let currentState: WorkspaceState | null = null;
 	const unsubscribe = workspaceStore.subscribe((state) => {
@@ -67,6 +77,20 @@ const clearCloudLinkages = (): void => {
 			}));
 
 		workspaceStore.setTreeStructure(clearLinkagesFromNodes(currentState.treeStructure));
+	}
+
+	// The selected song may stay mounted across logout, but its cloud
+	// identity must not: clear the linked id/model so no previous owner's
+	// data can be displayed (or keyed) under the next account.
+	if (
+		currentState?.selectedSong &&
+		(currentState.selectedSong.linkedSimFileId || currentState.selectedSong.linkedSimFile)
+	) {
+		workspaceStore.selectSong({
+			...currentState.selectedSong,
+			linkedSimFileId: null,
+			linkedSimFile: null
+		});
 	}
 };
 

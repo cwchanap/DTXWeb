@@ -3,24 +3,69 @@
 	import { page } from '$app/stores';
 	import { replaceState } from '$app/navigation';
 	import { AlertCircle, CheckCircle2, Loader } from '@lucide/svelte';
+	import { env } from '$env/dynamic/public';
 	import { authClient } from '$lib/auth/client';
 	import { safeAppRedirectPath, sanitizeGoogleAuthError } from '$lib/auth/google';
+	import {
+		DriveBackupStatusValue,
+		getDriveBackupStatus,
+		setDriveBackupRoot,
+		type DriveBackupStatusInfo
+	} from '$lib/api/driveBackup';
 
 	type ListAccountsResult = Awaited<ReturnType<typeof authClient.listAccounts>>;
 	type LinkedAccount = NonNullable<ListAccountsResult['data']>[number];
+	type DriveStatusValue = DriveBackupStatusValue;
+
+	// Drive consent stays off by default in every environment. It is enabled
+	// only for the authorized isolated environment after encrypted writers
+	// are deployed and the one-time credential reset has been verified
+	// (see docs/superpowers/hpa-1191-drive-oauth-runbook.md).
+	const driveConsentEnabled = env.PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED === 'true';
 
 	let { data } = $props();
 	let { user } = $derived(data);
 
 	let accounts = $state<LinkedAccount[]>([]);
 	let isLoading = $state(true);
-	let isConnecting = $state(false);
-	let error = $state('');
-	let message = $state('');
-
+	let statusInfo = $state<DriveBackupStatusInfo | null>(null);
+	// A denied/wrong-account callback must stay in setup/reconnect even if
+	// an older grant still validates — that grant is not this callback's
+	// result.
+	let callbackFailed = $state(false);
+	let effectiveDriveStatus = $derived<DriveStatusValue | null>(
+		callbackFailed ? DriveBackupStatusValue.ReconnectRequired : (statusInfo?.status ?? null)
+	);
 	let googleAccount = $derived(
 		accounts.find((account) => account.providerId === 'google') ?? null
 	);
+	let googleAccounts = $derived(accounts.filter((account) => account.providerId === 'google'));
+	// Explicit user selection among owned Google rows (multi-row owners);
+	// null keeps the server default (configured row, then earliest row).
+	let selectedDriveAccountId = $state<string | null>(null);
+	// The explicit selection wins, then the live-validated status row,
+	// then the linked-accounts list — so a reconnected replacement
+	// account (new row id after the configured row was deleted) never
+	// leaves root selection hidden. NOTE: listAccounts entries carry both
+	// `id` (the database row id the API selects by) and `accountId` (the
+	// provider subject) — only `id` is a valid account selector value.
+	let rootAccountId = $derived(
+		selectedDriveAccountId ?? statusInfo?.googleAccountRowId ?? googleAccount?.id ?? null
+	);
+	let showRootForm = $derived(
+		driveConsentEnabled &&
+			!callbackFailed &&
+			(statusInfo?.status === DriveBackupStatusValue.Ready ||
+				statusInfo?.status === DriveBackupStatusValue.RootRequired ||
+				statusInfo?.status === DriveBackupStatusValue.RootInvalid) &&
+			Boolean(rootAccountId)
+	);
+	let isCheckingDrive = $state(driveConsentEnabled);
+	let isConnecting = $state(false);
+	let isSavingRoot = $state(false);
+	let backupRootInput = $state('');
+	let error = $state('');
+	let message = $state('');
 
 	const accountCallbackUrl = (path: string): string =>
 		new URL(safeAppRedirectPath(path), window.location.origin).toString();
@@ -45,6 +90,162 @@
 		}
 	};
 
+	// Only this explicit Enable/Reconnect action requests the Drive scope,
+	// a fresh consent prompt, and a login hint; ordinary login stays
+	// identity-only. The hint is not authorization: the server re-checks the
+	// existing account row by owner/provider, scope, and refresh token.
+	// Verified grant state comes only from the owner-only GraphQL status
+	// operation — never from callback query parameters or account-row
+	// existence.
+	// Monotonic status-request sequence: rapid account selections can
+	// complete out of order, so only the latest request may apply its
+	// response (stale responses are discarded, never dropping the
+	// checking state owned by the latest request).
+	let driveStatusRequestSeq = 0;
+
+	// Pre-redirect grant fingerprint (scope + refresh presence) for the
+	// hinted row, kept in sessionStorage across the OAuth round trip.
+	// A callback is attributed success only when this fingerprint shows
+	// the grant actually changed; otherwise the callback shows the
+	// unattributed current-grant status (an identity-only link, or a
+	// pre-existing grant this callback did not create).
+	const DRIVE_FINGERPRINT_KEY = 'dtx-drive-consent-fingerprint';
+	type DriveGrantFingerprint = {
+		rowId: string;
+		hasDriveReadonlyScope: boolean;
+		hasRefreshToken: boolean;
+	};
+	const readDriveFingerprint = (): DriveGrantFingerprint | null => {
+		try {
+			const raw = sessionStorage.getItem(DRIVE_FINGERPRINT_KEY);
+			sessionStorage.removeItem(DRIVE_FINGERPRINT_KEY);
+			if (!raw) return null;
+			const parsed = JSON.parse(raw) as DriveGrantFingerprint;
+			return typeof parsed.rowId === 'string' ? parsed : null;
+		} catch {
+			return null;
+		}
+	};
+
+	const loadDriveStatus = async (afterCallback: boolean): Promise<void> => {
+		if (!driveConsentEnabled) return;
+		const requestSeq = ++driveStatusRequestSeq;
+		const requestedAccountId = selectedDriveAccountId;
+		const fingerprint = afterCallback ? readDriveFingerprint() : null;
+		// Hide the previous account's status/root form while checking —
+		// readiness is always re-derived for the selected account.
+		statusInfo = null;
+		isCheckingDrive = true;
+		try {
+			const info = await getDriveBackupStatus(requestedAccountId ?? undefined);
+			if (requestSeq !== driveStatusRequestSeq) return;
+			// Consent attribution: with an explicit selection carried
+			// through the OAuth round trip as a hint, only that exact
+			// row's verified status may present as this callback's
+			// result. A different row's grant is never applied under the
+			// selection (no false success); the server status query for
+			// the hinted row is the verification. With no explicit
+			// selection, show the unattributed current-grant status.
+			if (
+				afterCallback &&
+				requestedAccountId &&
+				info.googleAccountRowId !== requestedAccountId
+			) {
+				error =
+					'Google account connected, but Drive backup access is not ready. Use Enable/Reconnect to try again.';
+				return;
+			}
+			statusInfo = info;
+			// An error signal (even alongside ?linked=google) takes
+			// precedence: never present callback success or overwrite the
+			// sanitized callback error. Success/error attribution requires
+			// a grant change vs the pre-redirect fingerprint for the
+			// hinted row; without one (identity-only link, or a grant that
+			// already existed) show only the unattributed status above.
+			const grantChanged =
+				fingerprint !== null &&
+				requestedAccountId !== null &&
+				fingerprint.rowId === requestedAccountId &&
+				(fingerprint.hasDriveReadonlyScope !== info.hasDriveReadonlyScope ||
+					fingerprint.hasRefreshToken !== info.hasRefreshToken);
+			if (afterCallback && !callbackFailed && grantChanged) {
+				if (
+					info.status === DriveBackupStatusValue.Ready ||
+					info.status === DriveBackupStatusValue.RootRequired
+				) {
+					message = 'Drive backup access is enabled.';
+				} else {
+					error =
+						'Google account connected, but Drive backup access is not ready. Use Enable/Reconnect to try again.';
+				}
+			}
+		} catch {
+			if (requestSeq !== driveStatusRequestSeq) return;
+			statusInfo = {
+				status: DriveBackupStatusValue.Unavailable,
+				hasGoogleAccount: false,
+				hasDriveReadonlyScope: false,
+				hasRefreshToken: false,
+				hasUsableAccessToken: false,
+				googleAccountRowId: null,
+				backupRootFolderId: null,
+				backupRootFolderName: null
+			};
+			if (afterCallback && !callbackFailed) {
+				error =
+					'Google account connected, but Drive backup access could not be verified. Use Enable/Reconnect to try again.';
+			}
+		} finally {
+			if (requestSeq === driveStatusRequestSeq) isCheckingDrive = false;
+		}
+	};
+
+	const handleDriveAccountChange = (event: Event): void => {
+		const value = (event.currentTarget as HTMLSelectElement).value;
+		selectedDriveAccountId = value ? value : null;
+		error = '';
+		message = '';
+		void loadDriveStatus(false);
+	};
+
+	const handleSaveBackupRoot = async (): Promise<void> => {
+		const accountId = rootAccountId;
+		const folderIdOrUrl = backupRootInput.trim();
+		if (!accountId || !folderIdOrUrl || isSavingRoot) return;
+		isSavingRoot = true;
+		error = '';
+		message = '';
+		try {
+			const saved = await setDriveBackupRoot(accountId, folderIdOrUrl);
+			// Apply the result only to the initiating selection: a switch
+			// mid-save must never show account A's saved root (or its
+			// success/error) under account B's selection.
+			if (rootAccountId !== accountId) {
+				void loadDriveStatus(false);
+				return;
+			}
+			statusInfo = saved;
+			if (saved.status === DriveBackupStatusValue.Ready) {
+				backupRootInput = '';
+				message = 'Drive backup root saved.';
+			} else {
+				error =
+					'The backup root could not be saved. Check the folder ID or URL and that it belongs to the connected Google account.';
+			}
+		} catch {
+			if (rootAccountId === accountId) {
+				error =
+					'The backup root could not be saved. Check the folder ID or URL and that it belongs to the connected Google account.';
+			}
+		} finally {
+			isSavingRoot = false;
+		}
+	};
+
+	// Identity-only linking (original behavior): no Drive scope, no consent
+	// prompt, no login hint — available whenever no Google account is
+	// linked, independent of the Drive consent flag. The server allowlist
+	// passes identity-only requests through in both flag states.
 	const handleConnectGoogle = async (): Promise<void> => {
 		isConnecting = true;
 		error = '';
@@ -70,29 +271,118 @@
 		}
 	};
 
+	const handleEnableDriveBackup = async (): Promise<void> => {
+		if (!driveConsentEnabled) return;
+		isConnecting = true;
+		error = '';
+		message = '';
+
+		try {
+			// Fingerprint the hinted row's current grant pre-redirect so
+			// the callback can tell a newly granted scope/refresh from a
+			// pre-existing one. Only a verifiably-known baseline (status
+			// for this exact row) is stored; otherwise no attribution.
+			try {
+				if (
+					rootAccountId &&
+					statusInfo &&
+					statusInfo.googleAccountRowId === rootAccountId
+				) {
+					sessionStorage.setItem(
+						DRIVE_FINGERPRINT_KEY,
+						JSON.stringify({
+							rowId: rootAccountId,
+							hasDriveReadonlyScope: statusInfo.hasDriveReadonlyScope,
+							hasRefreshToken: statusInfo.hasRefreshToken
+						} satisfies DriveGrantFingerprint)
+					);
+				} else {
+					sessionStorage.removeItem(DRIVE_FINGERPRINT_KEY);
+				}
+			} catch {
+				// sessionStorage unavailable: callback stays unattributed.
+			}
+			const email = user?.email;
+			const { error: linkError } = await authClient.linkSocial({
+				provider: 'google',
+				scopes: ['https://www.googleapis.com/auth/drive.readonly'],
+				additionalParams: { prompt: 'consent' },
+				loginHint: typeof email === 'string' ? email : undefined,
+				// Carry the selected row id as a hint through the round trip
+				// so the callback can attribute success to that exact row
+				// (the server status query verifies it; the hint alone
+				// proves nothing).
+				callbackURL: accountCallbackUrl(
+					rootAccountId
+						? `/app/account?linked=google&driveAccountId=${encodeURIComponent(rootAccountId)}`
+						: '/app/account?linked=google'
+				),
+				errorCallbackURL: accountCallbackUrl('/app/account')
+			});
+
+			if (linkError) {
+				error = sanitizeGoogleAuthError(linkError.message);
+			}
+		} catch (caughtError) {
+			console.error('Google account linking failed:', caughtError);
+			error = sanitizeGoogleAuthError(
+				caughtError instanceof Error ? caughtError.message : undefined
+			);
+		} finally {
+			isConnecting = false;
+		}
+	};
+
 	onMount(() => {
 		const params = $page.url.searchParams;
-		if (params.get('linked') === 'google') {
-			message = 'Google account connected.';
-		} else {
-			const callbackError = params.get('error_description') ?? params.get('error');
-			if (callbackError) {
-				error = sanitizeGoogleAuthError(callbackError);
-			}
+		const afterCallback = params.get('linked') === 'google';
+		// Detect each error parameter independently: an empty
+		// error_description must not mask a present error/error_code
+		// (and vice versa) via nullish coalescing.
+		const hasCallbackError =
+			params.has('error') || params.has('error_description') || params.has('error_code');
+		const callbackError =
+			params.get('error_description') || params.get('error') || params.get('error_code');
+		if (hasCallbackError) {
+			callbackFailed = true;
+			error = sanitizeGoogleAuthError(callbackError);
 		}
 
-		if (params.has('linked') || params.has('error') || params.has('error_description')) {
+		// Restore the selected-row hint carried through the consent round
+		// trip: the status query below targets exactly that owned row.
+		const hintedAccountId = params.get('driveAccountId');
+		if (hintedAccountId) {
+			selectedDriveAccountId = hintedAccountId;
+		}
+
+		if (
+			params.has('linked') ||
+			params.has('driveAccountId') ||
+			params.has('error') ||
+			params.has('error_description') ||
+			params.has('error_code')
+		) {
 			const cleanUrl = new URL($page.url);
 			cleanUrl.searchParams.delete('linked');
+			cleanUrl.searchParams.delete('driveAccountId');
 			cleanUrl.searchParams.delete('error');
 			cleanUrl.searchParams.delete('error_description');
+			cleanUrl.searchParams.delete('error_code');
 			// cleanUrl is a fully-resolved URL object; resolve() would
 			// double-prefix a configured base path.
 			// eslint-disable-next-line svelte/no-navigation-without-resolve
 			replaceState(cleanUrl, {});
 		}
 
+		// Identity-only callback while the Drive gate is off: restore the
+		// original connected message (status-driven messages apply only
+		// when the gate is on).
+		if (afterCallback && !hasCallbackError && !driveConsentEnabled) {
+			message = 'Google account connected.';
+		}
+
 		loadAccounts();
+		void loadDriveStatus(afterCallback);
 	});
 </script>
 
@@ -143,10 +433,99 @@
 					<div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
 						<div>
 							<p class="font-medium">Google</p>
-							{#if googleAccount}
-								<p class="text-sm text-emerald-300">Google is connected</p>
+							{#if !driveConsentEnabled}
+								<p class="text-sm text-slate-400">
+									Drive backup access is not enabled in this environment.
+								</p>
+							{:else if isCheckingDrive}
+								<p class="text-sm text-slate-300">
+									Checking Drive backup access...
+								</p>
+							{:else if effectiveDriveStatus === DriveBackupStatusValue.Ready}
+								<p class="text-sm text-emerald-300">
+									Drive backup access is enabled
+								</p>
+								<p class="mt-1 text-sm text-slate-400">
+									Backup root: {statusInfo?.backupRootFolderName ??
+										statusInfo?.backupRootFolderId}
+								</p>
+							{:else if effectiveDriveStatus === DriveBackupStatusValue.RootRequired}
+								<p class="text-sm text-emerald-300">
+									Google Drive access is enabled — choose your backup root folder
+								</p>
+							{:else if effectiveDriveStatus === DriveBackupStatusValue.RootInvalid}
+								<p class="text-sm text-amber-300">
+									Your backup root folder is no longer available. Choose a new
+									backup root folder.
+								</p>
+							{:else if effectiveDriveStatus === DriveBackupStatusValue.ReconnectRequired}
+								<p class="text-sm text-amber-300">
+									Google is connected, but Drive backup access needs reconnect
+								</p>
+							{:else if effectiveDriveStatus === DriveBackupStatusValue.Unavailable}
+								<p class="text-sm text-slate-300">
+									Drive backup status is unavailable. Please try again.
+								</p>
 							{:else}
 								<p class="text-sm text-slate-400">Google is not connected</p>
+							{/if}
+
+							{#if driveConsentEnabled && googleAccounts.length > 1}
+								<div class="mt-4">
+									<label
+										for="drive-account-select"
+										class="text-sm text-slate-300"
+									>
+										Google account for Drive backup
+									</label>
+									<select
+										id="drive-account-select"
+										value={selectedDriveAccountId ?? ''}
+										onchange={handleDriveAccountChange}
+										class="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:ring-2 focus:ring-cyan-400 focus:outline-none sm:w-auto"
+									>
+										<option value="">Default Google account</option>
+										{#each googleAccounts as account (account.id)}
+											<option value={account.id}>
+												Google …{account.id.slice(-4)}
+											</option>
+										{/each}
+									</select>
+								</div>
+							{/if}
+
+							{#if showRootForm}
+								<form
+									class="mt-4 flex flex-col gap-2 sm:flex-row sm:items-end"
+									onsubmit={(event) => {
+										event.preventDefault();
+										void handleSaveBackupRoot();
+									}}
+								>
+									<div class="flex-1">
+										<label
+											for="backup-root-input"
+											class="text-sm text-slate-300"
+										>
+											Backup root folder ID or URL
+										</label>
+										<input
+											id="backup-root-input"
+											type="text"
+											bind:value={backupRootInput}
+											placeholder="https://drive.google.com/drive/folders/…"
+											class="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:ring-2 focus:ring-cyan-400 focus:outline-none"
+										/>
+									</div>
+									<button
+										type="submit"
+										disabled={isSavingRoot ||
+											backupRootInput.trim().length === 0}
+										class="connect-google-btn"
+									>
+										{isSavingRoot ? 'Saving...' : 'Save backup root'}
+									</button>
+								</form>
 							{/if}
 						</div>
 
@@ -158,6 +537,20 @@
 								class="connect-google-btn"
 							>
 								{isConnecting ? 'Connecting...' : 'Connect Google'}
+							</button>
+						{/if}
+						{#if driveConsentEnabled}
+							<button
+								type="button"
+								onclick={handleEnableDriveBackup}
+								disabled={isConnecting}
+								class="connect-google-btn"
+							>
+								{isConnecting
+									? 'Connecting...'
+									: googleAccount
+										? 'Reconnect Drive backup access'
+										: 'Enable Drive backup access'}
 							</button>
 						{/if}
 					</div>

@@ -105,6 +105,16 @@ const isRestoreOfferGenerationCurrent = (generation: number): boolean =>
 /** Current offer-set generation (read-only; used by confirmation/tests). */
 export const currentRestoreOfferGeneration = (): number => restoreOfferGeneration;
 
+/**
+ * Marks the current restore-offer set as superseded/cleared. Bumps the
+ * offer generation so any late confirmation (including one with a native
+ * write already in flight) fails its post-await guard and cannot apply or
+ * repopulate state. Call wherever offers are cleared outside a collection.
+ */
+export const invalidateRestoreOfferSet = (): void => {
+	beginRestoreOfferCollection();
+};
+
 const modelsById = (): Map<string, SimfileModel> => {
 	const map = new Map<string, SimfileModel>();
 	for (const simFile of get(simFileStore).userSimFiles) {
@@ -171,6 +181,8 @@ export const linkingService = {
 	isGenerationCurrent: isScopeGenerationCurrent,
 	/** Current restore-offer-set generation (see confirmRestoreCandidates). */
 	currentRestoreOfferGeneration,
+	/** Mark the current restore-offer set as superseded/cleared. */
+	invalidateRestoreOfferSet,
 
 	/** Loaded song folders (nodes with DTX files) anywhere in the tree. */
 	collectLoadedSongNodes: (nodes: TreeNode[]): TreeNode[] => {
@@ -580,6 +592,10 @@ export const linkingService = {
 				stopped = true;
 				break;
 			}
+			// Write ticket captured at invoke: the native write itself cannot
+			// be recalled once in flight, but its STATE update is applied only
+			// while this exact scope+offer generation is still current.
+			const writeTicket = { scopeGeneration: generation, offerGeneration };
 			try {
 				await desktopHost.setWorkspaceSongLink(
 					candidate.path,
@@ -592,7 +608,12 @@ export const linkingService = {
 				failed.push(candidate.path);
 				continue;
 			}
-			if (!isCurrent() || !scopeStillCurrent()) {
+			if (
+				!isCurrent() ||
+				!scopeStillCurrent() ||
+				!isScopeGenerationCurrent(writeTicket.scopeGeneration) ||
+				!isRestoreOfferGenerationCurrent(writeTicket.offerGeneration)
+			) {
 				stopped = true;
 				break;
 			}

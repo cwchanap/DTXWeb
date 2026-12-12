@@ -962,6 +962,28 @@ describe('restore step (upgrade path)', () => {
 		expect(workspaceStore.setDriveRestoreCandidates).not.toHaveBeenCalled();
 	});
 
+	it('invalidating the offer set during an in-flight native write blocks its state update', async () => {
+		let resolvePersist!: () => void;
+		mockHost.setWorkspaceSongLink.mockReturnValueOnce(
+			new Promise<void>((resolve) => {
+				resolvePersist = resolve;
+			})
+		);
+		const pending = linkingService.confirmRestoreCandidates([offer()]);
+		await vi.waitFor(() => expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledTimes(1));
+		// A successful discovery (or logout/view change) supersedes the set
+		// while the native write is already in flight.
+		linkingService.invalidateRestoreOfferSet();
+		resolvePersist();
+		const outcome = await pending;
+
+		expect(outcome.stopped).toBe(true);
+		// The write itself cannot be recalled natively; its state update and
+		// the final offer repopulation must not happen.
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		expect(workspaceStore.setDriveRestoreCandidates).not.toHaveBeenCalled();
+	});
+
 	it('an A→B→A subworkspace switch during confirm invalidates the batch', async () => {
 		let resolvePersist!: () => void;
 		mockHost.setWorkspaceSongLink.mockReturnValueOnce(

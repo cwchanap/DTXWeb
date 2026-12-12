@@ -1751,6 +1751,19 @@
 			>
 				{$_('googleDrive.backup.openSettings')}
 			</button>
+			<!-- Server unlink is ownership-only (no live grant/root needed),
+				so unlinking stays available while reconnect is required. -->
+			<label class="text-dim flex items-center gap-2 text-xs">
+				<input type="checkbox" bind:checked={retainLocalOnUnlink} />
+				{$_('googleDrive.backup.retainLocal')}
+			</label>
+			<button
+				class="border-red/40 bg-red/10 text-red hover:bg-red/20 rounded-lg px-3 py-1.5 text-sm focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+				onclick={handleBackupUnlink}
+				disabled={!song.path || driveBackupLookupPending}
+			>
+				{$_('googleDrive.backup.unlink')}
+			</button>
 		{:else if backupCandidate?.status === 'UNIQUE' && backupCandidate.folderId}
 			<p class="text-dim text-sm">
 				{$_('googleDrive.backup.exactMatch', {

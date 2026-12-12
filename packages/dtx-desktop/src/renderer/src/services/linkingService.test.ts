@@ -223,6 +223,7 @@ describe('linkingService discovery', () => {
 
 	it('a superseded discovery rejection reports stale, never failure', async () => {
 		let rejectFirst!: (error: Error) => void;
+		let resolveSecond!: (value: typeof rows) => void;
 		const rows = [result({ linkedSimfileId: 'sim-1' })];
 		mockHost.discoverBackupFolders
 			.mockReturnValueOnce(
@@ -230,14 +231,29 @@ describe('linkingService discovery', () => {
 					rejectFirst = reject;
 				})
 			)
-			.mockResolvedValueOnce(rows);
+			.mockReturnValueOnce(
+				new Promise<typeof rows>((resolve) => {
+					resolveSecond = resolve;
+				})
+			);
 		const first = linkingService.discoverCandidates([makeNode({})], () => true);
 		const second = linkingService.discoverCandidates([makeNode({})], () => true);
-		await expect(second).resolves.toHaveLength(1);
+		let secondSettled = false;
+		void second.then(() => {
+			secondSettled = true;
+		});
+		const scopeGeneration = linkingService.captureGeneration();
+		// Reject the OLDER request while the newer one is still in flight:
+		// this is the raced window where a `null` outcome would trigger the
+		// caller's restore fallback and cancel the newer discovery.
 		rejectFirst(new Error('network down'));
-		// The older request failed AFTER being superseded: callers must see
-		// stale (discard silently), not failure (restore fallback).
 		await expect(first).resolves.toBe('stale');
+		// The stale rejection must not settle the newer request, bump any
+		// generation, or surface as a failure (`null`) that fires fallback.
+		expect(secondSettled).toBe(false);
+		expect(linkingService.isGenerationCurrent(scopeGeneration)).toBe(true);
+		resolveSecond(rows);
+		await expect(second).resolves.toHaveLength(1);
 	});
 
 	it('an A→B→A switch discards the older request even with no new request', async () => {

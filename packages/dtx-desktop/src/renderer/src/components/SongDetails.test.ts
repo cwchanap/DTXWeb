@@ -4080,6 +4080,67 @@ describe('SongDetails – Drive backup panel', () => {
 		await screen.findByText(/not available under the current Drive backup root/i);
 	});
 
+	it('restarts the status lookup after a manual link is rejected while the lookup was pending', async () => {
+		const pendingLookup = deferred<null>();
+		const recoveryLookup = deferred<{
+			simfileId: string;
+			folderId: string;
+			folderName: string | null;
+			status: 'LINKED';
+		}>();
+		mockDesktopHost.simfileDriveBackup
+			.mockReturnValueOnce(pendingLookup.promise)
+			.mockReturnValueOnce(recoveryLookup.promise)
+			.mockResolvedValue({
+				simfileId: 'sim-1',
+				folderId: 'folder-1',
+				folderName: 'Backup Folder',
+				status: 'LINKED'
+			});
+		mockDesktopHost.linkBackupFolder.mockResolvedValue({
+			success: false,
+			error: 'Backup folder is not available under the current Drive backup root',
+			code: 'BAD_USER_INPUT'
+		});
+		render(SongDetails, { props: { song: linkedSong() } });
+
+		// Submit the manual link while the initial status lookup is
+		// still in flight: the action supersedes that lookup.
+		const input = await screen.findByLabelText('Backup folder ID or URL');
+		await waitFor(() => {
+			expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledWith('sim-1');
+		});
+		await fireEvent.input(input, {
+			target: { value: 'https://drive.google.com/drive/folders/manual-1?usp=sharing' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Link by folder ID/URL' }));
+
+		// The rejection surfaces and a fresh lookup starts...
+		await screen.findByText(/not available under the current Drive backup root/i);
+		await waitFor(() => expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledTimes(2));
+		// ...with the error still visible while the recovery lookup runs.
+		expect(
+			screen.getByText(/not available under the current Drive backup root/i)
+		).toBeInTheDocument();
+
+		// The recovery lookup lands LINKED: the panel shows the existing
+		// association and its unlink control again.
+		recoveryLookup.resolve({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Backup Folder',
+			status: 'LINKED'
+		});
+		await screen.findByText(/Linked to Drive backup folder/);
+		expect(screen.getByRole('button', { name: /Unlink Drive backup/i })).toBeInTheDocument();
+
+		// The discarded pre-link lookup lands late and changes nothing.
+		pendingLookup.resolve(null);
+		await tick();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(screen.getByText(/Linked to Drive backup folder/)).toBeInTheDocument();
+	});
+
 	it('linked backup folder opens in Drive via the validated opener', async () => {
 		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
 			simfileId: 'sim-1',

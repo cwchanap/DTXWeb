@@ -58,9 +58,8 @@
 		awaitingSetupReturn = true;
 		try {
 			await desktopHost.openAccountDriveSettings();
-			// Refresh after returning from the browser setup flow.
-			awaitingSetupReturn = false;
-			await refreshOnSetupReturn();
+			// open_url resolves on launch, not setup completion: leave
+			// awaitingSetupReturn set until the focus listener consumes it.
 		} catch (error) {
 			awaitingSetupReturn = false;
 			console.warn('Failed to open Drive backup settings:', error);

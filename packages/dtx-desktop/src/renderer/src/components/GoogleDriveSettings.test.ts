@@ -259,7 +259,7 @@ describe('GoogleDriveSettings – Drive backup setup', () => {
 		});
 	});
 
-	it('opens web setup through the native helper and refreshes status after return', async () => {
+	it('opens web setup through the native helper and refreshes status on focus return, not on launch', async () => {
 		mockDesktopHost.getDriveBackupStatus
 			.mockResolvedValueOnce({
 				status: 'SETUP_REQUIRED',
@@ -285,8 +285,15 @@ describe('GoogleDriveSettings – Drive backup setup', () => {
 		expect(await screen.findByText('Drive backup is not set up yet.')).toBeInTheDocument();
 		await fireEvent.click(screen.getByRole('button', { name: 'Open Drive backup setup' }));
 		expect(mockDesktopHost.openAccountDriveSettings).toHaveBeenCalledOnce();
+		// The native open resolves on browser launch, before setup: no
+		// refresh yet — the status stays at the pre-setup value.
+		expect(mockDesktopHost.getDriveBackupStatus).toHaveBeenCalledTimes(1);
+		window.dispatchEvent(new Event('focus'));
 		await waitFor(() => {
 			expect(screen.getByText('Drive backup is ready.')).toBeInTheDocument();
 		});
+		// Consumed once: a later focus does not refresh again.
+		window.dispatchEvent(new Event('focus'));
+		expect(mockDesktopHost.getDriveBackupStatus).toHaveBeenCalledTimes(2);
 	});
 });

@@ -181,6 +181,33 @@ const deviceLinkPriorAtPath = async (path: string): Promise<string | null> => {
 	return shownLinkAtPath(path);
 };
 
+/**
+ * Shared same-song operation guard: one Drive link/unlink operation per
+ * path (owner+workspace scoped) at a time across batch confirmation,
+ * SongDetails, and single confirmations. Without it, an explicit unlink
+ * landing while a batch confirmation's server write is pending removes
+ * only the device entry (localOnly) or unlinks on the server first —
+ * either way the pending link then lands on the server and rediscovery
+ * restores it, undoing the user's unlink. Conflicting operations are
+ * refused ('busy' for unlink, false for confirm) so the initiating UI
+ * can surface visible state instead of silently diverging.
+ */
+const linkOperationByPath = new Map<string, symbol>();
+const linkOperationKey = (path: string): string => {
+	const scope = currentExpectedScope();
+	return `${scope.ownerId}${String.fromCharCode(0)}${scope.workspacePath}${String.fromCharCode(0)}${path}`;
+};
+/** Registers an operation for path; null when one is already in flight. */
+const beginLinkOperation = (path: string): (() => void) | null => {
+	const key = linkOperationKey(path);
+	if (linkOperationByPath.has(key)) return null;
+	const token = Symbol(path);
+	linkOperationByPath.set(key, token);
+	return () => {
+		if (linkOperationByPath.get(key) === token) linkOperationByPath.delete(key);
+	};
+};
+
 type OwnedSimfileInfo = Awaited<ReturnType<typeof desktopHost.simfileDriveBackup>>;
 
 /**
@@ -280,6 +307,211 @@ export const parseDriveFolderIdOrUrl = (input: string): string | null => {
 	const queryId = url.searchParams.get('id');
 	if (queryId && DRIVE_ID_PATTERN.test(queryId)) return queryId;
 	return null;
+};
+
+const confirmCandidateImpl = async (
+	candidate: DriveLinkCandidate,
+	folderId: string | null = candidate.folderId,
+	options: {
+		replace?: boolean;
+		isCurrent?: () => boolean;
+		expectedDeviceSimfileId?: string | null;
+	} = {}
+): Promise<boolean> => {
+	const simfileId = candidate.linkedSimfileId ?? candidate.candidateSimfileId;
+	if (!simfileId || !folderId) return false;
+	// A conflicting local association must be resolved explicitly first
+	// (resolveConflict), unless this confirmation is for the local id
+	// itself (an explicit relink of the device-linked song).
+	if (candidate.conflictSimfileId && simfileId !== candidate.conflictSimfileId) return false;
+	const isCurrent = options.isCurrent ?? (() => true);
+	const generation = captureScopeGeneration();
+	const expected = currentExpectedScope();
+	// The captured scope is re-verified after EVERY await: a native
+	// scope rejection (account/workspace switch while the server call
+	// or the device persist was in flight) suppresses all success
+	// state below, even when the caller's view guard still passes.
+	const scopeStillCurrent = () => {
+		const now = currentExpectedScope();
+		return now.ownerId === expected.ownerId && now.workspacePath === expected.workspacePath;
+	};
+	const staleScope = () =>
+		!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation);
+	// Captured before the server write: the conditional device write
+	// below only lands while the entry still equals this association.
+	const expectedDeviceId =
+		options.expectedDeviceSimfileId !== undefined
+			? options.expectedDeviceSimfileId
+			: await deviceLinkPriorAtPath(candidate.path);
+	// Recheck immediately before the server write, including after the
+	// native prior read: a scope/view switch during that read must not
+	// turn into a server association under the new context.
+	if (staleScope()) return false;
+	let linkResult: Awaited<ReturnType<typeof desktopHost.linkBackupFolder>>;
+	try {
+		linkResult = await desktopHost.linkBackupFolder({
+			simfileId,
+			folderId,
+			replace: options.replace ?? false
+		});
+	} catch (error) {
+		console.warn('Drive backup link failed:', error);
+		// A rejection landing after a scope switch is stale-view noise:
+		// suppress it instead of surfacing under the new owner/view.
+		if (staleScope()) return false;
+		throw error instanceof Error ? error : new Error('Failed to link Drive backup folder.');
+	}
+	if (!linkResult.success) {
+		// Server rejection (outside root, folder held by another simfile,
+		// …): surface the detail to the individual-action UI instead of
+		// silently restoring the unchanged panel. Batch callers catch
+		// and count it failed. Stale-scope results stay suppressed.
+		if (staleScope()) return false;
+		const message = linkResult.error || 'Failed to link Drive backup folder.';
+		throw new Error(
+			linkResult.existingSimfileId
+				? `${message} (simfile ${linkResult.existingSimfileId})`
+				: message
+		);
+	}
+	// The server write landed, but the view/owner may have changed while
+	// it was pending: skip the native write and all store updates.
+	if (!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation)) return false;
+	// The server association changed: any cached validation for this
+	// simfile (folder id/name) is now stale display data.
+	forgetOwnerValidation(expected.ownerId, simfileId);
+	// Conditional device write, keyed on the captured association: a
+	// newer same-scope device association that landed while the server
+	// write was in flight is preserved natively and reported 'changed'
+	// instead of being overwritten. (Explicit unlink/conflicting
+	// confirmations for this path are refused by the shared operation
+	// guard while this write is in flight.)
+	let writeStatus: string;
+	try {
+		writeStatus = await desktopHost.setWorkspaceSongLinkIfValue(
+			candidate.path,
+			simfileId,
+			expectedDeviceId,
+			expected.ownerId,
+			expected.workspacePath
+		);
+	} catch (error) {
+		// A rejection after a scope switch (native expected-scope guard)
+		// is stale-view noise, not a disk failure: suppress it so no
+		// error/state surfaces under the new owner or view.
+		if (!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation))
+			return false;
+		// Disk failure is surfaced distinctly from server-linked
+		// success: the server link exists (rediscovery restores it),
+		// but this confirmation must not present as fully linked —
+		// no store application, and callers show the device error.
+		console.warn('Failed to persist device song link:', error);
+		// The server association landed before the device failure:
+		// invalidate any cached SongDetails status for this song.
+		workspaceStore.bumpDriveLinkMutationSeq();
+		throw new Error(
+			'Drive backup link was saved on the server, but could not be saved on this device.'
+		);
+	}
+	if (!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation)) return false;
+	if (writeStatus === 'changed') {
+		// Newer device association preserved: apply nothing over it. The
+		// server association landed, so the candidate is consumed;
+		// rediscovery surfaces the divergence as an explicit conflict.
+		workspaceStore.bumpDriveLinkMutationSeq();
+		workspaceStore.removeDriveCandidate(candidate.path);
+		return true;
+	}
+	workspaceStore.applySongLinkIds({ [candidate.path]: simfileId }, modelsById());
+	workspaceStore.bumpDriveLinkMutationSeq();
+	workspaceStore.removeDriveCandidate(candidate.path);
+	return true;
+};
+
+const unlinkDriveFolderImpl = async (
+	node: Pick<TreeNode, 'path' | 'linkedSimFileId'>,
+	options: { retainLocal?: boolean; localOnly?: boolean } = {}
+): Promise<
+	'removed' | 'absent' | 'changed' | 'server-failed' | 'device-failed' | 'retained' | 'stale'
+> => {
+	const simfileId = node.linkedSimFileId ? String(node.linkedSimFileId) : null;
+	if (!simfileId) return 'device-failed';
+	// Initiating scope, verified natively at removal time: a switch
+	// during the server unlink must not delete the new scope's entry.
+	const expected = currentExpectedScope();
+	const generation = captureScopeGeneration();
+	// Re-verified after EVERY await, before any store/tree update. The
+	// generation catches an A→B→A switch that restores the same values.
+	const scopeStillCurrent = () => {
+		const now = currentExpectedScope();
+		return (
+			now.ownerId === expected.ownerId &&
+			now.workspacePath === expected.workspacePath &&
+			isScopeGenerationCurrent(generation)
+		);
+	};
+	if (!options.localOnly) {
+		try {
+			await desktopHost.unlinkBackupFolder(simfileId);
+		} catch (error) {
+			if (!scopeStillCurrent()) return 'stale';
+			console.warn('Drive backup unlink failed; local link retained:', error);
+			return 'server-failed';
+		}
+		if (!scopeStillCurrent()) return 'stale';
+		// Server association cleared: cached validation display data
+		// for this simfile is stale.
+		forgetOwnerValidation(expected.ownerId, simfileId);
+	}
+	if (options.retainLocal) {
+		// Persist the scoped device id BEFORE reporting retention: a
+		// server-restored (in-memory-only) link otherwise vanishes on
+		// reload instead of surviving as the retained R2-only link.
+		// Conditional: a newer association created while the unlink
+		// was pending is preserved ('changed'), never overwritten.
+		let retainStatus: string;
+		try {
+			retainStatus = await desktopHost.setWorkspaceSongLinkIfCurrent(
+				node.path,
+				simfileId,
+				expected.ownerId,
+				expected.workspacePath
+			);
+		} catch (error) {
+			if (!scopeStillCurrent()) return 'stale';
+			console.warn('Failed to persist retained device song link:', error);
+			return 'device-failed';
+		}
+		if (!scopeStillCurrent()) return 'stale';
+		if (retainStatus === 'changed') return 'changed';
+		workspaceStore.removeDriveCandidate(node.path);
+		return 'retained';
+	}
+	// 'removed' (matched entry deleted) and 'absent' (no device entry —
+	// link was server-restored; reconcile tree to the just-unlinked
+	// server state) both clear the matching in-memory link. 'changed'
+	// preserves it; a native failure preserves everything.
+	let status: string;
+	try {
+		status = await desktopHost.removeWorkspaceSongLink(
+			node.path,
+			simfileId,
+			expected.ownerId,
+			expected.workspacePath
+		);
+	} catch (error) {
+		if (!scopeStillCurrent()) return 'stale';
+		console.warn('Failed to remove device song link:', error);
+		return 'device-failed';
+	}
+	if (!scopeStillCurrent()) return 'stale';
+	if (status === 'removed' || status === 'absent') {
+		workspaceStore.unlinkSimFileFromFolder(node.path, simfileId);
+		workspaceStore.removeDriveCandidate(node.path);
+		return status;
+	}
+	workspaceStore.removeDriveCandidate(node.path);
+	return 'changed';
 };
 
 /**
@@ -466,6 +698,10 @@ export const linkingService = {
 	 * captured when the confirmation was initiated (batch start); when
 	 * omitted it is captured here, before the server write. The device
 	 * write is conditional on it still being current at write time.
+	 * The shared per-path operation guard refuses a concurrent
+	 * confirmation for the same path (false), and scope/current is
+	 * rechecked after the prior capture, immediately before the
+	 * server write.
 	 */
 	confirmCandidate: async (
 		candidate: DriveLinkCandidate,
@@ -476,111 +712,13 @@ export const linkingService = {
 			expectedDeviceSimfileId?: string | null;
 		} = {}
 	): Promise<boolean> => {
-		const simfileId = candidate.linkedSimfileId ?? candidate.candidateSimfileId;
-		if (!simfileId || !folderId) return false;
-		// A conflicting local association must be resolved explicitly first
-		// (resolveConflict), unless this confirmation is for the local id
-		// itself (an explicit relink of the device-linked song).
-		if (candidate.conflictSimfileId && simfileId !== candidate.conflictSimfileId) return false;
-		const isCurrent = options.isCurrent ?? (() => true);
-		const generation = captureScopeGeneration();
-		const expected = currentExpectedScope();
-		// The captured scope is re-verified after EVERY await: a native
-		// scope rejection (account/workspace switch while the server call
-		// or the device persist was in flight) suppresses all success
-		// state below, even when the caller's view guard still passes.
-		const scopeStillCurrent = () => {
-			const now = currentExpectedScope();
-			return now.ownerId === expected.ownerId && now.workspacePath === expected.workspacePath;
-		};
-		const staleScope = () =>
-			!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation);
-		// Captured before the server write: the conditional device write
-		// below only lands while the entry still equals this association.
-		const expectedDeviceId =
-			options.expectedDeviceSimfileId !== undefined
-				? options.expectedDeviceSimfileId
-				: await deviceLinkPriorAtPath(candidate.path);
-		let linkResult: Awaited<ReturnType<typeof desktopHost.linkBackupFolder>>;
+		const release = beginLinkOperation(candidate.path);
+		if (!release) return false;
 		try {
-			linkResult = await desktopHost.linkBackupFolder({
-				simfileId,
-				folderId,
-				replace: options.replace ?? false
-			});
-		} catch (error) {
-			console.warn('Drive backup link failed:', error);
-			// A rejection landing after a scope switch is stale-view noise:
-			// suppress it instead of surfacing under the new owner/view.
-			if (staleScope()) return false;
-			throw error instanceof Error ? error : new Error('Failed to link Drive backup folder.');
+			return await confirmCandidateImpl(candidate, folderId, options);
+		} finally {
+			release();
 		}
-		if (!linkResult.success) {
-			// Server rejection (outside root, folder held by another simfile,
-			// …): surface the detail to the individual-action UI instead of
-			// silently restoring the unchanged panel. Batch callers catch
-			// and count it failed. Stale-scope results stay suppressed.
-			if (staleScope()) return false;
-			const message = linkResult.error || 'Failed to link Drive backup folder.';
-			throw new Error(
-				linkResult.existingSimfileId
-					? `${message} (simfile ${linkResult.existingSimfileId})`
-					: message
-			);
-		}
-		// The server write landed, but the view/owner may have changed while
-		// it was pending: skip the native write and all store updates.
-		if (!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation))
-			return false;
-		// The server association changed: any cached validation for this
-		// simfile (folder id/name) is now stale display data.
-		forgetOwnerValidation(expected.ownerId, simfileId);
-		// Conditional device write, keyed on the captured association: a
-		// same-scope manual link OR an explicit unlink that landed while
-		// the server write was in flight (batch confirmations hold no
-		// per-song lock) is preserved natively and reported 'changed'
-		// instead of being overwritten — or, for unlink, recreated.
-		let writeStatus: string;
-		try {
-			writeStatus = await desktopHost.setWorkspaceSongLinkIfValue(
-				candidate.path,
-				simfileId,
-				expectedDeviceId,
-				expected.ownerId,
-				expected.workspacePath
-			);
-		} catch (error) {
-			// A rejection after a scope switch (native expected-scope guard)
-			// is stale-view noise, not a disk failure: suppress it so no
-			// error/state surfaces under the new owner or view.
-			if (!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation))
-				return false;
-			// Disk failure is surfaced distinctly from server-linked
-			// success: the server link exists (rediscovery restores it),
-			// but this confirmation must not present as fully linked —
-			// no store application, and callers show the device error.
-			console.warn('Failed to persist device song link:', error);
-			// The server association landed before the device failure:
-			// invalidate any cached SongDetails status for this song.
-			workspaceStore.bumpDriveLinkMutationSeq();
-			throw new Error(
-				'Drive backup link was saved on the server, but could not be saved on this device.'
-			);
-		}
-		if (!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation))
-			return false;
-		if (writeStatus === 'changed') {
-			// Newer device association preserved: apply nothing over it. The
-			// server association landed, so the candidate is consumed;
-			// rediscovery surfaces the divergence as an explicit conflict.
-			workspaceStore.bumpDriveLinkMutationSeq();
-			workspaceStore.removeDriveCandidate(candidate.path);
-			return true;
-		}
-		workspaceStore.applySongLinkIds({ [candidate.path]: simfileId }, modelsById());
-		workspaceStore.bumpDriveLinkMutationSeq();
-		workspaceStore.removeDriveCandidate(candidate.path);
-		return true;
 	},
 
 	/**
@@ -619,6 +757,21 @@ export const linkingService = {
 			if (!current()) {
 				stopped = true;
 				break;
+			}
+			// Recheck the candidate immediately before its server write:
+			// an explicit unlink (or manual link) landing after batch
+			// start removes it from the candidate store, so a stale
+			// snapshot must not recreate the association the user just
+			// removed. Counts as failed (visible in the batch summary);
+			// the remainder of the batch continues. Skipped when the
+			// store snapshot carries no candidate list (test doubles).
+			const currentCandidates = get(workspaceStore).driveCandidates;
+			if (
+				Array.isArray(currentCandidates) &&
+				!currentCandidates.some((c) => c.path === candidate.path)
+			) {
+				failed.push(candidate.path);
+				continue;
 			}
 			let ok = false;
 			try {
@@ -895,91 +1048,30 @@ export const linkingService = {
 	 * 'server-failed' (server unlink failed; local link untouched) and
 	 * 'device-failed' (server unlink succeeded; this device's entry could
 	 * not be updated/retained) are distinct so callers surface the right
-	 * failure and keep the selection either way.
+	 * failure and keep the selection either way. 'busy' means a link
+	 * confirmation for the same path is in flight (shared operation
+	 * guard): nothing was changed on either store, and the caller must
+	 * surface that instead of unlinking under the pending write.
 	 */
 	unlinkDriveFolder: async (
 		node: Pick<TreeNode, 'path' | 'linkedSimFileId'>,
 		options: { retainLocal?: boolean; localOnly?: boolean } = {}
 	): Promise<
-		'removed' | 'absent' | 'changed' | 'server-failed' | 'device-failed' | 'retained' | 'stale'
+		| 'removed'
+		| 'absent'
+		| 'changed'
+		| 'server-failed'
+		| 'device-failed'
+		| 'retained'
+		| 'stale'
+		| 'busy'
 	> => {
-		const simfileId = node.linkedSimFileId ? String(node.linkedSimFileId) : null;
-		if (!simfileId) return 'device-failed';
-		// Initiating scope, verified natively at removal time: a switch
-		// during the server unlink must not delete the new scope's entry.
-		const expected = currentExpectedScope();
-		const generation = captureScopeGeneration();
-		// Re-verified after EVERY await, before any store/tree update. The
-		// generation catches an A→B→A switch that restores the same values.
-		const scopeStillCurrent = () => {
-			const now = currentExpectedScope();
-			return (
-				now.ownerId === expected.ownerId &&
-				now.workspacePath === expected.workspacePath &&
-				isScopeGenerationCurrent(generation)
-			);
-		};
-		if (!options.localOnly) {
-			try {
-				await desktopHost.unlinkBackupFolder(simfileId);
-			} catch (error) {
-				if (!scopeStillCurrent()) return 'stale';
-				console.warn('Drive backup unlink failed; local link retained:', error);
-				return 'server-failed';
-			}
-			if (!scopeStillCurrent()) return 'stale';
-			// Server association cleared: cached validation display data
-			// for this simfile is stale.
-			forgetOwnerValidation(expected.ownerId, simfileId);
-		}
-		if (options.retainLocal) {
-			// Persist the scoped device id BEFORE reporting retention: a
-			// server-restored (in-memory-only) link otherwise vanishes on
-			// reload instead of surviving as the retained R2-only link.
-			// Conditional: a newer association created while the unlink
-			// was pending is preserved ('changed'), never overwritten.
-			let retainStatus: string;
-			try {
-				retainStatus = await desktopHost.setWorkspaceSongLinkIfCurrent(
-					node.path,
-					simfileId,
-					expected.ownerId,
-					expected.workspacePath
-				);
-			} catch (error) {
-				if (!scopeStillCurrent()) return 'stale';
-				console.warn('Failed to persist retained device song link:', error);
-				return 'device-failed';
-			}
-			if (!scopeStillCurrent()) return 'stale';
-			if (retainStatus === 'changed') return 'changed';
-			workspaceStore.removeDriveCandidate(node.path);
-			return 'retained';
-		}
-		// 'removed' (matched entry deleted) and 'absent' (no device entry —
-		// link was server-restored; reconcile tree to the just-unlinked
-		// server state) both clear the matching in-memory link. 'changed'
-		// preserves it; a native failure preserves everything.
-		let status: string;
+		const release = beginLinkOperation(node.path);
+		if (!release) return 'busy';
 		try {
-			status = await desktopHost.removeWorkspaceSongLink(
-				node.path,
-				simfileId,
-				expected.ownerId,
-				expected.workspacePath
-			);
-		} catch (error) {
-			if (!scopeStillCurrent()) return 'stale';
-			console.warn('Failed to remove device song link:', error);
-			return 'device-failed';
+			return await unlinkDriveFolderImpl(node, options);
+		} finally {
+			release();
 		}
-		if (!scopeStillCurrent()) return 'stale';
-		if (status === 'removed' || status === 'absent') {
-			workspaceStore.unlinkSimFileFromFolder(node.path, simfileId);
-			workspaceStore.removeDriveCandidate(node.path);
-			return status;
-		}
-		workspaceStore.removeDriveCandidate(node.path);
-		return 'changed';
 	}
 };

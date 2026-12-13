@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { linkingService, parseDriveFolderIdOrUrl } from './linkingService';
 import {
 	workspaceStore,
+	type DriveLinkCandidate,
 	type DriveRestoreCandidate,
 	type TreeNode
 } from '../stores/workspaceStore';
@@ -16,6 +17,9 @@ const mockScope = vi.hoisted(() => {
 		path: '/ws',
 		subWorkspace: null as string | null,
 		treeStructure: [] as TreeNode[],
+		// Undefined by default: the candidate-store recheck is skipped
+		// unless a test opts in with a real candidate list.
+		driveCandidates: undefined as DriveLinkCandidate[] | undefined,
 		listeners,
 		emit: () => listeners.forEach((fire) => fire())
 	};
@@ -29,13 +33,15 @@ vi.mock('../stores/workspaceStore', () => ({
 					path: string;
 					currentSubWorkspace: string | null;
 					treeStructure: TreeNode[];
+					driveCandidates?: DriveLinkCandidate[];
 				}) => void
 			) => {
 				const fire = () =>
 					cb({
 						path: mockScope.path,
 						currentSubWorkspace: mockScope.subWorkspace,
-						treeStructure: mockScope.treeStructure
+						treeStructure: mockScope.treeStructure,
+						driveCandidates: mockScope.driveCandidates
 					});
 				fire();
 				mockScope.listeners.push(fire);
@@ -118,6 +124,7 @@ describe('linkingService discovery', () => {
 		mockScope.path = '/ws';
 		mockScope.subWorkspace = null;
 		mockScope.treeStructure = [];
+		mockScope.driveCandidates = undefined;
 		// Per-test opt-in: provenance tests resolve native device links;
 		// the default (undefined) exercises the shown-link fallback.
 		mockHost.readWorkspaceSongLinks.mockReset();
@@ -645,23 +652,37 @@ describe('linkingService discovery', () => {
 		expect(workspaceStore.removeDriveCandidate).toHaveBeenCalledWith('/ws/SongA');
 	});
 
-	it('batch confirmation does not recreate a device link unlinked during the server write', async () => {
+	it('unlink during a pending batch write is refused busy; server link and rediscovery stay coherent', async () => {
 		// Batch-start association: device-only link sim-9 in the tree.
 		mockScope.treeStructure = [makeNode({ linkedSimFileId: 'sim-9' })];
-		mockHost.linkBackupFolder.mockImplementation(async () => {
-			// The user explicitly unlinks in SongDetails while the batch
-			// server write is pending: the device entry is removed.
-			mockScope.treeStructure = [makeNode({})];
-			return { success: true };
-		});
-		// Native conditional keyed on the captured prior: absent ≠ sim-9.
-		mockHost.setWorkspaceSongLinkIfValue.mockResolvedValueOnce('changed');
+		let resolveLink!: (value: { success: boolean }) => void;
+		mockHost.linkBackupFolder.mockReturnValue(
+			new Promise((resolve) => {
+				resolveLink = resolve;
+			})
+		);
 		const [candidate] = linkingService.buildCandidates(
 			[makeNode({ linkedSimFileId: 'sim-9' })],
 			[result({})],
 			new Map()
 		);
-		const outcome = await linkingService.confirmCandidates([candidate], () => true);
+		const batch = linkingService.confirmCandidates([candidate], () => true);
+		await vi.waitFor(() => expect(mockHost.linkBackupFolder).toHaveBeenCalledTimes(1));
+
+		// Explicit localOnly unlink attempt while the server write is
+		// pending: the shared operation guard refuses it before either
+		// store changes.
+		const unlinkOutcome = await linkingService.unlinkDriveFolder(
+			{ path: '/ws/SongA', linkedSimFileId: 'sim-9' },
+			{ localOnly: true }
+		);
+		expect(unlinkOutcome).toBe('busy');
+		expect(mockHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(mockHost.unlinkBackupFolder).not.toHaveBeenCalled();
+
+		resolveLink({ success: true });
+		const outcome = await batch;
+		expect(outcome.linked).toEqual(['/ws/SongA']);
 		expect(mockHost.setWorkspaceSongLinkIfValue).toHaveBeenCalledWith(
 			'/ws/SongA',
 			'sim-9',
@@ -669,9 +690,73 @@ describe('linkingService discovery', () => {
 			'user-1',
 			'/ws'
 		);
-		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
-		// The server association landed; only the device write stood down.
-		expect(outcome.linked).toEqual(['/ws/SongA']);
+
+		// Server truth + subsequent discovery pass: the server
+		// association landed and the unlink was refused visibly, so
+		// rediscovery restores the same id with no conflict — both
+		// stores agree instead of the unlink being silently undone.
+		const [rediscovered] = linkingService.buildCandidates(
+			[makeNode({ linkedSimFileId: 'sim-9' })],
+			[result({ linkedSimfileId: 'sim-9' })],
+			new Map(),
+			new Map([['/ws/SongA', 'sim-9']])
+		);
+		expect(rediscovered.status).toBe('UNIQUE');
+		expect(rediscovered.linkedSimfileId).toBe('sim-9');
+		expect(rediscovered.conflictSimfileId).toBeNull();
+	});
+
+	it('batch rechecks the candidate store before each write: unlink before its turn is not recreated on the server', async () => {
+		const nodes = [
+			makeNode({}),
+			makeNode({ name: 'B', path: '/ws/B', linkedSimFileId: 'sim-9' })
+		];
+		const candidates = linkingService.buildCandidates(
+			nodes,
+			[result({ linkedSimfileId: 'sim-1' }), result({ path: 'B' })],
+			new Map()
+		);
+		mockScope.driveCandidates = [...candidates];
+		// Emulate the real store: unlinkDriveFolder's removeDriveCandidate
+		// drops the path from the candidate list (the plain mock fn does
+		// not mutate the emission).
+		workspaceStore.removeDriveCandidate.mockImplementation((path: string) => {
+			mockScope.driveCandidates = mockScope.driveCandidates?.filter((c) => c.path !== path);
+			mockScope.emit();
+		});
+		mockHost.linkBackupFolder.mockImplementation(async ({ simfileId }) => {
+			if (simfileId === 'sim-1') {
+				// While A is pending, the user unlinks B in SongDetails.
+				const unlinkOutcome = await linkingService.unlinkDriveFolder(
+					{ path: '/ws/B', linkedSimFileId: 'sim-9' },
+					{ localOnly: true }
+				);
+				expect(unlinkOutcome).toBe('removed');
+			}
+			return { success: true };
+		});
+
+		const outcome = await linkingService.confirmCandidates(candidates, () => true);
+
+		expect(outcome).toEqual({ linked: ['/ws/SongA'], failed: ['/ws/B'], stopped: false });
+		// Server truth: only A was linked; B's id never reached the server.
+		expect(mockHost.linkBackupFolder).toHaveBeenCalledTimes(1);
+		expect(mockHost.linkBackupFolder).toHaveBeenCalledWith({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			replace: false
+		});
+		// Subsequent discovery pass for B: no server link, no device
+		// entry, nothing to restore or batch-confirm.
+		const [rediscoveredB] = linkingService.buildCandidates(
+			[makeNode({ name: 'B', path: '/ws/B' })],
+			[result({ path: 'B' })],
+			new Map(),
+			new Map([['/ws/B', null]])
+		);
+		expect(rediscoveredB.linkedSimfileId).toBeNull();
+		expect(rediscoveredB.candidateSimfileId).toBeNull();
+		expect(linkingService.isBatchConfirmable(rediscoveredB)).toBe(false);
 	});
 
 	it('single confirmation captures the device association at entry', async () => {
@@ -842,11 +927,12 @@ describe('linkingService discovery', () => {
 			new Map()
 		);
 		// True for the loop-top check, false from then on: the first
-		// candidate's post-server-write guard rejects its local writes.
+		// candidate's pre-server-write recheck (after the device-prior
+		// capture) rejects it before any server or local write.
 		const isCurrent = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
 		const outcome = await linkingService.confirmCandidates(candidates, isCurrent);
 		expect(outcome).toEqual({ linked: [], failed: ['/ws/SongA'], stopped: true });
-		expect(mockHost.linkBackupFolder).toHaveBeenCalledTimes(1);
+		expect(mockHost.linkBackupFolder).not.toHaveBeenCalled();
 		expect(mockHost.setWorkspaceSongLink).not.toHaveBeenCalled();
 	});
 

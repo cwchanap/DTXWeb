@@ -39,15 +39,57 @@ const internalError = () =>
 const DRIVE_CONSENT_PATHS = new Set(['/api/auth/link-social', '/api/auth/sign-in/social']);
 const DRIVE_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 
+const forbidden = (error: string) =>
+	new Response(JSON.stringify({ error }), {
+		status: 403,
+		headers: { 'content-type': 'application/json' }
+	});
+
 const driveConsentGateResponse = async (request: Request, env: Env): Promise<Response | null> => {
 	const { pathname } = new URL(request.url);
 	if (request.method !== 'POST' || !DRIVE_CONSENT_PATHS.has(pathname)) return null;
-	let scopes: unknown;
+	let body: { scopes?: unknown; additionalParams?: unknown; idToken?: unknown };
 	try {
-		scopes = ((await request.clone().json()) as { scopes?: unknown }).scopes;
+		body = (await request.clone().json()) as typeof body;
 	} catch {
 		return null;
 	}
+	if (!body || typeof body !== 'object') return null;
+	// Pinned BA spreads caller additionalParams after the provider's
+	// include_granted_scopes default, so a client could re-enable folding
+	// prior (possibly broader) grants into an identity-only or read-only
+	// flow. The provider sets includeGrantedScopes:false; reject overrides
+	// here regardless of the requested scopes. Never echo supplied values.
+	const additionalParams = body.additionalParams;
+	if (
+		additionalParams &&
+		typeof additionalParams === 'object' &&
+		!Array.isArray(additionalParams)
+	) {
+		for (const [key, value] of Object.entries(additionalParams)) {
+			if (
+				key.toLowerCase() === 'include_granted_scopes' &&
+				(value === true ||
+					(typeof value === 'string' && /^(true|1|yes)$/i.test(value.trim())))
+			) {
+				return forbidden('Including previously granted scopes is not allowed.');
+			}
+		}
+	}
+	// BA's direct idToken branch persists caller-supplied access/refresh
+	// tokens without updating the stored scope, so scope metadata could
+	// attest to a grant those tokens do not carry. Supported flows are
+	// browser authorization-code redirect and desktop device auth; no
+	// caller uses direct tokens. Reject supplied credentials on both
+	// paths (never echo/log them).
+	const idToken = body.idToken;
+	if (idToken && typeof idToken === 'object' && !Array.isArray(idToken)) {
+		const candidate = idToken as { accessToken?: unknown; refreshToken?: unknown };
+		if ('accessToken' in candidate || 'refreshToken' in candidate) {
+			return forbidden('Direct ID-token credential linking is not allowed.');
+		}
+	}
+	const { scopes } = body;
 	if (!Array.isArray(scopes)) return null;
 	// Callers can smuggle scopes as one space-joined string
 	// ("openid https://www.googleapis.com/auth/drive.readonly") which BA
@@ -65,13 +107,10 @@ const driveConsentGateResponse = async (request: Request, env: Env): Promise<Res
 	const allowed =
 		enabled && isExplicitLink && driveTokens.every((token) => token === DRIVE_READONLY_SCOPE);
 	if (allowed) return null;
-	return new Response(
-		JSON.stringify({
-			error: enabled
-				? 'Only explicit linking may request the read-only Drive scope.'
-				: 'Drive backup access is not enabled in this environment.'
-		}),
-		{ status: 403, headers: { 'content-type': 'application/json' } }
+	return forbidden(
+		enabled
+			? 'Only explicit linking may request the read-only Drive scope.'
+			: 'Drive backup access is not enabled in this environment.'
 	);
 };
 

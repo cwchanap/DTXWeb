@@ -596,6 +596,14 @@
 			) {
 				return;
 			}
+			if (outcome === 'busy') {
+				// A batch/single confirmation for this song is in flight
+				// (shared operation guard): nothing was unlinked on either
+				// store. Keep the selection and say so visibly.
+				driveBackupError =
+					'Another Drive backup action for this song is already in progress. Wait for it to finish, then try again.';
+				return;
+			}
 			if (outcome === 'server-failed') {
 				driveBackupError = 'Drive backup unlink failed on the server. Your link was kept.';
 				return;

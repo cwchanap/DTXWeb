@@ -36,6 +36,11 @@ export const createAuthOptions = (config: AuthConfig): BetterAuthOptions => {
 				clientSecret: config.googleClientSecret,
 				// Offline access so Google issues a refresh token on consent flows.
 				accessType: 'offline',
+				// Never fold earlier grants (e.g. legacy drive.file) into this
+				// flow: each authorization requests only its own scopes.
+				// Client additionalParams overrides are rejected at the
+				// Worker gate (index.ts driveConsentGateResponse).
+				includeGrantedScopes: false,
 				disableSignUp: true,
 				disableImplicitSignUp: true
 			}

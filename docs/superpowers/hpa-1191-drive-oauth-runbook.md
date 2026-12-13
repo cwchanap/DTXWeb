@@ -78,6 +78,11 @@ the API Worker rejects any direct Drive-scope request to
 the API var is exactly `"true"` — hiding the button is not the only
 defense. Gate matching normalizes joined scope strings (whitespace/
 comma tokens) and blocks every `auth/drive*` scope while gated off.
+The Google provider also sets `includeGrantedScopes: false` (no folding
+of earlier grants into a new flow), the Worker rejects client
+`additionalParams.include_granted_scopes` overrides and direct
+ID-token credential linking (supplied access/refresh tokens) on both
+social paths, so requested scopes are the effective grant boundary.
 The Task 0 REST probe (`GET /drive-backup/probe`, including its
 debug list/read operations) was **removed** in Task 1 and consolidated
 into the owner-only GraphQL operations (`driveBackupStatus`,
@@ -158,6 +163,11 @@ live-validated grant. Revoked/denied/wrong-account consent leaves it at
       My Drive/Computers folder listing + file read; NFC/NFD name observation;
       forced access-token expiry with no session (refresh path); repeat normal
       Google/device login preserves grant; revoked/denied/wrong-account cases.
+- [ ] Previously-granted broader scope: first grant `drive.file` (legacy
+      publisher) or full Drive to the test account in this project, then
+      run identity-only linking and the read-only consent flow; verify the
+      stored/effective grant scope contains only the requested scopes
+      (sanitized scope string/counts only — never token values).
 - [ ] Inspect sanitized persistence booleans/counts after consent and after
       refresh (encrypted, non-plaintext) — never token values in evidence.
 - [ ] Decide Testing (7-day refresh expiry, recurring reconnect) vs

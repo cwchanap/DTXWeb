@@ -227,6 +227,71 @@ describe('worker fetch router', () => {
 		expect(authMocks.handler).toHaveBeenCalled();
 	});
 
+	it.each(['/api/auth/link-social', '/api/auth/sign-in/social'])(
+		'refuses include_granted_scopes overrides on %s even without Drive scopes',
+		async (path) => {
+			const request = new Request(`https://api.test${path}`, {
+				method: 'POST',
+				headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					provider: 'google',
+					additionalParams: { include_granted_scopes: 'true' }
+				})
+			});
+
+			const response = await worker.fetch(
+				request,
+				makeEnv({ DRIVE_BACKUP_CONSENT_ENABLED: 'true' }),
+				makeExecutionCtx()
+			);
+
+			expect(response.status).toBe(403);
+			expect(authMocks.handler).not.toHaveBeenCalled();
+		}
+	);
+
+	it('refuses include_granted_scopes on a Drive-scope link while the gate is on', async () => {
+		const request = new Request('https://api.test/api/auth/link-social', {
+			method: 'POST',
+			headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				provider: 'google',
+				scopes: ['https://www.googleapis.com/auth/drive.readonly'],
+				additionalParams: { include_granted_scopes: 'true' }
+			})
+		});
+
+		const response = await worker.fetch(
+			request,
+			makeEnv({ DRIVE_BACKUP_CONSENT_ENABLED: 'true' }),
+			makeExecutionCtx()
+		);
+
+		expect(response.status).toBe(403);
+		expect(authMocks.handler).not.toHaveBeenCalled();
+	});
+
+	it.each(['/api/auth/link-social', '/api/auth/sign-in/social'])(
+		'refuses direct ID-token credential linking on %s without scopes',
+		async (path) => {
+			const request = new Request(`https://api.test${path}`, {
+				method: 'POST',
+				headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					provider: 'google',
+					idToken: { token: 'id-token', accessToken: 'supplied-access-secret' }
+				})
+			});
+
+			const response = await worker.fetch(request, makeEnv(), makeExecutionCtx());
+
+			expect(response.status).toBe(403);
+			expect(authMocks.handler).not.toHaveBeenCalled();
+			// Supplied credentials are never echoed back.
+			expect(await response.text()).not.toContain('supplied-access-secret');
+		}
+	);
+
 	it('allows Drive-scope requests only when the server gate is explicitly enabled', async () => {
 		authMocks.handler.mockResolvedValue(new Response('better-auth POST', { status: 201 }));
 		const request = new Request('https://api.test/api/auth/link-social', {

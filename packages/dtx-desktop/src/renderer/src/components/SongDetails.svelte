@@ -333,6 +333,11 @@
 	// mistaken for confirmed-null and bypass the server unlink.
 	let driveBackupNullKey = $state<string | null>(null);
 	let driveBackupError = $state<string | null>(null);
+	// Rejected user-action error (manual link/unlink), independent of the
+	// status-fetch error above: a recovery lookup succeeding must not
+	// wipe the rejection reason. Cleared by the next backup action or
+	// by a song/scope change (different-key lookup / no-key branch).
+	let backupActionError = $state<string | null>(null);
 	let retainLocalOnUnlink = $state(false);
 	let backupFetchToken = '';
 	// Monotonic per-request sequence: a newer status lookup (new selection,
@@ -365,6 +370,9 @@
 			? `${currentOwnerId}\u0000${currentWorkspacePath}\u0000${song.path}\u0000${song.linkedSimFileId}`
 			: null
 	);
+	// Action error wins over fetch error: it is the most recent outcome
+	// of something the user just did on this song.
+	const backupError = $derived(backupActionError ?? driveBackupError);
 
 	// Awaited: manual links must not present as durably saved until the
 	// native device-link write actually succeeds. Resolves false on failure.
@@ -474,6 +482,7 @@
 			driveBackupKey = null;
 			driveBackupNullKey = null;
 			driveBackupError = null;
+			backupActionError = null;
 			return;
 		}
 		// Fetch token = song/scope key PLUS the current request generation.
@@ -499,10 +508,13 @@
 		driveBackupLookupPending = true;
 		// A lookup for a different song/scope supersedes any previous
 		// error: never show the prior selection's error while it is
-		// pending. A same-key refetch keeps the last error (e.g. a
-		// rejected backup action that triggered this recovery lookup)
-		// visible until the fresh outcome below replaces it.
-		if (!sameKeyRefetch) driveBackupError = null;
+		// pending. A same-key refetch keeps the last fetch error until
+		// the fresh outcome below replaces it; the action error is
+		// independent and survives refetches either way.
+		if (!sameKeyRefetch) {
+			driveBackupError = null;
+			backupActionError = null;
+		}
 		// Initiating scope: every commit below is discarded when the
 		// owner/workspace changed while the request was in flight.
 		const requestOwnerId = currentOwnerId;
@@ -587,6 +599,7 @@
 		const localAction = beginLocalSongAction(localActionKey, 'backup');
 		if (!localAction) return;
 		driveBackupError = null;
+		backupActionError = null;
 		try {
 			const outcome = await linkingService.unlinkDriveFolder(
 				{ path: targetPath, linkedSimFileId: simfileId },
@@ -607,16 +620,16 @@
 				// A batch/single confirmation for this song is in flight
 				// (shared operation guard): nothing was unlinked on either
 				// store. Keep the selection and say so visibly.
-				driveBackupError =
+				backupActionError =
 					'Another Drive backup action for this song is already in progress. Wait for it to finish, then try again.';
 				return;
 			}
 			if (outcome === 'server-failed') {
-				driveBackupError = 'Drive backup unlink failed on the server. Your link was kept.';
+				backupActionError = 'Drive backup unlink failed on the server. Your link was kept.';
 				return;
 			}
 			if (outcome === 'device-failed') {
-				driveBackupError = localOnly
+				backupActionError = localOnly
 					? 'This device’s link could not be removed. Nothing was changed on the server.'
 					: 'The Drive backup was removed, but this device’s link could not be updated.';
 				return;
@@ -654,6 +667,7 @@
 		confirmedNullSeq = -1;
 		driveBackupLookupPending = false;
 		driveBackupError = null;
+		backupActionError = null;
 		const selectionStillCurrent = () =>
 			selectionGeneration === selectionToken &&
 			song.path === targetPath &&
@@ -672,11 +686,12 @@
 			// A late failure must not leak onto a newly selected song or a
 			// new owner/workspace: only the initiating selection shows it.
 			if (selectionStillCurrent()) {
-				driveBackupError =
+				backupActionError =
 					error instanceof Error ? error.message : 'Drive backup action failed';
 				// Same recovery as the false path: restart the lookup the
-				// supersede above discarded. The same-key refetch keeps
-				// this error visible until the fresh outcome lands.
+				// supersede above discarded. The action error is kept
+				// independently of that lookup's outcome (see
+				// backupActionError).
 				statusRefreshSeq += 1;
 			}
 			return false;
@@ -1795,8 +1810,8 @@
 		</h3>
 		<p class="text-dim text-xs">{$_('googleDrive.backup.separateFromPublished')}</p>
 
-		{#if driveBackupError}
-			<p class="text-red text-sm" role="alert">{driveBackupError}</p>
+		{#if backupError}
+			<p class="text-red text-sm" role="alert">{backupError}</p>
 		{/if}
 
 		{#if isBackupActionInProgress}

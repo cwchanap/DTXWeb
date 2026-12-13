@@ -18,7 +18,12 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { drizzle } from 'drizzle-orm/d1';
 import * as authSchema from './schema';
 import { createAuthOptions } from './options';
-import { DRIVE_READONLY_SCOPE, parseStoredScopes, probeDriveGrant } from './driveToken';
+import {
+	DRIVE_READONLY_SCOPE,
+	findUnexpectedDriveScopes,
+	parseStoredScopes,
+	probeDriveGrant
+} from './driveToken';
 import { resetGoogleCredentials } from '../scripts/resetGoogleCredentials';
 import worker from '../index';
 
@@ -104,14 +109,15 @@ let driveStubResponder: ((url: string) => Response) | null = null;
 let onTokenEndpoint: (() => Promise<void>) | null = null;
 let onProviderRefresh: (() => Promise<void>) | null = null;
 
-const makeTestAuth = () => {
+const makeTestAuth = (driveBackupConsentEnabled = true) => {
 	const options = createAuthOptions({
 		baseURL: 'http://localhost:8787',
 		secret: env.BETTER_AUTH_SECRET,
 		webURL: 'http://localhost:5173',
 		cookiePrefix: 'dtx-local',
 		googleClientId: 'dummy-google-client-id',
-		googleClientSecret: 'dummy-google-client-secret'
+		googleClientSecret: 'dummy-google-client-secret',
+		driveBackupConsentEnabled
 	});
 	const google = options.socialProviders?.google as unknown as Record<string, unknown>;
 	google.getUserInfo = async () => ({
@@ -353,6 +359,30 @@ describe('parseStoredScopes', () => {
 		]);
 		expect(parseStoredScopes(null)).toEqual([]);
 		expect(parseStoredScopes('')).toEqual([]);
+	});
+});
+
+describe('findUnexpectedDriveScopes', () => {
+	const DRIVE_FILE = 'https://www.googleapis.com/auth/drive.file';
+	it('allows read-only when allowed and rejects broader Drive scopes', () => {
+		expect(findUnexpectedDriveScopes([DRIVE_READONLY_SCOPE], true)).toEqual([]);
+		expect(findUnexpectedDriveScopes([DRIVE_READONLY_SCOPE, DRIVE_FILE], true)).toEqual([
+			DRIVE_FILE
+		]);
+		expect(findUnexpectedDriveScopes([DRIVE_FILE], true)).toEqual([DRIVE_FILE]);
+	});
+	it('rejects even read-only when not allowed (consent gate off)', () => {
+		expect(findUnexpectedDriveScopes([DRIVE_READONLY_SCOPE], false)).toEqual([
+			DRIVE_READONLY_SCOPE
+		]);
+	});
+	it('accepts space/comma-joined strings and ignores non-Drive scopes', () => {
+		expect(
+			findUnexpectedDriveScopes(`openid email ${DRIVE_READONLY_SCOPE} ${DRIVE_FILE}`, true)
+		).toEqual([DRIVE_FILE]);
+		expect(findUnexpectedDriveScopes('openid,email,profile', false)).toEqual([]);
+		expect(findUnexpectedDriveScopes(undefined, true)).toEqual([]);
+		expect(findUnexpectedDriveScopes(null, false)).toEqual([]);
 	});
 });
 
@@ -615,6 +645,98 @@ describe('Task 0 dummy-provider OAuth slice (real D1 + adapter)', () => {
 			hasGoogleAccount: true,
 			hasUsableAccessToken: false
 		});
+	});
+
+	it('rejects a refresh response returning a broader Drive scope without persisting', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		await linkGoogleWithDriveScope(cookie);
+		const row = await googleRow(OWNER_ID);
+		await db
+			.prepare('UPDATE account SET access_token_expires_at = ? WHERE id = ?')
+			.bind(Date.now() - 60_000, row!.id)
+			.run();
+		// Google explicitly returns a broader-than-read-only grant on
+		// refresh: the minted token must be neither persisted nor used.
+		tokenResponse = {
+			access_token: DUMMY_ACCESS_2,
+			expires_in: 3600,
+			scope: `openid ${DRIVE_READONLY_SCOPE} https://www.googleapis.com/auth/drive.file`
+		};
+		const before = await googleRow(OWNER_ID);
+		const callsBeforeProbe = tokenEndpointCalls;
+
+		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({
+			status: 'reconnect-required',
+			hasUsableAccessToken: false
+		});
+		// Exactly one refresh attempt reached Google's token endpoint.
+		expect(tokenEndpointCalls).toBe(callsBeforeProbe + 1);
+		const after = await googleRow(OWNER_ID);
+		expect(after!.access_token).toBe(before!.access_token);
+		expect(after!.scope).toBe(before!.scope);
+	});
+
+	it('does not treat a stored scope with a broader Drive grant as ready', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		await linkGoogleWithDriveScope(cookie);
+		const row = await googleRow(OWNER_ID);
+		// Stored metadata claims read-only plus a broader Drive grant
+		// (e.g. merged by an older callback): membership alone is not a
+		// usable read-only grant.
+		await db
+			.prepare('UPDATE account SET scope = ? WHERE id = ?')
+			.bind(
+				`openid,${DRIVE_READONLY_SCOPE},https://www.googleapis.com/auth/drive.file`,
+				row!.id
+			)
+			.run();
+
+		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({
+			status: 'reconnect-required',
+			hasDriveReadonlyScope: true,
+			hasUsableAccessToken: false
+		});
+	});
+
+	it('rejects a callback returning read-only plus a broader Drive scope without overwriting credentials', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		await linkGoogleWithDriveScope(cookie);
+		const before = await googleRow(OWNER_ID);
+		expect(before).not.toBeNull();
+
+		// Dummy provider returns read-only plus a broader Drive scope
+		// despite the read-only request: the effective-grant hook must
+		// reject the callback before any credential overwrite.
+		tokenResponse = {
+			access_token: DUMMY_ACCESS_3,
+			refresh_token: DUMMY_REFRESH_3,
+			id_token: DUMMY_ID_TOKEN,
+			token_type: 'Bearer',
+			expires_in: 3600,
+			scope: `openid email profile ${DRIVE_READONLY_SCOPE} https://www.googleapis.com/auth/drive.file`
+		};
+		const callback = await linkGoogleWithDriveScope(cookie);
+
+		expect(callback.headers.get('location') ?? '').not.toContain('linked=google');
+		const after = await googleRow(OWNER_ID);
+		expect(after!.access_token).toBe(before!.access_token);
+		expect(after!.refresh_token).toBe(before!.refresh_token);
+		expect(after!.scope).toBe(before!.scope);
+	});
+
+	it('rejects returned Drive scopes at the callback while the consent gate is off', async () => {
+		const previousAuth = auth;
+		auth = makeTestAuth(false);
+		try {
+			const cookie = await signIn(OWNER_EMAIL);
+			// Default dummy token response carries drive.readonly; with
+			// the gate off even that is unexpected at the callback.
+			const callback = await linkGoogleWithDriveScope(cookie);
+			expect(callback.headers.get('location') ?? '').not.toContain('linked=google');
+			expect(await googleRow(OWNER_ID)).toBeNull();
+		} finally {
+			auth = previousAuth;
+		}
 	});
 
 	it('does not call a cached token ready when the live Drive request is rejected', async () => {

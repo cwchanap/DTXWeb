@@ -83,6 +83,15 @@ of earlier grants into a new flow), the Worker rejects client
 `additionalParams.include_granted_scopes` overrides and direct
 ID-token credential linking (supplied access/refresh tokens) on both
 social paths, so requested scopes are the effective grant boundary.
+Returned scopes are validated too, at the existing auth boundary: the
+provider's `getAccountFields` hook (invoked by Better Auth before any
+account write) rejects explicitly returned `auth/drive*` scopes beyond
+`drive.readonly` (any Drive scope while the gate is off), the direct
+refresh path rejects broader scopes explicitly returned by Google's
+token endpoint, and stored scope metadata carrying a broader Drive
+grant is never treated as a usable read-only grant. The live gate
+below still verifies Google's real returned-scope behavior; the
+checklist alone is not the enforcement.
 The Task 0 REST probe (`GET /drive-backup/probe`, including its
 debug list/read operations) was **removed** in Task 1 and consolidated
 into the owner-only GraphQL operations (`driveBackupStatus`,

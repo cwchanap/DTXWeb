@@ -24,6 +24,7 @@
 		UpdateSimfileRecordInput
 	} from '$lib/lib/generated/native-api-contracts';
 	import { linkingService, parseDriveFolderIdOrUrl } from '$lib/services/linkingService';
+	import { workspaceService } from '$lib/services/workspaceService';
 	import { googleDriveService, type SongSaveOutcome } from '$lib/services/googleDriveService';
 	import {
 		getActiveGoogleDriveOperationForSimfile,
@@ -492,6 +493,9 @@
 		driveBackupNullKey = null;
 		confirmedNullSeq = -1;
 		driveBackupLookupPending = true;
+		// A new lookup supersedes any previous song/action error: never show
+		// the prior selection's error while this lookup is pending.
+		driveBackupError = null;
 		// Initiating scope: every commit below is discarded when the
 		// owner/workspace changed while the request was in flight.
 		const requestOwnerId = currentOwnerId;
@@ -620,6 +624,10 @@
 	};
 
 	const runBackupAction = async (action: () => Promise<boolean>): Promise<boolean> => {
+		const targetPath = song.path;
+		const ownerAtStart = currentOwnerId;
+		const workspaceAtStart = currentWorkspacePath;
+		const selectionToken = selectionGeneration;
 		const localActionKey = getLocalSongActionKey(song, $workspaceStore.path || '');
 		const localAction = beginLocalSongAction(localActionKey, 'backup');
 		if (!localAction) return false;
@@ -634,8 +642,17 @@
 		try {
 			return await action();
 		} catch (error) {
-			driveBackupError =
-				error instanceof Error ? error.message : 'Drive backup action failed';
+			// A late failure must not leak onto a newly selected song or a
+			// new owner/workspace: only the initiating selection shows it.
+			if (
+				selectionGeneration === selectionToken &&
+				song.path === targetPath &&
+				currentOwnerId === ownerAtStart &&
+				currentWorkspacePath === workspaceAtStart
+			) {
+				driveBackupError =
+					error instanceof Error ? error.message : 'Drive backup action failed';
+			}
 			return false;
 		} finally {
 			finishLocalSongAction(localActionKey, localAction);
@@ -703,6 +720,41 @@
 		});
 	};
 
+	// Ambiguous choice for an already-linked catalog record: confirm that
+	// record against the explicitly picked folder, guarded against a
+	// song/owner/workspace switch landing mid-flight.
+	const handleLinkAmbiguousCandidate = (option: {
+		folderId: string;
+		folderName: string | null;
+		linkedSimfileId: string | null;
+	}): void => {
+		const candidate = backupCandidate;
+		if (!candidate || !option.linkedSimfileId) return;
+		const targetPath = song.path;
+		const ownerAtStart = currentOwnerId;
+		const workspaceAtStart = currentWorkspacePath;
+		const selectionToken = selectionGeneration;
+		void runBackupAction(() =>
+			linkingService.confirmCandidate(
+				{
+					...candidate,
+					linkedSimfileId: option.linkedSimfileId,
+					candidateSimfileId: null,
+					folderName: option.folderName ?? candidate.folderName
+				},
+				option.folderId,
+				{
+					replace: driveBackup !== null,
+					isCurrent: () =>
+						selectionGeneration === selectionToken &&
+						currentOwnerId === ownerAtStart &&
+						currentWorkspacePath === workspaceAtStart &&
+						song.path === targetPath
+				}
+			)
+		);
+	};
+
 	const handleCreateLinkedDraftForFolder = (folderId: string | null): void => {
 		if (!folderId || !song.path) return;
 		// Already-created record awaiting device-link recovery (in this
@@ -744,7 +796,25 @@
 				createOwnerId
 			);
 			if (!result.success || !result.data) {
-				throw new Error(result.error || 'Failed to create linked draft');
+				const baseError = result.error || 'Failed to create linked draft';
+				if (result.code === 'CONFLICT') {
+					// The folder is already held by another owned simfile:
+					// rediscover so its candidate state (and the existing
+					// record) surfaces instead of a stale panel.
+					if (
+						createOwnerId === currentOwnerId &&
+						createWorkspacePath === currentWorkspacePath &&
+						song.path === targetPath
+					) {
+						workspaceService.refreshDriveLinks();
+					}
+					throw new Error(
+						result.existingSimfileId
+							? `${baseError} (simfile ${result.existingSimfileId})`
+							: baseError
+					);
+				}
+				throw new Error(baseError);
 			}
 			const model = result.data as unknown as SimfileModel;
 			const newId = result.simfileId || String(model.id);
@@ -1636,6 +1706,10 @@
 		videoPreviewUrl = '';
 		autoPopulatedDisplayId = null;
 		displayIdAutoPopulateError = null;
+		// Manual folder entry and the retain-local choice are per-song:
+		// never carry Song A's input/choice over to Song B.
+		manualFolderInput = '';
+		retainLocalOnUnlink = false;
 	});
 
 	// Initialize reactive form values from simfileData
@@ -1695,23 +1769,12 @@
 		</h3>
 		<p class="text-dim text-xs">{$_('googleDrive.backup.separateFromPublished')}</p>
 
+		{#if driveBackupError}
+			<p class="text-red text-sm" role="alert">{driveBackupError}</p>
+		{/if}
+
 		{#if isBackupActionInProgress}
 			<p class="text-cyan text-sm">{$_('googleDrive.backup.working')}</p>
-		{:else if driveBackupError}
-			<p class="text-red text-sm">{driveBackupError}</p>
-			{#if song.linkedSimFileId && driveBackupKey === backupFetchCurrentKey}
-				<label class="text-dim flex items-center gap-2 text-xs">
-					<input type="checkbox" bind:checked={retainLocalOnUnlink} />
-					{$_('googleDrive.backup.retainLocal')}
-				</label>
-				<button
-					class="border-red/40 bg-red/10 text-red hover:bg-red/20 rounded-lg px-3 py-1.5 text-sm focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-					onclick={handleBackupUnlink}
-					disabled={!song.path || driveBackupLookupPending}
-				>
-					{$_('googleDrive.backup.unlink')}
-				</button>
-			{/if}
 		{:else if backupCandidate?.conflictSimfileId}
 			<p class="text-yellow text-sm">{$_('googleDrive.backup.conflict')}</p>
 			<div class="flex flex-wrap gap-2">
@@ -1863,18 +1926,7 @@
 						{:else if option.linkedSimfileId}
 							<button
 								class="border-hairline rounded-lg border px-2 py-1 text-xs focus:outline-none"
-								onclick={() =>
-									void runBackupAction(() =>
-										linkingService.confirmCandidate(
-											{
-												...backupCandidate,
-												linkedSimfileId: option.linkedSimfileId,
-												candidateSimfileId: null
-											},
-											option.folderId,
-											{ replace: driveBackup !== null }
-										)
-									)}
+								onclick={() => handleLinkAmbiguousCandidate(option)}
 							>
 								{$_('googleDrive.backup.linkFolder')}
 							</button>

@@ -394,6 +394,89 @@ describe('linkingService discovery', () => {
 		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(2);
 	});
 
+	it('restore collection does not supersede an in-flight discovery', async () => {
+		const node = makeNode({});
+		vi.spyOn(linkageCacheService, 'getLinkage').mockReturnValue(null as never);
+		mockHost.readWorkspaceSongLinks.mockResolvedValue({});
+		let resolveDiscover!: (value: DriveBackupDiscoveryResult[]) => void;
+		mockHost.discoverBackupFolders.mockReturnValue(
+			new Promise<DriveBackupDiscoveryResult[]>((resolve) => {
+				resolveDiscover = resolve;
+			})
+		);
+
+		const pending = linkingService.discoverCandidates([node], () => true);
+		// A restore collection spawned meanwhile must not bump the shared
+		// discovery generation and silently discard this discovery.
+		await linkingService.collectRestoreCandidates([], () => true);
+		resolveDiscover([result()]);
+
+		const candidates = await pending;
+		expect(candidates).not.toBe('stale');
+		expect(candidates).toHaveLength(1);
+	});
+
+	it('does not retain an owner validation that resolves after an account switch', async () => {
+		const node = makeNode({});
+		vi.spyOn(linkageCacheService, 'getLinkage').mockReturnValue({
+			linkedSimFileId: 'sim-race',
+			linkedAt: '2026-01-01T00:00:00.000Z',
+			cloudSongData: { id: 'sim-race' } as never
+		});
+		mockHost.readWorkspaceSongLinks.mockResolvedValue({});
+		mockHost.discoverBackupFolders.mockResolvedValue([result()]);
+		let calls = 0;
+		mockHost.simfileDriveBackup.mockImplementation(async () => {
+			calls += 1;
+			if (calls === 1) {
+				// Account switches while the validation read is in flight.
+				mockScope.userId = 'user-2';
+				mockScope.emit();
+			}
+			return null;
+		});
+
+		const first = await linkingService.discoverCandidates([node], () => true);
+		expect(first).toBe('stale');
+		mockScope.userId = 'user-1';
+		mockScope.emit();
+
+		// The switched-away result was not cached under user-1: switching
+		// back re-validates instead of serving the stale entry.
+		const second = await linkingService.discoverCandidates([node], () => true);
+		expect(second).toHaveLength(1);
+		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(2);
+	});
+
+	it('clears cached owner validations when the scope changes', async () => {
+		const node = makeNode({});
+		vi.spyOn(linkageCacheService, 'getLinkage').mockReturnValue({
+			linkedSimFileId: 'sim-scope',
+			linkedAt: '2026-01-01T00:00:00.000Z',
+			cloudSongData: { id: 'sim-scope' } as never
+		});
+		mockHost.readWorkspaceSongLinks.mockResolvedValue({});
+		mockHost.discoverBackupFolders.mockResolvedValue([result()]);
+		mockHost.simfileDriveBackup.mockResolvedValue(null);
+
+		await linkingService.discoverCandidates([node], () => true);
+		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(1);
+		await linkingService.discoverCandidates([node], () => true);
+		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(1);
+
+		// Logout/login (scope change) drops every cached validation.
+		linkingService.invalidateOwnerValidationCache();
+		await linkingService.discoverCandidates([node], () => true);
+		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(2);
+
+		mockScope.userId = 'user-2';
+		mockScope.emit();
+		mockScope.userId = 'user-1';
+		mockScope.emit();
+		await linkingService.discoverCandidates([node], () => true);
+		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(3);
+	});
+
 	it('confirmation keys the device write on the native prior, not a server-restored link', async () => {
 		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
 		// Shown tree link is server-restored only; native has no entry.

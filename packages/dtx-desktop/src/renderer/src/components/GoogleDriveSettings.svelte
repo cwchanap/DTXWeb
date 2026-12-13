@@ -5,29 +5,64 @@
 	import { googleDriveStore } from '../stores/googleDriveStore';
 	import { authStore } from '../stores/authStore';
 	import { desktopHost } from '../services/desktopHost';
+	import { workspaceService } from '../services/workspaceService';
 	import type { DriveBackupStatusInfo } from '$lib/lib/generated/native-api-contracts';
 
 	let busy = $state(false);
 	let backupStatus = $state<DriveBackupStatusInfo | null>(null);
 	let backupBusy = $state(false);
+	// Monotonic refresh sequence + initiating owner: an out-of-order or
+	// account-switched response must never overwrite newer state.
+	let backupStatusSeq = 0;
+	let lastStatusOwnerId = $authStore.user?.id ? String($authStore.user.id) : '';
+	// Set while the browser setup flow is open; consumed once, on return.
+	let awaitingSetupReturn = false;
 
-	const refreshBackupStatus = async (): Promise<void> => {
+	$effect(() => {
+		const userId = $authStore.user?.id ? String($authStore.user.id) : '';
+		if (userId === lastStatusOwnerId) return;
+		lastStatusOwnerId = userId;
+		backupStatusSeq += 1;
+		backupStatus = null;
+	});
+
+	const refreshBackupStatus = async (): Promise<DriveBackupStatusInfo | null> => {
+		const seq = ++backupStatusSeq;
+		const ownerId = $authStore.user?.id ? String($authStore.user.id) : '';
+		const stillCurrent = (): boolean =>
+			seq === backupStatusSeq &&
+			($authStore.user?.id ? String($authStore.user.id) : '') === ownerId;
 		try {
-			backupStatus = await desktopHost.getDriveBackupStatus();
+			const status = await desktopHost.getDriveBackupStatus();
+			if (!stillCurrent()) return null;
+			backupStatus = status;
+			return status;
 		} catch (error) {
+			if (!stillCurrent()) return null;
 			console.warn('Drive backup status unavailable:', error);
 			backupStatus = null;
+			return null;
 		}
+	};
+
+	// Returning from setup with READY may unlock library discovery for the
+	// already-loaded tree.
+	const refreshOnSetupReturn = async (): Promise<void> => {
+		const status = await refreshBackupStatus();
+		if (status?.status === 'READY') workspaceService.refreshDriveLinks();
 	};
 
 	const openBackupSettings = async (): Promise<void> => {
 		if (backupBusy) return;
 		backupBusy = true;
+		awaitingSetupReturn = true;
 		try {
 			await desktopHost.openAccountDriveSettings();
 			// Refresh after returning from the browser setup flow.
-			await refreshBackupStatus();
+			awaitingSetupReturn = false;
+			await refreshOnSetupReturn();
 		} catch (error) {
+			awaitingSetupReturn = false;
 			console.warn('Failed to open Drive backup settings:', error);
 		} finally {
 			backupBusy = false;
@@ -68,9 +103,12 @@
 			void googleDriveService.refreshConnection();
 			void refreshBackupStatus();
 		}
-		// Returning from the web setup browser flow refreshes the status.
+		// Returning from the web setup browser flow refreshes the status
+		// (only when setup was actually opened, and only once).
 		const onFocus = () => {
-			if ($authStore.isAuthenticated) void refreshBackupStatus();
+			if (!awaitingSetupReturn || !$authStore.isAuthenticated) return;
+			awaitingSetupReturn = false;
+			void refreshOnSetupReturn();
 		};
 		window.addEventListener('focus', onFocus);
 		return () => window.removeEventListener('focus', onFocus);

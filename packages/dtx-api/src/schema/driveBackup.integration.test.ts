@@ -1674,6 +1674,33 @@ describe('R3 atomic grant predicate', () => {
 		).rejects.toThrow(/configuration changed/);
 		expect(await simfileCount()).toBe(before);
 	});
+
+	it('maps a concurrent first settings insert (UNIQUE on cause) to settings changed', async () => {
+		const snapshot = await selectOwnedGoogleAccount(env, OWNER_ID, OWNER_ROW);
+		expect(snapshot).not.toBeNull();
+		// A concurrent first-time save already inserted the settings row:
+		// this expected-absent insert collides on the userId primary key.
+		await upsertDriveBackupSettings(db, {
+			userId: OWNER_ID,
+			googleAccountRowId: OWNER_ROW,
+			backupRootFolderId: 'root-1'
+		});
+
+		await expect(
+			upsertDriveBackupSettings(db, {
+				userId: OWNER_ID,
+				googleAccountRowId: OWNER_ROW,
+				backupRootFolderId: 'root-2',
+				credentialSnapshot: snapshot!,
+				expectedSettings: null
+			})
+		).rejects.toThrow(/Drive backup settings changed/);
+		// The concurrent row stands untouched.
+		await expect(getDriveBackupSettings(db, OWNER_ID)).resolves.toMatchObject({
+			googleAccountRowId: OWNER_ROW,
+			backupRootFolderId: 'root-1'
+		});
+	});
 });
 
 // Regression: the account page supports selecting among the owner's linked

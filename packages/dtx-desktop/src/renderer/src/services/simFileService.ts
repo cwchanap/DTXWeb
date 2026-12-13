@@ -1,5 +1,6 @@
 import type { SimfileModel } from '@dtx/common';
 import { desktopHost } from './desktopHost';
+import { linkingService } from './linkingService';
 
 // v2: current SimfileModel-shaped cache. The v1 keys ('simfiles_cache' /
 // 'simfiles_cache_timestamp') held the legacy snake_case shape and are
@@ -116,6 +117,9 @@ class SimFileService {
 	clearCache(): void {
 		localStorage.removeItem(CACHE_KEY);
 		localStorage.removeItem(CACHE_TIMESTAMP_KEY);
+		// Cached Drive owner validations are display data from before the
+		// clear; force revalidation on the next discovery.
+		linkingService.invalidateOwnerValidationCache();
 	}
 
 	/**

@@ -249,7 +249,8 @@ describe('/app/account page', () => {
 			JSON.stringify({
 				rowId: 'google-row-1',
 				hasDriveReadonlyScope: false,
-				hasRefreshToken: false
+				hasRefreshToken: false,
+				hasUsableAccessToken: false
 			})
 		);
 		pageMock.url = new URL(
@@ -363,7 +364,8 @@ describe('/app/account page', () => {
 			JSON.stringify({
 				rowId: 'row-a',
 				hasDriveReadonlyScope: true,
-				hasRefreshToken: true
+				hasRefreshToken: true,
+				hasUsableAccessToken: true
 			})
 		);
 		pageMock.url = new URL('http://localhost/app/account?linked=google&driveAccountId=row-a');
@@ -417,6 +419,75 @@ describe('/app/account page', () => {
 		).toBeInTheDocument();
 		// The status query still re-verifies server-side before settling state.
 		expect(statusMock.get).toHaveBeenCalled();
+	});
+
+	it('selecting another account after a denied callback clears the reconnect lockout', async () => {
+		pageMock.url = new URL('http://localhost/app/account?error=access_denied');
+		authClientMock.listAccounts.mockResolvedValueOnce({
+			data: [
+				{ id: 'row-a', accountId: 'subject-a', providerId: 'google' },
+				{ id: 'row-b', accountId: 'subject-b', providerId: 'google' }
+			],
+			error: null
+		});
+		statusMock.info = {
+			status: 'READY',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'row-a',
+			backupRootFolderId: 'root-a',
+			backupRootFolderName: 'A Root'
+		};
+		render(AccountPage, { props: makeData() });
+
+		await vi.waitFor(() => {
+			expect(
+				screen.getByText(/Google is connected, but Drive backup access needs reconnect/)
+			).toBeInTheDocument();
+		});
+		const select = await screen.findByLabelText('Google account for Drive backup');
+		await fireEvent.change(select, { target: { value: 'row-b' } });
+
+		await vi.waitFor(() => {
+			expect(screen.getByText('Drive backup access is enabled')).toBeInTheDocument();
+			expect(
+				screen.queryByText(/Google is connected, but Drive backup access needs reconnect/)
+			).not.toBeInTheDocument();
+		});
+	});
+
+	it('shows callback success when only the usable access token flipped', async () => {
+		// Reconnecting a revoked grant: scope/refresh presence unchanged,
+		// only hasUsableAccessToken flips false -> true.
+		sessionStorage.setItem(
+			'dtx-drive-consent-fingerprint',
+			JSON.stringify({
+				rowId: 'google-row-1',
+				hasDriveReadonlyScope: true,
+				hasRefreshToken: true,
+				hasUsableAccessToken: false
+			})
+		);
+		pageMock.url = new URL(
+			'http://localhost/app/account?linked=google&driveAccountId=google-row-1'
+		);
+		statusMock.info = {
+			status: 'READY',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'google-row-1',
+			backupRootFolderId: 'root-1',
+			backupRootFolderName: 'Backup Root'
+		};
+		render(AccountPage, { props: makeData() });
+
+		await vi.waitFor(() => {
+			expect(screen.getByText('Drive backup access is enabled.')).toBeInTheDocument();
+		});
 	});
 
 	it('stays in reconnect state after a wrong-account callback even when a previous grant validates ready', async () => {
@@ -832,7 +903,12 @@ describe('/app/account page', () => {
 		// Pre-redirect fingerprint for the hinted row was stored.
 		expect(
 			JSON.parse(sessionStorage.getItem('dtx-drive-consent-fingerprint') ?? 'null')
-		).toEqual({ rowId: 'row-b', hasDriveReadonlyScope: true, hasRefreshToken: true });
+		).toEqual({
+			rowId: 'row-b',
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true
+		});
 	});
 
 	it('callback hint B with A granted shows no false success', async () => {

@@ -231,6 +231,34 @@ describe('GoogleDriveSettings – Drive backup setup', () => {
 		expect(screen.getByRole('button', { name: 'Connect Google Drive' })).toBeInTheDocument();
 	});
 
+	it('discards a backup status response that resolves after an account switch', async () => {
+		let resolveStatus!: (value: unknown) => void;
+		mockDesktopHost.getDriveBackupStatus.mockReturnValue(
+			new Promise((resolve) => {
+				resolveStatus = resolve;
+			})
+		);
+		render(GoogleDriveSettings);
+		await waitFor(() => expect(mockDesktopHost.getDriveBackupStatus).toHaveBeenCalledTimes(1));
+
+		authStore.setUser({ id: 'user-2', email: 'two@example.com' });
+		resolveStatus({
+			status: 'READY',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'row-1',
+			backupRootFolderId: 'root-1',
+			backupRootFolderName: 'My Backups'
+		});
+
+		// The stale response must not render under the new account.
+		await waitFor(() => {
+			expect(screen.queryByText('Drive backup is ready.')).not.toBeInTheDocument();
+		});
+	});
+
 	it('opens web setup through the native helper and refreshes status after return', async () => {
 		mockDesktopHost.getDriveBackupStatus
 			.mockResolvedValueOnce({

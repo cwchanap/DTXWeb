@@ -17,6 +17,10 @@ let subWorkspaceRequest = 0;
 let treeRequest = 0;
 let nextExpansionRequest = 0n;
 const expandRequests = new Map<string, bigint>();
+// Latest-wins discovery sequence for hydrateDriveLinks: a discovery #2
+// starting after #1's internal stale check (microtask gap) must stop #1
+// from committing candidates or spawning restore collection.
+let discoveryRequestSeq = 0;
 
 const invalidateExpansionRequests = (): void => {
 	const pendingNodes = [...expandRequests.keys()];
@@ -509,15 +513,22 @@ export const workspaceService = {
 						n.linkedSimFileId ? String(n.linkedSimFileId) : null
 					])
 				);
+				const discoveryToken = ++discoveryRequestSeq;
+				const discoveryIsCurrent = () =>
+					isCurrent() && discoveryRequestSeq === discoveryToken;
 				const discovered = await linkingService.discoverCandidates(
 					currentSongNodes.length > 0 ? currentSongNodes : songNodes,
-					isCurrent
+					discoveryIsCurrent
 				);
 				// A superseded discovery belongs to an older request/view:
 				// discard it WITHOUT fallback. Clearing candidates or starting
-				// restore collection here would bump the shared request
-				// generation and cancel the newer discovery that superseded it.
+				// restore collection here would cancel the newer discovery
+				// that superseded it.
 				if (discovered === 'stale') return;
+				// Re-verify the discovery token after the await: a newer
+				// discovery that began in the microtask gap after this one's
+				// own stale check owns the commit/spawn that follows.
+				if (!discoveryIsCurrent()) return;
 				const candidates = discovered
 					? discovered.filter((candidate) => {
 							// Invalidate only on positive evidence of a link
@@ -539,17 +550,17 @@ export const workspaceService = {
 					// vanish on upgrades — offer the owner-validated restore
 					// step instead (preview + explicit confirm writes native
 					// song_links; collection itself writes nothing).
-					if (isCurrent()) {
+					if (discoveryIsCurrent()) {
 						if (mode === 'replace') {
 							workspaceStore.clearDriveCandidates();
 						}
 						void linkingService
 							.collectRestoreCandidates(
 								currentSongNodes.length > 0 ? currentSongNodes : songNodes,
-								isCurrent
+								discoveryIsCurrent
 							)
 							.then((restore) => {
-								if (restore && isCurrent()) {
+								if (restore && discoveryIsCurrent()) {
 									workspaceStore.setDriveRestoreCandidates(restore);
 								}
 							})
@@ -557,7 +568,7 @@ export const workspaceService = {
 					}
 					return;
 				}
-				if (!isCurrent()) return;
+				if (!discoveryIsCurrent()) return;
 				// Discovery restored server links directly; any restore-step
 				// offer from a previous (gated-off) pass is now superseded.
 				// Advance the offer identity BEFORE clearing so a confirmation
@@ -608,11 +619,11 @@ export const workspaceService = {
 						!candidate || (!candidate.linkedSimfileId && !candidate.candidateSimfileId)
 					);
 				});
-				if (restorableNodes.length > 0 && isCurrent()) {
+				if (restorableNodes.length > 0 && discoveryIsCurrent()) {
 					void linkingService
-						.collectRestoreCandidates(restorableNodes, isCurrent)
+						.collectRestoreCandidates(restorableNodes, discoveryIsCurrent)
 						.then((restoreOffers) => {
-							if (restoreOffers && isCurrent()) {
+							if (restoreOffers && discoveryIsCurrent()) {
 								workspaceStore.setDriveRestoreCandidates(restoreOffers);
 							}
 						})

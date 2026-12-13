@@ -189,11 +189,14 @@ live-validated grant. Revoked/denied/wrong-account consent leaves it at
       The throwaway account must not be any real user's Google account.
 - [ ] Record the existing client's Console facts in this file: user type,
       publishing status, client ID, Drive API enabled.
-- [ ] Enable consent on pre-prod only, via deploy-time overrides (do not
-      commit `"true"` to `wrangler.jsonc`): API
-      `--var DRIVE_BACKUP_CONSENT_ENABLED:true`, web built with
-      `PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED=true`. Production stays
-      `"false"` everywhere.
+- [x] Enable consent on pre-prod only, via deploy-time runtime overrides
+      (do not commit `"true"` to `wrangler.jsonc`): API
+      `--var DRIVE_BACKUP_CONSENT_ENABLED:true`; web likewise with
+      `--var PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED:true` (the account page
+      reads `$env/dynamic/public`, so a build-time env var has no
+      effect). Verified on the deployed versions (API gate passes
+      requests to Better Auth instead of its 403; web version view shows
+      the var `"true"`). Production stays `"false"` everywhere.
       (The Task 0 debug probe endpoint and its `DRIVE_BACKUP_DEBUG_ENABLED`
       flag were removed in Task 1; use the GraphQL operations above.)
 - [ ] Matching-email test account: fresh consent after reset; nested synced

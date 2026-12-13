@@ -336,6 +336,15 @@
 				</div>
 			{/if}
 
+			{#if batchError}
+				<p
+					class="border-red/40 bg-red/10 text-red mb-4 rounded-lg border p-3 text-sm"
+					role="alert"
+				>
+					{batchError}
+				</p>
+			{/if}
+
 			{#if restoreCandidates.length > 0}
 				<div class="border-amber/40 bg-amber/10 mb-4 rounded-lg border p-3">
 					<div class="flex flex-wrap items-center justify-between gap-2">
@@ -407,9 +416,6 @@
 							</button>
 						</div>
 					</div>
-					{#if batchError}
-						<p class="text-red mt-2 text-sm">{batchError}</p>
-					{/if}
 					{#if showBatchPreview}
 						<ul class="mt-2 space-y-1">
 							{#each batchCandidates as candidate (candidate.path)}

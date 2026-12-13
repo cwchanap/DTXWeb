@@ -734,12 +734,31 @@ describe('/app/account page', () => {
 				screen.getByText('Drive backup access is not enabled in this environment.')
 			).toBeInTheDocument();
 		});
+		// The Google link status stays visible with the gate off.
+		expect(screen.getByText('Google is not connected')).toBeInTheDocument();
 		expect(
 			screen.queryByRole('button', { name: 'Enable Drive backup access' })
 		).not.toBeInTheDocument();
 		expect(statusMock.get).not.toHaveBeenCalled();
 		// Identity-only linking stays available with the gate off.
 		expect(screen.getByRole('button', { name: 'Connect Google' })).toBeInTheDocument();
+	});
+
+	it('shows Google as connected with the Drive gate off when a Google account is linked', async () => {
+		webEnvMock.PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED = 'false';
+		authClientMock.listAccounts.mockResolvedValue({
+			data: [{ id: 'google-row-1', providerId: 'google', accountId: 'google-user-id' }],
+			error: null
+		});
+		render(AccountPage, { props: makeData() });
+
+		await vi.waitFor(() => {
+			expect(screen.getByText('Google is connected')).toBeInTheDocument();
+		});
+		expect(
+			screen.getByText('Drive backup access is not enabled in this environment.')
+		).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: 'Connect Google' })).not.toBeInTheDocument();
 	});
 
 	it('Connect Google requests no Drive scope, prompt, or login hint (gate off)', async () => {

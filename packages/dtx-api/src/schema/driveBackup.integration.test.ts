@@ -680,6 +680,15 @@ describe('discoverBackupFolders', () => {
 		expect(linked).not.toHaveProperty('googleDriveSourceFolderId');
 	});
 
+	it('rejects batches over the per-invocation path bound', async () => {
+		const paths = Array.from({ length: 101 }, (_, index) => `Song ${index}`);
+		const result = await runQuery(ctxFor(OWNER_ID), {
+			query: `{ discoverBackupFolders(paths: ${JSON.stringify(paths)}) { googleAccountRowId backupRootFolderId results { ${DISCOVER_FIELDS} } } }`
+		});
+		expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+		expect(result.data?.discoverBackupFolders ?? null).toBeNull();
+	});
+
 	it('rejects discovery with ROOT_INVALID when the saved root was trashed after saving', async () => {
 		await setRoot(ctxFor(OWNER_ID), 'root-1');
 		driveEntries.get('root-1')!.trashed = true;

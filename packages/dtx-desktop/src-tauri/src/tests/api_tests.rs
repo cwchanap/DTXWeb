@@ -2845,10 +2845,11 @@ async fn discover_chunks_batches_above_api_limit_and_merges_in_input_order() {
             .await
             .expect("discovery across chunks");
 
-    // Ordered merge across the chunk boundary (1000-path API limit).
+    // Ordered merge across chunk boundaries (100-path API limit).
     assert_eq!(results.len(), 1005);
     assert_eq!(results[0].path, "Song0");
-    assert_eq!(results[999].path, "Song999");
+    assert_eq!(results[99].path, "Song99");
+    assert_eq!(results[100].path, "Song100");
     assert_eq!(results[1000].path, "Song1000");
     assert_eq!(results[1004].path, "Song1004");
     for (index, result) in results.iter().enumerate() {
@@ -2856,14 +2857,16 @@ async fn discover_chunks_batches_above_api_limit_and_merges_in_input_order() {
         assert_eq!(result.status, "UNIQUE");
     }
 
-    // Exactly two GraphQL requests: 1000 paths, then the remaining 5 — and
-    // neither carries absolute workspace paths.
+    // Eleven GraphQL requests: ten chunks of 100 paths, then the
+    // remaining 5 — and none carries absolute workspace paths.
     let requests = server.received_requests().await.expect("received requests");
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 11);
     let first = requested_paths(&requests[0]);
     let second = requested_paths(&requests[1]);
-    assert_eq!(first.len(), 1000);
-    assert_eq!(second.len(), 5);
+    let last = requested_paths(&requests[10]);
+    assert_eq!(first.len(), 100);
+    assert_eq!(second.len(), 100);
+    assert_eq!(last.len(), 5);
     let workspace_string = workspace.path().to_str().expect("utf8");
     for request in &requests {
         assert!(!String::from_utf8_lossy(&request.body).contains(workspace_string));
@@ -2917,8 +2920,8 @@ async fn discover_guarded_aborts_before_second_chunk_when_snapshot_changes() {
     )
     .await;
 
-    // The second chunk (the remaining 5 paths) is never sent: mixed-root
-    // results are rejected wholesale and the caller must rediscover.
+    // The second chunk is never sent: mixed-root results are rejected
+    // wholesale and the caller must rediscover.
     let error = result.expect_err("mid-batch snapshot change must abort discovery");
     assert!(
         error.to_string().contains("changed during discovery"),

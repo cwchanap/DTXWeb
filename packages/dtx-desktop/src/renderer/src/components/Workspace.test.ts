@@ -634,4 +634,47 @@ describe('Workspace – Drive backup batch banner', () => {
 			expect.any(Function)
 		);
 	});
+
+	it('shows restore failures when no batch candidates exist (consent gate off)', async () => {
+		const { linkingService } = await import('../services/linkingService');
+		vi.mocked(linkingService.confirmRestoreCandidates).mockResolvedValueOnce({
+			linked: [],
+			failed: ['/ws/SongA'],
+			stopped: false
+		});
+		const song = {
+			name: 'SongA',
+			path: '/ws/SongA',
+			isExpanded: false,
+			isLoading: false,
+			children: [],
+			hasChildren: false,
+			containsDtxFiles: true,
+			songTitle: null,
+			linkedSimFileId: null,
+			linkedSimFile: null
+		};
+		vi.mocked(workspaceStore).setState({
+			path: '/ws',
+			treeStructure: [song],
+			driveCandidates: [],
+			driveRestoreCandidates: [
+				{
+					path: '/ws/SongA',
+					name: 'SongA',
+					simfileId: 'sim-1',
+					folderId: 'folder-1',
+					folderName: 'SongA'
+				}
+			]
+		});
+		render(Workspace);
+
+		await fireEvent.click(screen.getByRole('button', { name: /Review/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Restore links/i }));
+
+		// With no batch candidates the error must still render (it used to
+		// live inside the batch-only block and restore failures were silent).
+		expect(await screen.findByText(/restore\(s\) failed/i)).toBeInTheDocument();
+	});
 });

@@ -392,6 +392,36 @@ describe('App lifecycle', () => {
 		});
 	});
 
+	it('does not refetch simfiles or rediscover Drive links on route switches', async () => {
+		const { simFileService } = await import('./services/simFileService');
+		vi.mocked(simFileService.fetchUserSimFiles).mockResolvedValue({
+			data: [],
+			error: null,
+			fromCache: false
+		});
+		render(App);
+
+		await waitFor(() => {
+			expect(mockAuthService.restoreSession).toHaveBeenCalledOnce();
+		});
+		authStore.setUser({ id: '1', email: 'test@test.com' });
+		await waitFor(() => {
+			expect(mockWorkspaceService.refreshDriveLinks).toHaveBeenCalledOnce();
+		});
+
+		// Workspace → editor (and back): the auth effect must not re-run.
+		window.location.hash = '#editor/42';
+		await waitFor(() => {
+			expect(mockDesktopEditor).toHaveBeenCalled();
+		});
+		window.location.hash = '';
+		await flushPromises();
+		await flushPromises();
+
+		expect(vi.mocked(simFileService.fetchUserSimFiles)).toHaveBeenCalledOnce();
+		expect(mockWorkspaceService.refreshDriveLinks).toHaveBeenCalledOnce();
+	});
+
 	it('still refreshes Drive links when the simfile fetch returns an error', async () => {
 		const { simFileService } = await import('./services/simFileService');
 		vi.mocked(simFileService.fetchUserSimFiles).mockResolvedValue({

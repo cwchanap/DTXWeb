@@ -91,15 +91,28 @@ export const isLinkingRequestCurrent = (generation: number): boolean => {
 	return generation === requestGeneration;
 };
 
-// Restore-offer set generation: bumped on EVERY collection initiation.
-// Candidates carry the generation they were collected under; confirmation
-// refuses candidates from a superseded set and guards its writes/store
-// update against a newer collection starting mid-flight.
+// Restore-offer set generation: bumped only when the offer SET identity
+// changes — a collection commits, offers are invalidated/cleared, or a
+// confirmation re-keys the remainder. Candidates carry the generation
+// they were collected under; confirmation refuses candidates from a
+// superseded set and guards its writes/store update against a newer
+// committed set landing mid-flight. Collection INITIATIONS bump only the
+// separate collection generation below: a background collection still
+// running must not stop an in-flight confirmation (it has not replaced
+// the offers yet), while a collection superseded by a newer initiation,
+// or by an invalidation, still aborts without committing.
 let restoreOfferGeneration = 0;
-const beginRestoreOfferCollection = (): number => {
+let restoreCollectionGeneration = 0;
+const bumpRestoreOfferGeneration = (): number => {
 	restoreOfferGeneration += 1;
 	return restoreOfferGeneration;
 };
+const beginRestoreCollection = (): number => {
+	restoreCollectionGeneration += 1;
+	return restoreCollectionGeneration;
+};
+const isRestoreCollectionCurrent = (generation: number): boolean =>
+	generation === restoreCollectionGeneration;
 const isRestoreOfferGenerationCurrent = (generation: number): boolean =>
 	generation === restoreOfferGeneration;
 /** Current offer-set generation (read-only; used by confirmation/tests). */
@@ -112,19 +125,93 @@ export const currentRestoreOfferGeneration = (): number => restoreOfferGeneratio
  * repopulate state. Call wherever offers are cleared outside a collection.
  */
 export const invalidateRestoreOfferSet = (): void => {
-	beginRestoreOfferCollection();
+	bumpRestoreOfferGeneration();
 };
 
 /**
- * Device association currently shown for a path (null when absent). Read
- * before a confirmation's server write so the conditional native device
- * write can distinguish "still the captured association" from a newer
- * manual link or an explicit unlink that landed while the write flew.
+ * Link currently SHOWN for a path (null when absent). The tree conflates
+ * durable device links with in-memory-only server-restored links, so this
+ * is only a fallback for when the native device read is unavailable —
+ * device decisions must read native song_links (see readDeviceLinkMap).
  */
-const deviceLinkPriorAtPath = (path: string): string | null => {
+const shownLinkAtPath = (path: string): string | null => {
 	const nodes = linkingService.collectLoadedSongNodes(get(workspaceStore).treeStructure ?? []);
 	const node = nodes.find((n) => n.path === path);
 	return node?.linkedSimFileId ? String(node.linkedSimFileId) : null;
+};
+
+/**
+ * Authoritative device associations from native song_links, keyed by
+ * path (null when the device has no entry). Returns undefined when the
+ * native read is unavailable, so callers fall back to the shown tree
+ * association instead of treating every device link as absent.
+ */
+const readDeviceLinkMap = async (
+	paths: string[]
+): Promise<Map<string, string | null> | undefined> => {
+	try {
+		const links = await desktopHost.readWorkspaceSongLinks?.(paths);
+		if (!links || typeof links !== 'object') return undefined;
+		return new Map(paths.map((p) => [p, links[p] ? String(links[p]) : null]));
+	} catch {
+		return undefined;
+	}
+};
+
+/**
+ * Device association prior for a path, read from native song_links
+ * before a confirmation's server write so the conditional native device
+ * write can distinguish "still the captured association" from a newer
+ * manual link or an explicit unlink that landed while the write flew.
+ * A server-restored (in-memory-only) link correctly reads as absent:
+ * keying the conditional write on it would report 'changed' against
+ * the absent native entry and save nothing on the device.
+ */
+const deviceLinkPriorAtPath = async (path: string): Promise<string | null> => {
+	const links = await readDeviceLinkMap([path]);
+	if (links) return links.get(path) ?? null;
+	return shownLinkAtPath(path);
+};
+
+type OwnedSimfileInfo = Awaited<ReturnType<typeof desktopHost.simfileDriveBackup>>;
+
+/**
+ * Owner validation for discovery candidates and restore offers: a
+ * successful simfileDriveBackup read proves the id is an owned catalog
+ * row for the given owner. Successes are cached per owner+simfile (and
+ * deduplicated while in flight) so repeated discovery over the loaded
+ * tree — every load and folder expansion — does not re-issue one API
+ * call per candidate. Failures are never cached (a transient failure
+ * must retry next time, and ownership is rechecked fresh before any
+ * write in confirmRestoreCandidates). Cached info is display-only
+ * (folder id/name); link writes always go through the server contract.
+ */
+const ownerValidationCache = new Map<
+	string,
+	Promise<{ owned: true; info: OwnedSimfileInfo } | { owned: false }>
+>();
+const validateSimfileOwned = (
+	ownerId: string,
+	simfileId: string
+): Promise<{ owned: true; info: OwnedSimfileInfo } | { owned: false }> => {
+	const key = `${ownerId}${String.fromCharCode(0)}${simfileId}`;
+	const cached = ownerValidationCache.get(key);
+	if (cached) return cached;
+	const pending = (async () => {
+		try {
+			const info = await desktopHost.simfileDriveBackup(simfileId);
+			return { owned: true as const, info };
+		} catch {
+			return { owned: false as const };
+		}
+	})();
+	ownerValidationCache.set(key, pending);
+	void pending.then((result) => {
+		if (!result.owned && ownerValidationCache.get(key) === pending) {
+			ownerValidationCache.delete(key);
+		}
+	});
+	return pending;
 };
 
 const modelsById = (): Map<string, SimfileModel> => {
@@ -218,12 +305,22 @@ export const linkingService = {
 	buildCandidates: (
 		nodes: TreeNode[],
 		results: DriveBackupDiscoveryResult[],
-		v2CandidateIdByPath: Map<string, string>
+		v2CandidateIdByPath: Map<string, string>,
+		// Authoritative native device links by path (discovery supplies
+		// these). Without them the shown tree association is used — but
+		// that conflates server-restored in-memory links with durable
+		// device links, producing false conflicts against a server link
+		// that changed elsewhere.
+		deviceIdByPath?: Map<string, string | null>
 	): DriveLinkCandidate[] => {
 		if (nodes.length !== results.length) return [];
 		return nodes.map((node, index) => {
 			const result = results[index];
-			const localId = node.linkedSimFileId ? String(node.linkedSimFileId) : null;
+			const localId = deviceIdByPath
+				? (deviceIdByPath.get(node.path) ?? null)
+				: node.linkedSimFileId
+					? String(node.linkedSimFileId)
+					: null;
 			const linkedId = result.linkedSimfileId ? String(result.linkedSimfileId) : null;
 			return {
 				path: node.path,
@@ -238,8 +335,8 @@ export const linkingService = {
 					linkedSimfileId: c.linkedSimfileId ? String(c.linkedSimfileId) : null
 				})),
 				// Discovery precedence: the durable device id (native
-				// song_links, already applied to the node) wins over the
-				// disposable v2 cache id, which may be stale.
+				// song_links) wins over the disposable v2 cache id, which
+				// may be stale.
 				candidateSimfileId:
 					result.status === 'UNIQUE' && !linkedId
 						? (localId ?? v2CandidateIdByPath.get(node.path) ?? null)
@@ -296,6 +393,12 @@ export const linkingService = {
 		}
 		if (stale()) return 'stale';
 
+		// Device provenance from native song_links: shown tree links may
+		// be server-restored in-memory only and must not read as device
+		// links (false conflicts, wrong conditional-write priors).
+		const deviceIdByPath = await readDeviceLinkMap(nodes.map((n) => n.path));
+		if (stale()) return 'stale';
+
 		const v2CandidateIdByPath = new Map<string, string>();
 		for (const node of nodes) {
 			const cached = linkageCacheService.getLinkage(node.path);
@@ -303,21 +406,28 @@ export const linkingService = {
 				v2CandidateIdByPath.set(node.path, String(cached.linkedSimFileId));
 			}
 		}
-		const candidates = linkingService.buildCandidates(nodes, results, v2CandidateIdByPath);
+		const candidates = linkingService.buildCandidates(
+			nodes,
+			results,
+			v2CandidateIdByPath,
+			deviceIdByPath
+		);
 		if (candidates.length === 0 && nodes.length > 0) return null;
 
-		// Owner-validate v2 candidates once: a successful read (linked or
-		// unlinked) proves the id is an owned catalog row; FORBIDDEN /
-		// NOT_FOUND drops the candidate.
-		for (const candidate of candidates) {
-			if (!candidate.candidateSimfileId) continue;
-			try {
-				await desktopHost.simfileDriveBackup(candidate.candidateSimfileId);
-			} catch {
-				candidate.candidateSimfileId = null;
-			}
-			if (stale()) return 'stale';
-		}
+		// Owner-validate candidates in parallel (successful validations
+		// are cached per owner, so re-discovery on later loads/expansions
+		// does not re-issue a call per candidate): a successful read
+		// (linked or unlinked) proves the id is an owned catalog row;
+		// FORBIDDEN / NOT_FOUND drops the candidate.
+		const ownerId = currentExpectedScope().ownerId;
+		await Promise.all(
+			candidates.map(async (candidate) => {
+				if (!candidate.candidateSimfileId) return;
+				const validated = await validateSimfileOwned(ownerId, candidate.candidateSimfileId);
+				if (!validated.owned) candidate.candidateSimfileId = null;
+			})
+		);
+		if (stale()) return 'stale';
 		return candidates;
 	},
 
@@ -368,7 +478,7 @@ export const linkingService = {
 		const expectedDeviceId =
 			options.expectedDeviceSimfileId !== undefined
 				? options.expectedDeviceSimfileId
-				: deviceLinkPriorAtPath(candidate.path);
+				: await deviceLinkPriorAtPath(candidate.path);
 		let linkResult: Awaited<ReturnType<typeof desktopHost.linkBackupFolder>>;
 		try {
 			linkResult = await desktopHost.linkBackupFolder({
@@ -463,14 +573,22 @@ export const linkingService = {
 		let stopped = false;
 		const generation = captureScopeGeneration();
 		const current = () => isCurrent() && isScopeGenerationCurrent(generation);
-		// Device associations captured at batch start: an explicit unlink
-		// landing before a candidate's own server write must not be
-		// recreated by that candidate's conditional device write.
-		const priorByPath = new Map(
+		// Device associations captured at batch start, from native
+		// song_links (shown tree links may be server-restored only): an
+		// explicit unlink landing before a candidate's own server write
+		// must not be recreated by that candidate's conditional write.
+		const shownPriorByPath = new Map(
 			linkingService
 				.collectLoadedSongNodes(get(workspaceStore).treeStructure ?? [])
 				.map((n) => [n.path, n.linkedSimFileId ? String(n.linkedSimFileId) : null])
 		);
+		const batchPaths = candidates
+			.filter((c) => linkingService.isBatchConfirmable(c))
+			.map((c) => c.path);
+		const priorByPath =
+			batchPaths.length > 0
+				? ((await readDeviceLinkMap(batchPaths)) ?? shownPriorByPath)
+				: shownPriorByPath;
 		for (const candidate of candidates) {
 			if (!linkingService.isBatchConfirmable(candidate)) continue;
 			if (!current()) {
@@ -551,41 +669,57 @@ export const linkingService = {
 	): Promise<DriveRestoreCandidate[] | null> => {
 		const scopeToken = captureScopeGeneration();
 		const requestToken = captureLinkingGeneration();
-		const offerGeneration = beginRestoreOfferCollection();
+		// Initiation supersedes only other COLLECTIONS (and is itself
+		// discarded by an invalidation). It must not bump the offer-set
+		// generation: a still-running background collection would stop
+		// every in-flight confirmation even though it has not replaced
+		// the offers yet. The offer generation bumps at COMMIT below.
+		const collectionToken = beginRestoreCollection();
+		const offerGenerationAtStart = restoreOfferGeneration;
 		const expected = currentExpectedScope();
-		const candidates: DriveRestoreCandidate[] = [];
+		const targets: Array<{ node: TreeNode; simfileId: string }> = [];
 		for (const node of nodes) {
 			if (node.linkedSimFileId) continue;
 			const cached = linkageCacheService.getLinkage(node.path);
 			const simfileId = cached?.linkedSimFileId ? String(cached.linkedSimFileId) : null;
 			if (!simfileId) continue;
-			try {
-				const info = await desktopHost.simfileDriveBackup(simfileId);
-				candidates.push({
-					path: node.path,
-					name: node.name,
-					simfileId,
-					folderId: info?.folderId ?? null,
-					folderName: info?.folderName ?? null,
-					// Bind the offer to the scope that validated it: it can
-					// only ever be confirmed under that same owner+workspace.
-					ownerId: expected.ownerId,
-					workspacePath: expected.workspacePath,
-					offerGeneration
-				});
-			} catch {
-				// Not owned (FORBIDDEN/NOT_FOUND): never offered for restore.
-			}
-			// A newer collection or a scope/view switch discards this one.
-			if (
-				!isCurrent() ||
-				!isScopeGenerationCurrent(scopeToken) ||
-				!isLinkingRequestCurrent(requestToken) ||
-				!isRestoreOfferGenerationCurrent(offerGeneration)
-			)
-				return null;
+			targets.push({ node, simfileId });
 		}
-		return candidates;
+		// Validate in parallel; successful owner validations are cached
+		// per owner, so re-collection on later loads/expansions does not
+		// re-issue a call per candidate. Unowned ids are never offered.
+		const validated = await Promise.all(
+			targets.map(async (target) => ({
+				...target,
+				result: await validateSimfileOwned(expected.ownerId, target.simfileId)
+			}))
+		);
+		// A newer collection, an invalidation, or a scope/view switch
+		// discards this one without committing a new offer set.
+		if (
+			!isCurrent() ||
+			!isScopeGenerationCurrent(scopeToken) ||
+			!isLinkingRequestCurrent(requestToken) ||
+			!isRestoreCollectionCurrent(collectionToken) ||
+			offerGenerationAtStart !== restoreOfferGeneration
+		)
+			return null;
+		// Commit: the collected set becomes the current offer identity.
+		const offerGeneration = bumpRestoreOfferGeneration();
+		return validated
+			.filter((entry) => entry.result.owned)
+			.map((entry) => ({
+				path: entry.node.path,
+				name: entry.node.name,
+				simfileId: entry.simfileId,
+				folderId: entry.result.owned ? (entry.result.info?.folderId ?? null) : null,
+				folderName: entry.result.owned ? (entry.result.info?.folderName ?? null) : null,
+				// Bind the offer to the scope that validated it: it can
+				// only ever be confirmed under that same owner+workspace.
+				ownerId: expected.ownerId,
+				workspacePath: expected.workspacePath,
+				offerGeneration
+			}));
 	},
 
 	/**
@@ -716,7 +850,7 @@ export const linkingService = {
 		// Confirmation itself replaces/clears the set, so advance its
 		// identity and re-key the remaining offers: an offer captured
 		// before this confirmation must never replay as current.
-		const nextOfferGeneration = beginRestoreOfferCollection();
+		const nextOfferGeneration = bumpRestoreOfferGeneration();
 		const remaining = validated
 			.filter((c) => !linked.includes(c.path) && !superseded.includes(c.path))
 			.map((c) => ({ ...c, offerGeneration: nextOfferGeneration }));

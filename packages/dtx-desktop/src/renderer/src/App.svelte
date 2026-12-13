@@ -96,14 +96,20 @@
 		await authService.restoreSession();
 	});
 
-	// Effect to fetch simFile data when user becomes authenticated
+	// Effect to fetch simFile data when user becomes authenticated. Reads
+	// auth state only: reading currentRoute here would re-run the fetch
+	// (and full Drive discovery) on every workspace/editor route switch.
 	$effect(() => {
 		if ($authStore.isAuthenticated && $authStore.user) {
 			fetchSimFileData();
-			// If user was on login page, redirect to workspace
-			if (currentRoute === 'login') {
-				window.location.hash = '';
-			}
+		}
+	});
+
+	// Redirect off the login page once authenticated (its own effect, so
+	// navigations TO login while already authenticated still redirect).
+	$effect(() => {
+		if ($authStore.isAuthenticated && $authStore.user && currentRoute === 'login') {
+			window.location.hash = '';
 		}
 	});
 

@@ -1941,6 +1941,21 @@
 					</div>
 				{/each}
 			</div>
+			{#if song.linkedSimFileId}
+				<!-- Device-linked with ambiguous discovery (incl. empty
+					candidates): removal must not require picking a folder. -->
+				<label class="text-dim flex items-center gap-2 text-xs">
+					<input type="checkbox" bind:checked={retainLocalOnUnlink} />
+					{$_('googleDrive.backup.retainLocal')}
+				</label>
+				<button
+					class="border-red/40 bg-red/10 text-red hover:bg-red/20 rounded-lg px-3 py-1.5 text-sm focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+					onclick={handleBackupUnlink}
+					disabled={!song.path || driveBackupLookupPending}
+				>
+					{$_('googleDrive.backup.unlink')}
+				</button>
+			{/if}
 		{:else if song.linkedSimFileId && driveBackupKey === backupFetchCurrentKey}
 			<p class="text-dim text-sm">{$_('googleDrive.backup.notLinked')}</p>
 			<p class="text-dim text-xs">{$_('googleDrive.backup.pendingSync')}</p>

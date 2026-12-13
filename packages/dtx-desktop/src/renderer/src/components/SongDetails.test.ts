@@ -3838,6 +3838,43 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 	});
 
+	it('ambiguous discovery keeps device-link removal for a confirmed-null record', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue(null);
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'AMBIGUOUS',
+					folderId: null,
+					folderName: null,
+					linkedSimfileId: null,
+					candidates: [
+						{ folderId: 'f-a', folderName: 'Folder A', linkedSimfileId: null }
+					],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		};
+		render(SongDetails, { props: { song: linkedSong() } });
+		// Folder-link actions coexist with removal of the existing device
+		// association — unlinking must not require picking a folder first.
+		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
+		expect(unlinkBtn).toBeEnabled();
+		await fireEvent.click(unlinkBtn);
+		await waitFor(() => {
+			expect(mockDesktopHost.unlinkBackupFolder).not.toHaveBeenCalled();
+			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'sim-1',
+				'user-1',
+				''
+			);
+		});
+	});
+
 	it('stale record relinks to an explicitly chosen ambiguous folder with replace intent', async () => {
 		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
 			simfileId: 'sim-1',

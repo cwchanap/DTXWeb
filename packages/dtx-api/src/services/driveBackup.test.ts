@@ -39,7 +39,7 @@ describe('listAllDriveChildFolders', () => {
 		});
 		expect(seenUrls).toHaveLength(3);
 		expect(new URL(seenUrls[0]).searchParams.get('q')).toBe(
-			"trashed = false and 'root-folder' in parents"
+			"trashed = false and mimeType = 'application/vnd.google-apps.folder' and 'root-folder' in parents"
 		);
 		expect(new URL(seenUrls[1]).searchParams.get('pageToken')).toBe('tok-2');
 		expect(new URL(seenUrls[2]).searchParams.get('pageToken')).toBe('tok-3');
@@ -64,7 +64,7 @@ describe('listAllDriveChildFolders', () => {
 		await listAllDriveChildFolders('token', "a'b\\c", fetchImpl);
 
 		expect(new URL(captured).searchParams.get('q')).toBe(
-			"trashed = false and 'a\\'b\\\\c' in parents"
+			"trashed = false and mimeType = 'application/vnd.google-apps.folder' and 'a\\'b\\\\c' in parents"
 		);
 	});
 

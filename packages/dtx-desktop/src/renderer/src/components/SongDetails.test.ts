@@ -3196,6 +3196,67 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 	});
 
+	it('shows the status error as an alert without hiding candidate actions', async () => {
+		mockDesktopHost.simfileDriveBackup.mockRejectedValue(new Error('network down'));
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-9',
+					folderName: 'TestSong',
+					linkedSimfileId: 'sim-1',
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		};
+		render(SongDetails, { props: { song: linkedSong() } });
+		expect(
+			await screen.findByText(/Could not verify Drive backup status/i)
+		).toBeInTheDocument();
+		// Recovery/choice controls stay reachable under the error alert.
+		expect(await screen.findByRole('button', { name: /^Link folder$/i })).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: /Unlink Drive backup/i })).toBeInTheDocument();
+	});
+
+	it('createLinkedDraft CONFLICT surfaces the existing simfile id', async () => {
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-9',
+					folderName: 'TestSong',
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		};
+		mockDesktopHost.createLinkedDraft.mockResolvedValue({
+			success: false,
+			code: 'CONFLICT',
+			existingSimfileId: 'sim-9',
+			error: 'Folder already linked to another song'
+		});
+		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
+		render(SongDetails, { props: { song } });
+		const createBtn = await screen.findByRole('button', {
+			name: /Create catalog draft for this folder/i
+		});
+		await fireEvent.click(createBtn);
+		expect(
+			await screen.findByText(/Folder already linked to another song \(simfile sim-9\)/)
+		).toBeInTheDocument();
+	});
+
 	it('discards a stale null status lookup across an A→B→A switch (no bypass)', async () => {
 		const aFirst = deferred<null>();
 		const bLookup = deferred<null>();
@@ -4801,7 +4862,11 @@ describe('SongDetails – Drive backup panel', () => {
 		};
 		notifyAuthListeners();
 		parseDeferred.resolve({ bpm: 120, artist: 'Artist', levels: [] });
-		expect(await screen.findByText(/Account or workspace changed/)).toBeInTheDocument();
+		// The abort error belongs to the initiating account's scope: it must
+		// not leak onto the newly signed-in account's panel.
+		await waitFor(() => {
+			expect(screen.queryByText(/Account or workspace changed/)).not.toBeInTheDocument();
+		});
 		// Invariant: aborted before the server create, under neither account.
 		expect(mockDesktopHost.createLinkedDraft.mock.calls.length).toBe(draftCallsBefore);
 		expect(mockDesktopHost.setWorkspaceSongLink.mock.calls.length).toBe(persistCallsBefore);

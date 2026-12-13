@@ -704,8 +704,10 @@ const checkSourceAncestry = async (
 	if (!isDriveFolder(first.folder)) {
 		return { kind: 'ok', value: { valid: false, folderName } };
 	}
+	// The backup root itself is never a song folder: linking it would
+	// claim every song under the root as one simfile's source.
 	if (first.folder.id === rootFolderId) {
-		return { kind: 'ok', value: { valid: true, folderName } };
+		return { kind: 'ok', value: { valid: false, folderName } };
 	}
 	const atRoot = async (): Promise<
 		DriveOpResult<{ valid: boolean; folderName: string | null }>
@@ -717,7 +719,10 @@ const checkSourceAncestry = async (
 	};
 	const visited = new Set<string>([first.folder.id]);
 	let current: DriveFolderSummary = first.folder;
-	for (;;) {
+	// Bound the ancestor walk: legit nesting is shallow, and each step is
+	// one Drive request.
+	const MAX_ANCESTORS = 100;
+	for (let depth = 0; depth < MAX_ANCESTORS; depth += 1) {
 		const parents = current.parents ?? [];
 		if (parents.length === 0) return { kind: 'ok', value: { valid: false, folderName } };
 		const parentId = parents[0];
@@ -732,6 +737,7 @@ const checkSourceAncestry = async (
 		}
 		current = parent.folder;
 	}
+	return { kind: 'ok', value: { valid: false, folderName } };
 };
 
 builder.queryField('simfileDriveBackup', (t) =>

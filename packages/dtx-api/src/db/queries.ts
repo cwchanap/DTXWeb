@@ -666,6 +666,18 @@ export const getDriveBackupSettings = async (
 	return row ?? null;
 };
 
+/** True when an error (including wrapped causes) is a UNIQUE violation. */
+const isUniqueViolation = (error: unknown): boolean => {
+	const seen = new Set<unknown>();
+	let current: unknown = error;
+	while (current instanceof Error && !seen.has(current)) {
+		seen.add(current);
+		if (/UNIQUE/i.test(current.message)) return true;
+		current = current.cause;
+	}
+	return false;
+};
+
 /**
  * Atomic settings write: the account row id and backup root always land
  * together. When `credentialSnapshot` is supplied (production root-save),
@@ -768,7 +780,9 @@ export const upsertDriveBackupSettings = async (
 			if (!inserted) throw new Error('Drive backup grant changed');
 			return inserted;
 		} catch (error) {
-			if (error instanceof Error && /UNIQUE/i.test(error.message)) {
+			// Drizzle wraps the D1 error: the UNIQUE message lives on
+			// error.cause, not on the wrapper's message.
+			if (isUniqueViolation(error)) {
 				throw new Error('Drive backup settings changed');
 			}
 			throw error;
@@ -903,6 +917,9 @@ export const setSimfileDriveSource = async (
 	// (mirrors updateSimfileDriveFile's guard handling).
 	const owned = await getOwnedSimfileDriveSource(db, simfileId, userId);
 	if (!owned) throw new Error('Simfile not found');
+	if (owned.googleDriveSourceFolderId !== guard.expectedSourceFolderId) {
+		throw new Error('Drive backup source changed');
+	}
 	if (guard.settings) {
 		const current = await getDriveBackupSettings(db, userId);
 		if (

@@ -62,7 +62,7 @@ export const listDriveChildFoldersPage = async (
 	const params = new URLSearchParams({
 		pageSize: String(pageSize),
 		fields: 'nextPageToken,files(id,name,mimeType,trashed)',
-		q: `trashed = false${folderId ? ` and '${escapeQueryLiteral(folderId)}' in parents` : ''}`
+		q: `trashed = false and mimeType = 'application/vnd.google-apps.folder'${folderId ? ` and '${escapeQueryLiteral(folderId)}' in parents` : ''}`
 	});
 	if (pageToken) params.set('pageToken', pageToken);
 	return fetchImpl(`${DRIVE_FILES_URL}?${params.toString()}`, {

@@ -25,9 +25,13 @@ const currentExpectedScope = (): { ownerId: string; workspacePath: string } => (
 //   store subscriptions, so a switch that lands and returns inside one
 //   request window — A→B→A with identical values — is still detected).
 //   Dependent writes use it to reject a superseded view.
-// - request generation: bumped on EVERY discovery/status request
-//   initiation, so overlapping same-scope requests are latest-wins.
-//   Read responses carrying a stale request generation are discarded.
+// - request generation: bumped on every DISCOVERY request initiation
+//   only, so overlapping same-scope discoveries are latest-wins. Read
+//   responses carrying a stale request generation are discarded.
+//   Restore collection has its own generation below and must NEVER bump
+//   this counter: a collection spawned by discovery #1 would otherwise
+//   supersede (and silently discard) a discovery #2 that started in the
+//   microtask gap after #1's stale check.
 let scopeGeneration = 0;
 let requestGeneration = 0;
 const scopeKeyOf = (scope: { ownerId: string; workspacePath: string }): string =>
@@ -47,6 +51,10 @@ const noteLinkingScope = (): void => {
 	if (key !== trackedScopeKey) {
 		trackedScopeKey = key;
 		scopeGeneration += 1;
+		// Owner validations are per-owner display-cache entries: a scope
+		// switch (login/logout/workspace) must never serve the previous
+		// owner's cached entry.
+		ownerValidationCache.clear();
 	}
 };
 // Installed lazily on the first generation read: subscribing at module
@@ -207,11 +215,21 @@ const validateSimfileOwned = (
 	})();
 	ownerValidationCache.set(key, pending);
 	void pending.then((result) => {
-		if (!result.owned && ownerValidationCache.get(key) === pending) {
+		if (ownerValidationCache.get(key) !== pending) return;
+		// Failures are never cached. Neither is a success that resolved
+		// after an account switch: the read ran under whatever session
+		// was current at call time, so it must not be retained under the
+		// captured owner's key.
+		if (!result.owned || currentExpectedScope().ownerId !== ownerId) {
 			ownerValidationCache.delete(key);
 		}
 	});
 	return pending;
+};
+
+/** Drops one owner's cached validation for a simfile (link/unlink mutations). */
+const forgetOwnerValidation = (ownerId: string, simfileId: string): void => {
+	ownerValidationCache.delete(`${ownerId}${String.fromCharCode(0)}${simfileId}`);
 };
 
 const modelsById = (): Map<string, SimfileModel> => {
@@ -282,6 +300,10 @@ export const linkingService = {
 	currentRestoreOfferGeneration,
 	/** Mark the current restore-offer set as superseded/cleared. */
 	invalidateRestoreOfferSet,
+	/** Drops every cached owner validation (cache clear / logout paths). */
+	invalidateOwnerValidationCache: (): void => {
+		ownerValidationCache.clear();
+	},
 
 	/** Loaded song folders (nodes with DTX files) anywhere in the tree. */
 	collectLoadedSongNodes: (nodes: TreeNode[]): TreeNode[] => {
@@ -510,6 +532,9 @@ export const linkingService = {
 		// it was pending: skip the native write and all store updates.
 		if (!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation))
 			return false;
+		// The server association changed: any cached validation for this
+		// simfile (folder id/name) is now stale display data.
+		forgetOwnerValidation(expected.ownerId, simfileId);
 		// Conditional device write, keyed on the captured association: a
 		// same-scope manual link OR an explicit unlink that landed while
 		// the server write was in flight (batch confirmations hold no
@@ -668,7 +693,6 @@ export const linkingService = {
 		isCurrent: () => boolean
 	): Promise<DriveRestoreCandidate[] | null> => {
 		const scopeToken = captureScopeGeneration();
-		const requestToken = captureLinkingGeneration();
 		// Initiation supersedes only other COLLECTIONS (and is itself
 		// discarded by an invalidation). It must not bump the offer-set
 		// generation: a still-running background collection would stop
@@ -699,7 +723,6 @@ export const linkingService = {
 		if (
 			!isCurrent() ||
 			!isScopeGenerationCurrent(scopeToken) ||
-			!isLinkingRequestCurrent(requestToken) ||
 			!isRestoreCollectionCurrent(collectionToken) ||
 			offerGenerationAtStart !== restoreOfferGeneration
 		)
@@ -905,6 +928,9 @@ export const linkingService = {
 				return 'server-failed';
 			}
 			if (!scopeStillCurrent()) return 'stale';
+			// Server association cleared: cached validation display data
+			// for this simfile is stale.
+			forgetOwnerValidation(expected.ownerId, simfileId);
 		}
 		if (options.retainLocal) {
 			// Persist the scoped device id BEFORE reporting retention: a

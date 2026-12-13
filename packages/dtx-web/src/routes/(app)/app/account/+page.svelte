@@ -114,6 +114,7 @@
 		rowId: string;
 		hasDriveReadonlyScope: boolean;
 		hasRefreshToken: boolean;
+		hasUsableAccessToken: boolean;
 	};
 	const readDriveFingerprint = (): DriveGrantFingerprint | null => {
 		try {
@@ -162,12 +163,19 @@
 			// a grant change vs the pre-redirect fingerprint for the
 			// hinted row; without one (identity-only link, or a grant that
 			// already existed) show only the unattributed status above.
+			// A reconnect of a revoked grant can leave scope/refresh-token
+			// presence unchanged in the DB row while only the usable access
+			// token flips — that is still this callback's grant change.
 			const grantChanged =
 				fingerprint !== null &&
 				requestedAccountId !== null &&
 				fingerprint.rowId === requestedAccountId &&
 				(fingerprint.hasDriveReadonlyScope !== info.hasDriveReadonlyScope ||
-					fingerprint.hasRefreshToken !== info.hasRefreshToken);
+					fingerprint.hasRefreshToken !== info.hasRefreshToken ||
+					// ?? info: a fingerprint stored before this field existed
+					// carries no baseline for it and proves no change.
+					(fingerprint.hasUsableAccessToken ?? info.hasUsableAccessToken) !==
+						info.hasUsableAccessToken);
 			if (afterCallback && !callbackFailed && grantChanged) {
 				if (
 					info.status === DriveBackupStatusValue.Ready ||
@@ -203,6 +211,9 @@
 	const handleDriveAccountChange = (event: Event): void => {
 		const value = (event.currentTarget as HTMLSelectElement).value;
 		selectedDriveAccountId = value ? value : null;
+		// A failed callback belongs to the previously selected account:
+		// selecting another account must not stay stuck on reconnect.
+		callbackFailed = false;
 		error = '';
 		message = '';
 		void loadDriveStatus(false);
@@ -224,6 +235,10 @@
 				void loadDriveStatus(false);
 				return;
 			}
+			// Supersede any slow in-flight status load so its pre-save
+			// response cannot overwrite the freshly saved root.
+			driveStatusRequestSeq += 1;
+			isCheckingDrive = false;
 			statusInfo = saved;
 			if (saved.status === DriveBackupStatusValue.Ready) {
 				backupRootInput = '';
@@ -293,7 +308,8 @@
 						JSON.stringify({
 							rowId: rootAccountId,
 							hasDriveReadonlyScope: statusInfo.hasDriveReadonlyScope,
-							hasRefreshToken: statusInfo.hasRefreshToken
+							hasRefreshToken: statusInfo.hasRefreshToken,
+							hasUsableAccessToken: statusInfo.hasUsableAccessToken
 						} satisfies DriveGrantFingerprint)
 					);
 				} else {

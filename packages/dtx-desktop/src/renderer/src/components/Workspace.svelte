@@ -34,6 +34,18 @@
 	let batchBusy = $state(false);
 	let batchError = $state<string | null>(null);
 
+	// Batch error/preview state belongs to the view+owner it started in:
+	// a workspace/subworkspace or account switch must not leave a stale
+	// error or an actionable preview behind.
+	$effect(() => {
+		workspacePath;
+		currentSubWorkspace;
+		$authStore.user?.id;
+		batchError = null;
+		showBatchPreview = false;
+		showRestorePreview = false;
+	});
+
 	// App hydration and workspace transitions already load the tree. Restoring
 	// the view here preserves expanded folders and avoids another native scan.
 	$effect(() => {

@@ -394,6 +394,44 @@ pub(crate) const SONG_LINK_CHANGED: &str = "changed";
 pub(crate) const SONG_LINK_SET: &str = "set";
 pub(crate) const SONG_LINK_SET_CHANGED: &str = "changed";
 
+/// Strict lexical relative-path derivation for song-link removal when the
+/// folder itself no longer resolves (deleted, moved, or inaccessible).
+/// Only a path strictly inside `root` with clean segments qualifies; the
+/// caller has already verified the expected owner/root scope natively, and
+/// the derived key is used solely to locate that scope's own entry.
+fn lexical_relative_posix_path(song_path: &str, root: &Path) -> Option<String> {
+    let root_str = root.to_string_lossy().replace('\\', "/");
+    let root_str = root_str.trim_end_matches('/');
+    let path_str = song_path.replace('\\', "/");
+    let path_str = path_str.trim_end_matches('/');
+    let rest = path_str.strip_prefix(root_str)?.strip_prefix('/')?;
+    if rest.is_empty() {
+        return None;
+    }
+    let segments: Vec<&str> = rest.split('/').collect();
+    if segments
+        .iter()
+        .any(|segment| segment.is_empty() || *segment == "." || *segment == "..")
+    {
+        return None;
+    }
+    Some(segments.join("/"))
+}
+
+/// Whether `song_path` sits lexically inside `root` (separator-normalized
+/// prefix check), used to distinguish a genuinely outside-root path — for
+/// which no song-link entry can exist — from an inside-root path that
+/// merely failed to resolve.
+fn lexically_within_root(song_path: &str, root: &Path) -> bool {
+    let root_str = root.to_string_lossy().replace('\\', "/");
+    let root_str = root_str.trim_end_matches('/');
+    let path_str = song_path.replace('\\', "/");
+    match path_str.strip_prefix(root_str) {
+        Some(rest) => rest.starts_with('/'),
+        None => false,
+    }
+}
+
 /// Single-entry conditional removal under `preferences_write_lock`. When
 /// `expected_simfile_id` is given, the entry is removed only if it still
 /// points at that id. Idempotent: an absent entry reports `absent` without
@@ -401,6 +439,12 @@ pub(crate) const SONG_LINK_SET_CHANGED: &str = "changed";
 /// natively derived scope BEFORE anything is read or removed: a delayed
 /// remove landing after an account/workspace switch must never delete the
 /// new scope's entry (overlapping roots share relative path shapes).
+/// When the folder was deleted, moved, or became inaccessible, the
+/// canonical path cannot be resolved: the scoped entry is then located by
+/// strict lexical relative-path derivation, and an inside-root path that
+/// still cannot be resolved propagates an error instead of falsely
+/// reporting the entry absent (which would resurrect on refresh). A path
+/// lexically outside the root reports `absent`: no entry can exist for it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn remove_workspace_song_link_impl(
     data_dir: Option<&Path>,
@@ -413,9 +457,24 @@ pub(crate) async fn remove_workspace_song_link_impl(
     expected_simfile_id: Option<&str>,
 ) -> Result<String> {
     ensure_expected_song_link_scope(user_id, root, expected_user_id, expected_root)?;
-    let Ok(relative) = crate::api::relative_posix_path_within_workspace(song_path, root).await
-    else {
-        return Ok(SONG_LINK_ABSENT.to_string());
+    let relative = match crate::api::relative_posix_path_within_workspace(song_path, root).await {
+        Ok(relative) => relative,
+        Err(_) => match lexical_relative_posix_path(song_path, root) {
+            Some(relative) => relative,
+            // No entry can exist for a path outside this root (sets
+            // reject them): absence is truthful, not a guess.
+            None if !lexically_within_root(song_path, root) => {
+                return Ok(SONG_LINK_ABSENT.to_string());
+            }
+            // Inside the root lexically but unresolvable: never claim
+            // absence for an entry we could not look up.
+            None => {
+                return Err(DesktopError::Message(
+                    "Song path could not be resolved inside the workspace; link was not removed"
+                        .to_string(),
+                ));
+            }
+        },
     };
     let key = song_link_key(user_id, root, &relative);
     let _guard = lock_unpoisoned(preferences_write_lock());
@@ -468,6 +527,49 @@ pub(crate) async fn set_workspace_song_link_if_current_impl(
         .get(&key)
         .is_some_and(|current| current != simfile_id)
     {
+        return Ok(SONG_LINK_SET_CHANGED.to_string());
+    }
+    prefs.song_links.insert(key, simfile_id.to_string());
+    write_preferences_to(&path, &prefs)?;
+    if data_dir.is_some() {
+        try_remove_legacy(home);
+    }
+    Ok(SONG_LINK_SET.to_string())
+}
+
+/// Conditional single-entry set keyed on the association captured before
+/// the server write: writes `simfile_id` only when the current entry still
+/// equals that captured prior (absent when the prior is `None`). A newer
+/// association — or an explicit unlink that removed the captured entry
+/// while the confirmation was in flight — is preserved and reported
+/// `changed` instead of being silently overwritten or recreated.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn set_workspace_song_link_if_value_impl(
+    data_dir: Option<&Path>,
+    home: Option<&Path>,
+    user_id: &str,
+    root: &Path,
+    expected_user_id: &str,
+    expected_root: &Path,
+    song_path: &str,
+    simfile_id: &str,
+    expected_current_simfile_id: Option<&str>,
+) -> Result<String> {
+    ensure_expected_song_link_scope(user_id, root, expected_user_id, expected_root)?;
+    if simfile_id.trim().is_empty() {
+        return Err(DesktopError::Message("simfileId is required".to_string()));
+    }
+    let relative = crate::api::relative_posix_path_within_workspace(song_path, root).await?;
+    let key = song_link_key(user_id, root, &relative);
+    let _guard = lock_unpoisoned(preferences_write_lock());
+    let path = resolve_write_path_from(data_dir, home)?;
+    let mut prefs = read_preferences_from_dirs(data_dir, home);
+    let still_current = match (expected_current_simfile_id, prefs.song_links.get(&key)) {
+        (None, None) => true,
+        (Some(expected), Some(current)) => expected == current,
+        _ => false,
+    };
+    if !still_current {
         return Ok(SONG_LINK_SET_CHANGED.to_string());
     }
     prefs.song_links.insert(key, simfile_id.to_string());
@@ -588,6 +690,41 @@ pub async fn set_workspace_song_link_if_current(
         Path::new(&expected_workspace_root),
         &song_path,
         &simfile_id,
+    )
+    .await
+}
+
+/// Conditional scoped set used by backup-link confirmation: writes only
+/// when the device association still equals the one captured before the
+/// server write; see `set_workspace_song_link_if_value_impl`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn set_workspace_song_link_if_value(
+    song_path: String,
+    simfile_id: String,
+    expected_current_simfile_id: Option<String>,
+    expected_owner_id: String,
+    expected_workspace_root: String,
+    auth: tauri::State<'_, crate::auth::AuthState>,
+    workspace: tauri::State<'_, crate::workspace::WorkspaceRootState>,
+) -> Result<String> {
+    let user_id = auth
+        .current_user_id()
+        .await
+        .filter(|user_id| !user_id.is_empty())
+        .ok_or_else(|| DesktopError::Message("No authenticated session".to_string()))?;
+    let root = workspace.current()?;
+    let (data_dir, home) = resolve_dirs();
+    set_workspace_song_link_if_value_impl(
+        data_dir.as_deref(),
+        home.as_deref(),
+        &user_id,
+        &root,
+        &expected_owner_id,
+        Path::new(&expected_workspace_root),
+        &song_path,
+        &simfile_id,
+        expected_current_simfile_id.as_deref(),
     )
     .await
 }

@@ -15,6 +15,7 @@ const mockScope = vi.hoisted(() => {
 		userId: 'user-1',
 		path: '/ws',
 		subWorkspace: null as string | null,
+		treeStructure: [] as TreeNode[],
 		listeners,
 		emit: () => listeners.forEach((fire) => fire())
 	};
@@ -23,9 +24,19 @@ const mockScope = vi.hoisted(() => {
 vi.mock('../stores/workspaceStore', () => ({
 	workspaceStore: {
 		subscribe: vi.fn(
-			(cb: (s: { path: string; currentSubWorkspace: string | null }) => void) => {
+			(
+				cb: (s: {
+					path: string;
+					currentSubWorkspace: string | null;
+					treeStructure: TreeNode[];
+				}) => void
+			) => {
 				const fire = () =>
-					cb({ path: mockScope.path, currentSubWorkspace: mockScope.subWorkspace });
+					cb({
+						path: mockScope.path,
+						currentSubWorkspace: mockScope.subWorkspace,
+						treeStructure: mockScope.treeStructure
+					});
 				fire();
 				mockScope.listeners.push(fire);
 				return vi.fn();
@@ -59,6 +70,7 @@ const mockHost = vi.hoisted(() => ({
 	unlinkBackupFolder: vi.fn(),
 	setWorkspaceSongLink: vi.fn(),
 	setWorkspaceSongLinkIfCurrent: vi.fn(),
+	setWorkspaceSongLinkIfValue: vi.fn(),
 	removeWorkspaceSongLink: vi.fn(),
 	readWorkspaceSongLinks: vi.fn()
 }));
@@ -105,8 +117,10 @@ describe('linkingService discovery', () => {
 		mockScope.userId = 'user-1';
 		mockScope.path = '/ws';
 		mockScope.subWorkspace = null;
+		mockScope.treeStructure = [];
 		mockHost.setWorkspaceSongLink.mockResolvedValue(undefined);
 		mockHost.setWorkspaceSongLinkIfCurrent.mockResolvedValue('set');
+		mockHost.setWorkspaceSongLinkIfValue.mockResolvedValue('set');
 		mockHost.removeWorkspaceSongLink.mockResolvedValue('removed');
 	});
 
@@ -377,9 +391,10 @@ describe('linkingService discovery', () => {
 			folderId: 'folder-1',
 			replace: false
 		});
-		expect(mockHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
+		expect(mockHost.setWorkspaceSongLinkIfValue).toHaveBeenCalledWith(
 			'/ws/SongA',
 			'sim-9',
+			null,
 			'user-1',
 			'/ws'
 		);
@@ -398,7 +413,7 @@ describe('linkingService discovery', () => {
 		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
 		// A manual link landed while the server write was in flight: the
 		// conditional native write reports the newer association preserved.
-		mockHost.setWorkspaceSongLinkIfCurrent.mockResolvedValueOnce('changed');
+		mockHost.setWorkspaceSongLinkIfValue.mockResolvedValueOnce('changed');
 		const [candidate] = linkingService.buildCandidates(
 			[makeNode({})],
 			[result({ linkedSimfileId: 'sim-9' })],
@@ -407,9 +422,10 @@ describe('linkingService discovery', () => {
 		const ok = await linkingService.confirmCandidate(candidate);
 		// The server association landed; only the device write stood down.
 		expect(ok).toBe(true);
-		expect(mockHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
+		expect(mockHost.setWorkspaceSongLinkIfValue).toHaveBeenCalledWith(
 			'/ws/SongA',
 			'sim-9',
+			null,
 			'user-1',
 			'/ws'
 		);
@@ -419,6 +435,53 @@ describe('linkingService discovery', () => {
 			expect.anything()
 		);
 		expect(workspaceStore.removeDriveCandidate).toHaveBeenCalledWith('/ws/SongA');
+	});
+
+	it('batch confirmation does not recreate a device link unlinked during the server write', async () => {
+		// Batch-start association: device-only link sim-9 in the tree.
+		mockScope.treeStructure = [makeNode({ linkedSimFileId: 'sim-9' })];
+		mockHost.linkBackupFolder.mockImplementation(async () => {
+			// The user explicitly unlinks in SongDetails while the batch
+			// server write is pending: the device entry is removed.
+			mockScope.treeStructure = [makeNode({})];
+			return { success: true };
+		});
+		// Native conditional keyed on the captured prior: absent ≠ sim-9.
+		mockHost.setWorkspaceSongLinkIfValue.mockResolvedValueOnce('changed');
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({ linkedSimFileId: 'sim-9' })],
+			[result({})],
+			new Map()
+		);
+		const outcome = await linkingService.confirmCandidates([candidate], () => true);
+		expect(mockHost.setWorkspaceSongLinkIfValue).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-9',
+			'sim-9',
+			'user-1',
+			'/ws'
+		);
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		// The server association landed; only the device write stood down.
+		expect(outcome.linked).toEqual(['/ws/SongA']);
+	});
+
+	it('single confirmation captures the device association at entry', async () => {
+		mockScope.treeStructure = [makeNode({ linkedSimFileId: 'sim-9' })];
+		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({ linkedSimFileId: 'sim-9' })],
+			[result({ linkedSimfileId: 'sim-9' })],
+			new Map()
+		);
+		await linkingService.confirmCandidate(candidate);
+		expect(mockHost.setWorkspaceSongLinkIfValue).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-9',
+			'sim-9',
+			'user-1',
+			'/ws'
+		);
 	});
 
 	it('failed confirmation keeps the candidate, writes no device link, and surfaces the server error', async () => {
@@ -722,7 +785,7 @@ describe('linkingService discovery', () => {
 
 	it('switch during device persist: no store update and the batch stops', async () => {
 		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
-		mockHost.setWorkspaceSongLinkIfCurrent.mockImplementation(async () => {
+		mockHost.setWorkspaceSongLinkIfValue.mockImplementation(async () => {
 			mockScope.userId = 'user-2';
 			return 'set';
 		});
@@ -745,7 +808,7 @@ describe('linkingService discovery', () => {
 
 	it('device persist failure surfaces distinctly and applies no store state', async () => {
 		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
-		mockHost.setWorkspaceSongLinkIfCurrent.mockRejectedValue(new Error('disk full'));
+		mockHost.setWorkspaceSongLinkIfValue.mockRejectedValue(new Error('disk full'));
 		const [candidate] = linkingService.buildCandidates(
 			[makeNode({})],
 			[result({ linkedSimfileId: 'sim-9' })],
@@ -760,7 +823,7 @@ describe('linkingService discovery', () => {
 
 	it('device persist rejection after a switch is suppressed, not surfaced as disk failure', async () => {
 		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
-		mockHost.setWorkspaceSongLinkIfCurrent.mockImplementation(async () => {
+		mockHost.setWorkspaceSongLinkIfValue.mockImplementation(async () => {
 			mockScope.userId = 'user-2';
 			throw new Error('Song link was not saved because the account or workspace changed');
 		});

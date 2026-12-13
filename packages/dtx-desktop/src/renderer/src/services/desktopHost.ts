@@ -500,6 +500,26 @@ export const desktopHost = {
 			expectedWorkspaceRoot
 		}),
 
+	// Conditional confirm set: writes only when the current entry still
+	// equals the association captured before the server write
+	// (expectedCurrentSimfileId, null for absent). A newer association, or
+	// an explicit unlink that removed the captured entry, resolves
+	// 'changed' and is preserved — never overwritten or recreated.
+	setWorkspaceSongLinkIfValue: async (
+		songPath: string,
+		simfileId: string,
+		expectedCurrentSimfileId: string | null,
+		expectedOwnerId: string,
+		expectedWorkspaceRoot: string
+	): Promise<string> =>
+		await invokeHost<string>('set_workspace_song_link_if_value', {
+			songPath,
+			simfileId,
+			expectedCurrentSimfileId,
+			expectedOwnerId,
+			expectedWorkspaceRoot
+		}),
+
 	// Conditional remove: only deletes the entry when it still points at
 	// expectedSimfileId AND the natively derived scope still matches the
 	// initiating expected owner/root (native refuses otherwise).

@@ -115,6 +115,18 @@ export const invalidateRestoreOfferSet = (): void => {
 	beginRestoreOfferCollection();
 };
 
+/**
+ * Device association currently shown for a path (null when absent). Read
+ * before a confirmation's server write so the conditional native device
+ * write can distinguish "still the captured association" from a newer
+ * manual link or an explicit unlink that landed while the write flew.
+ */
+const deviceLinkPriorAtPath = (path: string): string | null => {
+	const nodes = linkingService.collectLoadedSongNodes(get(workspaceStore).treeStructure ?? []);
+	const node = nodes.find((n) => n.path === path);
+	return node?.linkedSimFileId ? String(node.linkedSimFileId) : null;
+};
+
 const modelsById = (): Map<string, SimfileModel> => {
 	const map = new Map<string, SimfileModel>();
 	for (const simFile of get(simFileStore).userSimFiles) {
@@ -318,11 +330,19 @@ export const linkingService = {
 	 * server write and again before the store updates: a switch while the
 	 * server request was pending must not produce the native device write
 	 * or any store mutation under the new context.
+	 * `options.expectedDeviceSimfileId` carries the device association
+	 * captured when the confirmation was initiated (batch start); when
+	 * omitted it is captured here, before the server write. The device
+	 * write is conditional on it still being current at write time.
 	 */
 	confirmCandidate: async (
 		candidate: DriveLinkCandidate,
 		folderId: string | null = candidate.folderId,
-		options: { replace?: boolean; isCurrent?: () => boolean } = {}
+		options: {
+			replace?: boolean;
+			isCurrent?: () => boolean;
+			expectedDeviceSimfileId?: string | null;
+		} = {}
 	): Promise<boolean> => {
 		const simfileId = candidate.linkedSimfileId ?? candidate.candidateSimfileId;
 		if (!simfileId || !folderId) return false;
@@ -343,6 +363,12 @@ export const linkingService = {
 		};
 		const staleScope = () =>
 			!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation);
+		// Captured before the server write: the conditional device write
+		// below only lands while the entry still equals this association.
+		const expectedDeviceId =
+			options.expectedDeviceSimfileId !== undefined
+				? options.expectedDeviceSimfileId
+				: deviceLinkPriorAtPath(candidate.path);
 		let linkResult: Awaited<ReturnType<typeof desktopHost.linkBackupFolder>>;
 		try {
 			linkResult = await desktopHost.linkBackupFolder({
@@ -374,15 +400,17 @@ export const linkingService = {
 		// it was pending: skip the native write and all store updates.
 		if (!isCurrent() || !scopeStillCurrent() || !isScopeGenerationCurrent(generation))
 			return false;
-		// Conditional device write: a same-scope manual link that landed
-		// while the server write was in flight (batch confirmations hold no
+		// Conditional device write, keyed on the captured association: a
+		// same-scope manual link OR an explicit unlink that landed while
+		// the server write was in flight (batch confirmations hold no
 		// per-song lock) is preserved natively and reported 'changed'
-		// instead of being overwritten by this older candidate snapshot.
+		// instead of being overwritten — or, for unlink, recreated.
 		let writeStatus: string;
 		try {
-			writeStatus = await desktopHost.setWorkspaceSongLinkIfCurrent(
+			writeStatus = await desktopHost.setWorkspaceSongLinkIfValue(
 				candidate.path,
 				simfileId,
+				expectedDeviceId,
 				expected.ownerId,
 				expected.workspacePath
 			);
@@ -435,6 +463,14 @@ export const linkingService = {
 		let stopped = false;
 		const generation = captureScopeGeneration();
 		const current = () => isCurrent() && isScopeGenerationCurrent(generation);
+		// Device associations captured at batch start: an explicit unlink
+		// landing before a candidate's own server write must not be
+		// recreated by that candidate's conditional device write.
+		const priorByPath = new Map(
+			linkingService
+				.collectLoadedSongNodes(get(workspaceStore).treeStructure ?? [])
+				.map((n) => [n.path, n.linkedSimFileId ? String(n.linkedSimFileId) : null])
+		);
 		for (const candidate of candidates) {
 			if (!linkingService.isBatchConfirmable(candidate)) continue;
 			if (!current()) {
@@ -444,7 +480,8 @@ export const linkingService = {
 			let ok = false;
 			try {
 				ok = await linkingService.confirmCandidate(candidate, candidate.folderId, {
-					isCurrent: current
+					isCurrent: current,
+					expectedDeviceSimfileId: priorByPath.get(candidate.path) ?? null
 				});
 			} catch {
 				// Device-persist failure surfaced distinctly: the candidate

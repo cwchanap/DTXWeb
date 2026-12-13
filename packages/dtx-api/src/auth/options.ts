@@ -1,6 +1,7 @@
 import type { BetterAuthOptions } from 'better-auth';
 import { bearer } from 'better-auth/plugins/bearer';
 import { deviceAuthorization, type TimeString } from 'better-auth/plugins/device-authorization';
+import { findUnexpectedDriveScopes } from './driveToken';
 
 export type AuthConfig = {
 	baseURL: string;
@@ -11,6 +12,13 @@ export type AuthConfig = {
 	cookiePrefix: string;
 	googleClientId: string;
 	googleClientSecret: string;
+	/**
+	 * Isolated-environment Drive consent gate (env
+	 * DRIVE_BACKUP_CONSENT_ENABLED). Gates which returned Drive scopes
+	 * the Google provider hook accepts: read-only only when on, none
+	 * when off. Defaults off (strictest) for callers without the env.
+	 */
+	driveBackupConsentEnabled?: boolean;
 };
 
 export const createAuthOptions = (config: AuthConfig): BetterAuthOptions => {
@@ -41,6 +49,24 @@ export const createAuthOptions = (config: AuthConfig): BetterAuthOptions => {
 				// Client additionalParams overrides are rejected at the
 				// Worker gate (index.ts driveConsentGateResponse).
 				includeGrantedScopes: false,
+				// Effective-grant boundary: requested scopes are not an upper
+				// bound on what the provider returns, and BA's callback
+				// persists tokens.scopes verbatim. This hook runs (and is
+				// awaited) before any account write in the callback/link
+				// paths; throwing rejects the flow with no credential
+				// persistence. `scope` itself is a reserved account field
+				// the hook cannot rewrite — rejection is the enforcement.
+				getAccountFields: async (tokens) => {
+					if (
+						findUnexpectedDriveScopes(
+							tokens.scopes,
+							config.driveBackupConsentEnabled ?? false
+						).length > 0
+					) {
+						throw new Error('Google returned unexpected Drive scopes.');
+					}
+					return undefined;
+				},
 				disableSignUp: true,
 				disableImplicitSignUp: true
 			}

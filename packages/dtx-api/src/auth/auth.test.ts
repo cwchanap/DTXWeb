@@ -74,7 +74,8 @@ describe('createAuth', () => {
 						clientId: env.GOOGLE_AUTH_CLIENT_ID,
 						clientSecret: env.GOOGLE_AUTH_CLIENT_SECRET,
 						accessType: 'offline',
-						includeGrantedScopes: false
+						includeGrantedScopes: false,
+						getAccountFields: expect.any(Function)
 					})
 				},
 				account: {

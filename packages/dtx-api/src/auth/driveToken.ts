@@ -70,6 +70,7 @@ type TokenResolution =
 			row: GoogleAccountRow;
 	  }
 	| { kind: 'authorization-rejected' }
+	| { kind: 'unexpected-scopes' }
 	| { kind: 'transient' };
 
 export type DriveTokenDeps = { fetchImpl?: DriveFetch };
@@ -83,6 +84,35 @@ export const parseStoredScopes = (scope: string | null | undefined): string[] =>
 
 export const hasDriveReadonlyScope = (scope: string | null | undefined): boolean =>
 	parseStoredScopes(scope).includes(DRIVE_READONLY_SCOPE);
+
+const DRIVE_SCOPE_PREFIX = 'https://www.googleapis.com/auth/drive';
+
+/**
+ * Drive scopes in an explicitly returned or stored scope list that this
+ * app must never accept: any `auth/drive*` scope other than the
+ * read-only one (and, when `allowReadonly` is false, the read-only
+ * scope itself). Non-Drive scopes are ignored — providers may return
+ * unrelated OIDC scopes legitimately. Accepts BA's parsed string[]
+ * form and the space/comma-joined string form used on Google token
+ * responses and stored rows. Membership of `drive.readonly` alone is
+ * not a boundary: a token carrying a broader Drive grant must be
+ * rejected even when read-only is also present.
+ */
+export const findUnexpectedDriveScopes = (
+	returned: string[] | string | null | undefined,
+	allowReadonly: boolean
+): string[] => {
+	const tokens = (
+		Array.isArray(returned)
+			? returned.flatMap((entry) => entry.split(/[\s,]+/))
+			: parseStoredScopes(returned)
+	).filter(Boolean);
+	return tokens.filter(
+		(token) =>
+			token.startsWith(DRIVE_SCOPE_PREFIX) &&
+			(token !== DRIVE_READONLY_SCOPE || !allowReadonly)
+	);
+};
 
 /**
  * Selects the owner's existing Google account row (never a caller-supplied
@@ -185,8 +215,17 @@ const attemptDirectRefresh = async (
 				refresh_token?: string;
 				expires_in?: number;
 				refresh_token_expires_in?: number;
+				scope?: string;
 			};
 			if (!data.access_token) return { kind: 'transient' };
+			// Effective-grant boundary: when Google explicitly returns the
+			// granted scope set on refresh, a broader Drive grant than the
+			// read-only scope this path exists for must never be persisted
+			// or used (stored scope metadata alone does not bound the
+			// refresh grant). An absent scope keeps the stored metadata.
+			if (findUnexpectedDriveScopes(data.scope, true).length > 0) {
+				return { kind: 'unexpected-scopes' };
+			}
 			const encryptedAccess = await setTokenUtil(data.access_token, ctx);
 			const encryptedRefresh = data.refresh_token
 				? await setTokenUtil(data.refresh_token, ctx)
@@ -376,7 +415,10 @@ export const runWithDriveToken = async <T>(
 	if (!row) return { kind: 'setup-required' };
 	const scopeOk = hasDriveReadonlyScope(row.scope);
 	const refreshOk = Boolean(row.refreshToken);
-	if (!scopeOk || !refreshOk) {
+	// Exclusion, not just membership: a stored scope carrying any broader
+	// Drive grant alongside (or instead of) read-only is not a usable
+	// read-only grant, whatever the metadata claims.
+	if (!scopeOk || !refreshOk || findUnexpectedDriveScopes(row.scope, true).length > 0) {
 		return {
 			kind: 'reconnect-required',
 			hasDriveReadonlyScope: scopeOk,
@@ -384,6 +426,13 @@ export const runWithDriveToken = async <T>(
 		};
 	}
 	const resolution = await resolveDriveToken(env, userId, row, deps);
+	if (resolution.kind === 'unexpected-scopes') {
+		return {
+			kind: 'reconnect-required',
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true
+		};
+	}
 	if (resolution.kind === 'authorization-rejected') {
 		return {
 			kind: 'reconnect-required',
@@ -430,6 +479,13 @@ export const runWithDriveToken = async <T>(
 	// the original row no longer matches the stored state and a refresh
 	// guarded by it could never persist.
 	const refreshed = await attemptDirectRefresh(env, resolution.row, deps);
+	if (refreshed.kind === 'unexpected-scopes') {
+		return {
+			kind: 'reconnect-required',
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true
+		};
+	}
 	if (refreshed.kind === 'authorization-rejected') {
 		return {
 			kind: 'reconnect-required',

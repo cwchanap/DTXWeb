@@ -118,6 +118,9 @@ describe('linkingService discovery', () => {
 		mockScope.path = '/ws';
 		mockScope.subWorkspace = null;
 		mockScope.treeStructure = [];
+		// Per-test opt-in: provenance tests resolve native device links;
+		// the default (undefined) exercises the shown-link fallback.
+		mockHost.readWorkspaceSongLinks.mockReset();
 		mockHost.setWorkspaceSongLink.mockResolvedValue(undefined);
 		mockHost.setWorkspaceSongLinkIfCurrent.mockResolvedValue('set');
 		mockHost.setWorkspaceSongLinkIfValue.mockResolvedValue('set');
@@ -316,6 +319,128 @@ describe('linkingService discovery', () => {
 
 		const candidates = await linkingService.discoverCandidates([node], () => true);
 		expect(candidates![0].candidateSimfileId).toBe('sim-own');
+	});
+
+	it('discover treats a server-restored tree link as absent, not a device conflict', async () => {
+		// The shown link exists only in memory (restored from the server
+		// by an earlier discovery); native song_links has no entry. When
+		// the server link has since changed, that is NOT a device
+		// conflict requiring explicit resolution.
+		const node = makeNode({ linkedSimFileId: 'sim-restored' });
+		mockHost.discoverBackupFolders.mockResolvedValue([
+			result({ linkedSimfileId: 'sim-server' })
+		]);
+		mockHost.readWorkspaceSongLinks.mockResolvedValue({});
+
+		const candidates = await linkingService.discoverCandidates([node], () => true);
+		expect(candidates![0].conflictSimfileId).toBeNull();
+		expect(candidates![0].linkedSimfileId).toBe('sim-server');
+	});
+
+	it('discover does not use a server-restored tree link as the device candidate id', async () => {
+		const node = makeNode({ linkedSimFileId: 'sim-restored' });
+		mockHost.discoverBackupFolders.mockResolvedValue([result()]);
+		mockHost.readWorkspaceSongLinks.mockResolvedValue({});
+		vi.spyOn(linkageCacheService, 'getLinkage').mockReturnValue({
+			linkedSimFileId: 'sim-v2',
+			linkedAt: '2026-01-01T00:00:00.000Z',
+			cloudSongData: { id: 'sim-v2' } as never
+		});
+		mockHost.simfileDriveBackup.mockResolvedValue(null);
+
+		const candidates = await linkingService.discoverCandidates([node], () => true);
+		// Native device links are empty, so the owner-validated v2 id is
+		// the candidate — not the in-memory restored id.
+		expect(candidates![0].candidateSimfileId).toBe('sim-v2');
+	});
+
+	it('discover owner-validates in parallel and caches successes across discoveries', async () => {
+		const nodes = [
+			makeNode({ name: 'A', path: '/ws/A' }),
+			makeNode({ name: 'B', path: '/ws/B' })
+		];
+		const v2 = new Map([
+			['/ws/A', 'sim-cache-a'],
+			['/ws/B', 'sim-cache-b']
+		]);
+		vi.spyOn(linkageCacheService, 'getLinkage').mockImplementation(
+			(path: string) =>
+				({
+					linkedSimFileId: v2.get(path),
+					linkedAt: '2026-01-01T00:00:00.000Z',
+					cloudSongData: { id: v2.get(path) }
+				}) as never
+		);
+		mockHost.discoverBackupFolders.mockResolvedValue([result(), result({ path: 'B' })]);
+		let inFlight = 0;
+		let maxInFlight = 0;
+		mockHost.simfileDriveBackup.mockImplementation(async () => {
+			inFlight += 1;
+			maxInFlight = Math.max(maxInFlight, inFlight);
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			inFlight -= 1;
+			return null;
+		});
+
+		const first = await linkingService.discoverCandidates(nodes, () => true);
+		expect(first).toHaveLength(2);
+		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(2);
+		expect(maxInFlight).toBe(2);
+
+		// A second discovery over the same tree (next load/expansion)
+		// reuses the cached owner validations instead of re-issuing calls.
+		const second = await linkingService.discoverCandidates(nodes, () => true);
+		expect(second).toHaveLength(2);
+		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(2);
+	});
+
+	it('confirmation keys the device write on the native prior, not a server-restored link', async () => {
+		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
+		// Shown tree link is server-restored only; native has no entry.
+		// Keying the conditional write on the shown id would miss the
+		// absent native entry and save nothing on the device.
+		mockHost.readWorkspaceSongLinks.mockResolvedValue({});
+		mockScope.treeStructure = [makeNode({ linkedSimFileId: 'sim-restored' })];
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({ linkedSimFileId: 'sim-restored' })],
+			[result({ folderId: 'folder-new', linkedSimfileId: 'sim-restored' })],
+			new Map()
+		);
+
+		const ok = await linkingService.confirmCandidate(candidate, 'folder-new', {
+			replace: true
+		});
+
+		expect(ok).toBe(true);
+		expect(mockHost.setWorkspaceSongLinkIfValue).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-restored',
+			null,
+			'user-1',
+			'/ws'
+		);
+	});
+
+	it('batch confirmation keys priors on native links, not shown restored links', async () => {
+		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
+		mockHost.readWorkspaceSongLinks.mockResolvedValue({});
+		mockScope.treeStructure = [makeNode({ linkedSimFileId: 'sim-restored' })];
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({})],
+			[result({ linkedSimfileId: 'sim-9' })],
+			new Map()
+		);
+
+		const outcome = await linkingService.confirmCandidates([candidate], () => true);
+
+		expect(outcome.linked).toEqual(['/ws/SongA']);
+		expect(mockHost.setWorkspaceSongLinkIfValue).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-9',
+			null,
+			'user-1',
+			'/ws'
+		);
 	});
 
 	it('discoverCandidates returns null when discovery fails (wrong account) and writes nothing', async () => {
@@ -1174,6 +1299,59 @@ describe('restore step (upgrade path)', () => {
 		expect(outcome.linked).toEqual([]);
 		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
 		expect(workspaceStore.setDriveRestoreCandidates).not.toHaveBeenCalled();
+	});
+
+	it('a collection still running does not stop an in-flight confirmation', async () => {
+		vi.spyOn(linkageCacheService, 'getLinkage').mockReturnValue({
+			linkedSimFileId: 'sim-collect-pending',
+			linkedAt: '2026-01-01T00:00:00.000Z',
+			cloudSongData: { id: 'sim-collect-pending' }
+		} as never);
+		let resolveConfirmValidation!: (value: unknown) => void;
+		let resolveCollectValidation!: (value: unknown) => void;
+		mockHost.simfileDriveBackup
+			.mockReturnValueOnce(
+				new Promise<unknown>((resolve) => {
+					resolveConfirmValidation = resolve;
+				}) as never
+			)
+			.mockReturnValueOnce(
+				new Promise<unknown>((resolve) => {
+					resolveCollectValidation = resolve;
+				}) as never
+			);
+
+		const pendingConfirm = linkingService.confirmRestoreCandidates([offer()]);
+		await vi.waitFor(() => expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(1));
+
+		// A background collection starts (e.g. a folder expansion) but is
+		// still validating when the confirmation finishes. Initiation
+		// alone must not supersede the confirmation: only a COMMITTED
+		// new offer set may stop it.
+		const pendingCollect = linkingService.collectRestoreCandidates(
+			[makeNode({ name: 'C', path: '/ws/C' })],
+			() => true
+		);
+		await vi.waitFor(() => expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(2));
+
+		resolveConfirmValidation({
+			simfileId: 'sim-a',
+			folderId: 'folder-a',
+			folderName: 'Folder A',
+			status: 'SETUP_REQUIRED'
+		});
+		const outcome = await pendingConfirm;
+		expect(outcome).toEqual({ linked: ['/ws/A'], failed: [], stopped: false });
+
+		// The collection then observes the confirmation's committed offer
+		// generation and discards itself without committing.
+		resolveCollectValidation({
+			simfileId: 'sim-collect-pending',
+			folderId: 'folder-c',
+			folderName: 'Folder C',
+			status: 'SETUP_REQUIRED'
+		});
+		await expect(pendingCollect).resolves.toBeNull();
 	});
 
 	it('invalidating the offer set during an in-flight native write blocks its state update', async () => {

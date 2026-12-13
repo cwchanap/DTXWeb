@@ -153,7 +153,11 @@ const eqOrNull = (column: Column, value: unknown): SQL => {
  * token, both expiries, updatedAt) — if a reset/reconnect changed the
  * row while the refresh was in flight (even a reconnect retaining the
  * same refresh token), the write is skipped and the stale result is
- * treated as transient, never as a usable grant. Tokens are handled
+ * treated as transient, never as a usable grant. The one exception is
+ * a concurrent refresh of the same grant winning the conditional
+ * update first: the winner's persisted token is re-read and reused
+ * only when scope/id-token are unchanged and the refresh token is
+ * unchanged or rotated to this call's minted token. Tokens are handled
  * in-memory only and never logged.
  */
 const attemptDirectRefresh = async (
@@ -219,9 +223,36 @@ const attemptDirectRefresh = async (
 						eqOrNull(authSchema.account.updatedAt, row.updatedAt)
 					)
 				)) as { meta?: { changes?: number } };
-			// Stale grant (reset/reconnect landed mid-refresh): do not
-			// restore or overwrite newer credential state.
-			if ((updated.meta?.changes ?? 0) === 0) return { kind: 'transient' };
+			// Conditional update missed. Two races land here: a concurrent
+			// refresh of the SAME grant won the update first, or a
+			// reset/reconnect superseded the grant mid-refresh. Re-read
+			// the row: only reuse the winner's token when the row still
+			// belongs to this grant — scope and id-token unchanged and
+			// the refresh token unchanged (or rotated to the token this
+			// call minted). A reset clears/replaces those fields and a
+			// reconnect rewrites scope/id-token, so both stay transient
+			// and never restore or overwrite newer credential state.
+			if ((updated.meta?.changes ?? 0) === 0) {
+				const current = await selectOwnedGoogleAccount(env, row.userId, row.id);
+				if (!current?.accessToken || !current.refreshToken) return { kind: 'transient' };
+				if (
+					current.scope !== row.scope ||
+					current.idToken !== row.idToken ||
+					!hasDriveReadonlyScope(current.scope)
+				) {
+					return { kind: 'transient' };
+				}
+				const sameRefreshToken =
+					current.refreshToken === row.refreshToken ||
+					current.refreshToken === encryptedRefresh ||
+					(data.refresh_token !== undefined &&
+						(await decryptOAuthToken(current.refreshToken, ctx)) ===
+							data.refresh_token);
+				if (!sameRefreshToken) return { kind: 'transient' };
+				const winnerToken = await decryptOAuthToken(current.accessToken, ctx);
+				if (!winnerToken) return { kind: 'transient' };
+				return { kind: 'token', accessToken: winnerToken, row: current };
+			}
 			// Carry the just-persisted snapshot forward: a follow-up
 			// refresh (401 retry) guards on the new stored state, not
 			// the pre-refresh snapshot it would no longer match.

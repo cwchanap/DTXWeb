@@ -489,18 +489,17 @@ export const workspaceService = {
 				}
 
 				// Re-read nodes so server conflicts compare against the
-				// just-applied device links. Merge mode (expansion) discovers
-				// over the ENTIRE loaded tree: a superseding request must
-				// cover everything the superseded one would have, otherwise
+				// just-applied device links. Discovery always covers the
+				// ENTIRE loaded tree, in both modes: a request must cover
+				// everything a superseded/newer one would have, otherwise
 				// the earlier expansion's songs never get candidates (and
-				// re-expanding will not retry — already loaded).
+				// re-expanding will not retry — already loaded). Filtering
+				// replace mode to its original paths lost exactly this
+				// race: a slow native read let a merge hydration from a
+				// folder expansion complete first, then the replace pass
+				// overwrote its candidates with only the original paths.
 				const currentTree = get(workspaceStore).treeStructure;
-				const currentSongNodes =
-					mode === 'merge'
-						? linkingService.collectLoadedSongNodes(currentTree)
-						: linkingService
-								.collectLoadedSongNodes(currentTree)
-								.filter((n) => paths.includes(n.path));
+				const currentSongNodes = linkingService.collectLoadedSongNodes(currentTree);
 				// Per-song link snapshot at discovery start: a link change
 				// landing while discovery is in flight (e.g. an unlink)
 				// invalidates that song's pending result below.

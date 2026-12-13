@@ -519,7 +519,11 @@ class DriveListFailure extends Error {
 	}
 }
 
-const DISCOVERY_MAX_PATHS = 1000;
+// Bounded well below 1,000: one invocation walks a Drive folder listing
+// per distinct path prefix, so a large batch could otherwise exceed the
+// Workers subrequest limit and never finish. Clients chunk larger
+// libraries into sequential requests of at most this many paths.
+const DISCOVERY_MAX_PATHS = 100;
 
 builder.queryField('discoverBackupFolders', (t) =>
 	t.field({

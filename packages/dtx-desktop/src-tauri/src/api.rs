@@ -107,8 +107,10 @@ const SIMFILE_DRIVE_BACKUP_QUERY: &str =
     include_str!("../graphql/drive-backup/simfile-drive-backup.graphql");
 
 /// API-side discovery path cap mirrored natively: larger batches are sent
-/// as sequential chunks, which must not mix server setting snapshots.
-const DISCOVERY_CHUNK_SIZE: usize = 1000;
+/// as sequential chunks, which must not mix server setting snapshots. The
+/// bound keeps one Worker invocation's folder listings well below the
+/// Workers subrequest limit even for deep, mostly-unique path prefixes.
+const DISCOVERY_CHUNK_SIZE: usize = 100;
 
 const LINK_BACKUP_FOLDER_MUTATION: &str =
     include_str!("../graphql/drive-backup/link-backup-folder.graphql");
@@ -1045,7 +1047,7 @@ pub(crate) async fn discover_backup_folders_impl_guarded(
             }
         }
     }
-    // The API rejects batches over 1,000 paths (DISCOVERY_MAX_PATHS), so
+    // The API rejects batches over 100 paths (DISCOVERY_MAX_PATHS), so
     // large libraries are sent as sequential chunks of at most that many —
     // one batched GraphQL request per chunk — and merged back by input index.
     // Reference snapshot: the optional expected pair is a strict lower

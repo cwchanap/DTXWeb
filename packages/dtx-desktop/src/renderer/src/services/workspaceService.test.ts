@@ -934,6 +934,77 @@ describe('WorkspaceService', () => {
 			expect(workspaceStore.setDriveCandidates).toHaveBeenCalledTimes(1);
 		});
 
+		it('replace-mode discovery covers songs loaded by a faster expansion merge', async () => {
+			mockAuthState.user = { id: 'user-1' };
+			const nodeA = { ...songNode, name: 'SongA', path: '/test/path/SongA' };
+			const nodeB = { ...songNode, name: 'SongB', path: '/test/path/SongB' };
+			const state = { ...loadedState, treeStructure: [nodeA] };
+			(workspaceStore.subscribe as any).mockImplementation((callback: any) => {
+				callback(state);
+				return vi.fn();
+			});
+			const candidateFor = (path: string) =>
+				({
+					path,
+					name: path.split('/').pop(),
+					status: 'UNIQUE',
+					folderId: 'folder-1',
+					folderName: 'Folder',
+					linkedSimfileId: `sim-${path}`,
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}) as never;
+			vi.mocked(linkingService.discoverCandidates).mockImplementation(
+				async (nodes: Array<{ path: string }>) =>
+					nodes.map((n) => candidateFor(n.path)) as never
+			);
+			// The replace pass's native read is slow; the expansion merge
+			// launched after it completes first.
+			const slowRead = createDeferred<Record<string, string>>();
+			host.readWorkspaceSongLinks.mockReturnValueOnce(slowRead.promise as never);
+
+			workspaceService.hydrateDriveLinks([nodeA], 'replace');
+			await vi.waitFor(() => expect(host.readWorkspaceSongLinks).toHaveBeenCalledTimes(1));
+
+			state.treeStructure = [nodeA, nodeB];
+			workspaceService.hydrateDriveLinks([nodeB], 'merge');
+			await vi.waitFor(() =>
+				expect(workspaceStore.setDriveCandidates).toHaveBeenCalledWith(
+					expect.arrayContaining([
+						expect.objectContaining({ path: '/test/path/SongA' }),
+						expect.objectContaining({ path: '/test/path/SongB' })
+					]),
+					2
+				)
+			);
+
+			// Now the slow replace pass resumes. It must discover over the
+			// whole current tree, not only its original [SongA] paths, or
+			// it overwrites the expansion's SongB candidate (and
+			// re-expanding the folder would not retry: already loaded).
+			slowRead.resolve({});
+			await vi.waitFor(() =>
+				expect(linkingService.discoverCandidates).toHaveBeenCalledTimes(2)
+			);
+			const replaceNodes = vi.mocked(linkingService.discoverCandidates).mock
+				.calls[1][0] as Array<{
+				path: string;
+			}>;
+			expect(replaceNodes.map((n) => n.path)).toEqual([
+				'/test/path/SongA',
+				'/test/path/SongB'
+			]);
+			await flushPromises();
+			expect(workspaceStore.setDriveCandidates).toHaveBeenLastCalledWith(
+				expect.arrayContaining([
+					expect.objectContaining({ path: '/test/path/SongA' }),
+					expect.objectContaining({ path: '/test/path/SongB' })
+				]),
+				2
+			);
+		});
+
 		it('merge-mode gated-off restore collection rebuilds offers for the whole loaded tree', async () => {
 			mockAuthState.user = { id: 'user-1' };
 			const nodeA = { ...songNode, name: 'SongA', path: '/test/path/SongA' };

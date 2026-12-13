@@ -12,6 +12,7 @@ import { Miniflare } from 'miniflare';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { betterAuth } from 'better-auth';
+import { setTokenUtil } from 'better-auth/oauth2';
 import { hashPassword } from 'better-auth/crypto';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { drizzle } from 'drizzle-orm/d1';
@@ -851,6 +852,49 @@ describe('Task 0 dummy-provider OAuth slice (real D1 + adapter)', () => {
 		expect(after!.access_token).toBe('reconnected-access-ciphertext');
 		expect(after!.refresh_token).toBe(keptRefreshCiphertext);
 		expect(after!.id_token).toBe('reconnected-id-token');
+	});
+
+	it('reuses the winner token when a concurrent refresh of the same grant persists first', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		await linkGoogleWithDriveScope(cookie);
+		const row = await googleRow(OWNER_ID);
+		// Expired access token: resolution takes the direct-refresh path.
+		await db
+			.prepare('UPDATE account SET access_token_expires_at = ? WHERE id = ?')
+			.bind(Date.now() - 60_000, row!.id)
+			.run();
+		tokenResponse = {
+			access_token: DUMMY_ACCESS_2,
+			token_type: 'Bearer',
+			expires_in: 3600
+		};
+		// A concurrent refresh of the same grant (e.g. discovery racing
+		// SongDetails on relaunch) persists its token while this call's
+		// refresh is in flight: same refresh ciphertext/scope/id-token,
+		// new access ciphertext + expiry. This call's conditional update
+		// must miss, then reuse the winner's token instead of dropping a
+		// valid grant as transient.
+		const tokenCtx = {
+			options: { account: { encryptOAuthTokens: true } },
+			secretConfig: env.BETTER_AUTH_SECRET
+		} as unknown as Parameters<typeof setTokenUtil>[1];
+		const winnerCiphertext = await setTokenUtil(DUMMY_ACCESS_3, tokenCtx);
+		onTokenEndpoint = async () => {
+			await db
+				.prepare(
+					'UPDATE account SET access_token = ?, access_token_expires_at = ? WHERE id = ?'
+				)
+				.bind(winnerCiphertext, Date.now() + 3_600_000, row!.id)
+				.run();
+		};
+
+		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({
+			status: 'ready',
+			hasUsableAccessToken: true
+		});
+		// The loser's minted token was not persisted over the winner's.
+		const after = await googleRow(OWNER_ID);
+		expect(after!.access_token).toBe(winnerCiphertext);
 	});
 
 	it('the Task 0 debug probe endpoint is removed in favor of the real GraphQL operations', async () => {

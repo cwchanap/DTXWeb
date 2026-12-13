@@ -435,6 +435,11 @@
 							<p class="font-medium">Google</p>
 							{#if !driveConsentEnabled}
 								<p class="text-sm text-slate-400">
+									{googleAccount
+										? 'Google is connected'
+										: 'Google is not connected'}
+								</p>
+								<p class="mt-1 text-sm text-slate-400">
 									Drive backup access is not enabled in this environment.
 								</p>
 							{:else if isCheckingDrive}

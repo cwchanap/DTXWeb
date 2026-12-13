@@ -1,26 +1,43 @@
 # HPA-1191 Task 0 — Drive OAuth gate runbook
 
-Status: code slice implemented and dummy-token tested. **Live gate blocked**
-(no isolated Google Cloud test project/credentials in this environment; see
-"Live gate checklist"). No production OAuth configuration was changed.
+Status: code slice implemented and dummy-token tested. **Live gate in
+progress** on pre-prod using the existing shared OAuth client with a
+dedicated throwaway test account (owner-approved deviation recorded
+below; see "Live gate checklist"). Done 2026-12-13: migration `0010`
+applied to pre-prod D1, API slice deployed to pre-prod (consent flags
+still `"false"`), one-time reset run and verified `remaining=0`.
+Remaining: throwaway account, pre-prod flag enable, consent smoke.
+No production OAuth configuration was changed.
 
 ## Recorded current configuration
 
 - `packages/dtx-api/wrangler.jsonc` lines 101 (production) and 168 (pre-prod)
   currently use the **same** Google OAuth client ID for both environments.
   A second client in the same project would not isolate consent screen,
-  Drive API enablement, or publishing status, so the gate requires a
-  separate Google Cloud **test project** (not done here — needs an owner
-  with Google Cloud Console access).
-- Exact redirect URI to register for an isolated test client:
+  Drive API enablement, or publishing status, so the design originally
+  required a separate Google Cloud **test project**.
+- **Decision (owner, 2026-12-13): reuse the existing shared client for
+  the live gate instead of provisioning a test project**, with a
+  dedicated throwaway Google account (matching pre-prod app user) as
+  the only test identity. Documented production impact: no Google
+  Console or Worker-secret changes (the existing client already serves
+  pre-prod sign-in, both secrets already set on the pre-prod worker);
+  every grant-affecting experiment (D1 reset is pre-prod-local; revoke/
+  deny tests; broader-scope pre-grant) applies only to the throwaway
+  account's grant to the shared client — production users' grants are
+  untouched as long as the throwaway account is no real user's Google
+  account. Consent-screen/publishing behavior measured is therefore
+  production's, not a Testing-mode project's.
+- Exact redirect URI (already registered on the shared client via
+  existing pre-prod sign-in):
   `https://api.pre-prod.dtx.hapadona.com/api/auth/callback/google`
   (Better Auth base URL + `/callback/google` for the `google` provider).
-- Console facts still to record when the test project is provisioned:
+- Console facts still to record for the existing shared client:
   user type (Internal/External), publishing status (Testing / In
   production), client ID, enabled APIs (Google Drive API), authorized
   scopes. External/Testing grants carrying Drive scopes expire their
-  refresh token after **seven days** — if the test project stays in
-  Testing, recurring reconnect (Account page → Reconnect Drive backup
+  refresh token after **seven days** — if the client is in Testing,
+  recurring reconnect (Account page → Reconnect Drive backup
   access) is the supported path, and HPA-1046 must not promise unattended
   publication beyond that expiry. In-production use requires verifying
   restricted-scope/personal-use eligibility for `drive.readonly`.
@@ -60,8 +77,10 @@ the design's pinned references (`account.ts`, `link-account.ts`, `utils.ts`):
 - `BETTER_AUTH_SECRET`: strong, stable, set as a Worker secret
   (`wrangler secret put BETTER_AUTH_SECRET --env pre-prod`), separate per
   environment, never in D1 or wrangler.jsonc vars.
-- `GOOGLE_AUTH_CLIENT_SECRET`: the test project's OAuth client secret,
-  distinct from `BETTER_AUTH_SECRET`, also a Worker secret.
+- `GOOGLE_AUTH_CLIENT_SECRET`: the shared OAuth client's secret
+  (existing-client gate path above), distinct from
+  `BETTER_AUTH_SECRET`, also a Worker secret. Already set on both
+  production and pre-prod workers; no change for the gate.
 - Secret loss: ciphertext becomes unreadable and sessions may be
   invalidated. Recovery is deliberate: run the credential reset below,
   then reconnect/sign in. No rotation infrastructure (by design).
@@ -156,16 +175,25 @@ consent, login hint = account email) → GraphQL `driveBackupStatus` (owner-only
 live-validated grant. Revoked/denied/wrong-account consent leaves it at
 `SETUP_REQUIRED`/`RECONNECT_REQUIRED`.
 
-## Live gate checklist (blocked — needs isolated test project + owner actions)
+## Live gate checklist (existing shared client + throwaway account)
 
-- [ ] Provision separate Google Cloud test project: OAuth web client +
-      secret, exact redirect URI above, Drive API enabled; record user type,
-      publishing status, client/redirect in this file.
-- [ ] Set per-env `BETTER_AUTH_SECRET` + test `GOOGLE_AUTH_CLIENT_SECRET`
-      Worker secrets; confirm no older previews share the isolated D1.
-- [ ] Deploy slice to isolated pre-prod D1; run reset + verify count 0; only then set
-      `DRIVE_BACKUP_CONSENT_ENABLED=true` (API) and
-      `PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED=true` (web) for pre-prod.
+- [x] Owner decision recorded above (shared client reuse, 2026-12-13);
+      no test project, Console, or secret changes.
+- [x] Migration `0010` applied to pre-prod D1 (2026-12-13, sole pending
+      migration; list verified empty afterwards).
+- [x] API slice deployed to pre-prod (flags still `"false"`); one-time
+      reset run on pre-prod D1 (1 Google row), verified `remaining=0`
+      with the row preserved.
+- [ ] Create the throwaway Google account and a matching-email pre-prod
+      app user (same email on both sides; `allowDifferentEmails: false`).
+      The throwaway account must not be any real user's Google account.
+- [ ] Record the existing client's Console facts in this file: user type,
+      publishing status, client ID, Drive API enabled.
+- [ ] Enable consent on pre-prod only, via deploy-time overrides (do not
+      commit `"true"` to `wrangler.jsonc`): API
+      `--var DRIVE_BACKUP_CONSENT_ENABLED:true`, web built with
+      `PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED=true`. Production stays
+      `"false"` everywhere.
       (The Task 0 debug probe endpoint and its `DRIVE_BACKUP_DEBUG_ENABLED`
       flag were removed in Task 1; use the GraphQL operations above.)
 - [ ] Matching-email test account: fresh consent after reset; nested synced
@@ -179,5 +207,7 @@ live-validated grant. Revoked/denied/wrong-account consent leaves it at
       (sanitized scope string/counts only — never token values).
 - [ ] Inspect sanitized persistence booleans/counts after consent and after
       refresh (encrypted, non-plaintext) — never token values in evidence.
-- [ ] Decide Testing (7-day refresh expiry, recurring reconnect) vs
-      In production eligibility before any production rollout.
+- [ ] Record the existing client's publishing status and its consequence:
+      Testing would mean 7-day refresh expiry + recurring reconnect;
+      In production requires restricted-scope/personal-use eligibility
+      for `drive.readonly`. Decide before any production rollout.

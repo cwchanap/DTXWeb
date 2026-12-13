@@ -72,6 +72,7 @@ const { mockDesktopHost, mockHostInvoke } = vi.hoisted(() => {
 			unlinkBackupFolder: vi.fn(),
 			setWorkspaceSongLink: vi.fn().mockResolvedValue(undefined),
 			setWorkspaceSongLinkIfCurrent: vi.fn().mockResolvedValue('set'),
+			setWorkspaceSongLinkIfValue: vi.fn().mockResolvedValue('set'),
 			removeWorkspaceSongLink: vi.fn().mockResolvedValue(undefined),
 			readWorkspaceSongLinks: vi.fn().mockResolvedValue({}),
 			openAccountDriveSettings: vi.fn().mockResolvedValue(undefined),

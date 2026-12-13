@@ -1423,3 +1423,202 @@ async fn song_link_set_refuses_mismatched_expected_scope() {
     .unwrap();
     assert_eq!(read.get(&song).map(String::as_str), Some("sim-1"));
 }
+
+#[tokio::test]
+async fn song_link_set_if_value_preserves_unlinked_and_newer_associations() {
+    let data = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    let song = root.path().join("SongA");
+    fs::create_dir_all(&song).unwrap();
+    let root = canonical_dir(root.path());
+    let song = song.to_string_lossy().into_owned();
+
+    // Absent prior, absent entry: the conditional set writes.
+    assert_eq!(
+        set_workspace_song_link_if_value_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            "sim-7",
+            None,
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_SET
+    );
+
+    // Absent prior, but a newer association now exists: preserved.
+    assert_eq!(
+        set_workspace_song_link_if_value_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            "sim-9",
+            None,
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_SET_CHANGED
+    );
+
+    // Captured prior still current: the conditional set writes.
+    assert_eq!(
+        set_workspace_song_link_if_value_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            "sim-9",
+            Some("sim-7"),
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_SET
+    );
+
+    // Explicit unlink landed during the pending confirmation: the entry
+    // is absent, but the captured prior was sim-9, so the older
+    // confirmation must not recreate it.
+    assert_eq!(
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            Some("sim-9"),
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_REMOVED
+    );
+    assert_eq!(
+        set_workspace_song_link_if_value_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            "sim-9",
+            Some("sim-9"),
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_SET_CHANGED
+    );
+    let read = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        std::slice::from_ref(&song),
+    )
+    .await
+    .unwrap();
+    assert!(read.is_empty(), "unlinked association was recreated");
+}
+
+#[tokio::test]
+async fn song_link_remove_succeeds_for_deleted_folder() {
+    let data = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    let song = root.path().join("SongA");
+    fs::create_dir_all(&song).unwrap();
+    let root = canonical_dir(root.path());
+    let song = song.to_string_lossy().into_owned();
+
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        "user-a",
+        &root,
+        &song,
+        "sim-9",
+    )
+    .await
+    .unwrap();
+
+    // The folder is deleted before the user unlinks: canonicalization
+    // fails, but the scoped entry is still removed (not reported absent).
+    fs::remove_dir_all(&song).unwrap();
+    assert_eq!(
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            Some("sim-other"),
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_CHANGED
+    );
+    assert_eq!(
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            Some("sim-9"),
+        )
+        .await
+        .unwrap(),
+        SONG_LINK_REMOVED
+    );
+
+    // Restoring the folder must not resurrect the removed link.
+    fs::create_dir_all(&song).unwrap();
+    let read = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        std::slice::from_ref(&song),
+    )
+    .await
+    .unwrap();
+    assert!(
+        read.is_empty(),
+        "removed link resurrected after folder restore"
+    );
+
+    // A path that cannot be resolved inside the workspace at all is a
+    // propagated failure, never a claimed absence.
+    let outside = root.join("..").join("Nowhere").join("SongX");
+    let outside = outside.to_string_lossy().into_owned();
+    assert!(remove_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        "user-a",
+        &root,
+        &outside,
+        Some("sim-9"),
+    )
+    .await
+    .is_err());
+}

@@ -483,6 +483,10 @@
 		// behind the panel's back (its confirmed-null must not survive):
 		// the store mutation seq folds into the token so it refetches.
 		const mutationSeq = $workspaceStore.driveLinkMutationSeq ?? 0;
+		// Same song/scope key as the last started lookup: this run is a
+		// refetch (mutation, setup-return, or failed-action recovery),
+		// not a selection change.
+		const sameKeyRefetch = backupFetchToken.startsWith(`${key}\u0000`);
 		const fetchToken = `${key}\u0000${statusRequestSeq}\u0000${statusRefreshSeq}\u0000${mutationSeq}`;
 		if (backupFetchToken === fetchToken) return;
 		const requestSeq = ++statusRequestSeq;
@@ -493,9 +497,12 @@
 		driveBackupNullKey = null;
 		confirmedNullSeq = -1;
 		driveBackupLookupPending = true;
-		// A new lookup supersedes any previous song/action error: never show
-		// the prior selection's error while this lookup is pending.
-		driveBackupError = null;
+		// A lookup for a different song/scope supersedes any previous
+		// error: never show the prior selection's error while it is
+		// pending. A same-key refetch keeps the last error (e.g. a
+		// rejected backup action that triggered this recovery lookup)
+		// visible until the fresh outcome below replaces it.
+		if (!sameKeyRefetch) driveBackupError = null;
 		// Initiating scope: every commit below is discarded when the
 		// owner/workspace changed while the request was in flight.
 		const requestOwnerId = currentOwnerId;
@@ -647,19 +654,30 @@
 		confirmedNullSeq = -1;
 		driveBackupLookupPending = false;
 		driveBackupError = null;
+		const selectionStillCurrent = () =>
+			selectionGeneration === selectionToken &&
+			song.path === targetPath &&
+			currentOwnerId === ownerAtStart &&
+			currentWorkspacePath === workspaceAtStart;
 		try {
-			return await action();
+			const ok = await action();
+			// The superseded lookup above never lands, and statusRequestSeq
+			// is not reactive — without a reactive bump the effect would
+			// not rerun and the panel would stay stuck (no key, no unlink
+			// control) even though the song is still linked. Restart the
+			// lookup on failure; success refetches via the mutation seq.
+			if (!ok && selectionStillCurrent()) statusRefreshSeq += 1;
+			return ok;
 		} catch (error) {
 			// A late failure must not leak onto a newly selected song or a
 			// new owner/workspace: only the initiating selection shows it.
-			if (
-				selectionGeneration === selectionToken &&
-				song.path === targetPath &&
-				currentOwnerId === ownerAtStart &&
-				currentWorkspacePath === workspaceAtStart
-			) {
+			if (selectionStillCurrent()) {
 				driveBackupError =
 					error instanceof Error ? error.message : 'Drive backup action failed';
+				// Same recovery as the false path: restart the lookup the
+				// supersede above discarded. The same-key refetch keeps
+				// this error visible until the fresh outcome lands.
+				statusRefreshSeq += 1;
 			}
 			return false;
 		} finally {

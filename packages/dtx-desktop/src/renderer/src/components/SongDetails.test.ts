@@ -4133,6 +4133,11 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 		await screen.findByText(/Linked to Drive backup folder/);
 		expect(screen.getByRole('button', { name: /Unlink Drive backup/i })).toBeInTheDocument();
+		// The rejection reason is independent of the fetch error: the
+		// successful recovery lookup does not wipe it.
+		expect(
+			screen.getByText(/not available under the current Drive backup root/i)
+		).toBeInTheDocument();
 
 		// The discarded pre-link lookup lands late and changes nothing.
 		pendingLookup.resolve(null);

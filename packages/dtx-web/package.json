@@ -21,13 +21,13 @@
 		"cf-typegen": "wrangler types --env-interface CloudflareBindings"
 	},
 	"devDependencies": {
-		"@cloudflare/workers-types": "^5.20261202.1",
+		"@cloudflare/workers-types": "^5.20261209.1",
 		"@graphql-codegen/cli": "^7.4.6",
 		"@graphql-codegen/typed-document-node": "^7.2.0",
 		"@graphql-codegen/typescript": "^6.1.0",
 		"@graphql-codegen/typescript-operations": "^6.2.0",
 		"@graphql-typed-document-node/core": "^3.2.0",
-		"@lucide/svelte": "^1.87.0",
+		"@lucide/svelte": "^1.90.0",
 		"@skeletonlabs/skeleton": "^3.1.2",
 		"@skeletonlabs/skeleton-svelte": "^1.2.3",
 		"@sveltejs/adapter-cloudflare": "^7.2.9",
@@ -50,7 +50,7 @@
 	"type": "module",
 	"dependencies": {
 		"@dtx/common": "*",
-		"better-auth": "1.7.29",
+		"better-auth": "1.7.30",
 		"dayjs": "^1.11.23",
 		"graphql": "^17.1.0",
 		"graphql-request": "^7.1.2",
@@ -62,7 +62,7 @@
 		"zod": "^4.6.7"
 	},
 	"optionalDependencies": {
-		"@rollup/rollup-linux-x64-gnu": "^4.70.0",
+		"@rollup/rollup-linux-x64-gnu": "^4.70.2",
 		"lightningcss-linux-x64-gnu": "^1.33.0"
 	}
 }

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { page } from '$app/stores';
 	import { replaceState } from '$app/navigation';
 	import { AlertCircle, CheckCircle2, Loader } from '@lucide/svelte';
@@ -385,9 +385,13 @@
 			cleanUrl.searchParams.delete('error_description');
 			cleanUrl.searchParams.delete('error_code');
 			// cleanUrl is a fully-resolved URL object; resolve() would
-			// double-prefix a configured base path.
+			// double-prefix a configured base path. Deferred past the
+			// hydration flush: calling replaceState synchronously in
+			// onMount rerenders mid-mount and crashes ($set on
+			// undefined), leaving providers stuck loading. Same fix as
+			// the login page.
 			// eslint-disable-next-line svelte/no-navigation-without-resolve
-			replaceState(cleanUrl, {});
+			void tick().then(() => replaceState(cleanUrl, {}));
 		}
 
 		// Identity-only callback while the Drive gate is off: restore the

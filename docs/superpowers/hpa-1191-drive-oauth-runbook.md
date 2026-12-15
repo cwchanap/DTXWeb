@@ -35,7 +35,16 @@ No production OAuth configuration was changed.
 - Console facts still to record for the existing shared client:
   user type (Internal/External), publishing status (Testing / In
   production), client ID, enabled APIs (Google Drive API), authorized
-  scopes. External/Testing grants carrying Drive scopes expire their
+  scopes. Observed 2026-12-15 during the gate: the client behaves as
+  **Testing / unverified for restricted scopes** — identity sign-in
+  works for anyone, but the `drive.readonly` consent is rejected with
+  `403 access_denied` ("app is currently being tested, and can only be
+  accessed by developer-approved testers") for accounts not listed as
+  test users. The throwaway gate account must be added under OAuth
+  consent screen → Test users. Production consequence: arbitrary users
+  cannot consent to `drive.readonly` until the app completes
+  verification for that restricted scope (In production) — a rollout
+  decision, not a code change. External/Testing grants carrying Drive scopes expire their
   refresh token after **seven days** — if the client is in Testing,
   recurring reconnect (Account page → Reconnect Drive backup
   access) is the supported path, and HPA-1046 must not promise unattended

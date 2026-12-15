@@ -16,6 +16,7 @@ export const createAuth = (env: Env) =>
 			googleClientId: env.GOOGLE_AUTH_CLIENT_ID,
 			googleClientSecret: env.GOOGLE_AUTH_CLIENT_SECRET,
 			driveBackupConsentEnabled: env.DRIVE_BACKUP_CONSENT_ENABLED === 'true',
+			allowSignUp: env.BETTER_AUTH_ALLOW_SIGN_UP === 'true',
 			secret: env.BETTER_AUTH_SECRET
 		}),
 		database: drizzleAdapter(drizzle(env.DB, { schema: authSchema }), {

@@ -19,6 +19,14 @@ export type AuthConfig = {
 	 * when off. Defaults off (strictest) for callers without the env.
 	 */
 	driveBackupConsentEnabled?: boolean;
+	/**
+	 * Allow new-account sign-up (env BETTER_AUTH_ALLOW_SIGN_UP).
+	 * Pre-prod live-gate only: lets a fresh Google sign-in register.
+	 * Defaults off — production keeps sign-up disabled and accounts are
+	 * created out-of-band. Does NOT relax implicit linking to existing
+	 * accounts (disableImplicitLinking always stays on).
+	 */
+	allowSignUp?: boolean;
 };
 
 export const createAuthOptions = (config: AuthConfig): BetterAuthOptions => {
@@ -30,7 +38,7 @@ export const createAuthOptions = (config: AuthConfig): BetterAuthOptions => {
 		trustedOrigins: [trustedWebOrigin],
 		emailAndPassword: {
 			enabled: true,
-			disableSignUp: true
+			disableSignUp: !config.allowSignUp
 		},
 		// Token-returning routes stay disabled, and so does /account-info:
 		// Better Auth 1.7.29 shares the same unconditional refresh writer
@@ -67,8 +75,8 @@ export const createAuthOptions = (config: AuthConfig): BetterAuthOptions => {
 					}
 					return undefined;
 				},
-				disableSignUp: true,
-				disableImplicitSignUp: true
+				disableSignUp: !config.allowSignUp,
+				disableImplicitSignUp: !config.allowSignUp
 			}
 		},
 		account: {

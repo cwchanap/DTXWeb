@@ -21,6 +21,10 @@ export type Env = {
 	// every environment; enabled only for the authorized isolated env after
 	// encrypted writers deploy and the credential reset is verified.
 	DRIVE_BACKUP_CONSENT_ENABLED?: 'true' | 'false';
+	// Pre-prod live-gate only: allows new-account sign-up (email/password
+	// and first-time Google). Default off (absent = off) everywhere;
+	// production never sets it.
+	BETTER_AUTH_ALLOW_SIGN_UP?: 'true' | 'false';
 	BGM_M4A_GENERATION_ENABLED?: 'true' | 'false';
 	BGM_M4A_WORKFLOW?: Workflow<GenerateBgmM4aPayload>;
 	BGM_TRANSCODER?: DurableObjectNamespace;

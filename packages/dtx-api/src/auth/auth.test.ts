@@ -92,6 +92,40 @@ describe('createAuth', () => {
 		expect(auth.handler).toBeDefined();
 	});
 
+	it('disables sign-up by default and enables it only when the env gate is on', () => {
+		createAuth(makeEnv());
+
+		expect(authMocks.betterAuth).toHaveBeenCalledWith(
+			expect.objectContaining({
+				emailAndPassword: expect.objectContaining({ disableSignUp: true }),
+				socialProviders: {
+					google: expect.objectContaining({
+						disableSignUp: true,
+						disableImplicitSignUp: true
+					})
+				}
+			})
+		);
+
+		vi.clearAllMocks();
+		createAuth(makeEnv({ BETTER_AUTH_ALLOW_SIGN_UP: 'true' }));
+
+		expect(authMocks.betterAuth).toHaveBeenCalledWith(
+			expect.objectContaining({
+				emailAndPassword: expect.objectContaining({ disableSignUp: false }),
+				socialProviders: {
+					google: expect.objectContaining({
+						disableSignUp: false,
+						disableImplicitSignUp: false
+					})
+				},
+				account: expect.objectContaining({
+					accountLinking: expect.objectContaining({ disableImplicitLinking: true })
+				})
+			})
+		);
+	});
+
 	it('disables cross-subdomain cookies when the local domain is omitted', () => {
 		const env = makeEnv();
 		delete env.AUTH_COOKIE_DOMAIN;

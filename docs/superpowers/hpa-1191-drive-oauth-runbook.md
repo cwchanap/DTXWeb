@@ -184,9 +184,12 @@ live-validated grant. Revoked/denied/wrong-account consent leaves it at
 - [x] API slice deployed to pre-prod (flags still `"false"`); one-time
       reset run on pre-prod D1 (1 Google row), verified `remaining=0`
       with the row preserved.
-- [ ] Create the throwaway Google account and a matching-email pre-prod
-      app user (same email on both sides; `allowDifferentEmails: false`).
-      The throwaway account must not be any real user's Google account.
+- [x] Throwaway Google account created by the owner. Pre-prod app user
+      is created by first Google sign-in: sign-up is enabled on pre-prod
+      only via the `BETTER_AUTH_ALLOW_SIGN_UP=true` deploy-time var
+      (default off everywhere; production never sets it;
+      `disableImplicitLinking` stays on). The throwaway account is not
+      any real user's Google account.
 - [ ] Record the existing client's Console facts in this file: user type,
       publishing status, client ID, Drive API enabled.
 - [x] Enable consent on pre-prod only, via deploy-time runtime overrides

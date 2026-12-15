@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { browser } from '$app/environment';
 	import { page } from '$app/stores';
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { replaceState } from '$app/navigation';
 	import { Loader } from '@lucide/svelte';
 	import { authClient } from '$lib/auth/client';
@@ -87,9 +87,12 @@
 			cleanUrl.searchParams.delete('error');
 			cleanUrl.searchParams.delete('error_description');
 			// cleanUrl is a fully-resolved URL object; resolve() would
-			// double-prefix a configured base path.
+			// double-prefix a configured base path. Deferred past the
+			// hydration flush: calling replaceState synchronously in
+			// onMount rerenders mid-mount and crashes ($set on
+			// undefined), leaving the page stuck on the spinner.
 			// eslint-disable-next-line svelte/no-navigation-without-resolve
-			replaceState(cleanUrl, {});
+			void tick().then(() => replaceState(cleanUrl, {}));
 		}
 
 		const rawNext = params.get('next');

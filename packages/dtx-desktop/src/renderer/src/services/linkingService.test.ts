@@ -759,6 +759,59 @@ describe('linkingService discovery', () => {
 		expect(linkingService.isBatchConfirmable(rediscoveredB)).toBe(false);
 	});
 
+	it('batch rejects a rediscovered row that no longer matches the original folder and target', async () => {
+		const nodes = [
+			makeNode({ linkedSimFileId: 'sim-1' }),
+			makeNode({ name: 'B', path: '/ws/B', linkedSimFileId: 'sim-9' })
+		];
+		mockScope.treeStructure = nodes;
+		mockHost.readWorkspaceSongLinks.mockResolvedValue({
+			'/ws/SongA': 'sim-1',
+			'/ws/B': 'sim-9'
+		});
+		const candidates = linkingService.buildCandidates(
+			nodes,
+			[
+				result({ linkedSimfileId: 'sim-1' }),
+				result({ path: 'B', folderId: 'folder-b', linkedSimfileId: 'sim-9' })
+			],
+			new Map()
+		);
+		mockScope.driveCandidates = [...candidates];
+		mockHost.unlinkBackupFolder.mockResolvedValue(true);
+		mockHost.linkBackupFolder.mockImplementation(async ({ simfileId }) => {
+			if (simfileId === 'sim-1') {
+				// B is unlinked while A's write is pending; rediscovery then adds
+				// the same path back as an unlinked unique row with no target id.
+				const unlinkOutcome = await linkingService.unlinkDriveFolder({
+					path: '/ws/B',
+					linkedSimFileId: 'sim-9'
+				});
+				expect(unlinkOutcome).toBe('removed');
+				mockScope.driveCandidates = [
+					mockScope.driveCandidates![0],
+					{
+						...candidates[1],
+						linkedSimfileId: null,
+						candidateSimfileId: null,
+						conflictSimfileId: null
+					}
+				];
+			}
+			return { success: true };
+		});
+
+		const outcome = await linkingService.confirmCandidates(candidates, () => true);
+
+		expect(outcome).toEqual({ linked: ['/ws/SongA'], failed: ['/ws/B'], stopped: false });
+		expect(mockHost.linkBackupFolder).toHaveBeenCalledTimes(1);
+		expect(mockHost.linkBackupFolder).toHaveBeenCalledWith({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			replace: false
+		});
+	});
+
 	it('single confirmation captures the device association at entry', async () => {
 		mockScope.treeStructure = [makeNode({ linkedSimFileId: 'sim-9' })];
 		mockHost.linkBackupFolder.mockResolvedValue({ success: true });

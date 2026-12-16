@@ -39,6 +39,14 @@ impl Drop for HomeEnvGuard {
     }
 }
 
+/// Full internal snapshot for persistence-invariant assertions. The
+/// `read_preferences` command is deliberately layout-only; scoped link maps
+/// remain internal and are inspected through the storage helpers here.
+fn read_full_preferences() -> Preferences {
+    let (data_dir, home) = resolve_dirs();
+    read_preferences_from_dirs(data_dir.as_deref(), home.as_deref())
+}
+
 #[test]
 fn read_missing_file_returns_defaults() {
     let dir = TempDir::new().unwrap();
@@ -286,11 +294,9 @@ fn write_score_song_links_preserves_existing_ui_prefs() {
     let _home = HomeEnvGuard::replace(dir.path());
 
     // First, write UI prefs via write_preferences.
-    write_preferences(Preferences {
+    write_preferences(LayoutPreferences {
         detail_pane_width: 500.0,
         detail_pane_visible: false,
-        score_links: HashMap::new(),
-        song_links: HashMap::new(),
     })
     .expect("write prefs");
 
@@ -299,10 +305,54 @@ fn write_score_song_links_preserves_existing_ui_prefs() {
     let links = HashMap::from([("k".to_string(), "v".to_string())]);
     write_score_song_links(links).expect("write links");
 
-    let prefs = read_preferences();
+    let prefs = read_full_preferences();
     assert_eq!(prefs.detail_pane_width, 500.0);
     assert!(!prefs.detail_pane_visible);
     assert_eq!(prefs.score_links.get("k").map(String::as_str), Some("v"));
+}
+
+#[test]
+fn layout_preferences_commands_hide_and_preserve_link_maps() {
+    let _guard = home_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDir::new().unwrap();
+    let _home = HomeEnvGuard::replace(dir.path());
+    let data_dir = dirs::data_dir().expect("data_dir under temp HOME");
+    let path = preferences_path(&data_dir);
+    write_preferences_to(
+        &path,
+        &Preferences {
+            detail_pane_width: 500.0,
+            detail_pane_visible: false,
+            score_links: HashMap::from([("score-key".to_string(), "7".to_string())]),
+            song_links: HashMap::from([("song-key".to_string(), "sim-1".to_string())]),
+        },
+    )
+    .unwrap();
+
+    let layout = read_preferences();
+    let serialized = serde_json::to_value(&layout).unwrap();
+    assert_eq!(serialized["detailPaneWidth"], 500.0);
+    assert_eq!(serialized["detailPaneVisible"], false);
+    assert!(serialized.get("scoreLinks").is_none());
+    assert!(serialized.get("songLinks").is_none());
+
+    write_preferences(LayoutPreferences {
+        detail_pane_width: 550.0,
+        detail_pane_visible: true,
+    })
+    .expect("write layout preferences");
+
+    let stored = read_preferences_from(&path);
+    assert_eq!(stored.detail_pane_width, 550.0);
+    assert!(stored.detail_pane_visible);
+    assert_eq!(
+        stored.score_links.get("score-key").map(String::as_str),
+        Some("7")
+    );
+    assert_eq!(
+        stored.song_links.get("song-key").map(String::as_str),
+        Some("sim-1")
+    );
 }
 
 #[test]
@@ -320,8 +370,7 @@ fn write_score_song_links_clear_all_with_empty_map() {
     );
 
     // Clear-all: write an empty map. This must actually clear, not silently
-    // restore the old links (regression: write_preferences merges empty
-    // score_links with on-disk links, turning a clear into a no-op).
+    // restore the old links.
     write_score_song_links(HashMap::new()).expect("clear links");
     assert!(
         read_score_song_links().is_empty(),
@@ -330,14 +379,14 @@ fn write_score_song_links_clear_all_with_empty_map() {
 }
 
 /// Stress test for the `preferences_write_lock` invariant: concurrent
-/// `write_preferences` (UI layout saves that merge to preserve score_links)
-/// and `write_score_song_links` (score-link replaces) must not lose updates.
+/// `write_preferences` (UI layout saves) and `write_score_song_links`
+/// (score-link replaces) must not lose updates.
 ///
 /// Without the write lock, the classic lost-update race is:
 ///   1. write_preferences reads on-disk prefs (score_links = old)
 ///   2. write_score_song_links reads old prefs, sets new links, writes
-///   3. write_preferences merges (empty score_links → preserve old from step 1),
-///      writes stale score_links → clobbers step 2's new links
+///   3. write_preferences writes back the stale score_links snapshot from
+///      step 1 → clobbers step 2's new links
 ///
 /// With the lock, each RMW is a critical section so both the UI prefs and the
 /// score links from the respective last writes always survive. A barrier
@@ -354,11 +403,9 @@ fn concurrent_write_preferences_and_score_links_no_lost_updates() {
     let _home = HomeEnvGuard::replace(dir.path());
 
     // Seed: UI prefs + one score link.
-    write_preferences(Preferences {
+    write_preferences(LayoutPreferences {
         detail_pane_width: 400.0,
         detail_pane_visible: true,
-        score_links: HashMap::new(),
-        song_links: HashMap::new(),
     })
     .expect("seed prefs");
     write_score_song_links(HashMap::from([("seed".to_string(), "1".to_string())]))
@@ -371,15 +418,12 @@ fn concurrent_write_preferences_and_score_links_no_lost_updates() {
     let handle_a = std::thread::spawn(move || {
         barrier_a.wait();
         for i in 0..ITERATIONS {
-            write_preferences(Preferences {
+            write_preferences(LayoutPreferences {
                 // Vary width so each write is distinguishable; the last writer's
-                // width is what we assert below. Empty score_links triggers the
-                // merge that preserves on-disk links — the exact path that
-                // clobbers a concurrent write_score_song_links without the lock.
+                // width is what we assert below. Every layout write re-reads and
+                // preserves the on-disk links inside the lock.
                 detail_pane_width: 400.0 + (i as f64),
                 detail_pane_visible: true,
-                score_links: HashMap::new(),
-                song_links: HashMap::new(),
             })
             .expect("write_preferences in thread A");
         }
@@ -402,12 +446,12 @@ fn concurrent_write_preferences_and_score_links_no_lost_updates() {
     handle_b.join().expect("thread B panicked");
 
     // Both writers preserve the other's field:
-    //   write_preferences merges (preserves score_links)
+    //   write_preferences preserves score_links
     //   write_score_song_links reads current prefs (preserves UI prefs)
     // So the final state must carry BOTH the last width AND the last links.
     // Without the lock, a stale write_preferences could clobber the latest
     // score_links with an earlier read's snapshot.
-    let prefs = read_preferences();
+    let prefs = read_full_preferences();
     // Width must be > the seed 400.0 — i.e., at least one write_preferences
     // landed after the seed and was not clobbered by a stale
     // write_score_song_links that read the seed width. (write_score_song_links
@@ -562,16 +606,14 @@ fn write_migrates_legacy_to_new_path_and_removes_legacy() {
     .unwrap();
 
     // Read should fall back to the legacy path.
-    let prefs = read_preferences();
+    let prefs = read_full_preferences();
     assert_eq!(prefs.detail_pane_width, 480.0);
     assert_eq!(prefs.score_links.get("old").map(String::as_str), Some("1"));
 
     // Write should go to the new path and remove the legacy file.
-    write_preferences(Preferences {
+    write_preferences(LayoutPreferences {
         detail_pane_width: 500.0,
         detail_pane_visible: true,
-        score_links: HashMap::new(), // empty → merge preserves legacy links
-        song_links: HashMap::new(),
     })
     .expect("write preferences");
 
@@ -584,7 +626,7 @@ fn write_migrates_legacy_to_new_path_and_removes_legacy() {
     );
 
     // Data preserved: the merged score_links from the legacy file survive.
-    let migrated = read_preferences();
+    let migrated = read_full_preferences();
     assert_eq!(migrated.detail_pane_width, 500.0);
     assert_eq!(
         migrated.score_links.get("old").map(String::as_str),
@@ -1015,7 +1057,7 @@ async fn song_link_writers_preserve_layout_and_score_links() {
     )
     .await
     .unwrap();
-    let prefs = read_preferences();
+    let prefs = read_full_preferences();
     assert_eq!(prefs.detail_pane_width, 500.0);
     assert!(!prefs.detail_pane_visible);
     assert_eq!(
@@ -1024,15 +1066,13 @@ async fn song_link_writers_preserve_layout_and_score_links() {
     );
     assert_eq!(prefs.song_links.len(), 1);
 
-    // The UI layout writer (empty maps) preserves both link maps.
-    write_preferences(Preferences {
+    // The UI layout writer preserves both link maps.
+    write_preferences(LayoutPreferences {
         detail_pane_width: 550.0,
         detail_pane_visible: true,
-        score_links: HashMap::new(),
-        song_links: HashMap::new(),
     })
     .unwrap();
-    let prefs = read_preferences();
+    let prefs = read_full_preferences();
     assert_eq!(
         prefs.score_links.get("score-key").map(String::as_str),
         Some("7")
@@ -1041,7 +1081,7 @@ async fn song_link_writers_preserve_layout_and_score_links() {
 
     // The score-link writer likewise preserves song_links.
     write_score_song_links(HashMap::from([("score-2".to_string(), "8".to_string())])).unwrap();
-    let prefs = read_preferences();
+    let prefs = read_full_preferences();
     assert_eq!(prefs.song_links.len(), 1);
     assert_eq!(prefs.detail_pane_width, 550.0);
 }
@@ -1064,11 +1104,9 @@ fn song_link_concurrent_layout_and_entry_writes_lose_no_entries() {
     let data_dir_a = data_dir.clone();
     let handle_a = std::thread::spawn(move || {
         for i in 0..50 {
-            write_preferences(Preferences {
+            write_preferences(LayoutPreferences {
                 detail_pane_width: 400.0 + (i as f64),
                 detail_pane_visible: true,
-                score_links: HashMap::new(),
-                song_links: HashMap::new(),
             })
             .expect("write_preferences");
         }
@@ -1101,7 +1139,7 @@ fn song_link_concurrent_layout_and_entry_writes_lose_no_entries() {
     handle_b.join().expect("song-link thread");
 
     // Every distinct single-entry write survived the concurrent layout RMWs.
-    let prefs = read_preferences();
+    let prefs = read_full_preferences();
     assert_eq!(
         prefs.song_links.len(),
         song_paths.len(),

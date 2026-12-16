@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import type { TreeNode } from '../stores/workspaceStore';
@@ -3196,6 +3196,27 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 	});
 
+	it('expired-session status and unlink errors are not proof of non-ownership', async () => {
+		mockDesktopHost.simfileDriveBackup.mockRejectedValue(
+			new Error('UNAUTHENTICATED: Authentication required')
+		);
+		mockDesktopHost.unlinkBackupFolder.mockRejectedValue(
+			new Error('UNAUTHENTICATED: Authentication required')
+		);
+		render(SongDetails, { props: { song: linkedSong() } });
+		expect(
+			await screen.findByText(/Could not verify Drive backup status/i)
+		).toBeInTheDocument();
+
+		await fireEvent.click(await screen.findByRole('button', { name: /Unlink Drive backup/i }));
+
+		await waitFor(() => {
+			expect(mockDesktopHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-1');
+		});
+		expect(mockDesktopHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+	});
+
 	it('definitive non-owned status error removes only the device link without a server unlink', async () => {
 		mockDesktopHost.simfileDriveBackup.mockRejectedValue(new Error('FORBIDDEN: Forbidden'));
 		render(SongDetails, { props: { song: linkedSong() } });
@@ -3855,6 +3876,42 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 	});
 
+	it('ambiguous choices with identical names show folder ids and open each distinct folder', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue(null);
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'AMBIGUOUS',
+					folderId: null,
+					folderName: null,
+					linkedSimfileId: null,
+					candidates: [
+						{ folderId: 'folder-one', folderName: 'Café', linkedSimfileId: null },
+						{ folderId: 'folder-two', folderName: 'Café', linkedSimfileId: null }
+					],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		};
+		render(SongDetails, { props: { song: linkedSong() } });
+
+		for (const folderId of ['folder-one', 'folder-two']) {
+			const idText = await screen.findByText(folderId);
+			const row = idText.closest('div');
+			expect(row).not.toBeNull();
+			await fireEvent.click(
+				within(row as HTMLElement).getByRole('button', { name: 'Open backup folder' })
+			);
+			expect(mockDesktopHost.openExternalUrl).toHaveBeenLastCalledWith(
+				`https://drive.google.com/drive/folders/${folderId}`
+			);
+		}
+	});
+
 	it('ambiguous discovery keeps device-link removal for a confirmed-null record', async () => {
 		mockDesktopHost.simfileDriveBackup.mockResolvedValue(null);
 		workspaceState = {
@@ -3932,6 +3989,48 @@ describe('SongDetails – Drive backup panel', () => {
 				replace: true
 			});
 		});
+	});
+
+	it('stale relink choices with identical names show folder ids and open each distinct folder', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-old',
+			folderName: 'Old Folder',
+			status: 'STALE'
+		});
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'AMBIGUOUS',
+					folderId: null,
+					folderName: null,
+					linkedSimfileId: null,
+					candidates: [
+						{ folderId: 'folder-one', folderName: 'Café', linkedSimfileId: null },
+						{ folderId: 'folder-two', folderName: 'Café', linkedSimfileId: null }
+					],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		};
+		render(SongDetails, { props: { song: linkedSong() } });
+		await screen.findByText(/Drive backup folder is no longer available/);
+
+		for (const folderId of ['folder-one', 'folder-two']) {
+			const idText = await screen.findByText(folderId);
+			const row = idText.closest('div');
+			expect(row).not.toBeNull();
+			await fireEvent.click(
+				within(row as HTMLElement).getByRole('button', { name: 'Open backup folder' })
+			);
+			expect(mockDesktopHost.openExternalUrl).toHaveBeenLastCalledWith(
+				`https://drive.google.com/drive/folders/${folderId}`
+			);
+		}
 	});
 
 	it('manual folder ID/URL links the selected record and opens the validated folder', async () => {
@@ -4331,6 +4430,56 @@ describe('SongDetails – Drive backup panel', () => {
 				simfileId: 'sim-1',
 				folderId: 'folder-2',
 				replace: true
+			});
+		});
+	});
+
+	it('an ordinary link while the current song lookup is pending never inherits replace permission from the previous song', async () => {
+		const pendingBStatus = deferred<null>();
+		mockDesktopHost.simfileDriveBackup
+			.mockResolvedValueOnce({
+				simfileId: 'sim-1',
+				folderId: 'folder-a',
+				folderName: 'Folder A',
+				status: 'LINKED'
+			})
+			.mockReturnValueOnce(pendingBStatus.promise);
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/SongB',
+					name: 'SongB',
+					status: 'UNIQUE',
+					folderId: 'folder-b',
+					folderName: 'SongB',
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		};
+		const songA = linkedSong();
+		const songB = makeNode('SongB', '/test/SongB', {
+			containsDtxFiles: true,
+			linkedSimFileId: 'sim-2',
+			linkedSimFile: { ...makeLinkedSimFile(), id: 2 } as never
+		});
+		const view = render(SongDetails, { props: { song: songA } });
+		await screen.findByText(/Linked to Drive backup folder/);
+
+		await view.rerender({ props: { song: songB } });
+		await waitFor(() => {
+			expect(mockDesktopHost.simfileDriveBackup).toHaveBeenCalledWith('sim-2');
+		});
+		await fireEvent.click(await screen.findByRole('button', { name: /^Link folder$/i }));
+
+		await waitFor(() => {
+			expect(mockDesktopHost.linkBackupFolder).toHaveBeenCalledWith({
+				simfileId: 'sim-2',
+				folderId: 'folder-b',
+				replace: false
 			});
 		});
 	});

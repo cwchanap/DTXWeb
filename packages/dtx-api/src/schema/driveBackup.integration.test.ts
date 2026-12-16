@@ -39,6 +39,7 @@ const writeGuardHook = vi.hoisted(() => ({
 		await hook(kind);
 	}
 }));
+const ownerLookupHook = vi.hoisted(() => ({ failNext: false }));
 vi.mock('../db/queries', async () => {
 	const actual = await vi.importActual<typeof import('../db/queries')>('../db/queries');
 	return {
@@ -48,6 +49,13 @@ vi.mock('../db/queries', async () => {
 		) => {
 			await writeGuardHook.run('settings');
 			return actual.upsertDriveBackupSettings(...args);
+		},
+		getSimfileOwner: async (...args: Parameters<typeof actual.getSimfileOwner>) => {
+			if (ownerLookupHook.failNext) {
+				ownerLookupHook.failNext = false;
+				throw new Error('forced ownership lookup failure');
+			}
+			return actual.getSimfileOwner(...args);
 		},
 		setSimfileDriveSource: async (...args: Parameters<typeof actual.setSimfileDriveSource>) => {
 			await writeGuardHook.run('link');
@@ -312,6 +320,7 @@ const insertSimfile = async (
 const seedAll = async (): Promise<void> => {
 	driveFetchHook = null;
 	chartInsertHook.hook = null;
+	ownerLookupHook.failNext = false;
 	await db.batch([
 		db.prepare('DELETE FROM drive_backup_settings'),
 		db.prepare('DELETE FROM simfiles'),
@@ -1146,6 +1155,38 @@ describe('unlinkBackupFolder', () => {
 		expect((await simfileDbRow(linkedSongId)).google_drive_source_folder_id).toBe('song-1');
 		const missing = await unlinkFolder(ctxFor(OWNER_ID), 999999);
 		expect(missing.errors?.[0]?.extensions?.code).toBe('NOT_FOUND');
+	});
+
+	it('distinguishes an expired session from a verified ownership mismatch for reads and unlinks', async () => {
+		const anonymousRead = await runQuery(ctxFor(null), {
+			query: `{ simfileDriveBackup(simfileId: "${linkedSongId}") { ${BACKUP_FIELDS} } }`
+		});
+		expect(anonymousRead.errors?.[0]?.extensions?.code).toBe('UNAUTHENTICATED');
+
+		const anonymousUnlink = await unlinkFolder(ctxFor(null), linkedSongId);
+		expect(anonymousUnlink.errors?.[0]?.extensions?.code).toBe('UNAUTHENTICATED');
+		expect((await simfileDbRow(linkedSongId)).google_drive_source_folder_id).toBe('song-1');
+
+		const nonOwnerRead = await runQuery(ctxFor(OTHER_ID), {
+			query: `{ simfileDriveBackup(simfileId: "${linkedSongId}") { ${BACKUP_FIELDS} } }`
+		});
+		expect(nonOwnerRead.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
+		const nonOwnerUnlink = await unlinkFolder(ctxFor(OTHER_ID), linkedSongId);
+		expect(nonOwnerUnlink.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
+		expect((await simfileDbRow(linkedSongId)).google_drive_source_folder_id).toBe('song-1');
+	});
+
+	it('lookup failures are UNAVAILABLE, not proof of an ownership mismatch', async () => {
+		ownerLookupHook.failNext = true;
+		const read = await runQuery(ctxFor(OWNER_ID), {
+			query: `{ simfileDriveBackup(simfileId: "${linkedSongId}") { ${BACKUP_FIELDS} } }`
+		});
+		expect(read.errors?.[0]?.extensions?.code).toBe('UNAVAILABLE');
+
+		ownerLookupHook.failNext = true;
+		const unlink = await unlinkFolder(ctxFor(OWNER_ID), linkedSongId);
+		expect(unlink.errors?.[0]?.extensions?.code).toBe('UNAVAILABLE');
+		expect((await simfileDbRow(linkedSongId)).google_drive_source_folder_id).toBe('song-1');
 	});
 });
 

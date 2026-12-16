@@ -1,4 +1,5 @@
 import { GraphQLError } from 'graphql';
+import { AuthScopeFailureType, type AuthFailure } from '@pothos/plugin-scope-auth';
 import {
 	findSimfileIdsByDriveSourceFolderIds,
 	getDriveBackupSettings,
@@ -200,6 +201,30 @@ const nonEmpty = (value: string | undefined | null): string | null =>
 
 const driveOpError = (message: string, code: string): GraphQLError =>
 	new GraphQLError(message, { extensions: { code } });
+
+const authFailureHasLookupError = (failure: AuthFailure): boolean => {
+	switch (failure.kind) {
+		case AuthScopeFailureType.AuthScope:
+		case AuthScopeFailureType.AuthScopeFunction:
+			return failure.error !== null;
+		case AuthScopeFailureType.AnyAuthScopes:
+		case AuthScopeFailureType.AllAuthScopes:
+			return failure.failures.some(authFailureHasLookupError);
+		default:
+			return false;
+	}
+};
+
+// Owner-scope rejection is a verified ownership mismatch only when a session
+// exists and the ownership lookup completed. An absent/expired session or a
+// lookup failure is not evidence that the simfile belongs to someone else.
+const ownershipError = (ctx: Ctx, failure: AuthFailure): GraphQLError => {
+	if (!ctx.user) return driveOpError('Authentication required', 'UNAUTHENTICATED');
+	if (authFailureHasLookupError(failure)) {
+		return driveOpError('Could not verify simfile ownership', 'UNAVAILABLE');
+	}
+	return driveOpError('Forbidden', 'FORBIDDEN');
+};
 
 /** Proves a folder is list-readable; an incomplete first page still proves readability. */
 const folderIsReadable = async (accessToken: string, folderId: string) => {
@@ -746,6 +771,8 @@ builder.queryField('simfileDriveBackup', (t) =>
 		nullable: true,
 		args: { simfileId: t.arg.id({ required: true }) },
 		authScopes: (_root, args) => ({ owner: { simfileId: String(args.simfileId) } }),
+		unauthorizedError: (_root, _args, ctx, _info, result) =>
+			ownershipError(ctx, result.failure),
 		resolve: async (_root, args, ctx) => {
 			const numeric = Number(args.simfileId);
 			if (!Number.isSafeInteger(numeric) || numeric <= 0) {
@@ -1039,6 +1066,8 @@ builder.mutationField('unlinkBackupFolder', (t) =>
 		nullable: true,
 		args: { simfileId: t.arg.id({ required: true }) },
 		authScopes: (_root, args) => ({ owner: { simfileId: String(args.simfileId) } }),
+		unauthorizedError: (_root, _args, ctx, _info, result) =>
+			ownershipError(ctx, result.failure),
 		resolve: async (_root, args, ctx) => {
 			const numeric = Number(args.simfileId);
 			if (!Number.isSafeInteger(numeric) || numeric <= 0) {

@@ -777,13 +777,25 @@ export const linkingService = {
 			// an explicit unlink (or manual link) landing after batch
 			// start removes it from the candidate store, so a stale
 			// snapshot must not recreate the association the user just
-			// removed. Counts as failed (visible in the batch summary);
-			// the remainder of the batch continues. Skipped when the
-			// store snapshot carries no candidate list (test doubles).
+			// removed. Rediscovery can re-add the same path as a different
+			// row (for example, an unlinked unique folder), so path presence
+			// alone is not enough: the live row must still be batch-confirmable
+			// for the same folder and simfile target. Counts as failed (visible
+			// in the batch summary); the remainder of the batch continues.
+			// Skipped when the store snapshot carries no candidate list (test
+			// doubles).
+			const targetSimfileId = candidate.linkedSimfileId ?? candidate.candidateSimfileId;
 			const currentCandidates = get(workspaceStore).driveCandidates;
+			const currentCandidate = Array.isArray(currentCandidates)
+				? currentCandidates.find((c) => c.path === candidate.path)
+				: undefined;
 			if (
 				Array.isArray(currentCandidates) &&
-				!currentCandidates.some((c) => c.path === candidate.path)
+				(!currentCandidate ||
+					!linkingService.isBatchConfirmable(currentCandidate) ||
+					currentCandidate.folderId !== candidate.folderId ||
+					(currentCandidate.linkedSimfileId ?? currentCandidate.candidateSimfileId) !==
+						targetSimfileId)
 			) {
 				failed.push(candidate.path);
 				continue;
@@ -791,7 +803,6 @@ export const linkingService = {
 			// Reject a stale candidate whose target disagrees with the current
 			// device association (e.g. a manual catalog link landed after
 			// discovery) instead of overwriting that association.
-			const targetSimfileId = candidate.linkedSimfileId ?? candidate.candidateSimfileId;
 			const devicePrior = priorByPath.get(candidate.path) ?? null;
 			if (devicePrior !== null && targetSimfileId !== devicePrior) {
 				failed.push(candidate.path);

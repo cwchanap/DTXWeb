@@ -715,7 +715,10 @@
 		}
 	};
 
-	const handleBackupLinkToFolder = (folderId: string | null): void => {
+	const handleBackupLinkToFolder = (
+		folderId: string | null,
+		options: { replaceIntent?: boolean } = {}
+	): void => {
 		const candidate = backupCandidate;
 		const simfileId = song.linkedSimFileId ? String(song.linkedSimFileId) : null;
 		// Selected-record links (ambiguous choices, manual folder ID) need
@@ -727,6 +730,21 @@
 		// Song-switch generation: A→B→A within one request must not pass
 		// the value-only path/owner/workspace checks below.
 		const selectionToken = selectionGeneration;
+		// Captured BEFORE runBackupAction supersedes the pending status read:
+		// otherwise the wrapper clears driveBackupLookupPending and this check
+		// would always pass. Replacement permission belongs to a completed
+		// status lookup for THIS selected record, and only to an explicit
+		// relink action. An ordinary link (or a relink clicked before the
+		// current lookup completed) sends false: the server may reject an
+		// existing source, but it must never overwrite it on a stale
+		// permission snapshot.
+		const replacePermitted =
+			!!simfileId &&
+			options.replaceIntent === true &&
+			driveBackup !== null &&
+			backupFetchCurrentKey !== null &&
+			driveBackupKey === backupFetchCurrentKey &&
+			!driveBackupLookupPending;
 		void runBackupAction(async () => {
 			// Relink/replace uses the known catalog id explicitly; a plain
 			// candidate confirm uses the server/v2 candidate id. When this
@@ -747,9 +765,8 @@
 							conflictSimfileId: null
 						}
 				: candidate!;
-			const replace = !!simfileId && driveBackup !== null;
 			const ok = await linkingService.confirmCandidate(effective, folderId, {
-				replace,
+				replace: replacePermitted,
 				isCurrent: () =>
 					selectionGeneration === selectionToken &&
 					currentOwnerId === ownerAtStart &&
@@ -800,7 +817,7 @@
 				},
 				option.folderId,
 				{
-					replace: driveBackup !== null,
+					replace: false,
 					isCurrent: () =>
 						selectionGeneration === selectionToken &&
 						currentOwnerId === ownerAtStart &&
@@ -1865,7 +1882,10 @@
 				{#if backupCandidate?.status === 'UNIQUE' && backupCandidate.folderId}
 					<button
 						class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none"
-						onclick={() => handleBackupLinkToFolder(backupCandidate.folderId)}
+						onclick={() =>
+							handleBackupLinkToFolder(backupCandidate.folderId, {
+								replaceIntent: true
+							})}
 					>
 						{$_('googleDrive.backup.relink')}
 					</button>
@@ -1879,9 +1899,23 @@
 								<span class="text-hi text-sm">
 									{option.folderName ?? option.folderId}
 								</span>
+								{#if option.folderName}
+									<span class="text-dim font-mono text-xs">
+										{option.folderId}
+									</span>
+								{/if}
+								<button
+									class="border-hairline rounded-lg border px-2 py-1 text-xs focus:outline-none"
+									onclick={() => openDriveFolder(option.folderId)}
+								>
+									{$_('googleDrive.backup.openFolder')}
+								</button>
 								<button
 									class="bg-magenta rounded-lg px-2 py-1 text-xs font-medium text-[#16001a] hover:opacity-90 focus:outline-none"
-									onclick={() => handleBackupLinkToFolder(option.folderId)}
+									onclick={() =>
+										handleBackupLinkToFolder(option.folderId, {
+											replaceIntent: true
+										})}
 								>
 									{$_('googleDrive.backup.relink')}
 								</button>
@@ -1972,6 +2006,15 @@
 				{#each backupCandidate.candidates as option (option.folderId)}
 					<div class="flex flex-wrap items-center gap-2">
 						<span class="text-hi text-sm">{option.folderName ?? option.folderId}</span>
+						{#if option.folderName}
+							<span class="text-dim font-mono text-xs">{option.folderId}</span>
+						{/if}
+						<button
+							class="border-hairline rounded-lg border px-2 py-1 text-xs focus:outline-none"
+							onclick={() => openDriveFolder(option.folderId)}
+						>
+							{$_('googleDrive.backup.openFolder')}
+						</button>
 						{#if song.linkedSimFileId}
 							<!-- Attach this ambiguous folder to the CURRENT record. -->
 							<button

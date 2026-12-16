@@ -848,6 +848,22 @@ describe('linkingService discovery', () => {
 		expect(mockHost.linkBackupFolder).toHaveBeenCalledTimes(1);
 	});
 
+	it('batch rejects a candidate whose target disagrees with the device association', async () => {
+		// Candidate discovered before a manual catalog link changed the
+		// device association to sim-manual.
+		const candidate = linkingService.buildCandidates(
+			[makeNode({})],
+			[result()],
+			new Map([['/ws/SongA', 'sim-stale']])
+		)[0];
+		mockScope.treeStructure = [makeNode({ linkedSimFileId: 'sim-manual' })];
+		mockHost.readWorkspaceSongLinks.mockResolvedValue({ '/ws/SongA': 'sim-manual' });
+		const outcome = await linkingService.confirmCandidates([candidate], () => true);
+		expect(outcome).toEqual({ linked: [], failed: ['/ws/SongA'], stopped: false });
+		expect(mockHost.linkBackupFolder).not.toHaveBeenCalled();
+		expect(mockHost.setWorkspaceSongLinkIfValue).not.toHaveBeenCalled();
+	});
+
 	it('unlink clears the local association only after server success', async () => {
 		mockHost.unlinkBackupFolder.mockResolvedValue(true);
 		const ok = await linkingService.unlinkDriveFolder({
@@ -875,6 +891,29 @@ describe('linkingService discovery', () => {
 		expect(mockHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
 		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
 	});
+
+	it.each([['FORBIDDEN: Forbidden'], ['NOT_FOUND: Simfile not found']])(
+		'definitive server unlink failure (%s) falls back to device-only removal',
+		async (message) => {
+			mockHost.unlinkBackupFolder.mockRejectedValue(new Error(message));
+			const ok = await linkingService.unlinkDriveFolder({
+				path: '/ws/SongA',
+				linkedSimFileId: 'sim-foreign'
+			});
+			expect(ok).toBe('removed');
+			expect(mockHost.unlinkBackupFolder).toHaveBeenCalledWith('sim-foreign');
+			expect(mockHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+				'/ws/SongA',
+				'sim-foreign',
+				'user-1',
+				'/ws'
+			);
+			expect(workspaceStore.unlinkSimFileFromFolder).toHaveBeenCalledWith(
+				'/ws/SongA',
+				'sim-foreign'
+			);
+		}
+	);
 
 	it('device removal failure after server success is reported distinctly', async () => {
 		mockHost.unlinkBackupFolder.mockResolvedValue(true);

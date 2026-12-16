@@ -23,7 +23,11 @@
 		SimfileDriveBackupInfo,
 		UpdateSimfileRecordInput
 	} from '$lib/lib/generated/native-api-contracts';
-	import { linkingService, parseDriveFolderIdOrUrl } from '$lib/services/linkingService';
+	import {
+		isDefinitiveCatalogOwnershipError,
+		linkingService,
+		parseDriveFolderIdOrUrl
+	} from '$lib/services/linkingService';
 	import { workspaceService } from '$lib/services/workspaceService';
 	import { googleDriveService, type SongSaveOutcome } from '$lib/services/googleDriveService';
 	import {
@@ -537,6 +541,17 @@
 				driveBackupError = null;
 			} catch (error) {
 				if (!stillScoped()) return;
+				if (isDefinitiveCatalogOwnershipError(error)) {
+					// Non-owned or deleted catalog record: no server Drive source
+					// exists for this caller, so only the device link can be removed.
+					driveBackupLookupPending = false;
+					driveBackup = null;
+					driveBackupKey = key;
+					driveBackupNullKey = key;
+					confirmedNullSeq = requestSeq;
+					driveBackupError = null;
+					return;
+				}
 				console.warn('Failed to load Drive backup status:', error);
 				driveBackupLookupPending = false;
 				driveBackup = null;
@@ -1349,6 +1364,7 @@
 				throw new Error('Song found, but the link on this device could not be saved.');
 			}
 			workspaceStore.linkSimFileToFolder(targetPath, result.cloudSongData);
+			workspaceStore.removeDriveCandidate(targetPath);
 		} catch (error) {
 			if (isCurrentWorkspace() && song.path === targetPath) {
 				linkingError =

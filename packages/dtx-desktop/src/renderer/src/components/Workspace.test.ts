@@ -584,6 +584,65 @@ describe('Workspace – Drive backup batch banner', () => {
 		);
 	});
 
+	it('excludes a stale batch candidate whose target disagrees with the tree device link', async () => {
+		const { linkingService } = await import('../services/linkingService');
+		const songA = {
+			name: 'SongA',
+			path: '/ws/SongA',
+			isExpanded: false,
+			isLoading: false,
+			children: [],
+			hasChildren: false,
+			containsDtxFiles: true,
+			songTitle: null,
+			linkedSimFileId: 'sim-manual',
+			linkedSimFile: null
+		};
+		const songB = {
+			...songA,
+			name: 'SongB',
+			path: '/ws/SongB',
+			linkedSimFileId: 'sim-valid'
+		};
+		vi.mocked(workspaceStore).setState({
+			path: '/ws',
+			treeStructure: [songA, songB],
+			driveLoadedSongCount: 2,
+			driveCandidates: [
+				{
+					path: '/ws/SongA',
+					name: 'SongA',
+					status: 'UNIQUE',
+					folderId: 'folder-a',
+					folderName: 'SongA',
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: 'sim-stale',
+					conflictSimfileId: null
+				},
+				{
+					path: '/ws/SongB',
+					name: 'SongB',
+					status: 'UNIQUE',
+					folderId: 'folder-b',
+					folderName: 'SongB',
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: 'sim-valid',
+					conflictSimfileId: null
+				}
+			]
+		});
+		render(Workspace);
+		expect(screen.getByText(/1.*2.*loaded/i)).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: /Review/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Link all/i }));
+		expect(linkingService.confirmCandidates).toHaveBeenCalledWith(
+			[expect.objectContaining({ path: '/ws/SongB' })],
+			expect.any(Function)
+		);
+	});
+
 	it('restore step previews validated candidates and confirms only on explicit action', async () => {
 		const { linkingService } = await import('../services/linkingService');
 		const song = {

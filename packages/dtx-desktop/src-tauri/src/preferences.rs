@@ -11,8 +11,7 @@ use crate::native_persistence::{
 };
 
 /// Serializes read-modify-write cycles on `preferences.json`. Both
-/// `write_preferences` (UI layout saves, which merge to preserve score_links)
-/// and `write_score_song_links` (score-link updates/clears) do unlocked RMW on
+/// `write_preferences` (UI layout saves) and the link-map writers do RMW on
 /// the same file; without a lock, two concurrent calls can silently clobber
 /// each other's updates (atomic rename prevents corruption but not lost
 /// updates). The guard is held across the full RMW so the read, merge, and
@@ -81,6 +80,27 @@ impl Default for Preferences {
             detail_pane_visible: default_detail_pane_visible(),
             score_links: HashMap::new(),
             song_links: HashMap::new(),
+        }
+    }
+}
+
+/// Layout-only command payload for the renderer's detail-pane preferences.
+/// Score and workspace song links stay internal to this store and can only
+/// change through their scoped commands.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutPreferences {
+    #[serde(default = "default_detail_pane_width")]
+    pub detail_pane_width: f64,
+    #[serde(default = "default_detail_pane_visible")]
+    pub detail_pane_visible: bool,
+}
+
+impl From<Preferences> for LayoutPreferences {
+    fn from(prefs: Preferences) -> Self {
+        Self {
+            detail_pane_width: prefs.detail_pane_width,
+            detail_pane_visible: prefs.detail_pane_visible,
         }
     }
 }
@@ -189,45 +209,28 @@ fn write_preferences_to(path: &Path, prefs: &Preferences) -> Result<()> {
 }
 
 #[tauri::command]
-pub fn read_preferences() -> Preferences {
+pub fn read_preferences() -> LayoutPreferences {
     let (data_dir, home) = resolve_dirs();
-    match resolve_read_path_from(data_dir.as_deref(), home.as_deref()) {
-        Some(path) => read_preferences_from(&path),
-        None => Preferences::default(),
-    }
+    read_preferences_from_dirs(data_dir.as_deref(), home.as_deref()).into()
 }
 
 #[tauri::command]
-pub fn write_preferences(prefs: Preferences) -> Result<()> {
+pub fn write_preferences(prefs: LayoutPreferences) -> Result<()> {
     let (data_dir, home) = resolve_dirs();
     let path = resolve_write_path_from(data_dir.as_deref(), home.as_deref())?;
-    // Hold the write lock across the full read-modify-write so a
-    // concurrent write_score_song_links call can't interleave: without
-    // the guard, one caller's read could observe the file before the
-    // other's rename, and the second rename would silently discard the
-    // first's score_links update (or vice versa).
+    // Hold the write lock across the full read-modify-write so concurrent
+    // link writers can't interleave. The layout payload cannot carry link
+    // maps; always re-read and preserve the on-disk maps inside this lock.
+    // Read through the full resolution path so a legacy file is migrated
+    // with its links intact on the first write.
     let _guard = lock_unpoisoned(preferences_write_lock());
-    // Read-modify-write: the UI pref store (preferencesService) sends
-    // only detailPaneWidth/Visible — it does not carry scoreLinks. A
-    // blind replace would wipe the score_links map on every layout
-    // save. Preserve the existing score_links when the incoming prefs
-    // don't carry any (empty = not sent by the UI store). Score links
-    // are managed exclusively via write_score_song_links, which does
-    // its own read-modify-write, so this merge never fights a
-    // deliberate clear.
-    //
-    // Read via the full resolution path (not just the write path) so a
-    // legacy ~/.dtxweb/preferences.json is picked up during the first
-    // write after migration — reading only the write path would miss
-    // the legacy file and drop score_links that haven't been migrated yet.
-    let existing = read_preferences();
-    let mut merged = prefs;
-    if merged.score_links.is_empty() {
-        merged.score_links = existing.score_links;
-    }
-    if merged.song_links.is_empty() {
-        merged.song_links = existing.song_links;
-    }
+    let existing = read_preferences_from_dirs(data_dir.as_deref(), home.as_deref());
+    let merged = Preferences {
+        detail_pane_width: prefs.detail_pane_width,
+        detail_pane_visible: prefs.detail_pane_visible,
+        score_links: existing.score_links,
+        song_links: existing.song_links,
+    };
     write_preferences_to(&path, &merged)?;
     // Migration: if the write went to the new path, best-effort remove the
     // legacy ~/.dtxweb/preferences.json so the next read doesn't see a stale
@@ -243,7 +246,8 @@ pub fn write_preferences(prefs: Preferences) -> Result<()> {
 /// field is absent (serde default).
 #[tauri::command]
 pub fn read_score_song_links() -> HashMap<String, String> {
-    read_preferences().score_links
+    let (data_dir, home) = resolve_dirs();
+    read_preferences_from_dirs(data_dir.as_deref(), home.as_deref()).score_links
 }
 
 /// Updates the score_links map in the preferences store. Reads the current
@@ -251,12 +255,9 @@ pub fn read_score_song_links() -> HashMap<String, String> {
 /// UI prefs (detail pane width/visibility) are preserved alongside the links.
 ///
 /// Writes directly via `write_preferences_to` instead of `write_preferences`
-/// because the latter merges an empty `score_links` map with the on-disk map
-/// (to protect against the UI pref store, which doesn't send score_links,
-/// accidentally wiping them). That merge would turn a deliberate clear-all
-/// (`links = {}`) into a silent no-op that restores the old links. This
+/// because the layout writer always preserves the on-disk link maps. This
 /// command's contract is to set `score_links` to exactly `links`, including
-/// the empty case, so it must bypass the merge.
+/// the empty case.
 #[tauri::command]
 pub fn write_score_song_links(links: HashMap<String, String>) -> Result<()> {
     // Hold the write lock across the full read-modify-write so a concurrent
@@ -265,7 +266,7 @@ pub fn write_score_song_links(links: HashMap<String, String>) -> Result<()> {
     let _guard = lock_unpoisoned(preferences_write_lock());
     let (data_dir, home) = resolve_dirs();
     let path = resolve_write_path_from(data_dir.as_deref(), home.as_deref())?;
-    let mut prefs = read_preferences();
+    let mut prefs = read_preferences_from_dirs(data_dir.as_deref(), home.as_deref());
     prefs.score_links = links;
     write_preferences_to(&path, &prefs)?;
     // Migration: best-effort remove the legacy file after writing to the new

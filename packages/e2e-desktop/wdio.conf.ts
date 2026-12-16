@@ -29,9 +29,10 @@ process.env.DTX_E2E_DATA_DIR = isolatedDataDir;
 process.env.DTX_E2E_DRUMERY_USER_ID = e2eDrumeryUserId;
 const fixture = getOrCreatePreseededWorkspaceFixture({ parentPath: isolatedDataDir });
 
-// Seed distinctive, valid preferences so the launch spec proves that the
+// Seed distinctive layout preferences so the launch spec proves that the
 // WDIO service forwards DTX_E2E_DATA_DIR and Rust reads the isolated path.
-// Empty scoreLinks avoids introducing an invalid unscoped production key.
+// Scoped song links stay internal to the native store and are not part of
+// this command payload.
 mkdirSync(join(isolatedDataDir, 'dtxweb'), { recursive: true });
 writeFileSync(
 	join(isolatedDataDir, 'dtxweb', 'preferences.json'),

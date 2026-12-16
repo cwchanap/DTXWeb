@@ -1,13 +1,19 @@
 # HPA-1191 Task 0 — Drive OAuth gate runbook
 
-Status: code slice implemented and dummy-token tested. **Live gate in
-progress** on pre-prod using the existing shared OAuth client with a
-dedicated throwaway test account (owner-approved deviation recorded
-below; see "Live gate checklist"). Done 2026-12-13: migration `0010`
-applied to pre-prod D1, API slice deployed to pre-prod (consent flags
-still `"false"`), one-time reset run and verified `remaining=0`.
-Remaining: throwaway account, pre-prod flag enable, consent smoke.
-No production OAuth configuration was changed.
+Status: code slice implemented and dummy-token tested. **Live gate smoke
+completed on pre-prod** 2026-12-16 using the existing shared OAuth client
+with a dedicated throwaway test account (owner-approved deviation
+recorded below; see "Live gate checklist"). Done 2026-12-13: migration
+`0010` applied to pre-prod D1, API slice deployed to pre-prod (consent
+flags still `"false"`), one-time reset run and verified `remaining=0`.
+Done 2026-12-16: throwaway account onboarded and Google-connected,
+read-only consent + root save verified READY, natural expiry refresh
+persisted, broader-scope pre-grant rejected from stored scope, repeat
+sign-in preserved the grant, and revoke → reconnect restored READY.
+Cleanup completed: pre-prod API redeployed with
+`BETTER_AUTH_ALLOW_SIGN_UP=false` (consent flag remains `"true"` on
+pre-prod only), and the throwaway email removed from the live Cloudflare
+Access operator policy. No production OAuth configuration was changed.
 
 ## Recorded current configuration
 
@@ -199,8 +205,15 @@ live-validated grant. Revoked/denied/wrong-account consent leaves it at
       (default off everywhere; production never sets it;
       `disableImplicitLinking` stays on). The throwaway account is not
       any real user's Google account.
-- [ ] Record the existing client's Console facts in this file: user type,
-      publishing status, client ID, Drive API enabled.
+- [x] Record the existing client's Console facts in this file: client ID
+      is the shared pre-prod/production ID in `wrangler.jsonc`
+      (`333977657035-u0r7jj85dv1fv9rqi32e7nl6qb2bn77i.apps.googleusercontent.com`);
+      publishing status observed as **Testing** with a test-user
+      allowlist (the throwaway needed to be added as a tester before
+      `drive.readonly` consent); Google Drive API is enabled (live Drive
+      root validation and status reads succeeded); user type was not
+      separately inspected in Console (Testing/test-user behavior is
+      consistent with External).
 - [x] Enable consent on pre-prod only, via deploy-time runtime overrides
       (do not commit `"true"` to `wrangler.jsonc`): API
       `--var DRIVE_BACKUP_CONSENT_ENABLED:true`; web likewise with
@@ -211,18 +224,36 @@ live-validated grant. Revoked/denied/wrong-account consent leaves it at
       the var `"true"`). Production stays `"false"` everywhere.
       (The Task 0 debug probe endpoint and its `DRIVE_BACKUP_DEBUG_ENABLED`
       flag were removed in Task 1; use the GraphQL operations above.)
-- [ ] Matching-email test account: fresh consent after reset; nested synced
-      My Drive/Computers folder listing + file read; NFC/NFD name observation;
-      forced access-token expiry with no session (refresh path); repeat normal
-      Google/device login preserves grant; revoked/denied/wrong-account cases.
-- [ ] Previously-granted broader scope: first grant `drive.file` (legacy
-      publisher) or full Drive to the test account in this project, then
-      run identity-only linking and the read-only consent flow; verify the
-      stored/effective grant scope contains only the requested scopes
-      (sanitized scope string/counts only — never token values).
-- [ ] Inspect sanitized persistence booleans/counts after consent and after
+- [x] Matching-email test account (owner-driven interactive smoke on
+      pre-prod): fresh Google sign-up gave identity-only scope
+      (`userinfo.profile,openid,userinfo.email`); Enable Drive backup
+      access forced consent and stored identity scopes +
+      `drive.readonly` only, with non-plaintext encrypted access/refresh
+      tokens; root folder saved and status reached READY. Natural
+      access-token expiry refreshed via `driveBackupStatus` and persisted a
+      future expiry while preserving the encrypted refresh token and scope.
+      Repeat normal Google sign-in (fresh browser profile) returned READY
+      without clicking Enable, with scope/refresh token unchanged and
+      expired access refreshed. Google Account revoke made the Account page
+      report reconnect-required; Reconnect + Allow restored READY with the
+      root row intact and fresh encrypted access/refresh tokens.
+- [x] Previously-granted broader scope: granted `drive.file` to the test
+      account via a manual OAuth URL, then ran the Enable flow; stored
+      scope remained identity scopes + `drive.readonly` only (no
+      `drive.file`), with fresh encrypted tokens.
+- [x] Inspect sanitized persistence booleans/counts after consent and after
       refresh (encrypted, non-plaintext) — never token values in evidence.
-- [ ] Record the existing client's publishing status and its consequence:
+      Verified via D1: hex-only ciphertext for access/refresh tokens,
+      lengths preserved/changed as expected, scope strings and expiry
+      timestamps only.
+- [x] Record the existing client's publishing status and its consequence:
       Testing would mean 7-day refresh expiry + recurring reconnect;
       In production requires restricted-scope/personal-use eligibility
-      for `drive.readonly`. Decide before any production rollout.
+      for `drive.readonly`. Decide before any production rollout
+      (recorded above; production rollout remains blocked on Google
+      verification for restricted `drive.readonly`).
+- [ ] Remaining live-smoke items not exercised interactively in this run:
+      nested synced My Drive/Computers folder discovery + file read,
+      NFC/NFD name observation, desktop device-auth login, and
+      denied/wrong-account consent clicks (the latter covered by
+      dummy-provider automated tests).

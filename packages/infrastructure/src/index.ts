@@ -11,6 +11,7 @@ const accessApplication = createAccessApplication({
 	accountId,
 	stackDefinition,
 	accessEmail: config.requireSecret('accessEmail'),
+	vmServiceTokenId: config.get('vmServiceTokenId'),
 	sessionDuration: config.get('accessSessionDuration')
 });
 

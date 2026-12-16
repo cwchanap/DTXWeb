@@ -7,7 +7,6 @@ export const DEFAULT_ACCESS_SESSION_DURATION = '12h';
 
 export const ACCESS_APPLICATION_FLAGS = {
 	appLauncherVisible: false,
-	allowAuthenticateViaWarp: false,
 	enableBindingCookie: true,
 	httpOnlyCookieAttribute: true,
 	pathCookieAttribute: true
@@ -25,6 +24,7 @@ export interface InfrastructureStackDefinition {
 	applicationName: string;
 	accessDomain: string;
 	accessDestinations: AccessDestination[];
+	allowAuthenticateViaWarp: boolean;
 	webWorkerName: string;
 	apiWorkerName: string;
 	webHostname: string;
@@ -41,6 +41,7 @@ const INFRASTRUCTURE_STACKS: Record<StackName, InfrastructureStackDefinition> = 
 		applicationName: 'DTXWeb Pre-prod',
 		accessDomain: 'pre-prod.dtx.hapadona.com',
 		accessDestinations: [{ type: 'public', uri: 'pre-prod.dtx.hapadona.com' }],
+		allowAuthenticateViaWarp: true,
 		webWorkerName: 'dtx-web-pre-prod',
 		apiWorkerName: 'dtx-api-pre-prod',
 		webHostname: 'pre-prod.dtx.hapadona.com',
@@ -58,6 +59,7 @@ const INFRASTRUCTURE_STACKS: Record<StackName, InfrastructureStackDefinition> = 
 			{ type: 'public', uri: 'dtx.hapadona.com/app' },
 			{ type: 'public', uri: 'dtx.hapadona.com/app/*' }
 		],
+		allowAuthenticateViaWarp: false,
 		webWorkerName: 'dtx-web',
 		apiWorkerName: 'dtx-api',
 		webHostname: 'dtx.hapadona.com',
@@ -104,11 +106,26 @@ export function buildAccessPolicy(
 	};
 }
 
+// The VM service token is API-managed (its secret lives only on the VM); Pulumi references it by ID.
+export function buildServiceTokenDevicePolicy(
+	vmServiceTokenId: pulumi.Input<string>,
+	gatewayPostureRuleId: pulumi.Input<string>
+): AccessPolicy {
+	return {
+		name: 'DTXWeb VM service-token device',
+		decision: 'non_identity',
+		precedence: 2,
+		includes: [{ serviceToken: { tokenId: vmServiceTokenId } }],
+		requires: [{ devicePosture: { integrationUid: gatewayPostureRuleId } }]
+	};
+}
+
 export interface BuildAccessApplicationArgs {
 	accountId: pulumi.Input<string>;
 	stackDefinition: InfrastructureStackDefinition;
 	accessEmail: pulumi.Input<string>;
 	gatewayPostureRuleId: pulumi.Input<string>;
+	vmServiceTokenId?: pulumi.Input<string>;
 	sessionDuration?: pulumi.Input<string>;
 }
 
@@ -116,6 +133,7 @@ export interface CreateAccessApplicationArgs {
 	accountId: pulumi.Input<string>;
 	stackDefinition: InfrastructureStackDefinition;
 	accessEmail: pulumi.Input<string>;
+	vmServiceTokenId?: pulumi.Input<string>;
 	sessionDuration?: pulumi.Input<string>;
 }
 
@@ -129,8 +147,14 @@ export function buildAccessApplicationArgs(
 		domain: args.stackDefinition.accessDomain,
 		destinations: args.stackDefinition.accessDestinations,
 		sessionDuration: args.sessionDuration ?? DEFAULT_ACCESS_SESSION_DURATION,
+		allowAuthenticateViaWarp: args.stackDefinition.allowAuthenticateViaWarp,
 		...ACCESS_APPLICATION_FLAGS,
-		policies: [buildAccessPolicy(args.accessEmail, args.gatewayPostureRuleId)]
+		policies: [
+			buildAccessPolicy(args.accessEmail, args.gatewayPostureRuleId),
+			...(args.vmServiceTokenId
+				? [buildServiceTokenDevicePolicy(args.vmServiceTokenId, args.gatewayPostureRuleId)]
+				: [])
+		]
 	};
 }
 

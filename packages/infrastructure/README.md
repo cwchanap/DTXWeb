@@ -33,7 +33,9 @@ The two stack settings files are committed and are the configuration source for 
 - `Pulumi.production.yaml`
 
 Both use Pulumi Cloud's `default` secrets provider. `accessEmail` is encrypted;
-`cloudflareAccountId` and `cloudflareZoneId` are non-secret stack configuration. The Gateway
+`cloudflareAccountId` and `cloudflareZoneId` are non-secret stack configuration. The pre-prod stack
+also sets non-secret `vmServiceTokenId`, referencing the API-managed VM service token (its secret
+exists only on the VM); the token resource itself is intentionally not Pulumi-managed. The Gateway
 posture checks are code-owned resources and require no posture-rule ID in stack config. Never print
 or copy configuration values, ciphertext, or Pulumi stack state. Local passphrase state is
 retired; CI does not use `PULUMI_CONFIG_PASSPHRASE`, and these stacks must not be replaced with

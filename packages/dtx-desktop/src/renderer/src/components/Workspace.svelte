@@ -143,7 +143,12 @@
 			// the tree's id: a device-only link surfacing as candidateSimfileId
 			// still needs its backup association written by the batch.
 			const linkedId = candidate.linkedSimfileId;
-			return linkedId === null || linkedByPath.get(candidate.path) !== linkedId;
+			const treeId = linkedByPath.get(candidate.path) ?? null;
+			if (linkedId !== null && treeId === linkedId) return false;
+			// A stale candidate whose target disagrees with the current device
+			// association must not be offered after a manual catalog link.
+			const targetId = linkedId ?? candidate.candidateSimfileId;
+			return treeId === null || targetId === treeId;
 		});
 	});
 

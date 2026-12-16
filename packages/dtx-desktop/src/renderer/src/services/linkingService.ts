@@ -271,6 +271,17 @@ const DRIVE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 const DRIVE_HOSTS = new Set(['drive.google.com', 'www.drive.google.com']);
 
 /**
+ * A catalog ownership/missing failure is definitive: no server Drive source
+ * exists for this caller to unlink, so only the device association can be
+ * removed. Network/auth/server failures are transient and must not be
+ * treated as confirmed absence.
+ */
+export const isDefinitiveCatalogOwnershipError = (error: unknown): boolean => {
+	const message = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+	return /^(?:FORBIDDEN|NOT_FOUND)(?::|\b)/.test(message.trimStart());
+};
+
+/**
  * Parses a user-supplied Drive folder ID or recognized Drive URL into a
  * bare folder ID (same shapes the API accepts). Pure string handling —
  * nothing is fetched. Returns null for anything else, so manual-link and
@@ -455,8 +466,12 @@ const unlinkDriveFolderImpl = async (
 			await desktopHost.unlinkBackupFolder(simfileId);
 		} catch (error) {
 			if (!scopeStillCurrent()) return 'stale';
-			console.warn('Drive backup unlink failed; local link retained:', error);
-			return 'server-failed';
+			if (!isDefinitiveCatalogOwnershipError(error)) {
+				console.warn('Drive backup unlink failed; local link retained:', error);
+				return 'server-failed';
+			}
+			// Non-owned or deleted catalog record: there is no owned server
+			// source to clear, so continue to device-only removal below.
 		}
 		if (!scopeStillCurrent()) return 'stale';
 		// Server association cleared: cached validation display data
@@ -770,6 +785,15 @@ export const linkingService = {
 				Array.isArray(currentCandidates) &&
 				!currentCandidates.some((c) => c.path === candidate.path)
 			) {
+				failed.push(candidate.path);
+				continue;
+			}
+			// Reject a stale candidate whose target disagrees with the current
+			// device association (e.g. a manual catalog link landed after
+			// discovery) instead of overwriting that association.
+			const targetSimfileId = candidate.linkedSimfileId ?? candidate.candidateSimfileId;
+			const devicePrior = priorByPath.get(candidate.path) ?? null;
+			if (devicePrior !== null && targetSimfileId !== devicePrior) {
 				failed.push(candidate.path);
 				continue;
 			}

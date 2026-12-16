@@ -3196,6 +3196,23 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 	});
 
+	it('definitive non-owned status error removes only the device link without a server unlink', async () => {
+		mockDesktopHost.simfileDriveBackup.mockRejectedValue(new Error('FORBIDDEN: Forbidden'));
+		render(SongDetails, { props: { song: linkedSong() } });
+		expect(screen.queryByText(/Could not verify Drive backup status/i)).not.toBeInTheDocument();
+		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
+		await fireEvent.click(unlinkBtn);
+		await waitFor(() => {
+			expect(mockDesktopHost.unlinkBackupFolder).not.toHaveBeenCalled();
+			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'sim-1',
+				'user-1',
+				''
+			);
+		});
+	});
+
 	it('shows the status error as an alert without hiding candidate actions', async () => {
 		mockDesktopHost.simfileDriveBackup.mockRejectedValue(new Error('network down'));
 		workspaceState = {
@@ -4333,6 +4350,61 @@ describe('SongDetails – Drive backup panel', () => {
 		render(SongDetails, { props: { song } });
 		expect(await screen.findByText(/Linked to Drive backup folder/i)).toBeInTheDocument();
 		expect(screen.getByRole('button', { name: /Unlink Drive backup/i })).toBeDisabled();
+	});
+
+	it('manual cloud song link invalidates the folder discovery candidate', async () => {
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-stale',
+					folderName: 'TestSong',
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: 'sim-stale',
+					conflictSimfileId: null
+				}
+			]
+		};
+		mockHostInvoke.mockImplementation(async (channel: string) => {
+			if (channel === 'fetch-cloud-song') {
+				return {
+					success: true,
+					cloudSongData: { ...makeLinkedSimFile(), id: 77, title: 'Linked Song' }
+				};
+			}
+			return { files: [] };
+		});
+		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
+		render(SongDetails, { props: { song } });
+		await waitFor(() => {
+			expect(vi.mocked(CloudSongAutocomplete).mock.calls.length).toBeGreaterThan(0);
+		});
+		const calls = vi.mocked(CloudSongAutocomplete).mock.calls;
+		const props = (calls[calls.length - 1]?.[1] ?? calls[calls.length - 1]?.[0]) as {
+			onselect?: (song: {
+				id: string;
+				title: string;
+				artist: string;
+				isPublished: boolean;
+			}) => void;
+		};
+		props?.onselect?.({
+			id: '77',
+			title: 'Linked Song',
+			artist: 'Cloud Artist',
+			isPublished: false
+		});
+		await waitFor(() => {
+			expect(workspaceStore.linkSimFileToFolder).toHaveBeenCalledWith(
+				'/test/TestSong',
+				expect.objectContaining({ id: 77 })
+			);
+			expect(workspaceStore.removeDriveCandidate).toHaveBeenCalledWith('/test/TestSong');
+		});
 	});
 
 	it('manual link surfaces a persist failure and does not mark the song linked', async () => {

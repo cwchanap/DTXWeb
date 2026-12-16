@@ -176,6 +176,18 @@ describe('buildAccessApplicationArgs', () => {
 		expect(args.allowAuthenticateViaWarp).toBe(false);
 		expect(args.policies).toHaveLength(1);
 	});
+
+	it('rejects a VM service-token policy outside pre-prod', () => {
+		expect(() =>
+			buildAccessApplicationArgs({
+				accountId: 'account-id',
+				stackDefinition: getInfrastructureStackDefinition('production'),
+				accessEmail: 'operator@example.com',
+				gatewayPostureRuleId: 'posture-rule-id',
+				vmServiceTokenId: 'vm-token-id'
+			})
+		).toThrow(/only supported for the pre-prod stack/);
+	});
 });
 
 describe('buildAccessPolicy', () => {

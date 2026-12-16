@@ -21,11 +21,27 @@ describe('committed Pulumi stack settings', () => {
 		(file) => {
 			const text = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
 
+			expect(text.startsWith('config:\n')).toBe(true);
+			const configBody = text
+				.slice(text.indexOf('config:\n') + 'config:\n'.length)
+				.split(/\n(?=\S)/)[0];
+			const configKeys = configBody
+				.split('\n')
+				.filter((line) => /^ {2}\S/.test(line))
+				.map((line) => /^ {2}(.+):(?:\s|$)/.exec(line)?.[1]);
+
 			expect(text).not.toContain('secretsprovider:');
+			expect(configKeys.length).toBeGreaterThan(0);
+			expect(configKeys.every((key) => key?.startsWith('dtxweb-infrastructure:'))).toBe(true);
 			expect(text).toMatch(/dtxweb-infrastructure:accessEmail:\s*\n\s+secure:/);
 			expect(text).not.toContain('dtxweb-infrastructure:devicePostureRuleId:');
 			expect(text).toContain('dtxweb-infrastructure:cloudflareAccountId:');
 			expect(text).not.toContain('encryptionsalt:');
+			if (file === 'Pulumi.pre-prod.yaml') {
+				expect(text).toContain('  dtxweb-infrastructure:vmServiceTokenId:');
+			} else {
+				expect(text).not.toContain('  dtxweb-infrastructure:vmServiceTokenId:');
+			}
 		}
 	);
 });

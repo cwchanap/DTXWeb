@@ -140,6 +140,10 @@ export interface CreateAccessApplicationArgs {
 export function buildAccessApplicationArgs(
 	args: BuildAccessApplicationArgs
 ): AccessApplicationArgs {
+	if (args.vmServiceTokenId && args.stackDefinition.stackName !== 'pre-prod') {
+		throw new Error('vmServiceTokenId is only supported for the pre-prod stack');
+	}
+
 	return {
 		accountId: args.accountId,
 		name: args.stackDefinition.applicationName,

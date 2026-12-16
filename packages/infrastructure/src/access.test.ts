@@ -129,7 +129,7 @@ describe('buildAccessApplicationArgs', () => {
 		expect(args).toMatchObject({
 			sessionDuration: '12h',
 			appLauncherVisible: false,
-			allowAuthenticateViaWarp: false,
+			allowAuthenticateViaWarp: true,
 			enableBindingCookie: true,
 			httpOnlyCookieAttribute: true,
 			pathCookieAttribute: true
@@ -143,6 +143,38 @@ describe('buildAccessApplicationArgs', () => {
 			includes: [{ email: { email: expect.anything() } }],
 			requires: [{ devicePosture: { integrationUid: 'posture-rule-id' } }]
 		});
+	});
+
+	it('adds the VM service-token device policy for pre-prod when a token id is supplied', () => {
+		const args = buildAccessApplicationArgs({
+			accountId: 'account-id',
+			stackDefinition: getInfrastructureStackDefinition('pre-prod'),
+			accessEmail: 'operator@example.com',
+			gatewayPostureRuleId: 'posture-rule-id',
+			vmServiceTokenId: 'vm-token-id'
+		});
+
+		expect(args.allowAuthenticateViaWarp).toBe(true);
+		expect(args.policies).toHaveLength(2);
+		expect(args.policies?.[1]).toEqual({
+			name: 'DTXWeb VM service-token device',
+			decision: 'non_identity',
+			precedence: 2,
+			includes: [{ serviceToken: { tokenId: 'vm-token-id' } }],
+			requires: [{ devicePosture: { integrationUid: 'posture-rule-id' } }]
+		});
+	});
+
+	it('keeps production browser-only without the service-token policy', () => {
+		const args = buildAccessApplicationArgs({
+			accountId: 'account-id',
+			stackDefinition: getInfrastructureStackDefinition('production'),
+			accessEmail: 'operator@example.com',
+			gatewayPostureRuleId: 'posture-rule-id'
+		});
+
+		expect(args.allowAuthenticateViaWarp).toBe(false);
+		expect(args.policies).toHaveLength(1);
 	});
 });
 

@@ -1,4 +1,5 @@
 config:
+  vmServiceTokenId: 2e41e40e-db46-4f3c-bb25-c99e421d51aa
   dtxweb-infrastructure:cloudflareAccountId: 91ee89a03a31b5354a25c49228e4ab85
   dtxweb-infrastructure:accessEmail:
     secure: AAABABNVdcI0Z3NWFl3KW83CV6FkNQDkv+bFwEknuLSUUoEiZLjv67rjq7SAQ73CrWvJ4cBaow==

@@ -265,6 +265,7 @@ describe('SongDetails', () => {
 		mockDesktopHost.setWorkspaceSongLink.mockReset().mockResolvedValue(undefined);
 		mockDesktopHost.setWorkspaceSongLinkIfCurrent.mockReset().mockResolvedValue('set');
 		mockDesktopHost.setWorkspaceSongLinkIfValue.mockReset().mockResolvedValue('set');
+		mockDesktopHost.readWorkspaceSongLinks.mockReset().mockResolvedValue({});
 		mockDesktopHost.uploadSongZipToGoogleDrive.mockResolvedValue({ success: true });
 		mockDesktopHost.cancelGoogleDriveUpload.mockResolvedValue(true);
 	});
@@ -3151,6 +3152,7 @@ describe('SongDetails – Drive backup panel', () => {
 		mockDesktopHost.setWorkspaceSongLink.mockReset().mockResolvedValue(undefined);
 		mockDesktopHost.setWorkspaceSongLinkIfCurrent.mockReset().mockResolvedValue('set');
 		mockDesktopHost.setWorkspaceSongLinkIfValue.mockReset().mockResolvedValue('set');
+		mockDesktopHost.readWorkspaceSongLinks.mockReset().mockResolvedValue({});
 		mockDesktopHost.removeWorkspaceSongLink.mockResolvedValue('removed');
 		mockDesktopHost.unlinkBackupFolder.mockResolvedValue(true);
 		mockDesktopHost.linkBackupFolder.mockResolvedValue({ success: true });
@@ -4872,6 +4874,83 @@ describe('SongDetails – Drive backup panel', () => {
 			expect.anything()
 		);
 		expect(songB.linkedSimFileId).toBeNull();
+	});
+
+	it('manual link captures the device prior before the cloud fetch and cannot overwrite a newer link', async () => {
+		// Stateful native song_links mirroring the conditional-write contract.
+		// The manual pick starts with no device link; another explicit link
+		// lands while fetchCloudSong is still pending. The late manual write
+		// must compare against the ORIGINAL absent prior, lose with
+		// 'changed', and preserve the newer association.
+		const links = new Map<string, string>();
+		mockDesktopHost.readWorkspaceSongLinks.mockImplementation(async (paths: string[]) => {
+			const out: Record<string, string> = {};
+			for (const path of paths) {
+				const value = links.get(path);
+				if (value !== undefined) out[path] = value;
+			}
+			return out;
+		});
+		mockDesktopHost.setWorkspaceSongLinkIfValue.mockImplementation(
+			async (path: string, simfileId: string, expectedCurrent: string | null) => {
+				const current = links.get(path) ?? null;
+				const stillCurrent =
+					expectedCurrent === null ? current === null : current === expectedCurrent;
+				if (!stillCurrent) return 'changed';
+				links.set(path, simfileId);
+				return 'set';
+			}
+		);
+		const cloudFetch = deferred<unknown>();
+		mockHostInvoke.mockImplementation(async (channel: string) => {
+			if (channel === 'fetch-cloud-song') return cloudFetch.promise;
+			return { files: [] };
+		});
+		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
+		render(SongDetails, { props: { song } });
+		await waitFor(() => {
+			expect(vi.mocked(CloudSongAutocomplete).mock.calls.length).toBeGreaterThan(0);
+		});
+		const calls = vi.mocked(CloudSongAutocomplete).mock.calls;
+		const props = (calls[calls.length - 1]?.[1] ?? calls[calls.length - 1]?.[0]) as {
+			onselect?: (song: {
+				id: string;
+				title: string;
+				artist: string;
+				isPublished: boolean;
+			}) => void;
+		};
+		props?.onselect?.({
+			id: '77',
+			title: 'Linked Song',
+			artist: 'Cloud Artist',
+			isPublished: false
+		});
+		await waitFor(() => {
+			expect(mockHostInvoke).toHaveBeenCalledWith('fetch-cloud-song', '77');
+		});
+		// The newer explicit association lands while the cloud lookup is
+		// still pending (for example a discovery confirmation).
+		links.set('/test/TestSong', 'sim-newer');
+		cloudFetch.resolve({
+			success: true,
+			cloudSongData: { ...makeLinkedSimFile(), id: 77, title: 'Linked Song' }
+		});
+		await waitFor(() => {
+			expect(mockDesktopHost.setWorkspaceSongLinkIfValue).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'77',
+				null,
+				'user-1',
+				''
+			);
+		});
+		await tick();
+		expect(links.get('/test/TestSong')).toBe('sim-newer');
+		expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalledWith(
+			'/test/TestSong',
+			expect.objectContaining({ id: 77 })
+		);
 	});
 
 	it('upload-create persist failure displays the error AND preview warnings, and does not mark linked', async () => {

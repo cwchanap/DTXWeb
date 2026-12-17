@@ -1592,18 +1592,19 @@
 			$authStore.user?.id === userId;
 
 		try {
+			// Capture the device association before the catalog await. If a
+			// same-path explicit link lands while that request is in flight,
+			// the conditional write below compares against this original
+			// association and loses instead of overwriting the newer link.
+			const expectedDeviceIdPromise = linkingService.deviceLinkPriorAtPath(targetPath);
 			const result = await desktopHost.fetchCloudSong(selectedSong.id);
 			if (!isCurrentWorkspace()) return;
 			if (!result.success || !result.cloudSongData) {
 				throw new Error(result.error || 'Failed to link song to cloud');
 			}
 			// Manual link: durable only once the native write succeeds;
-			// on failure surface the error and do not mark it linked. The
-			// write is conditional on the device entry still being the
-			// prior read here: a same-path link landing while the catalog
-			// fetch was in flight is preserved ('changed') instead of
-			// silently overwritten by this pick.
-			const expectedDeviceId = await linkingService.deviceLinkPriorAtPath(targetPath);
+			// on failure surface the error and do not mark it linked.
+			const expectedDeviceId = await expectedDeviceIdPromise;
 			const persistResult = await persistSongLink(
 				targetPath,
 				String(result.cloudSongData.id),

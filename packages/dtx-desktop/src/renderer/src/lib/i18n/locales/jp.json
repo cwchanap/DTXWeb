@@ -157,7 +157,8 @@
 			"restoreFailed": "{count} 件の復元に失敗し、未リンクのまま保持されました。",
 			"openFolder": "バックアップフォルダを開く",
 			"manualFolder": "バックアップフォルダの ID または URL",
-			"manualLink": "フォルダ ID/URL でリンク"
+			"manualLink": "フォルダ ID/URL でリンク",
+			"manualRelink": "フォルダ ID/URL で再リンク"
 		},
 		"songDetails": {
 			"upload": "ZIP を Google Drive にアップロード",
@@ -165,6 +166,9 @@
 			"linkedWarning": "この楽曲は Google Drive ファイルにリンクされています。次回の Drive アップロードが成功すると、ダウンロード URL は Google の最新のダウンロードリンクに置き換えられます。",
 			"draftSaved": "楽曲を保存しました。",
 			"published": "楽曲を公開しました。",
+			"linkedSongLoading": "リンク済み楽曲の詳細を読み込み中…",
+			"linkedSongLoadFailed": "リンク済み楽曲の詳細を読み込めませんでした。",
+			"linkedSongRetry": "楽曲の詳細を再読み込み",
 			"previousDownloadPreserved": "Google Drive へのアップロードに失敗しました。以前のダウンロードは引き続き利用できます。",
 			"uploadWarningsHeading": "楽曲はアップロードされましたが、一部のプレビューファイルをアップロードできませんでした:"
 		},

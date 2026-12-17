@@ -342,6 +342,10 @@
 	// wipe the rejection reason. Cleared by the next backup action or
 	// by a song/scope change (different-key lookup / no-key branch).
 	let backupActionError = $state<string | null>(null);
+	// Keyed to the active fetch scope: a failed model fetch must surface a
+	// retry state only for the song/owner/workspace/id that failed.
+	let linkedModelErrorKey = $state<string | null>(null);
+	let linkedModelRetrySeq = $state(0);
 	let retainLocalOnUnlink = $state(false);
 	let backupFetchToken = '';
 	// Monotonic per-request sequence: a newer status lookup (new selection,
@@ -377,6 +381,16 @@
 	// Action error wins over fetch error: it is the most recent outcome
 	// of something the user just did on this song.
 	const backupError = $derived(backupActionError ?? driveBackupError);
+	// A completed status lookup confirmed this song's source is STALE, so a
+	// manual folder link is an explicit relink replacement rather than a
+	// first-time link.
+	const isVerifiedStaleBackup = $derived(
+		!!song.linkedSimFileId &&
+			driveBackup?.status === 'STALE' &&
+			backupFetchCurrentKey !== null &&
+			driveBackupKey === backupFetchCurrentKey &&
+			!driveBackupLookupPending
+	);
 
 	// Awaited: manual links must not present as durably saved until the
 	// native device-link write actually succeeds. Resolves false on failure.
@@ -487,6 +501,7 @@
 			driveBackupNullKey = null;
 			driveBackupError = null;
 			backupActionError = null;
+			linkedModelErrorKey = null;
 			return;
 		}
 		// Fetch token = song/scope key PLUS the current request generation.
@@ -500,10 +515,10 @@
 		// refetch (mutation, setup-return, or failed-action recovery),
 		// not a selection change.
 		const sameKeyRefetch = backupFetchToken.startsWith(`${key}\u0000`);
-		const fetchToken = `${key}\u0000${statusRequestSeq}\u0000${statusRefreshSeq}\u0000${mutationSeq}`;
+		const fetchToken = `${key}\u0000${statusRequestSeq}\u0000${statusRefreshSeq}\u0000${mutationSeq}\u0000${linkedModelRetrySeq}`;
 		if (backupFetchToken === fetchToken) return;
 		const requestSeq = ++statusRequestSeq;
-		backupFetchToken = `${key}\u0000${requestSeq}\u0000${statusRefreshSeq}\u0000${mutationSeq}`;
+		backupFetchToken = `${key}\u0000${requestSeq}\u0000${statusRefreshSeq}\u0000${mutationSeq}\u0000${linkedModelRetrySeq}`;
 		// A replacement lookup supersedes any previously confirmed null:
 		// direct-native unlink stays disabled until the fresh lookup
 		// confirms null again.
@@ -564,6 +579,7 @@
 		})();
 		// ID-only device link (no fetched model yet): load display data.
 		if (!song.linkedSimFile) {
+			linkedModelErrorKey = null;
 			void (async () => {
 				try {
 					const result = await desktopHost.fetchCloudSong(simfileId);
@@ -575,13 +591,22 @@
 							linkedSimFileId: simfileId,
 							linkedSimFile: model
 						});
+					} else {
+						linkedModelErrorKey = key;
 					}
 				} catch (error) {
+					if (!stillScoped()) return;
 					console.warn('Failed to load linked cloud song:', error);
+					linkedModelErrorKey = key;
 				}
 			})();
 		}
 	});
+
+	const handleRetryLinkedModel = (): void => {
+		linkedModelErrorKey = null;
+		linkedModelRetrySeq += 1;
+	};
 
 	const handleBackupUnlink = async (): Promise<void> => {
 		const targetPath = song.path;
@@ -941,7 +966,9 @@
 	const handleManualFolderLink = (): void => {
 		if (!manualFolderId) return;
 		if (song.linkedSimFileId) {
-			handleBackupLinkToFolder(manualFolderId);
+			handleBackupLinkToFolder(manualFolderId, {
+				replaceIntent: isVerifiedStaleBackup
+			});
 		} else {
 			handleCreateLinkedDraftForFolder(manualFolderId);
 		}
@@ -1065,7 +1092,7 @@
 
 	// Common upload function
 	const uploadSong = async (event: CustomEvent, isPublished: boolean) => {
-		if (!song.containsDtxFiles || song.linkedSimFile) {
+		if (!song.containsDtxFiles || song.linkedSimFile || song.linkedSimFileId) {
 			return;
 		}
 
@@ -2094,7 +2121,11 @@
 				onclick={handleManualFolderLink}
 				disabled={!manualFolderId}
 			>
-				{$_('googleDrive.backup.manualLink')}
+				{$_(
+					isVerifiedStaleBackup
+						? 'googleDrive.backup.manualRelink'
+						: 'googleDrive.backup.manualLink'
+				)}
 			</button>
 			<button
 				class="border-hairline rounded-lg border px-3 py-1.5 text-sm focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
@@ -2342,6 +2373,24 @@
 					{/if}
 				{/snippet}
 			</ChartDetail>
+		{:else if song.linkedSimFileId && $authStore.isAuthenticated}
+			<div class="border-hairline bg-surface-2 m-4 space-y-2 rounded-lg border p-3">
+				{#if linkedModelErrorKey === backupFetchCurrentKey}
+					<p class="text-red text-sm" role="alert">
+						{$_('googleDrive.songDetails.linkedSongLoadFailed')}
+					</p>
+					<button
+						class="bg-surface-1 border-hairline text-hi rounded-lg border px-3 py-1.5 text-sm focus:outline-none"
+						onclick={handleRetryLinkedModel}
+					>
+						{$_('googleDrive.songDetails.linkedSongRetry')}
+					</button>
+				{:else}
+					<p class="text-cyan text-sm">
+						{$_('googleDrive.songDetails.linkedSongLoading')}
+					</p>
+				{/if}
+			</div>
 		{:else}
 			<ChartDetail
 				folder_upload={folderInfo}

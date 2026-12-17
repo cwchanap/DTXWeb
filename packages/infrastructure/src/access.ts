@@ -151,7 +151,8 @@ export function buildAccessApplicationArgs(
 		domain: args.stackDefinition.accessDomain,
 		destinations: args.stackDefinition.accessDestinations,
 		sessionDuration: args.sessionDuration ?? DEFAULT_ACCESS_SESSION_DURATION,
-		allowAuthenticateViaWarp: args.stackDefinition.allowAuthenticateViaWarp,
+		allowAuthenticateViaWarp:
+			args.stackDefinition.allowAuthenticateViaWarp && Boolean(args.vmServiceTokenId),
 		...ACCESS_APPLICATION_FLAGS,
 		policies: [
 			buildAccessPolicy(args.accessEmail, args.gatewayPostureRuleId),

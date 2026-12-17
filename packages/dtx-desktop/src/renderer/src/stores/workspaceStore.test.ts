@@ -237,6 +237,46 @@ describe('workspaceStore', () => {
 		});
 	});
 
+	describe('setLinkedSimFileModel', () => {
+		it('updates the matching nested node and selected song together', () => {
+			const model = makeSimFile(7);
+			const child = {
+				...makeTreeNode('Child', '/path/Parent/Child'),
+				linkedSimFileId: '7',
+				linkedSimFile: null
+			} as TreeNode;
+			const parent = {
+				...makeTreeNode('Parent', '/path/Parent'),
+				children: [child]
+			} as TreeNode;
+			workspaceStore.setTreeStructure([parent]);
+			workspaceStore.selectSong({ ...child });
+
+			workspaceStore.setLinkedSimFileModel('/path/Parent/Child', '7', model);
+
+			const state = get(workspaceStore);
+			expect(state.treeStructure[0].children[0].linkedSimFile).toEqual(model);
+			expect(state.selectedSong?.linkedSimFile).toEqual(model);
+		});
+
+		it('ignores a stale model for a different path or id', () => {
+			const current = makeSimFile(9);
+			const node = {
+				...makeTreeNode('Song', '/path/Song'),
+				linkedSimFileId: '9',
+				linkedSimFile: current
+			} as TreeNode;
+			workspaceStore.setTreeStructure([node]);
+			workspaceStore.selectSong({ ...node });
+
+			workspaceStore.setLinkedSimFileModel('/path/Song', '7', makeSimFile(7));
+
+			const state = get(workspaceStore);
+			expect(state.treeStructure[0].linkedSimFile).toEqual(current);
+			expect(state.selectedSong?.linkedSimFile).toEqual(current);
+		});
+	});
+
 	describe('setLoading', () => {
 		it('should set loading state', () => {
 			workspaceStore.setLoading(true);

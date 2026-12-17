@@ -118,6 +118,7 @@ vi.mock('../stores/workspaceStore', () => ({
 		linkSimFileToFolder: vi.fn(),
 		mergeGoogleDriveFields: vi.fn(),
 		updateTreeNode: vi.fn(),
+		setLinkedSimFileModel: vi.fn(),
 		unlinkSimFileFromFolder: vi.fn(),
 		removeDriveCandidate: vi.fn(),
 		applySongLinkIds: vi.fn(),
@@ -3615,9 +3616,10 @@ describe('SongDetails – Drive backup panel', () => {
 
 		// A's late responses must not render or write tree state under B.
 		expect(screen.queryByText(/Linked to Drive backup folder/)).not.toBeInTheDocument();
-		expect(workspaceStore.updateTreeNode).not.toHaveBeenCalledWith(
+		expect(workspaceStore.setLinkedSimFileModel).not.toHaveBeenCalledWith(
 			'/test/TestSong',
-			expect.objectContaining({ linkedSimFileId: 'sim-1' })
+			'sim-1',
+			expect.anything()
 		);
 	});
 

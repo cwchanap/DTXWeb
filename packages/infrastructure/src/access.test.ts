@@ -129,7 +129,7 @@ describe('buildAccessApplicationArgs', () => {
 		expect(args).toMatchObject({
 			sessionDuration: '12h',
 			appLauncherVisible: false,
-			allowAuthenticateViaWarp: true,
+			allowAuthenticateViaWarp: false,
 			enableBindingCookie: true,
 			httpOnlyCookieAttribute: true,
 			pathCookieAttribute: true
@@ -143,6 +143,17 @@ describe('buildAccessApplicationArgs', () => {
 			includes: [{ email: { email: expect.anything() } }],
 			requires: [{ devicePosture: { integrationUid: 'posture-rule-id' } }]
 		});
+	});
+
+	it('disables WARP authentication for pre-prod when no token id is supplied', () => {
+		const args = buildAccessApplicationArgs({
+			accountId: 'account-id',
+			stackDefinition: getInfrastructureStackDefinition('pre-prod'),
+			accessEmail: 'operator@example.com',
+			gatewayPostureRuleId: 'posture-rule-id'
+		});
+
+		expect(args.allowAuthenticateViaWarp).toBe(false);
 	});
 
 	it('adds the VM service-token device policy for pre-prod when a token id is supplied', () => {

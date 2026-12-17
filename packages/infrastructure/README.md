@@ -144,3 +144,13 @@ configured identity on a device whose Cloudflare One Client reports Gateway conn
 protected app works, then disconnect Gateway or use a device not enrolled in this Zero Trust
 organization and confirm Access denies the same protected surface before DTXWeb loads. The runbook
 contains the full current and future acceptance procedure.
+
+The pre-prod VM service token needs the same human proof in both directions against the live
+pre-prod stack whenever the token, its policy, or the Gateway posture check changes; CI cannot
+cover this because the boundary depends on real device enrollment. From the enrolled VM, request a
+protected pre-prod path with the service-token headers and confirm Access admits the request. Then
+send the same token headers from a host that is not enrolled in this Zero Trust organization (or
+whose Cloudflare One Client is disconnected) and confirm Access rejects the request with `401` or
+`403`. The Gateway posture Require is the only control that stops a copied token secret from
+working off the VM, so this rejection is the property that matters. Never print the token secret or
+header values.

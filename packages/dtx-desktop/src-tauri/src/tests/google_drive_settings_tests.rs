@@ -36,6 +36,27 @@ fn malformed_settings_json_loads_as_an_empty_folder_map() {
 }
 
 #[test]
+fn malformed_settings_json_fails_mutations_without_rewriting_the_file() {
+    let data_dir = tempdir().expect("data dir");
+    let path = google_drive_settings_path(data_dir.path());
+    fs::create_dir_all(path.parent().expect("parent")).expect("create parent");
+    fs::write(&path, "not-json").expect("write corrupt settings");
+    let store = GoogleDriveSettingsStore::new(data_dir.path().to_path_buf());
+
+    store
+        .set_folder_for_user("user-a", folder("folder-a", "A uploads"))
+        .expect_err("corrupt settings must fail set");
+    store
+        .clear_folder_for_user("user-a")
+        .expect_err("corrupt settings must fail clear");
+
+    assert_eq!(
+        fs::read_to_string(&path).expect("read corrupt settings"),
+        "not-json"
+    );
+}
+
+#[test]
 fn concurrent_full_read_modify_write_preserves_each_users_folder() {
     let data_dir = tempdir().expect("data dir");
     let first = Arc::new(GoogleDriveSettingsStore::new(data_dir.path().to_path_buf()));

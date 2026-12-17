@@ -262,6 +262,8 @@ describe('SongDetails', () => {
 		googleDriveStore.reset();
 		mockHostInvoke.mockResolvedValue({ files: [] });
 		mockDesktopHost.onGoogleDriveUploadProgress.mockResolvedValue(vi.fn());
+		mockDesktopHost.setWorkspaceSongLink.mockReset().mockResolvedValue(undefined);
+		mockDesktopHost.setWorkspaceSongLinkIfCurrent.mockReset().mockResolvedValue('set');
 		mockDesktopHost.uploadSongZipToGoogleDrive.mockResolvedValue({ success: true });
 		mockDesktopHost.cancelGoogleDriveUpload.mockResolvedValue(true);
 	});
@@ -3145,7 +3147,8 @@ describe('SongDetails – Drive backup panel', () => {
 			error: null
 		};
 		mockDesktopHost.simfileDriveBackup.mockResolvedValue(null);
-		mockDesktopHost.setWorkspaceSongLink.mockResolvedValue(undefined);
+		mockDesktopHost.setWorkspaceSongLink.mockReset().mockResolvedValue(undefined);
+		mockDesktopHost.setWorkspaceSongLinkIfCurrent.mockReset().mockResolvedValue('set');
 		mockDesktopHost.removeWorkspaceSongLink.mockResolvedValue('removed');
 		mockDesktopHost.unlinkBackupFolder.mockResolvedValue(true);
 		mockDesktopHost.linkBackupFolder.mockResolvedValue({ success: true });
@@ -4449,7 +4452,7 @@ describe('SongDetails – Drive backup panel', () => {
 			unknown
 		>;
 		expect(draftArg).not.toHaveProperty('songPath');
-		expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+		expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
 			'/test/TestSong',
 			'sim-new',
 			'user-1',
@@ -4861,7 +4864,7 @@ describe('SongDetails – Drive backup panel', () => {
 	});
 
 	it('upload-create persist failure displays the error AND preview warnings, and does not mark linked', async () => {
-		mockDesktopHost.setWorkspaceSongLink.mockRejectedValue(new Error('disk full'));
+		mockDesktopHost.setWorkspaceSongLinkIfCurrent.mockRejectedValue(new Error('disk full'));
 		mockHostInvoke.mockImplementation(async (channel: string) => {
 			if (channel === 'get-next-display-id') return 42;
 			if (channel === 'parse-dtx-files') return { bpm: 120, artist: 'Artist', levels: [] };
@@ -4887,7 +4890,7 @@ describe('SongDetails – Drive backup panel', () => {
 				videoPreviewUrl: ''
 			}
 		});
-		expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+		expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
 			'/test/TestSong',
 			'73',
 			'user-1',
@@ -4947,9 +4950,9 @@ describe('SongDetails – Drive backup panel', () => {
 	});
 
 	it('device-write failure recovery links the SAME created record (no second server create)', async () => {
-		mockDesktopHost.setWorkspaceSongLink
+		mockDesktopHost.setWorkspaceSongLinkIfCurrent
 			.mockRejectedValueOnce(new Error('disk full'))
-			.mockResolvedValue(undefined);
+			.mockResolvedValue('set');
 		mockHostInvoke.mockImplementation(async (channel: string) => {
 			if (channel === 'get-next-display-id') return 42;
 			if (channel === 'parse-dtx-files') return { bpm: 120, artist: 'Artist', levels: [] };
@@ -4989,7 +4992,7 @@ describe('SongDetails – Drive backup panel', () => {
 		expect(
 			mockHostInvoke.mock.calls.filter(([channel]) => channel === 'create-simfile-record')
 		).toHaveLength(1);
-		expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledTimes(2);
+		expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledTimes(2);
 	});
 
 	const saveViaChartDetail = async (): Promise<void> => {
@@ -5022,9 +5025,9 @@ describe('SongDetails – Drive backup panel', () => {
 	};
 
 	it('pending recovery survives unmount/remount (close/reopen details)', async () => {
-		mockDesktopHost.setWorkspaceSongLink
+		mockDesktopHost.setWorkspaceSongLinkIfCurrent
 			.mockRejectedValueOnce(new Error('disk full'))
-			.mockResolvedValue(undefined);
+			.mockResolvedValue('set');
 		mockCreateFailingPersist(() => '73');
 		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
 		const { unmount } = render(SongDetails, { props: { song } });
@@ -5052,14 +5055,15 @@ describe('SongDetails – Drive backup panel', () => {
 		expect(
 			mockHostInvoke.mock.calls.filter(([channel]) => channel === 'create-simfile-record')
 		).toHaveLength(1);
-		expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledTimes(2);
+		expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledTimes(2);
 	});
 
 	it('multiple pending songs: a second failure does not overwrite the first', async () => {
 		let persistCalls = 0;
-		mockDesktopHost.setWorkspaceSongLink.mockImplementation(async () => {
+		mockDesktopHost.setWorkspaceSongLinkIfCurrent.mockImplementation(async () => {
 			persistCalls += 1;
 			if (persistCalls <= 2) throw new Error('disk full');
+			return 'set';
 		});
 		mockCreateFailingPersist((path) => (path.includes('SongA') ? '73' : '74'));
 		const songA = makeNode('SongA', '/test/SongA', { containsDtxFiles: true });
@@ -5100,9 +5104,9 @@ describe('SongDetails – Drive backup panel', () => {
 	});
 
 	it('pending recovery is hidden and not executed after an account switch (same song)', async () => {
-		mockDesktopHost.setWorkspaceSongLink
+		mockDesktopHost.setWorkspaceSongLinkIfCurrent
 			.mockRejectedValueOnce(new Error('disk full'))
-			.mockResolvedValue(undefined);
+			.mockResolvedValue('set');
 		mockCreateFailingPersist(() => '73');
 		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
 		render(SongDetails, { props: { song } });
@@ -5110,7 +5114,7 @@ describe('SongDetails – Drive backup panel', () => {
 		expect(
 			await screen.findByRole('button', { name: /Link existing song on this device/i })
 		).toBeInTheDocument();
-		expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledTimes(1);
+		expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledTimes(1);
 		// Switch account with the same song still selected.
 		authState = {
 			isAuthenticated: true,
@@ -5125,7 +5129,7 @@ describe('SongDetails – Drive backup panel', () => {
 			).not.toBeInTheDocument();
 		});
 		// No cross-owner write of the previous owner's record happened.
-		expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledTimes(1);
+		expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledTimes(1);
 		expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalled();
 		// Switching back re-scopes the same pending entry (not deleted).
 		authState = {
@@ -5142,9 +5146,9 @@ describe('SongDetails – Drive backup panel', () => {
 
 	it('pending recovery is scoped to the workspace (hidden after a workspace switch)', async () => {
 		workspaceState = { ...workspaceState, path: '/ws-1' };
-		mockDesktopHost.setWorkspaceSongLink
+		mockDesktopHost.setWorkspaceSongLinkIfCurrent
 			.mockRejectedValueOnce(new Error('disk full'))
-			.mockResolvedValue(undefined);
+			.mockResolvedValue('set');
 		mockCreateFailingPersist(() => '73');
 		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
 		render(SongDetails, { props: { song } });
@@ -5159,7 +5163,7 @@ describe('SongDetails – Drive backup panel', () => {
 				screen.queryByRole('button', { name: /Link existing song on this device/i })
 			).not.toBeInTheDocument();
 		});
-		expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledTimes(1);
+		expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledTimes(1);
 		workspaceState = { ...workspaceState, path: '/ws-1' };
 		workspaceListeners.forEach((cb) => cb(workspaceState));
 		expect(
@@ -5169,8 +5173,8 @@ describe('SongDetails – Drive backup panel', () => {
 
 	it('account switch DURING the recovery persist await: no store/UI update, pending kept for its scope', async () => {
 		workspaceState = { ...workspaceState, path: '/ws-1' };
-		const persistDeferred = deferred<void>();
-		mockDesktopHost.setWorkspaceSongLink
+		const persistDeferred = deferred<string>();
+		mockDesktopHost.setWorkspaceSongLinkIfCurrent
 			.mockRejectedValueOnce(new Error('disk full'))
 			.mockReturnValue(persistDeferred.promise);
 		mockCreateFailingPersist(() => '73');
@@ -5183,11 +5187,11 @@ describe('SongDetails – Drive backup panel', () => {
 		const linkCallsBefore = vi.mocked(workspaceStore.linkSimFileToFolder).mock.calls.length;
 		await fireEvent.click(retryBtn);
 		await waitFor(() => {
-			expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledTimes(2);
+			expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledTimes(2);
 		});
 		// The native boundary received the pending entry's scope as the
 		// expected (comparison-only) scope.
-		expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenLastCalledWith(
+		expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenLastCalledWith(
 			'/test/TestSong',
 			'73',
 			'user-1',
@@ -5202,7 +5206,7 @@ describe('SongDetails – Drive backup panel', () => {
 			error: null
 		};
 		notifyAuthListeners();
-		persistDeferred.resolve(undefined);
+		persistDeferred.resolve('set');
 		await tick();
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		// No store/UI update under the new scope...
@@ -5243,7 +5247,7 @@ describe('SongDetails – Drive backup panel', () => {
 		const createCallsBefore = mockHostInvoke.mock.calls.filter(
 			([channel]) => channel === 'create-simfile-record'
 		).length;
-		const persistCallsBefore = mockDesktopHost.setWorkspaceSongLink.mock.calls.length;
+		const persistCallsBefore = mockDesktopHost.setWorkspaceSongLinkIfCurrent.mock.calls.length;
 		// Start the save; it parks on the deferred parse.
 		void saveViaChartDetail();
 		await waitFor(() => {
@@ -5274,7 +5278,9 @@ describe('SongDetails – Drive backup panel', () => {
 		expect(
 			mockHostInvoke.mock.calls.filter(([channel]) => channel === 'create-simfile-record')
 		).toHaveLength(createCallsBefore);
-		expect(mockDesktopHost.setWorkspaceSongLink.mock.calls.length).toBe(persistCallsBefore);
+		expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent.mock.calls.length).toBe(
+			persistCallsBefore
+		);
 		expect(pendingDeviceLinkStore.getFor('user-1', '/ws-1', '/test/TestSong')).toBeUndefined();
 		expect(pendingDeviceLinkStore.getFor('user-2', '/ws-1', '/test/TestSong')).toBeUndefined();
 	});
@@ -5302,7 +5308,7 @@ describe('SongDetails – Drive backup panel', () => {
 		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
 		render(SongDetails, { props: { song } });
 		const draftCallsBefore = mockDesktopHost.createLinkedDraft.mock.calls.length;
-		const persistCallsBefore = mockDesktopHost.setWorkspaceSongLink.mock.calls.length;
+		const persistCallsBefore = mockDesktopHost.setWorkspaceSongLinkIfCurrent.mock.calls.length;
 		const createBtn = await screen.findByRole('button', {
 			name: /Create catalog draft for this folder/i
 		});
@@ -5325,7 +5331,9 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 		// Invariant: aborted before the server create, under neither account.
 		expect(mockDesktopHost.createLinkedDraft.mock.calls.length).toBe(draftCallsBefore);
-		expect(mockDesktopHost.setWorkspaceSongLink.mock.calls.length).toBe(persistCallsBefore);
+		expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent.mock.calls.length).toBe(
+			persistCallsBefore
+		);
 		expect(pendingDeviceLinkStore.getFor('user-1', '/ws-1', '/test/TestSong')).toBeUndefined();
 		expect(pendingDeviceLinkStore.getFor('user-2', '/ws-1', '/test/TestSong')).toBeUndefined();
 	});
@@ -5395,7 +5403,7 @@ describe('SongDetails – Drive backup panel', () => {
 			screen.queryByRole('button', { name: /Link existing song on this device/i })
 		).not.toBeInTheDocument();
 		// Every native persist carried the initiating scope as expected.
-		for (const call of mockDesktopHost.setWorkspaceSongLink.mock.calls) {
+		for (const call of mockDesktopHost.setWorkspaceSongLinkIfCurrent.mock.calls) {
 			expect(call[2]).toBe('user-1');
 		}
 	});

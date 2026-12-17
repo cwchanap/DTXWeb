@@ -422,6 +422,45 @@
 		return expectedOwnerId === currentOwnerId && expectedWorkspacePath === currentWorkspacePath;
 	};
 
+	type CreatedLinkPersistResult = 'set' | 'changed' | 'failed';
+
+	// Newly created records may lose a race with a restore/confirmation that
+	// lands while their server request is in flight. Their device write is
+	// therefore retain-only: 'changed' means another association exists and
+	// must be preserved rather than treated as a retryable write failure.
+	const persistCreatedSongLink = async (
+		path: string,
+		simfileId: string,
+		expectedOwnerId: string,
+		expectedWorkspacePath: string
+	): Promise<CreatedLinkPersistResult> => {
+		let status: string;
+		try {
+			status = await desktopHost.setWorkspaceSongLinkIfCurrent(
+				path,
+				simfileId,
+				expectedOwnerId,
+				expectedWorkspacePath
+			);
+		} catch (error) {
+			console.warn('Failed to persist created device song link:', error);
+			return 'failed';
+		}
+		if (status === 'changed') return 'changed';
+		if (status !== 'set') return 'failed';
+		return expectedOwnerId === currentOwnerId && expectedWorkspacePath === currentWorkspacePath
+			? 'set'
+			: 'failed';
+	};
+
+	const createdRecordConflictMessage = (
+		createdSimfileId: string,
+		preservedSimfileId: string | null
+	): string =>
+		`Song saved on the server as simfile ${createdSimfileId}, but this device now has a different link${
+			preservedSimfileId ? ` (simfile ${preservedSimfileId})` : ''
+		}. That link was preserved; the new record was not linked on this device.`;
+
 	// Recovery for a just-created record whose device-link write failed:
 	// retry ONLY the native persist for the already-created id (never a
 	// second server create), then mark the node linked.
@@ -444,7 +483,7 @@
 		if (!localAction) return;
 		pendingDeviceLinkStore.setError(pendingKey, null);
 		try {
-			const persisted = await persistSongLink(
+			const persistResult = await persistCreatedSongLink(
 				pending.path,
 				pending.simfileId,
 				pending.ownerId,
@@ -459,7 +498,17 @@
 			) {
 				return;
 			}
-			if (!persisted) {
+			if (persistResult === 'changed') {
+				pendingDeviceLinkStore.setError(
+					pendingKey,
+					createdRecordConflictMessage(
+						pending.simfileId,
+						currentLinkedSimfileIdForPath(pending.path)
+					)
+				);
+				return;
+			}
+			if (persistResult !== 'set') {
 				pendingDeviceLinkStore.setError(
 					pendingKey,
 					'The link on this device could not be saved. Try again.'
@@ -917,7 +966,18 @@
 			}
 			const model = result.data as unknown as SimfileModel;
 			const newId = result.simfileId || String(model.id);
-			if (!(await persistSongLink(targetPath, newId, createOwnerId, createWorkspacePath))) {
+			const persistResult = await persistCreatedSongLink(
+				targetPath,
+				newId,
+				createOwnerId,
+				createWorkspacePath
+			);
+			if (persistResult === 'changed') {
+				throw new Error(
+					createdRecordConflictMessage(newId, currentLinkedSimfileIdForPath(targetPath))
+				);
+			}
+			if (persistResult !== 'set') {
 				// Keep the created id for recovery instead of throwing it
 				// away: a retry must re-link this record, not create another.
 				// Bound to the identity the server request actually used.
@@ -1196,17 +1256,33 @@
 						);
 					}
 					// Persist the device link BEFORE marking anything linked.
-					// On failure the save reports failure, the node stays
-					// unlinked, and the created id is kept for the recovery
-					// action (a retry must not create a second record).
-					if (
-						!(await persistSongLink(
-							targetPath,
+					// A write failure keeps the created id for recovery (a retry
+					// must not create a second record); a changed association is
+					// a conflict instead and is never queued for retry.
+					const persistResult = await persistCreatedSongLink(
+						targetPath,
+						savedSimfileId,
+						createOwnerId,
+						createWorkspacePath
+					);
+					if (persistResult === 'changed') {
+						const conflictMessage = createdRecordConflictMessage(
 							savedSimfileId,
-							createOwnerId,
-							createWorkspacePath
-						))
-					) {
+							currentLinkedSimfileIdForPath(targetPath)
+						);
+						// The preserved link switches this song into the linked
+						// branch, which hides uploadError; keep the created id
+						// visible here.
+						uploadWarningsBySong = new Map(uploadWarningsBySong).set(
+							primaryOutcomeKey,
+							[
+								...(uploadWarningsBySong.get(primaryOutcomeKey) ?? []),
+								conflictMessage
+							]
+						);
+						return { success: false, error: conflictMessage };
+					}
+					if (persistResult !== 'set') {
 						recordPendingDeviceLink(
 							createOwnerId,
 							createWorkspacePath,

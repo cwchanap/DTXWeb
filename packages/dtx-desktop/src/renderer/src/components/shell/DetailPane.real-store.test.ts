@@ -5,6 +5,7 @@ import { workspaceStore, type TreeNode } from '../../stores/workspaceStore';
 import { authStore } from '../../stores/authStore';
 import { pendingDeviceLinkStore } from '../../stores/pendingDeviceLinkStore';
 import { googleDriveStore } from '../../stores/googleDriveStore';
+import { linkingService } from '../../services/linkingService';
 
 vi.mock('@lucide/svelte');
 vi.mock('../CloudSongAutocomplete.svelte', () => ({ default: vi.fn() }));
@@ -100,6 +101,42 @@ const getLastChartDetailProps = () => {
 		| undefined;
 };
 
+const mockStatefulDeviceLinks = (): void => {
+	const links = new Map<string, string>();
+	mockDesktopHost.readWorkspaceSongLinks.mockImplementation(async (paths: string[]) => {
+		const result: Record<string, string> = {};
+		for (const path of paths) {
+			const simfileId = links.get(path);
+			if (simfileId) result[path] = simfileId;
+		}
+		return result;
+	});
+	mockDesktopHost.setWorkspaceSongLinkIfCurrent.mockImplementation(
+		async (path: string, simfileId: string) => {
+			const current = links.get(path);
+			if (current && current !== simfileId) return 'changed';
+			links.set(path, simfileId);
+			return 'set';
+		}
+	);
+};
+
+const confirmRestoredLink = async (path: string, simfileId: string): Promise<void> => {
+	const outcome = await linkingService.confirmRestoreCandidates([
+		{
+			path,
+			name: path.split('/').pop() ?? path,
+			simfileId,
+			folderId: null,
+			folderName: null,
+			ownerId: 'user-1',
+			workspacePath: '/ws-1',
+			offerGeneration: linkingService.currentRestoreOfferGeneration()
+		}
+	]);
+	expect(outcome).toEqual({ linked: [path], failed: [], stopped: false });
+};
+
 describe('DetailPane with real workspace store', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -115,6 +152,7 @@ describe('DetailPane with real workspace store', () => {
 		mockDesktopHost.simfileDriveBackup.mockResolvedValue(null);
 		mockDesktopHost.onGoogleDriveUploadProgress.mockResolvedValue(vi.fn());
 		mockDesktopHost.setWorkspaceSongLink.mockResolvedValue(undefined);
+		mockDesktopHost.setWorkspaceSongLinkIfCurrent.mockResolvedValue('set');
 		mockDesktopHost.removeWorkspaceSongLink.mockResolvedValue('removed');
 		mockDesktopHost.readWorkspaceSongLinks.mockResolvedValue({});
 		mockDesktopHost.openAccountDriveSettings.mockResolvedValue(undefined);
@@ -250,6 +288,169 @@ describe('DetailPane with real workspace store', () => {
 
 		expect(mockDesktopHost.createLinkedDraft).not.toHaveBeenCalled();
 		expect(mockDesktopHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).not.toHaveBeenCalled();
 		expect(pendingDeviceLinkStore.getFor('user-1', '/ws-1', '/test/TestSong')).toBeUndefined();
+	});
+
+	it('preserves a catalog link restored while a create response is in flight', async () => {
+		const createPending = deferred<{ success: boolean; simfileId: string; data: unknown }>();
+		mockDesktopHost.createSimfileRecord.mockReturnValue(createPending.promise);
+		mockStatefulDeviceLinks();
+		mockDesktopHost.fetchCloudSong.mockReturnValue(new Promise(() => {}));
+		const song = makeNode('TestSong', '/test/TestSong');
+		workspaceStore.setPath('/ws-1');
+		workspaceStore.setTreeStructure([song]);
+		workspaceStore.selectSong(song);
+		render(DetailPane);
+
+		await waitFor(() => {
+			expect(getLastChartDetailProps()?.$$events?.onSave).toBeDefined();
+		});
+		const save = getLastChartDetailProps()?.$$events?.onSave?.({
+			detail: {
+				displayId: 42,
+				publishDate: '2024-01-01',
+				isPublished: false,
+				downloadUrl: '',
+				videoPreviewUrl: ''
+			}
+		});
+		await waitFor(() => {
+			expect(mockDesktopHost.createSimfileRecord).toHaveBeenCalled();
+		});
+
+		await confirmRestoredLink('/test/TestSong', 'existing-9');
+		expect(get(workspaceStore).selectedSong?.linkedSimFileId).toBe('existing-9');
+		createPending.resolve({
+			success: true,
+			simfileId: '73',
+			data: { ...makeLinkedSimFile(73), id: 73 }
+		});
+		await save;
+		await waitFor(() => {
+			expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'73',
+				'user-1',
+				'/ws-1'
+			);
+		});
+
+		expect(mockDesktopHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(get(workspaceStore).selectedSong?.linkedSimFileId).toBe('existing-9');
+		expect(get(workspaceStore).treeStructure[0].linkedSimFileId).toBe('existing-9');
+		expect(pendingDeviceLinkStore.getFor('user-1', '/ws-1', '/test/TestSong')).toBeUndefined();
+		expect(await screen.findByText(/simfile 73/)).toBeInTheDocument();
+	});
+
+	it('a pending-create retry cannot overwrite a restored catalog link', async () => {
+		mockStatefulDeviceLinks();
+		mockDesktopHost.setWorkspaceSongLinkIfCurrent.mockImplementationOnce(async () => {
+			throw new Error('disk full');
+		});
+		mockDesktopHost.createSimfileRecord.mockResolvedValue({
+			success: true,
+			simfileId: '73',
+			data: { ...makeLinkedSimFile(73), id: 73 }
+		});
+		mockDesktopHost.fetchCloudSong.mockReturnValue(new Promise(() => {}));
+		const song = makeNode('TestSong', '/test/TestSong');
+		workspaceStore.setPath('/ws-1');
+		workspaceStore.setTreeStructure([song]);
+		workspaceStore.selectSong(song);
+		render(DetailPane);
+
+		await waitFor(() => {
+			expect(getLastChartDetailProps()?.$$events?.onSave).toBeDefined();
+		});
+		await getLastChartDetailProps()?.$$events?.onSave?.({
+			detail: {
+				displayId: 42,
+				publishDate: '2024-01-01',
+				isPublished: false,
+				downloadUrl: '',
+				videoPreviewUrl: ''
+			}
+		});
+		const retryButton = await screen.findByRole('button', {
+			name: /Link existing song on this device/i
+		});
+
+		await confirmRestoredLink('/test/TestSong', 'existing-9');
+		expect(get(workspaceStore).selectedSong?.linkedSimFileId).toBe('existing-9');
+		await fireEvent.click(retryButton);
+		await waitFor(() => {
+			expect(
+				mockDesktopHost.setWorkspaceSongLinkIfCurrent.mock.calls.filter(
+					(call) => call[1] === '73'
+				)
+			).toHaveLength(2);
+		});
+
+		expect(mockDesktopHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(get(workspaceStore).selectedSong?.linkedSimFileId).toBe('existing-9');
+		expect(get(workspaceStore).treeStructure[0].linkedSimFileId).toBe('existing-9');
+		const pending = pendingDeviceLinkStore.getFor('user-1', '/ws-1', '/test/TestSong');
+		expect(pending?.simfileId).toBe('73');
+		expect(pending?.error).toContain('simfile 73');
+		expect(await screen.findByText(/simfile 73/)).toBeInTheDocument();
+	});
+
+	it('preserves a catalog link restored while a linked-draft response is in flight', async () => {
+		const createPending = deferred<{ success: boolean; simfileId: string; data: unknown }>();
+		mockDesktopHost.createLinkedDraft.mockReturnValue(createPending.promise);
+		mockStatefulDeviceLinks();
+		mockDesktopHost.fetchCloudSong.mockReturnValue(new Promise(() => {}));
+		const song = makeNode('TestSong', '/test/TestSong');
+		workspaceStore.setPath('/ws-1');
+		workspaceStore.setTreeStructure([song]);
+		workspaceStore.setDriveCandidates(
+			[
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-9',
+					folderName: 'TestSong',
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			],
+			1
+		);
+		workspaceStore.selectSong(song);
+		render(DetailPane);
+
+		const createButton = await screen.findByRole('button', {
+			name: /Create catalog draft for this folder/i
+		});
+		await fireEvent.click(createButton);
+		await waitFor(() => {
+			expect(mockDesktopHost.createLinkedDraft).toHaveBeenCalled();
+		});
+
+		await confirmRestoredLink('/test/TestSong', 'existing-9');
+		expect(get(workspaceStore).selectedSong?.linkedSimFileId).toBe('existing-9');
+		createPending.resolve({
+			success: true,
+			simfileId: '73',
+			data: { ...makeLinkedSimFile(73), id: 73 }
+		});
+		await waitFor(() => {
+			expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'73',
+				'user-1',
+				'/ws-1'
+			);
+		});
+
+		expect(mockDesktopHost.setWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(get(workspaceStore).selectedSong?.linkedSimFileId).toBe('existing-9');
+		expect(get(workspaceStore).treeStructure[0].linkedSimFileId).toBe('existing-9');
+		expect(pendingDeviceLinkStore.getFor('user-1', '/ws-1', '/test/TestSong')).toBeUndefined();
+		expect(await screen.findByText(/simfile 73/)).toBeInTheDocument();
 	});
 });

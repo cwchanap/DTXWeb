@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { Music, X, Link, Search, Upload } from '@lucide/svelte';
 	import { _ } from 'svelte-i18n';
+	import { get } from 'svelte/store';
 	import { workspaceStore, type TreeNode } from '$lib/stores/workspaceStore';
 	import {
 		pendingDeviceLinkStore,
@@ -587,10 +588,7 @@
 					if (result.success && result.cloudSongData) {
 						const model = result.cloudSongData as SimfileModel;
 						song = { ...song, linkedSimFile: model };
-						workspaceStore.updateTreeNode(path, {
-							linkedSimFileId: simfileId,
-							linkedSimFile: model
-						});
+						workspaceStore.setLinkedSimFileModel(path, simfileId, model);
 					} else {
 						linkedModelErrorKey = key;
 					}
@@ -875,6 +873,9 @@
 				throw new Error(
 					'Account or workspace changed while preparing this song. Nothing was created; please try again.'
 				);
+			}
+			if (currentLinkedSimfileIdForPath(targetPath)) {
+				throw new Error(linkedDuringPrepareError);
 			}
 			const result = await desktopHost.createLinkedDraft(
 				{
@@ -1168,6 +1169,9 @@
 							success: false,
 							error: 'Account or workspace changed while preparing this song. Nothing was created; please try again.'
 						};
+					}
+					if (currentLinkedSimfileIdForPath(targetPath)) {
+						return { success: false, error: linkedDuringPrepareError };
 					}
 					const result = await desktopHost.createSimfileRecord(simfileData);
 					if (!result.success || !result.data) {
@@ -1687,6 +1691,31 @@
 		};
 		parsedPath = path;
 		parseFailure = null;
+	};
+
+	const linkedDuringPrepareError =
+		'This song was linked while preparing it. Nothing was created; please try again.';
+
+	// A restore/discovery landing while parsing is in flight still attaches the
+	// initiating path to an existing catalog record. Re-read the latest store
+	// state immediately before any create so we never duplicate that record.
+	const currentLinkedSimfileIdForPath = (path: string): string | null => {
+		if (!path) return null;
+		const state = get(workspaceStore);
+		if (state.selectedSong?.path === path && state.selectedSong.linkedSimFileId) {
+			return String(state.selectedSong.linkedSimFileId);
+		}
+		const findInTree = (nodes: TreeNode[]): string | null => {
+			for (const node of nodes) {
+				if (node.path === path && node.linkedSimFileId) return String(node.linkedSimFileId);
+				const nested = findInTree(node.children);
+				if (nested) return nested;
+			}
+			return null;
+		};
+		const treeId = findInTree(state.treeStructure);
+		if (treeId) return treeId;
+		return song.path === path && song.linkedSimFileId ? String(song.linkedSimFileId) : null;
 	};
 
 	// DetailPane reuses this component across selections, so parsed state is

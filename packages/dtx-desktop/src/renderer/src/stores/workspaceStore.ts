@@ -137,6 +137,31 @@ function updateTreeNodeRecursive(
 	});
 }
 
+function updateLinkedModelRecursive(
+	nodes: TreeNode[],
+	targetPath: string,
+	simfileId: string,
+	linkedSimFile: SimfileModel
+): TreeNode[] {
+	return nodes.map((node) => {
+		if (node.path === targetPath && String(node.linkedSimFileId ?? '') === simfileId) {
+			return { ...node, linkedSimFile };
+		}
+		if (node.children.length > 0) {
+			return {
+				...node,
+				children: updateLinkedModelRecursive(
+					node.children,
+					targetPath,
+					simfileId,
+					linkedSimFile
+				)
+			};
+		}
+		return node;
+	});
+}
+
 function createWorkspaceStore() {
 	const { subscribe, set, update } = writable<WorkspaceState>(initialState);
 
@@ -263,6 +288,26 @@ function createWorkspaceStore() {
 			update((state) => ({
 				...state,
 				treeStructure: updateTreeNodeRecursive(state.treeStructure, nodePath, updates)
+			}));
+		},
+		setLinkedSimFileModel: (
+			folderPath: string,
+			simfileId: string,
+			linkedSimFile: SimfileModel
+		) => {
+			update((state) => ({
+				...state,
+				treeStructure: updateLinkedModelRecursive(
+					state.treeStructure,
+					folderPath,
+					simfileId,
+					linkedSimFile
+				),
+				selectedSong:
+					state.selectedSong?.path === folderPath &&
+					String(state.selectedSong.linkedSimFileId ?? '') === simfileId
+						? { ...state.selectedSong, linkedSimFile }
+						: state.selectedSong
 			}));
 		},
 		setLoading: (isLoading: boolean) => update((state) => ({ ...state, isLoading })),

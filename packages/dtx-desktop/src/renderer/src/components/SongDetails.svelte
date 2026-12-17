@@ -446,11 +446,13 @@
 			console.warn('Failed to persist created device song link:', error);
 			return 'failed';
 		}
+		if (expectedOwnerId !== currentOwnerId || expectedWorkspacePath !== currentWorkspacePath) {
+			// A conflict belongs to the initiating scope too; keep it out of
+			// the new scope's UI and retain the created id for scoped recovery.
+			return 'failed';
+		}
 		if (status === 'changed') return 'changed';
-		if (status !== 'set') return 'failed';
-		return expectedOwnerId === currentOwnerId && expectedWorkspacePath === currentWorkspacePath
-			? 'set'
-			: 'failed';
+		return status === 'set' ? 'set' : 'failed';
 	};
 
 	const createdRecordConflictMessage = (

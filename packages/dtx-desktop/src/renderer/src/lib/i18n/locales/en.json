@@ -157,7 +157,8 @@
 			"restoreFailed": "{count} restore(s) failed and remain unlinked.",
 			"openFolder": "Open backup folder",
 			"manualFolder": "Backup folder ID or URL",
-			"manualLink": "Link by folder ID/URL"
+			"manualLink": "Link by folder ID/URL",
+			"manualRelink": "Relink by folder ID/URL"
 		},
 		"songDetails": {
 			"upload": "Upload ZIP to Drive",
@@ -165,6 +166,9 @@
 			"linkedWarning": "This song is linked to a Google Drive file. The next successful Drive upload will replace the download URL with Google's current download link.",
 			"draftSaved": "Song saved successfully.",
 			"published": "Song published successfully.",
+			"linkedSongLoading": "Loading linked song details…",
+			"linkedSongLoadFailed": "Could not load the linked song details.",
+			"linkedSongRetry": "Retry loading song details",
 			"previousDownloadPreserved": "Google Drive upload failed. Your previous download remains available.",
 			"uploadWarningsHeading": "Song uploaded, but some preview files could not be uploaded:"
 		},

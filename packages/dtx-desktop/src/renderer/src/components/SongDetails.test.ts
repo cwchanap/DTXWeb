@@ -3621,6 +3621,111 @@ describe('SongDetails – Drive backup panel', () => {
 		);
 	});
 
+	it('blocks new-record creation and shows loading with unlink while a restored id-only link loads', async () => {
+		const modelPending = deferred<{ success: boolean; cloudSongData: unknown }>();
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Backup Folder',
+			status: 'LINKED'
+		});
+		mockDesktopHost.fetchCloudSong.mockReturnValueOnce(modelPending.promise);
+		const song = makeNode('TestSong', '/test/TestSong', {
+			containsDtxFiles: true,
+			linkedSimFileId: 'sim-1',
+			linkedSimFile: null
+		});
+		render(SongDetails, { props: { song } });
+
+		expect(await screen.findByText(/Loading linked song details/i)).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: 'Upload as Draft' })).not.toBeInTheDocument();
+		expect(await screen.findByText(/Linked to Drive backup folder/)).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: /Unlink Drive backup/i })).toBeInTheDocument();
+
+		modelPending.resolve({
+			success: true,
+			cloudSongData: { ...makeLinkedSimFile(), id: 1, title: 'Restored Song' }
+		});
+		expect(
+			await screen.findByRole('button', { name: /Upload ZIP to Drive/i })
+		).toBeInTheDocument();
+	});
+
+	it('uploadSong ignores save events for a song with a linked id but no loaded model', async () => {
+		workspaceState = { ...workspaceState, path: '/test' };
+		mockDesktopHost.fetchCloudSong.mockReturnValueOnce(new Promise(() => {}));
+		mockHostInvoke.mockImplementation(async (channel: string) => {
+			if (channel === 'get-next-display-id') return 42;
+			if (channel === 'parse-dtx-files') return { bpm: 120, artist: 'Artist', levels: [] };
+			if (channel === 'create-simfile-record') {
+				return { success: true, simfileId: '73', data: { ...makeLinkedSimFile(), id: 73 } };
+			}
+			return { files: [] };
+		});
+		const unlinkedSong = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
+		const { rerender } = render(SongDetails, { props: { song: unlinkedSong } });
+		const saveHandler = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail))?.$$events
+			?.onSave;
+		expect(saveHandler).toBeDefined();
+
+		await rerender({
+			props: {
+				song: makeNode('TestSong', '/test/TestSong', {
+					containsDtxFiles: true,
+					linkedSimFileId: 'sim-1',
+					linkedSimFile: null
+				})
+			}
+		});
+		expect(await screen.findByText(/Loading linked song details/i)).toBeInTheDocument();
+		await saveHandler?.({
+			detail: {
+				displayId: 42,
+				publishDate: '2024-01-01',
+				isPublished: false,
+				downloadUrl: '',
+				videoPreviewUrl: ''
+			}
+		});
+		expect(mockDesktopHost.createSimfileRecord).not.toHaveBeenCalled();
+	});
+
+	it('shows a retry state when linked model loading fails and reloads it on retry', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Backup Folder',
+			status: 'LINKED'
+		});
+		mockDesktopHost.fetchCloudSong
+			.mockResolvedValueOnce({ success: false, error: 'offline' })
+			.mockResolvedValueOnce({
+				success: true,
+				cloudSongData: { ...makeLinkedSimFile(), id: 1, title: 'Restored Song' }
+			});
+		const song = makeNode('TestSong', '/test/TestSong', {
+			containsDtxFiles: true,
+			linkedSimFileId: 'sim-1',
+			linkedSimFile: null
+		});
+		render(SongDetails, { props: { song } });
+
+		expect(
+			await screen.findByText(/Could not load the linked song details/i)
+		).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: /Unlink Drive backup/i })).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: /Retry loading song details/i }));
+		await waitFor(() => {
+			expect(mockDesktopHost.fetchCloudSong).toHaveBeenCalledTimes(2);
+		});
+		expect(
+			await screen.findByRole('button', { name: /Upload ZIP to Drive/i })
+		).toBeInTheDocument();
+		expect(
+			screen.queryByText(/Could not load the linked song details/i)
+		).not.toBeInTheDocument();
+	});
+
 	it('binds update-time link persistence to the initiating account, not the current one', async () => {
 		const updatePending = deferred<{ success: boolean; data?: { title: string } }>();
 		mockDesktopHost.updateSimfileRecord.mockReturnValueOnce(updatePending.promise);
@@ -4058,6 +4163,31 @@ describe('SongDetails – Drive backup panel', () => {
 				simfileId: 'sim-1',
 				folderId: 'manual-1',
 				replace: false
+			});
+		});
+	});
+
+	it('manual folder ID/URL offers an explicit relink for a verified stale source', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-old',
+			folderName: 'Old Folder',
+			status: 'STALE'
+		});
+		mockDesktopHost.linkBackupFolder.mockResolvedValue({ success: true });
+		render(SongDetails, { props: { song: linkedSong() } });
+
+		await screen.findByText(/Drive backup folder is no longer available/i);
+		const input = screen.getByLabelText('Backup folder ID or URL');
+		await fireEvent.input(input, {
+			target: { value: 'https://drive.google.com/drive/folders/manual-relink' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Relink by folder ID/URL' }));
+		await waitFor(() => {
+			expect(mockDesktopHost.linkBackupFolder).toHaveBeenCalledWith({
+				simfileId: 'sim-1',
+				folderId: 'manual-relink',
+				replace: true
 			});
 		});
 	});

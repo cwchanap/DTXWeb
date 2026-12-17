@@ -396,6 +396,56 @@ describe('DetailPane with real workspace store', () => {
 		expect(await screen.findByText(/simfile 73/)).toBeInTheDocument();
 	});
 
+	it('does not surface a create conflict after the initiating account changes', async () => {
+		const createPending = deferred<{ success: boolean; simfileId: string; data: unknown }>();
+		mockDesktopHost.createSimfileRecord.mockReturnValue(createPending.promise);
+		mockStatefulDeviceLinks();
+		mockDesktopHost.fetchCloudSong.mockReturnValue(new Promise(() => {}));
+		const song = makeNode('TestSong', '/test/TestSong');
+		workspaceStore.setPath('/ws-1');
+		workspaceStore.setTreeStructure([song]);
+		workspaceStore.selectSong(song);
+		render(DetailPane);
+
+		await waitFor(() => {
+			expect(getLastChartDetailProps()?.$$events?.onSave).toBeDefined();
+		});
+		const save = getLastChartDetailProps()?.$$events?.onSave?.({
+			detail: {
+				displayId: 42,
+				publishDate: '2024-01-01',
+				isPublished: false,
+				downloadUrl: '',
+				videoPreviewUrl: ''
+			}
+		});
+		await waitFor(() => {
+			expect(mockDesktopHost.createSimfileRecord).toHaveBeenCalled();
+		});
+
+		await confirmRestoredLink('/test/TestSong', 'existing-9');
+		authStore.setUser({ id: 'user-2', email: 'user-2@example.com' });
+		createPending.resolve({
+			success: true,
+			simfileId: '73',
+			data: { ...makeLinkedSimFile(73), id: 73 }
+		});
+		await save;
+		await waitFor(() => {
+			expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'73',
+				'user-1',
+				'/ws-1'
+			);
+		});
+
+		expect(get(workspaceStore).selectedSong?.linkedSimFileId).toBe('existing-9');
+		expect(pendingDeviceLinkStore.getFor('user-1', '/ws-1', '/test/TestSong')).toBeDefined();
+		expect(pendingDeviceLinkStore.getFor('user-2', '/ws-1', '/test/TestSong')).toBeUndefined();
+		expect(screen.queryByText(/simfile 73/)).not.toBeInTheDocument();
+	});
+
 	it('preserves a catalog link restored while a linked-draft response is in flight', async () => {
 		const createPending = deferred<{ success: boolean; simfileId: string; data: unknown }>();
 		mockDesktopHost.createLinkedDraft.mockReturnValue(createPending.promise);

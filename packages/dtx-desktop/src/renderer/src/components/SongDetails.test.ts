@@ -264,6 +264,7 @@ describe('SongDetails', () => {
 		mockDesktopHost.onGoogleDriveUploadProgress.mockResolvedValue(vi.fn());
 		mockDesktopHost.setWorkspaceSongLink.mockReset().mockResolvedValue(undefined);
 		mockDesktopHost.setWorkspaceSongLinkIfCurrent.mockReset().mockResolvedValue('set');
+		mockDesktopHost.setWorkspaceSongLinkIfValue.mockReset().mockResolvedValue('set');
 		mockDesktopHost.uploadSongZipToGoogleDrive.mockResolvedValue({ success: true });
 		mockDesktopHost.cancelGoogleDriveUpload.mockResolvedValue(true);
 	});
@@ -3149,6 +3150,7 @@ describe('SongDetails – Drive backup panel', () => {
 		mockDesktopHost.simfileDriveBackup.mockResolvedValue(null);
 		mockDesktopHost.setWorkspaceSongLink.mockReset().mockResolvedValue(undefined);
 		mockDesktopHost.setWorkspaceSongLinkIfCurrent.mockReset().mockResolvedValue('set');
+		mockDesktopHost.setWorkspaceSongLinkIfValue.mockReset().mockResolvedValue('set');
 		mockDesktopHost.removeWorkspaceSongLink.mockResolvedValue('removed');
 		mockDesktopHost.unlinkBackupFolder.mockResolvedValue(true);
 		mockDesktopHost.linkBackupFolder.mockResolvedValue({ success: true });
@@ -3769,9 +3771,10 @@ describe('SongDetails – Drive backup panel', () => {
 
 		// A's simfile ID must never be persisted under B, and A's updated
 		// model must not be reapplied to the store under B.
-		expect(mockDesktopHost.setWorkspaceSongLink).not.toHaveBeenCalledWith(
+		expect(mockDesktopHost.setWorkspaceSongLinkIfValue).not.toHaveBeenCalledWith(
 			'/test/TestSong',
 			'sim-1',
+			expect.anything(),
 			'user-2',
 			expect.anything()
 		);
@@ -4486,9 +4489,12 @@ describe('SongDetails – Drive backup panel', () => {
 		expect(await screen.findByText(/linked to a different song/i)).toBeInTheDocument();
 		await fireEvent.click(screen.getByRole('button', { name: /Use the server link/i }));
 		await waitFor(() => {
-			expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+			// Conditional write keyed on the conflicted device association
+			// ('sim-1'): only lands while that entry is still current.
+			expect(mockDesktopHost.setWorkspaceSongLinkIfValue).toHaveBeenCalledWith(
 				'/test/TestSong',
 				'sim-other',
+				'sim-1',
 				'user-1',
 				''
 			);
@@ -4525,9 +4531,10 @@ describe('SongDetails – Drive backup panel', () => {
 		await waitFor(() => {
 			expect(workspaceStore.removeDriveCandidate).toHaveBeenCalledWith('/test/TestSong');
 		});
-		expect(mockDesktopHost.setWorkspaceSongLink).not.toHaveBeenCalledWith(
+		expect(mockDesktopHost.setWorkspaceSongLinkIfValue).not.toHaveBeenCalledWith(
 			'/test/TestSong',
 			'sim-other',
+			expect.anything(),
 			'user-1',
 			''
 		);
@@ -4692,7 +4699,7 @@ describe('SongDetails – Drive backup panel', () => {
 	});
 
 	it('manual link surfaces a persist failure and does not mark the song linked', async () => {
-		mockDesktopHost.setWorkspaceSongLink.mockRejectedValue(new Error('disk full'));
+		mockDesktopHost.setWorkspaceSongLinkIfValue.mockRejectedValue(new Error('disk full'));
 		mockHostInvoke.mockImplementation(async (channel: string) => {
 			if (channel === 'fetch-cloud-song') {
 				return {
@@ -4723,9 +4730,12 @@ describe('SongDetails – Drive backup panel', () => {
 			isPublished: false
 		});
 		await waitFor(() => {
-			expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+			// Conditional write keyed on the device prior read before persist
+			// (no native link -> expected current is absent/null).
+			expect(mockDesktopHost.setWorkspaceSongLinkIfValue).toHaveBeenCalledWith(
 				'/test/TestSong',
 				'77',
+				null,
 				'user-1',
 				''
 			);
@@ -4807,8 +4817,8 @@ describe('SongDetails – Drive backup panel', () => {
 	});
 
 	it('manual link captures its target: a selection change mid-persist does not relink the new song', async () => {
-		const persistDeferred = deferred<void>();
-		mockDesktopHost.setWorkspaceSongLink.mockReturnValue(persistDeferred.promise);
+		const persistDeferred = deferred<string>();
+		mockDesktopHost.setWorkspaceSongLinkIfValue.mockReturnValue(persistDeferred.promise);
 		mockHostInvoke.mockImplementation(async (channel: string) => {
 			if (channel === 'fetch-cloud-song') {
 				return {
@@ -4840,16 +4850,17 @@ describe('SongDetails – Drive backup panel', () => {
 			isPublished: false
 		});
 		await waitFor(() => {
-			expect(mockDesktopHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+			expect(mockDesktopHost.setWorkspaceSongLinkIfValue).toHaveBeenCalledWith(
 				'/test/SongA',
 				'77',
+				null,
 				'user-1',
 				''
 			);
 		});
 		// User selects another song while persistence is still pending.
 		await rerender({ props: { song: songB } });
-		persistDeferred.resolve(undefined);
+		persistDeferred.resolve('set');
 		await waitFor(() => {
 			expect(workspaceStore.linkSimFileToFolder).toHaveBeenCalledWith(
 				'/test/SongA',
@@ -4911,7 +4922,7 @@ describe('SongDetails – Drive backup panel', () => {
 	});
 
 	it('update persist failure surfaces and does not mark the song linked', async () => {
-		mockDesktopHost.setWorkspaceSongLink.mockRejectedValue(new Error('disk full'));
+		mockDesktopHost.setWorkspaceSongLinkIfValue.mockRejectedValue(new Error('disk full'));
 		mockHostInvoke.mockImplementation(async (channel: string) => {
 			if (channel === 'update-simfile-record') {
 				return { success: true, data: { title: 'Fresh server title' } };
@@ -4946,6 +4957,78 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 		await waitFor(() => {
 			expect(statusContainer.textContent).toContain('could not be saved');
+		});
+	});
+
+	it('update re-persist cannot overwrite a newer explicit device link (stateful song_links)', async () => {
+		// Stateful native song_links mirroring the real conditional-write
+		// semantics: 'changed' preserves the newer entry instead of
+		// overwriting it. The update for sim-1 is in flight when a newer
+		// explicit association (conflict resolution / manual link) moves
+		// the device entry to sim-2; the late persist must lose.
+		const links = new Map<string, string>([['/test/TestSong', 'sim-1']]);
+		mockDesktopHost.readWorkspaceSongLinks.mockImplementation(async (paths: string[]) => {
+			const out: Record<string, string> = {};
+			for (const p of paths) {
+				const value = links.get(p);
+				if (value !== undefined) out[p] = value;
+			}
+			return out;
+		});
+		mockDesktopHost.setWorkspaceSongLinkIfValue.mockImplementation(
+			async (path: string, simfileId: string, expectedCurrent: string | null) => {
+				const current = links.get(path) ?? null;
+				const stillCurrent =
+					expectedCurrent === null ? current === null : current === expectedCurrent;
+				if (!stillCurrent) return 'changed';
+				links.set(path, simfileId);
+				return 'set';
+			}
+		);
+		const updatePending = deferred<{ success: boolean; data: Record<string, unknown> }>();
+		mockHostInvoke.mockImplementation(async (channel: string) => {
+			if (channel === 'update-simfile-record') return updatePending.promise;
+			return { files: [] };
+		});
+		const song = linkedSong();
+		render(SongDetails, { props: { song } });
+		const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+		const savePromise = props?.$$events?.onSave?.({
+			detail: {
+				displayId: 5,
+				publishDate: '2024-06-15',
+				isPublished: false,
+				downloadUrl: '',
+				videoPreviewUrl: ''
+			}
+		});
+		await waitFor(() => {
+			expect(mockHostInvoke).toHaveBeenCalledWith(
+				'update-simfile-record',
+				expect.objectContaining({ simfileId: 'sim-1' })
+			);
+		});
+		// The newer explicit association lands while the server update is
+		// still pending (e.g. the user resolved a discovered conflict).
+		links.set('/test/TestSong', 'sim-2');
+		updatePending.resolve({ success: true, data: { title: 'Updated Title' } });
+		await savePromise;
+		await tick();
+
+		// The late update persist lost: 'sim-2' is preserved on the device,
+		// the store is not marked with the update's model, and the honest
+		// conflict outcome surfaces through the update error banner.
+		expect(links.get('/test/TestSong')).toBe('sim-2');
+		expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalledWith(
+			'/test/TestSong',
+			expect.objectContaining({ title: 'Updated Title' })
+		);
+		const statusProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+		const { container: statusContainer } = render(SnippetHost, {
+			props: { content: statusProps?.desktop_info as never }
+		});
+		await waitFor(() => {
+			expect(statusContainer.textContent).toContain('different link');
 		});
 	});
 
@@ -5264,15 +5347,24 @@ describe('SongDetails – Drive backup panel', () => {
 		parseDeferred.resolve({ bpm: 120, artist: 'Artist', levels: [] });
 		// The scope-changed guard surfaces through the save error banner
 		// (the desktop_info snippet); poll until the settled error renders.
-		await waitFor(() => {
-			const statusProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			const { container, unmount } = render(SnippetHost, {
-				props: { content: statusProps?.desktop_info as never }
-			});
-			const shown = container.textContent.includes('Account or workspace changed');
-			unmount();
-			expect(shown).toBe(true);
-		});
+		// subtree:false limits mutation triggers to the document's own
+		// childList (never touched by renders): this callback itself
+		// renders/unmounts SnippetHost into document.body, so full
+		// observation would re-fire the callback on its own writes forever
+		// (a self-sustaining microtask loop) whenever the text never
+		// appears — interval polling still retries and times out normally.
+		await waitFor(
+			() => {
+				const statusProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+				const { container, unmount } = render(SnippetHost, {
+					props: { content: statusProps?.desktop_info as never }
+				});
+				const shown = container.textContent.includes('Account or workspace changed');
+				unmount();
+				expect(shown).toBe(true);
+			},
+			{ mutationObserverOptions: { subtree: false, childList: true } }
+		);
 		// Invariant: the create was ABORTED — no server create under either
 		// account, no device persist, and no pending entry for either owner.
 		expect(

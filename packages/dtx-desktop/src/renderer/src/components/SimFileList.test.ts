@@ -8,7 +8,8 @@ vi.mock('@lucide/svelte');
 
 vi.mock('../services/simFileService', () => ({
 	simFileService: {
-		refreshUserSimFiles: vi.fn()
+		refreshUserSimFiles: vi.fn(),
+		hasPendingFetch: vi.fn(() => false)
 	}
 }));
 
@@ -274,6 +275,54 @@ describe('SimFileList', () => {
 			await fireEvent.click(screen.getByRole('button', { name: /Refresh/i }));
 			await waitFor(() => {
 				expect(screen.getByText('Network failure')).toBeInTheDocument();
+			});
+		});
+
+		it('does not commit a stale refresh result over the current owner data', async () => {
+			const { get } = await import('svelte/store');
+			simFileStore.setUserSimFiles([
+				makeSimFile({ id: 7, title: 'Current Owner Song', artist: 'Current' })
+			]);
+			// The previous owner's refresh resolved after logout/refresh
+			// superseded it: the service marks it stale and the component must
+			// not commit the foreign catalog over the current owner's data.
+			vi.mocked(simFileService.refreshUserSimFiles).mockResolvedValue({
+				data: [makeSimFile({ id: 8, title: 'Previous Owner Song', artist: 'Old' })],
+				error: null,
+				fromCache: false,
+				stale: true
+			});
+			render(SimFileList);
+			await fireEvent.click(screen.getByRole('button', { name: /Refresh/i }));
+			await waitFor(() => {
+				expect(simFileService.refreshUserSimFiles).toHaveBeenCalled();
+			});
+			await waitFor(() => {
+				expect(get(simFileStore).isLoading).toBe(false);
+			});
+			expect(get(simFileStore).userSimFiles.map((f) => f.title)).toEqual([
+				'Current Owner Song'
+			]);
+			expect(screen.queryByText('Previous Owner Song')).not.toBeInTheDocument();
+		});
+
+		it('keeps loading state when a stale refresh result has a pending successor', async () => {
+			const { get } = await import('svelte/store');
+			vi.mocked(simFileService.refreshUserSimFiles).mockResolvedValue({
+				data: [],
+				error: null,
+				fromCache: false,
+				stale: true
+			});
+			// A newer fetch is still in flight and owns the loading state.
+			vi.mocked(simFileService.hasPendingFetch).mockReturnValueOnce(true);
+			render(SimFileList);
+			await fireEvent.click(screen.getByRole('button', { name: /Refresh/i }));
+			await waitFor(() => {
+				expect(simFileService.refreshUserSimFiles).toHaveBeenCalled();
+			});
+			await waitFor(() => {
+				expect(get(simFileStore).isLoading).toBe(true);
 			});
 		});
 	});

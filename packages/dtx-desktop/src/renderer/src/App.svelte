@@ -119,6 +119,17 @@
 			simFileStore.setLoading(true);
 			const result = await simFileService.fetchUserSimFiles();
 
+			// A response superseded by logout/refresh/owner switch belongs to
+			// the previous scope: never commit it and never run Drive
+			// discovery for it. Only release the loading state when no newer
+			// fetch still owns it.
+			if (result.stale) {
+				if (!simFileService.hasPendingFetch()) {
+					simFileStore.setLoading(false);
+				}
+				return;
+			}
+
 			if (result.error) {
 				simFileStore.setError(result.error);
 			} else {

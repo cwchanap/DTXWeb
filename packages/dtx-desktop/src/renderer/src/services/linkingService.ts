@@ -10,6 +10,7 @@ import { simFileStore } from '../stores/simFileStore';
 import { linkageCacheService } from './linkageCacheService';
 import { desktopHost } from './desktopHost';
 import type { DriveBackupDiscoveryResult } from '$lib/lib/generated/native-api-contracts';
+import { mapWithConcurrency } from '$lib/lib/concurrency';
 import type { SimfileModel } from '@dtx/common';
 
 // Scope captured before any await, passed to the native write as the
@@ -221,6 +222,11 @@ type OwnedSimfileInfo = Awaited<ReturnType<typeof desktopHost.simfileDriveBackup
  * write in confirmRestoreCandidates). Cached info is display-only
  * (folder id/name); link writes always go through the server contract.
  */
+// Owner-validation fanout (discovery candidates + restore offers) is
+// bounded: hundreds of v2-cached songs must not fire hundreds of
+// simultaneous simfileDriveBackup IPC/GraphQL calls at once.
+const OWNERSHIP_VALIDATION_CONCURRENCY = 6;
+
 const ownerValidationCache = new Map<
 	string,
 	Promise<{ owned: true; info: OwnedSimfileInfo } | { owned: false }>
@@ -529,6 +535,56 @@ const unlinkDriveFolderImpl = async (
 	return 'changed';
 };
 
+const resolveConflictImpl = async (
+	candidate: DriveLinkCandidate,
+	useServerLink: boolean
+): Promise<'resolved' | 'changed' | 'failed' | 'busy' | 'stale'> => {
+	if (useServerLink && candidate.linkedSimfileId) {
+		const expected = currentExpectedScope();
+		const generation = captureScopeGeneration();
+		const scopeStillCurrent = () => {
+			const now = currentExpectedScope();
+			return (
+				now.ownerId === expected.ownerId &&
+				now.workspacePath === expected.workspacePath &&
+				isScopeGenerationCurrent(generation)
+			);
+		};
+		// Conditional device write keyed on the conflicted association this
+		// resolution replaces: a newer link (manual pick, confirmation,
+		// unlink+relink, or a late update persist) landing while this runs
+		// is preserved and reported 'changed' instead of overwritten. When
+		// the candidate carries no conflict id, key on the live device
+		// prior so the write still cannot clobber an unseen association.
+		const expectedCurrent =
+			candidate.conflictSimfileId ?? (await deviceLinkPriorAtPath(candidate.path));
+		if (!scopeStillCurrent()) return 'stale';
+		let writeStatus: string;
+		try {
+			writeStatus = await desktopHost.setWorkspaceSongLinkIfValue(
+				candidate.path,
+				candidate.linkedSimfileId,
+				expectedCurrent,
+				expected.ownerId,
+				expected.workspacePath
+			);
+		} catch (error) {
+			console.warn('Failed to persist resolved song link:', error);
+			if (!scopeStillCurrent()) return 'stale';
+			return 'failed';
+		}
+		if (!scopeStillCurrent()) return 'stale';
+		if (writeStatus === 'changed') return 'changed';
+		if (writeStatus !== 'set') return 'failed';
+		workspaceStore.applySongLinkIds(
+			{ [candidate.path]: candidate.linkedSimfileId },
+			modelsById()
+		);
+	}
+	workspaceStore.removeDriveCandidate(candidate.path);
+	return 'resolved';
+};
+
 /**
  * Drive-backup discovery + explicit-link orchestration.
  *
@@ -551,6 +607,14 @@ export const linkingService = {
 	invalidateOwnerValidationCache: (): void => {
 		ownerValidationCache.clear();
 	},
+
+	/**
+	 * Device association prior for a path (native song_links, shown-link
+	 * fallback): the expected-current value for conditional device writes
+	 * outside the confirmation flow (manual catalog link, conflict
+	 * resolution without a recorded conflict id).
+	 */
+	deviceLinkPriorAtPath,
 
 	/** Loaded song folders (nodes with DTX files) anywhere in the tree. */
 	collectLoadedSongNodes: (nodes: TreeNode[]): TreeNode[] => {
@@ -683,18 +747,20 @@ export const linkingService = {
 		);
 		if (candidates.length === 0 && nodes.length > 0) return null;
 
-		// Owner-validate candidates in parallel (successful validations
+		// Owner-validate candidates (bounded fanout; successful validations
 		// are cached per owner, so re-discovery on later loads/expansions
 		// does not re-issue a call per candidate): a successful read
 		// (linked or unlinked) proves the id is an owned catalog row;
 		// FORBIDDEN / NOT_FOUND drops the candidate.
 		const ownerId = currentExpectedScope().ownerId;
-		await Promise.all(
-			candidates.map(async (candidate) => {
+		await mapWithConcurrency(
+			candidates,
+			OWNERSHIP_VALIDATION_CONCURRENCY,
+			async (candidate) => {
 				if (!candidate.candidateSimfileId) return;
 				const validated = await validateSimfileOwned(ownerId, candidate.candidateSimfileId);
 				if (!validated.owned) candidate.candidateSimfileId = null;
-			})
+			}
 		);
 		if (stale()) return 'stale';
 		return candidates;
@@ -830,40 +896,30 @@ export const linkingService = {
 		return { linked, failed, stopped };
 	},
 
-	/** Explicit resolution of a conflicting local association. */
+	/**
+	 * Explicit resolution of a conflicting local association. Uses the shared
+	 * per-path operation guard (same coordination as confirm/unlink) so it
+	 * cannot overlap another same-path link operation, and the device write is
+	 * conditional on the conflicted association still being current.
+	 *
+	 * Returns 'resolved' (link applied / candidate dropped), 'changed' (a
+	 * newer device association was preserved — nothing was applied),
+	 * 'failed' (device write failed or returned an unexpected status),
+	 * 'busy' (another same-path operation is in flight), or 'stale'
+	 * (owner/workspace switched mid-flight; nothing may surface under the
+	 * new scope).
+	 */
 	resolveConflict: async (
 		candidate: DriveLinkCandidate,
 		useServerLink: boolean
-	): Promise<boolean> => {
-		if (useServerLink && candidate.linkedSimfileId) {
-			const expected = currentExpectedScope();
-			const generation = captureScopeGeneration();
-			try {
-				await desktopHost.setWorkspaceSongLink(
-					candidate.path,
-					candidate.linkedSimfileId,
-					expected.ownerId,
-					expected.workspacePath
-				);
-			} catch (error) {
-				console.warn('Failed to persist resolved song link:', error);
-				return false;
-			}
-			const now = currentExpectedScope();
-			if (
-				now.ownerId !== expected.ownerId ||
-				now.workspacePath !== expected.workspacePath ||
-				!isScopeGenerationCurrent(generation)
-			) {
-				return false;
-			}
-			workspaceStore.applySongLinkIds(
-				{ [candidate.path]: candidate.linkedSimfileId },
-				modelsById()
-			);
+	): Promise<'resolved' | 'changed' | 'failed' | 'busy' | 'stale'> => {
+		const release = beginLinkOperation(candidate.path);
+		if (!release) return 'busy';
+		try {
+			return await resolveConflictImpl(candidate, useServerLink);
+		} finally {
+			release();
 		}
-		workspaceStore.removeDriveCandidate(candidate.path);
-		return true;
 	},
 
 	/**
@@ -897,14 +953,16 @@ export const linkingService = {
 			if (!simfileId) continue;
 			targets.push({ node, simfileId });
 		}
-		// Validate in parallel; successful owner validations are cached
-		// per owner, so re-collection on later loads/expansions does not
-		// re-issue a call per candidate. Unowned ids are never offered.
-		const validated = await Promise.all(
-			targets.map(async (target) => ({
+		// Validate with a bounded fanout; successful owner validations are
+		// cached per owner, so re-collection on later loads/expansions does
+		// not re-issue a call per candidate. Unowned ids are never offered.
+		const validated = await mapWithConcurrency(
+			targets,
+			OWNERSHIP_VALIDATION_CONCURRENCY,
+			async (target) => ({
 				...target,
 				result: await validateSimfileOwned(expected.ownerId, target.simfileId)
-			}))
+			})
 		);
 		// A newer collection, an invalidation, or a scope/view switch
 		// discards this one without committing a new offer set.

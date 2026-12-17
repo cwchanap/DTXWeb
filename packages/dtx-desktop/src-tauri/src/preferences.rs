@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{DesktopError, Result};
 use crate::native_persistence::{
-    app_data_file, lock_unpoisoned, read_json_or_default, resolve_dirs, write_json_atomic,
+    app_data_file, lock_unpoisoned, read_json_or_default, read_json_or_default_strict,
+    resolve_dirs, write_json_atomic,
 };
 
 /// Serializes read-modify-write cycles on `preferences.json`. Both
@@ -194,6 +195,18 @@ fn read_preferences_from(path: &Path) -> Preferences {
     prefs
 }
 
+/// Fallible counterpart of `read_preferences_from` for durable
+/// read-modify-write paths: a missing file still means defaults (first
+/// run), but a present-but-corrupt or unreadable file is an error so the
+/// mutation fails instead of persisting defaults over the existing file
+/// and silently dropping score_links/song_links. Read-only commands keep
+/// the tolerant `read_preferences_from_dirs` behavior.
+fn read_preferences_for_write_from(path: &Path) -> Result<Preferences> {
+    let mut prefs: Preferences = read_json_or_default_strict(path, "preferences")?;
+    prefs.detail_pane_width = clamp_width(prefs.detail_pane_width);
+    Ok(prefs)
+}
+
 /// Creates the parent directory if absent, then writes pretty JSON atomically.
 ///
 /// Writes to a sibling temp file and renames it into place, so a crash mid-write
@@ -224,7 +237,7 @@ pub fn write_preferences(prefs: LayoutPreferences) -> Result<()> {
     // Read through the full resolution path so a legacy file is migrated
     // with its links intact on the first write.
     let _guard = lock_unpoisoned(preferences_write_lock());
-    let existing = read_preferences_from_dirs(data_dir.as_deref(), home.as_deref());
+    let existing = read_preferences_for_write_from_dirs(data_dir.as_deref(), home.as_deref())?;
     let merged = Preferences {
         detail_pane_width: prefs.detail_pane_width,
         detail_pane_visible: prefs.detail_pane_visible,
@@ -266,7 +279,7 @@ pub fn write_score_song_links(links: HashMap<String, String>) -> Result<()> {
     let _guard = lock_unpoisoned(preferences_write_lock());
     let (data_dir, home) = resolve_dirs();
     let path = resolve_write_path_from(data_dir.as_deref(), home.as_deref())?;
-    let mut prefs = read_preferences_from_dirs(data_dir.as_deref(), home.as_deref());
+    let mut prefs = read_preferences_for_write_from_dirs(data_dir.as_deref(), home.as_deref())?;
     prefs.score_links = links;
     write_preferences_to(&path, &prefs)?;
     // Migration: best-effort remove the legacy file after writing to the new
@@ -281,6 +294,20 @@ fn read_preferences_from_dirs(data_dir: Option<&Path>, home: Option<&Path>) -> P
     match resolve_read_path_from(data_dir, home) {
         Some(path) => read_preferences_from(&path),
         None => Preferences::default(),
+    }
+}
+
+/// Fallible read for durable read-modify-write paths. Resolves the same
+/// new-then-legacy read path as the tolerant variant so a valid legacy
+/// file still migrates with its links intact; only a file that exists but
+/// cannot be parsed/read turns the mutation into an error.
+fn read_preferences_for_write_from_dirs(
+    data_dir: Option<&Path>,
+    home: Option<&Path>,
+) -> Result<Preferences> {
+    match resolve_read_path_from(data_dir, home) {
+        Some(path) => read_preferences_for_write_from(&path),
+        None => Ok(Preferences::default()),
     }
 }
 
@@ -372,7 +399,7 @@ pub(crate) async fn set_workspace_song_link_impl(
     let key = song_link_key(user_id, root, &relative);
     let _guard = lock_unpoisoned(preferences_write_lock());
     let path = resolve_write_path_from(data_dir, home)?;
-    let mut prefs = read_preferences_from_dirs(data_dir, home);
+    let mut prefs = read_preferences_for_write_from_dirs(data_dir, home)?;
     prefs.song_links.insert(key, simfile_id.to_string());
     write_preferences_to(&path, &prefs)?;
     if data_dir.is_some() {
@@ -480,7 +507,7 @@ pub(crate) async fn remove_workspace_song_link_impl(
     let key = song_link_key(user_id, root, &relative);
     let _guard = lock_unpoisoned(preferences_write_lock());
     let path = resolve_write_path_from(data_dir, home)?;
-    let mut prefs = read_preferences_from_dirs(data_dir, home);
+    let mut prefs = read_preferences_for_write_from_dirs(data_dir, home)?;
     match prefs.song_links.get(&key) {
         None => return Ok(SONG_LINK_ABSENT.to_string()),
         Some(current) => {
@@ -522,7 +549,7 @@ pub(crate) async fn set_workspace_song_link_if_current_impl(
     let key = song_link_key(user_id, root, &relative);
     let _guard = lock_unpoisoned(preferences_write_lock());
     let path = resolve_write_path_from(data_dir, home)?;
-    let mut prefs = read_preferences_from_dirs(data_dir, home);
+    let mut prefs = read_preferences_for_write_from_dirs(data_dir, home)?;
     if prefs
         .song_links
         .get(&key)
@@ -564,7 +591,7 @@ pub(crate) async fn set_workspace_song_link_if_value_impl(
     let key = song_link_key(user_id, root, &relative);
     let _guard = lock_unpoisoned(preferences_write_lock());
     let path = resolve_write_path_from(data_dir, home)?;
-    let mut prefs = read_preferences_from_dirs(data_dir, home);
+    let mut prefs = read_preferences_for_write_from_dirs(data_dir, home)?;
     let still_current = match (expected_current_simfile_id, prefs.song_links.get(&key)) {
         (None, None) => true,
         (Some(expected), Some(current)) => expected == current,

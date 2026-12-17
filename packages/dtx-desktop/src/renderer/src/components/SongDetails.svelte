@@ -10,6 +10,8 @@
 	import { settingsStore } from '$lib/stores/settingsStore';
 	import { editorMappingStore } from '$lib/stores/editorMappingStore';
 	import { authStore } from '$lib/stores/authStore';
+	import { simFileStore } from '$lib/stores/simFileStore';
+	import { catalogRecordLabel } from '$lib/lib/catalogRecord';
 	import { ChartDetail } from '@dtx/common/components';
 	import { isValidDtxFile } from '@dtx/common';
 	import type { SimfileModel, SimfileDtxFile } from '@dtx/common';
@@ -46,6 +48,7 @@
 		isSelectionCurrent,
 		computeDriveFieldMerge,
 		getCachedDisplayId,
+		planManualFolderLink,
 		shouldSkipAutoPopulate,
 		type LocalSongAction
 	} from '$lib/services/songDetailsActions';
@@ -199,6 +202,9 @@
 	let autoPopulatedDisplayId = $state<{ path: string; value: number } | null>(null);
 	const autoPopulatedForPaths = new Map<string, number>();
 	const autoPopulateInFlightPaths = new Set<string>();
+	// Next-displayId suggestions are per-account catalog values; tracks the
+	// owner the suggestion cache was filled under so a switch can drop it.
+	let autoPopulateOwnerId = '';
 
 	// Reactive form values that mirror the ChartDetail component's state
 	let displayId = $state(0);
@@ -235,15 +241,19 @@
 	let selectedSongPath = $state('');
 	let selectionGeneration = 0;
 	let primaryOutcomeSequence = 0;
+	// Authenticated owner for this details view: outcome/action keys are
+	// scoped by it so a delayed account-A outcome can never surface under
+	// account B on the same workspace path or simfile id.
+	const currentOwnerId = $derived($authStore.user?.id ? String($authStore.user.id) : '');
 	const currentSimfileId = $derived(song.linkedSimFileId || undefined);
 	const currentPrimaryOutcomeKey = $derived(
-		getPrimaryOutcomeKey(song, $workspaceStore.path || '')
+		getPrimaryOutcomeKey(song, $workspaceStore.path || '', currentOwnerId)
 	);
 	const uploadError = $derived(uploadErrorsBySong.get(currentPrimaryOutcomeKey)?.message ?? null);
 	const uploadWarnings = $derived(uploadWarningsBySong.get(currentPrimaryOutcomeKey) ?? []);
 	const updateError = $derived(updateErrorsBySong.get(currentPrimaryOutcomeKey)?.message ?? null);
 	const currentLocalSongActionKey = $derived(
-		getLocalSongActionKey(song, $workspaceStore.path || '')
+		getLocalSongActionKey(song, $workspaceStore.path || '', currentOwnerId)
 	);
 	const currentLocalSongAction = $derived(localSongActions.get(currentLocalSongActionKey));
 	const isLinking = $derived(currentLocalSongAction?.kind === 'link');
@@ -305,7 +315,6 @@
 	// module-level store keyed by owner + workspace + song path: they survive
 	// this component unmounting, several songs can be pending at once, and an
 	// account/workspace switch hides (never executes) another scope's entry.
-	const currentOwnerId = $derived($authStore.user?.id ? String($authStore.user.id) : '');
 	const currentWorkspacePath = $derived($workspaceStore.path || '');
 	const pendingDeviceLink = $derived(
 		$pendingDeviceLinkStore.get(
@@ -371,6 +380,39 @@
 	const backupCandidate = $derived(
 		$workspaceStore.driveCandidates?.find((c) => c.path === song.path)
 	);
+	// Catalog models already loaded for this owner — confirmation surfaces
+	// label each adopted record with its catalog id (plus title/artist when
+	// the record is local) without a new fetch. The node's own linked model
+	// is included so the current record labels even before the catalog
+	// list contains it.
+	const catalogModelsById = $derived.by(() => {
+		const map = new Map<string, SimfileModel>();
+		for (const file of $simFileStore.userSimFiles) {
+			map.set(String(file.id), file);
+		}
+		if (song.linkedSimFile) {
+			map.set(String(song.linkedSimFile.id), song.linkedSimFile);
+		}
+		return map;
+	});
+	// Label for the CURRENT catalog record (relink/attach-to-current
+	// confirmations all adopt this id).
+	const currentRecordCatalogLabel = $derived(
+		catalogRecordLabel(
+			catalogModelsById,
+			song.linkedSimFileId ? String(song.linkedSimFileId) : null
+		)
+	);
+	// Label for the record a plain candidate "Link folder" would adopt:
+	// the current record when linked, else the discovered server/v2 id.
+	const backupLinkTargetCatalogLabel = $derived(
+		catalogRecordLabel(
+			catalogModelsById,
+			song.linkedSimFileId
+				? String(song.linkedSimFileId)
+				: (backupCandidate?.linkedSimfileId ?? backupCandidate?.candidateSimfileId ?? null)
+		)
+	);
 	// Scoped by initiating owner + workspace as well as path + simfile id:
 	// a late response from account A must never render under account B when
 	// the same song stays selected across a logout/login.
@@ -393,33 +435,46 @@
 			!driveBackupLookupPending
 	);
 
-	// Awaited: manual links must not present as durably saved until the
-	// native device-link write actually succeeds. Resolves false on failure.
+	// Awaited: manual links and update re-persists must not present as
+	// durably saved until the native device-link write actually succeeds.
+	// The write is CONDITIONAL on the device entry still equalling
+	// `expectedCurrentSimfileId` (the association the caller believes is
+	// current): a newer explicit link landing while this write was in
+	// flight resolves 'changed', is preserved natively, and is reported
+	// distinctly instead of being silently overwritten. Resolves 'set' |
+	// 'changed' | 'failed'.
 	// The expected scope is captured by the caller before its awaited work
 	// (defaults: the scope at persist entry) and enforced natively against
 	// the derived AuthState/WorkspaceRootState. The post-await revalidation
 	// covers a switch landing while the write was in flight: even a write
-	// that landed under the expected scope reports false once the current
+	// that landed under the expected scope reports failure once the current
 	// scope differs, so callers make no UI/store updates under the new
-	// scope (create-flow recovery stays recorded under the expected scope).
+	// scope.
 	const persistSongLink = async (
 		path: string,
 		simfileId: string,
+		expectedCurrentSimfileId: string | null,
 		expectedOwnerId: string = currentOwnerId,
 		expectedWorkspacePath: string = currentWorkspacePath
-	): Promise<boolean> => {
+	): Promise<'set' | 'changed' | 'failed'> => {
+		let status: string;
 		try {
-			await desktopHost.setWorkspaceSongLink(
+			status = await desktopHost.setWorkspaceSongLinkIfValue(
 				path,
 				simfileId,
+				expectedCurrentSimfileId,
 				expectedOwnerId,
 				expectedWorkspacePath
 			);
 		} catch (error) {
 			console.warn('Failed to persist device song link:', error);
-			return false;
+			return 'failed';
 		}
-		return expectedOwnerId === currentOwnerId && expectedWorkspacePath === currentWorkspacePath;
+		if (expectedOwnerId !== currentOwnerId || expectedWorkspacePath !== currentWorkspacePath) {
+			return 'failed';
+		}
+		if (status === 'changed') return 'changed';
+		return status === 'set' ? 'set' : 'failed';
 	};
 
 	type CreatedLinkPersistResult = 'set' | 'changed' | 'failed';
@@ -480,7 +535,7 @@
 			pending.workspacePath,
 			pending.path
 		);
-		const localActionKey = getLocalSongActionKey(song, $workspaceStore.path || '');
+		const localActionKey = getLocalSongActionKey(song, pending.workspacePath, pending.ownerId);
 		const localAction = beginLocalSongAction(localActionKey, 'create');
 		if (!localAction) return;
 		pendingDeviceLinkStore.setError(pendingKey, null);
@@ -531,7 +586,7 @@
 				};
 				uploadErrorsBySong = withoutMapKey(
 					uploadErrorsBySong,
-					getPrimaryOutcomeKey(song, $workspaceStore.path || '')
+					getPrimaryOutcomeKey(song, pending.workspacePath, pending.ownerId)
 				);
 			}
 		} finally {
@@ -684,7 +739,7 @@
 			// ...and the null must belong to the ACTIVE lookup generation: a
 			// pending replacement blocks the direct-native path immediately.
 			confirmedNullSeq === statusRequestSeq;
-		const localActionKey = getLocalSongActionKey(song, $workspaceStore.path || '');
+		const localActionKey = getLocalSongActionKey(song, workspaceAtStart, ownerAtStart);
 		const localAction = beginLocalSongAction(localActionKey, 'backup');
 		if (!localAction) return;
 		driveBackupError = null;
@@ -745,7 +800,7 @@
 		const ownerAtStart = currentOwnerId;
 		const workspaceAtStart = currentWorkspacePath;
 		const selectionToken = selectionGeneration;
-		const localActionKey = getLocalSongActionKey(song, $workspaceStore.path || '');
+		const localActionKey = getLocalSongActionKey(song, workspaceAtStart, ownerAtStart);
 		const localAction = beginLocalSongAction(localActionKey, 'backup');
 		if (!localAction) return false;
 		// Supersede any pending status read: its pre-mutation response must
@@ -921,9 +976,7 @@
 			const createOwnerId = currentOwnerId;
 			const createWorkspacePath = currentWorkspacePath;
 			if (createOwnerId !== ownerId || createWorkspacePath !== workspacePath) {
-				throw new Error(
-					'Account or workspace changed while preparing this song. Nothing was created; please try again.'
-				);
+				throw new Error(scopeChangedDuringPrepareError);
 			}
 			if (currentLinkedSimfileIdForPath(targetPath)) {
 				throw new Error(linkedDuringPrepareError);
@@ -1010,11 +1063,27 @@
 	};
 
 	// Manual folder-ID/URL entry: validated with the same parser the API
-	// accepts, then either linked to the selected record (explicit replace
-	// intent preserved inside handleBackupLinkToFolder), used to create a
-	// draft when no record exists yet, or opened in Drive.
+	// accepts, then either relinked to the selected record (explicit
+	// replace intent preserved inside handleBackupLinkToFolder), linked to
+	// a discovered existing owned record when the folder matches one,
+	// used to create a draft when no record exists yet, or opened in
+	// Drive.
 	let manualFolderInput = $state('');
 	const manualFolderId = $derived(parseDriveFolderIdOrUrl(manualFolderInput));
+	// What the manual link action will actually do: relink the current
+	// record, link a discovered existing owned record, or create a draft.
+	// The button label follows the plan so draft creation is never
+	// presented as a plain "link".
+	const manualLinkPlan = $derived(
+		planManualFolderLink({
+			linkedSimFileId: song.linkedSimFileId,
+			candidate: backupCandidate,
+			manualFolderId
+		})
+	);
+	const manualLinkCreatesDraft = $derived(
+		!!manualFolderId && manualLinkPlan.kind === 'createDraft'
+	);
 
 	const openDriveFolder = (folderIdInput: string): void => {
 		const folderId = parseDriveFolderIdOrUrl(folderIdInput);
@@ -1028,12 +1097,54 @@
 
 	const handleManualFolderLink = (): void => {
 		if (!manualFolderId) return;
-		if (song.linkedSimFileId) {
-			handleBackupLinkToFolder(manualFolderId, {
-				replaceIntent: isVerifiedStaleBackup
-			});
-		} else {
-			handleCreateLinkedDraftForFolder(manualFolderId);
+		switch (manualLinkPlan.kind) {
+			case 'relink':
+				handleBackupLinkToFolder(manualFolderId, {
+					replaceIntent: isVerifiedStaleBackup
+				});
+				return;
+			case 'linkUnique':
+				// Matches the discovered UNIQUE candidate's owned record:
+				// explicit existing-record link, not a new draft.
+				handleBackupLinkToFolder(manualFolderId);
+				return;
+			case 'linkAmbiguous':
+				handleLinkAmbiguousCandidate(manualLinkPlan.option);
+				return;
+			case 'createDraft':
+				handleCreateLinkedDraftForFolder(manualFolderId);
+		}
+	};
+
+	// Conflict resolution outcome is surfaced only for the scope/selection
+	// that initiated it: 'changed' means a newer device association was
+	// preserved mid-resolution (the conflict row stays for rediscovery),
+	// 'failed'/'busy' get a visible reason, 'resolved' flows through the
+	// store, and 'stale' belongs to a scope that already moved on.
+	const handleResolveBackupConflict = async (useServerLink: boolean): Promise<void> => {
+		const candidate = backupCandidate;
+		if (!candidate) return;
+		const ownerAtStart = currentOwnerId;
+		const workspaceAtStart = currentWorkspacePath;
+		const selectionToken = selectionGeneration;
+		const targetPath = candidate.path;
+		const result = await linkingService.resolveConflict(candidate, useServerLink);
+		if (
+			currentOwnerId !== ownerAtStart ||
+			currentWorkspacePath !== workspaceAtStart ||
+			selectionGeneration !== selectionToken ||
+			song.path !== targetPath
+		) {
+			return;
+		}
+		if (result === 'changed') {
+			backupActionError =
+				'This song’s link changed while resolving the conflict. The newer link was kept; check the current state and try again.';
+		} else if (result === 'failed') {
+			backupActionError = 'Could not save the resolved link on this device.';
+		} else if (result === 'busy') {
+			backupActionError =
+				'Another Drive backup action for this song is already in progress. Wait for it to finish, then try again.';
 		}
 	};
 
@@ -1163,8 +1274,8 @@
 		const targetPath = song.path;
 		const workspacePath = $workspaceStore.path || '';
 		const ownerId = currentOwnerId;
-		const localActionKey = getLocalSongActionKey(targetSong, workspacePath);
-		const primaryOutcomeKey = getPrimaryOutcomeKey(targetSong, workspacePath);
+		const localActionKey = getLocalSongActionKey(targetSong, workspacePath, ownerId);
+		const primaryOutcomeKey = getPrimaryOutcomeKey(targetSong, workspacePath, ownerId);
 		// A previous attempt already created the server record and only its
 		// device-link write failed: never create a second record — the
 		// recovery banner re-links the existing id.
@@ -1227,10 +1338,7 @@
 					const createOwnerId = currentOwnerId;
 					const createWorkspacePath = currentWorkspacePath;
 					if (createOwnerId !== ownerId || createWorkspacePath !== workspacePath) {
-						return {
-							success: false,
-							error: 'Account or workspace changed while preparing this song. Nothing was created; please try again.'
-						};
+						return { success: false, error: scopeChangedDuringPrepareError };
 					}
 					if (currentLinkedSimfileIdForPath(targetPath)) {
 						return { success: false, error: linkedDuringPrepareError };
@@ -1333,6 +1441,7 @@
 			const savedSimfileId = targetSong.linkedSimFileId || '';
 			if (
 				savedSimfileId &&
+				currentOwnerId === ownerId &&
 				isSelectionCurrent({
 					generation: selectionGeneration,
 					token: selectionToken,
@@ -1347,7 +1456,7 @@
 					source: 'automatic'
 				};
 			}
-			if (savedSimfileId) {
+			if (savedSimfileId && currentOwnerId === ownerId) {
 				mergeSuccessfulDriveFields(
 					targetSong,
 					targetPath,
@@ -1357,21 +1466,26 @@
 			}
 		} catch (error) {
 			console.error('Error uploading song:', error);
+			// A scope-change abort is a transition notice for the scope now on
+			// screen, not account-A outcome data: key it to the current owner
+			// and workspace so the save error banner surfaces it after the
+			// switch. Every other outcome stays bound to the initiating owner.
+			const outcomeKey =
+				error instanceof Error && error.message === scopeChangedDuringPrepareError
+					? getPrimaryOutcomeKey(targetSong, currentWorkspacePath, currentOwnerId)
+					: primaryOutcomeKey;
 			const uploadErrorOutcome = {
 				id: ++primaryOutcomeSequence,
 				message: error instanceof Error ? error.message : 'Failed to upload song'
 			};
-			uploadErrorsBySong = new Map(uploadErrorsBySong).set(
-				primaryOutcomeKey,
-				uploadErrorOutcome
-			);
+			uploadErrorsBySong = new Map(uploadErrorsBySong).set(outcomeKey, uploadErrorOutcome);
 
 			// Clear error message after 10 seconds
 			setTimeout(() => {
-				if (uploadErrorsBySong.get(primaryOutcomeKey)?.id !== uploadErrorOutcome.id) {
+				if (uploadErrorsBySong.get(outcomeKey)?.id !== uploadErrorOutcome.id) {
 					return;
 				}
-				uploadErrorsBySong = withoutMapKey(uploadErrorsBySong, primaryOutcomeKey);
+				uploadErrorsBySong = withoutMapKey(uploadErrorsBySong, outcomeKey);
 			}, 10000);
 		} finally {
 			finishLocalSongAction(localActionKey, localAction);
@@ -1382,6 +1496,7 @@
 		if (shouldSkipAutoPopulate(autoPopulateInFlightPaths, currentPath)) {
 			return;
 		}
+		const ownerAtStart = currentOwnerId;
 
 		// Restore cached value on revisit without re-fetching
 		const cachedId = getCachedDisplayId(autoPopulatedForPaths, currentPath);
@@ -1401,6 +1516,9 @@
 			if (!Number.isSafeInteger(next)) {
 				throw new Error('Invalid next displayId response');
 			}
+			// Owner switched mid-flight: the previous account's next-id must
+			// not enter this owner's cache or form.
+			if (currentOwnerId !== ownerAtStart) return;
 			// Record that we fetched for this path even if user navigated away,
 			// to prevent duplicate calls if they navigate back
 			autoPopulatedForPaths.set(currentPath, next);
@@ -1413,7 +1531,9 @@
 			displayIdAutoPopulateError = null;
 		} catch (error) {
 			console.warn('Failed to fetch next displayId:', error);
-			// Guard against stale rejections: skip error mutation if user switched songs
+			// Guard against stale rejections: skip error mutation if the user
+			// switched songs or the account changed mid-flight.
+			if (currentOwnerId !== ownerAtStart) return;
 			if (song.path !== currentPath) return;
 			displayIdAutoPopulateError =
 				'Could not fetch the next display ID. You can enter it manually or retry.';
@@ -1478,15 +1598,25 @@
 				throw new Error(result.error || 'Failed to link song to cloud');
 			}
 			// Manual link: durable only once the native write succeeds;
-			// on failure surface the error and do not mark it linked.
-			if (
-				!(await persistSongLink(
-					targetPath,
-					String(result.cloudSongData.id),
-					userId ? String(userId) : '',
-					workspacePath || ''
-				))
-			) {
+			// on failure surface the error and do not mark it linked. The
+			// write is conditional on the device entry still being the
+			// prior read here: a same-path link landing while the catalog
+			// fetch was in flight is preserved ('changed') instead of
+			// silently overwritten by this pick.
+			const expectedDeviceId = await linkingService.deviceLinkPriorAtPath(targetPath);
+			const persistResult = await persistSongLink(
+				targetPath,
+				String(result.cloudSongData.id),
+				expectedDeviceId,
+				userId ? String(userId) : '',
+				workspacePath || ''
+			);
+			if (persistResult === 'changed') {
+				throw new Error(
+					'This song’s link changed while preparing. The newer link was preserved; please try again.'
+				);
+			}
+			if (persistResult !== 'set') {
 				throw new Error('Song found, but the link on this device could not be saved.');
 			}
 			workspaceStore.linkSimFileToFolder(targetPath, result.cloudSongData);
@@ -1517,8 +1647,8 @@
 		// flight must not rebind this scope to the new current one.
 		const ownerAtStart = currentOwnerId;
 		const workspaceAtStart = currentWorkspacePath;
-		const localActionKey = getLocalSongActionKey(targetSong, workspacePath);
-		const primaryOutcomeKey = getPrimaryOutcomeKey(targetSong, workspacePath);
+		const localActionKey = getLocalSongActionKey(targetSong, workspacePath, ownerAtStart);
+		const primaryOutcomeKey = getPrimaryOutcomeKey(targetSong, workspacePath, ownerAtStart);
 		if (currentDriveOperation) return;
 		const localAction = beginLocalSongAction(localActionKey, 'update');
 		if (!localAction) return;
@@ -1575,15 +1705,28 @@
 					};
 					// Persist before marking linked (see create path): failure
 					// surfaces through the update error banner instead of a
-					// console-only warning.
-					if (
-						!(await persistSongLink(
-							targetPath,
-							simfileId,
-							ownerAtStart,
-							workspaceAtStart
-						))
-					) {
+					// console-only warning. The re-assert is conditional on the
+					// device entry still being the association this update
+					// started with: a conflict resolution or manual link that
+					// moved it mid-update is preserved ('changed') and reported
+					// honestly instead of silently overwritten back to simfileId.
+					const persistResult = await persistSongLink(
+						targetPath,
+						simfileId,
+						simfileId,
+						ownerAtStart,
+						workspaceAtStart
+					);
+					if (persistResult === 'changed') {
+						const preservedSimfileId = currentLinkedSimfileIdForPath(targetPath);
+						return {
+							success: false,
+							error: `Song updated on the server, but this device now has a different link${
+								preservedSimfileId ? ` (simfile ${preservedSimfileId})` : ''
+							}. That link was preserved; the device link was not re-written.`
+						};
+					}
+					if (persistResult !== 'set') {
 						return {
 							success: false,
 							error: 'Song updated on the server, but the link on this device could not be saved.'
@@ -1617,6 +1760,7 @@
 				throw new Error(outcome.simfileSave.error || 'Failed to update simfile');
 			}
 			if (
+				currentOwnerId === ownerAtStart &&
 				isSelectionCurrent({
 					generation: selectionGeneration,
 					token: selectionToken,
@@ -1631,7 +1775,9 @@
 					source: 'automatic'
 				};
 			}
-			mergeSuccessfulDriveFields(targetSong, targetPath, simfileId, outcome.driveUpload);
+			if (currentOwnerId === ownerAtStart) {
+				mergeSuccessfulDriveFields(targetSong, targetPath, simfileId, outcome.driveUpload);
+			}
 		} catch (error) {
 			console.error('Error updating simfile:', error);
 			const updateErrorOutcome = {
@@ -1718,7 +1864,8 @@
 		const targetPath = song.path;
 		const simfileId = song.linkedSimFileId;
 		const workspacePath = $workspaceStore.path;
-		const localActionKey = getLocalSongActionKey(targetSong, workspacePath);
+		const ownerAtStart = currentOwnerId;
+		const localActionKey = getLocalSongActionKey(targetSong, workspacePath, ownerAtStart);
 		const localAction = beginLocalSongAction(localActionKey, 'drive');
 		if (!localAction) return;
 		const selectionToken = selectionGeneration;
@@ -1731,6 +1878,7 @@
 				...(forceCreateReplacement ? { forceCreateReplacement: true } : {})
 			});
 			if (
+				currentOwnerId === ownerAtStart &&
 				isSelectionCurrent({
 					generation: selectionGeneration,
 					token: selectionToken,
@@ -1745,7 +1893,9 @@
 					source: 'manual'
 				};
 			}
-			mergeSuccessfulDriveFields(targetSong, targetPath, simfileId, outcome.driveUpload);
+			if (currentOwnerId === ownerAtStart) {
+				mergeSuccessfulDriveFields(targetSong, targetPath, simfileId, outcome.driveUpload);
+			}
 		} finally {
 			finishLocalSongAction(localActionKey, localAction);
 		}
@@ -1773,6 +1923,8 @@
 
 	const linkedDuringPrepareError =
 		'This song was linked while preparing it. Nothing was created; please try again.';
+	const scopeChangedDuringPrepareError =
+		'Account or workspace changed while preparing this song. Nothing was created; please try again.';
 
 	// A restore/discovery landing while parsing is in flight still attaches the
 	// initiating path to an existing catalog record. Re-read the latest store
@@ -1903,10 +2055,20 @@
 		} satisfies Partial<SimfileModel>;
 	});
 
-	// Reset fallback fields before rendering another folder or changing its link.
+	// Reset fallback fields before rendering another folder, changing its
+	// link, or switching the authenticated owner: owner-dependent entry
+	// state (typed folder input, retain-local choice) must never carry one
+	// account's in-progress work over to another.
 	$effect.pre(() => {
 		if (!songPath) return;
 		currentSimfileId;
+		const ownerId = currentOwnerId;
+		if (ownerId !== autoPopulateOwnerId) {
+			// Per-account display-id suggestions: drop the previous owner's
+			// cached values on switch (in-flight markers self-clean).
+			autoPopulateOwnerId = ownerId;
+			autoPopulatedForPaths.clear();
+		}
 		linkingError = null;
 		displayId = 0;
 		publishDate = '';
@@ -1988,13 +2150,13 @@
 			<div class="flex flex-wrap gap-2">
 				<button
 					class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none"
-					onclick={() => void linkingService.resolveConflict(backupCandidate, true)}
+					onclick={() => void handleResolveBackupConflict(true)}
 				>
 					{$_('googleDrive.backup.useCloudLink')}
 				</button>
 				<button
 					class="border-hairline rounded-lg border px-3 py-1.5 text-sm focus:outline-none"
-					onclick={() => void linkingService.resolveConflict(backupCandidate, false)}
+					onclick={() => void handleResolveBackupConflict(false)}
 				>
 					{$_('googleDrive.backup.keepDeviceLink')}
 				</button>
@@ -2023,10 +2185,12 @@
 					>
 						{$_('googleDrive.backup.relink')}
 					</button>
+					<p class="text-dim font-mono text-xs">{currentRecordCatalogLabel}</p>
 				{:else if backupCandidate?.status === 'AMBIGUOUS'}
 					<!-- Stale record with ambiguous matches: relink THIS record
 						to an explicitly chosen candidate folder. -->
 					<p class="text-yellow text-sm">{$_('googleDrive.backup.ambiguous')}</p>
+					<p class="text-dim font-mono text-xs">{currentRecordCatalogLabel}</p>
 					<div class="space-y-1">
 						{#each backupCandidate.candidates as option (option.folderId)}
 							<div class="flex flex-wrap items-center gap-2">
@@ -2103,6 +2267,7 @@
 				})}
 			</p>
 			{#if song.linkedSimFileId || backupCandidate.linkedSimfileId || backupCandidate.candidateSimfileId}
+				<p class="text-dim font-mono text-xs">{backupLinkTargetCatalogLabel}</p>
 				<button
 					class="bg-magenta rounded-lg px-3 py-1.5 text-sm font-medium text-[#16001a] hover:opacity-90 focus:outline-none"
 					onclick={() => handleBackupLinkToFolder(backupCandidate.folderId)}
@@ -2157,6 +2322,9 @@
 							>
 								{$_('googleDrive.backup.linkFolder')}
 							</button>
+							<span class="text-dim font-mono text-xs">
+								{currentRecordCatalogLabel}
+							</span>
 						{:else if option.linkedSimfileId}
 							<button
 								class="border-hairline rounded-lg border px-2 py-1 text-xs focus:outline-none"
@@ -2164,6 +2332,9 @@
 							>
 								{$_('googleDrive.backup.linkFolder')}
 							</button>
+							<span class="text-dim font-mono text-xs">
+								{catalogRecordLabel(catalogModelsById, option.linkedSimfileId)}
+							</span>
 						{:else}
 							<button
 								class="border-hairline rounded-lg border px-2 py-1 text-xs focus:outline-none"
@@ -2231,7 +2402,9 @@
 				{$_(
 					isVerifiedStaleBackup
 						? 'googleDrive.backup.manualRelink'
-						: 'googleDrive.backup.manualLink'
+						: manualLinkCreatesDraft
+							? 'googleDrive.backup.createDraft'
+							: 'googleDrive.backup.manualLink'
 				)}
 			</button>
 			<button

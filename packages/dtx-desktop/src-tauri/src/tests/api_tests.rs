@@ -2514,6 +2514,34 @@ async fn simfile_drive_backup_impl_maps_null_to_none_and_linked_row() {
 }
 
 #[tokio::test]
+async fn simfile_drive_backup_impl_errors_on_missing_or_malformed_field() {
+    // A missing simfileDriveBackup field is schema/proxy drift, not "no
+    // link": ownership validation must see an error instead.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "unrelatedField": null }
+        })))
+        .mount(&server)
+        .await;
+    let missing = simfile_drive_backup_impl(&server.uri(), "token-1", "42").await;
+    assert!(missing.is_err(), "missing field must be an error");
+
+    // A malformed nested payload fails the strict field parsing too.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "simfileDriveBackup": { "simfileId": "42" } }
+        })))
+        .mount(&server)
+        .await;
+    let malformed = simfile_drive_backup_impl(&server.uri(), "token-1", "42").await;
+    assert!(malformed.is_err(), "malformed payload must be an error");
+}
+
+#[tokio::test]
 async fn link_backup_folder_impl_surfaces_structured_conflict_with_existing_id() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

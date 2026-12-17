@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { simFileService } from './simFileService';
 import { desktopHost } from './desktopHost';
+import { authStore } from '../stores/authStore';
 
 vi.mock('./desktopHost', () => ({
 	desktopHost: {
@@ -10,6 +11,14 @@ vi.mock('./desktopHost', () => ({
 		getPreviewUrl: vi.fn(),
 		getSoundPreviewUrl: vi.fn(),
 		getNextDisplayId: vi.fn()
+	}
+}));
+
+// simFileService imports linkingService for its owner-validation cache
+// invalidation; stub it so this suite stays focused on catalog caching.
+vi.mock('./linkingService', () => ({
+	linkingService: {
+		invalidateOwnerValidationCache: vi.fn()
 	}
 }));
 
@@ -40,6 +49,8 @@ Object.defineProperty(global, 'localStorage', {
 describe('SimFileService', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		authStore.reset();
+		authStore.setUser({ id: 'user-1', email: 'user-1@example.com' });
 		localStorageMock.getItem.mockReturnValue(null);
 	});
 
@@ -71,7 +82,7 @@ describe('SimFileService', () => {
 			const cacheTimestamp = Date.now().toString();
 
 			localStorageMock.getItem
-				.mockReturnValueOnce(JSON.stringify(cachedData))
+				.mockReturnValueOnce(JSON.stringify({ ownerId: 'user-1', data: cachedData }))
 				.mockReturnValueOnce(cacheTimestamp);
 
 			const result = await simFileService.fetchUserSimFiles();
@@ -80,6 +91,51 @@ describe('SimFileService', () => {
 			expect(result.data).toEqual(cachedData);
 			expect(result.data[0].title).toBe('Fixture Song');
 			expect(result.fromCache).toBe(true);
+		});
+
+		it('drops a cache entry written by a different owner and refetches', async () => {
+			const foreignData = [{ ...sharedSimfileFixture, title: 'Other Account Song' }];
+			localStorageMock.getItem
+				.mockReturnValueOnce(JSON.stringify({ ownerId: 'user-2', data: foreignData }))
+				.mockReturnValueOnce(Date.now().toString());
+
+			host.fetchUserSimfiles.mockResolvedValue({
+				success: true,
+				data: [sharedSimfileFixture],
+				fromCache: false
+			});
+
+			const result = await simFileService.fetchUserSimFiles();
+
+			// The foreign entry is never served: IPC runs and the stale keys
+			// are removed so the other owner's data cannot linger.
+			expect(host.fetchUserSimfiles).toHaveBeenCalledWith();
+			expect(result.data).toEqual([sharedSimfileFixture]);
+			expect(result.fromCache).toBe(false);
+			expect(localStorageMock.removeItem).toHaveBeenCalledWith('simfiles_cache_v2');
+			expect(localStorageMock.removeItem).toHaveBeenCalledWith('simfiles_cache_timestamp_v2');
+		});
+
+		it('bypasses the cache entirely when no owner is authenticated', async () => {
+			authStore.logout();
+			localStorageMock.getItem.mockReturnValue(
+				JSON.stringify({ ownerId: 'user-1', data: [sharedSimfileFixture] })
+			);
+			host.fetchUserSimfiles.mockResolvedValue({
+				success: true,
+				data: [sharedSimfileFixture],
+				fromCache: false
+			});
+
+			const result = await simFileService.fetchUserSimFiles();
+
+			expect(host.fetchUserSimfiles).toHaveBeenCalledWith();
+			expect(result.fromCache).toBe(false);
+			// No unscoped write: the cache keys are never populated.
+			expect(localStorageMock.setItem).not.toHaveBeenCalledWith(
+				'simfiles_cache_v2',
+				expect.anything()
+			);
 		});
 
 		it('should handle errors from the Rust backend', async () => {
@@ -212,7 +268,7 @@ describe('SimFileService', () => {
 		it('should fall through to IPC when cache timestamp is expired', async () => {
 			const expiredTimestamp = (Date.now() - 10 * 60 * 1000).toString();
 			localStorageMock.getItem
-				.mockReturnValueOnce(JSON.stringify([{ id: 1 }]))
+				.mockReturnValueOnce(JSON.stringify({ ownerId: 'user-1', data: [{ id: 1 }] }))
 				.mockReturnValueOnce(expiredTimestamp);
 
 			host.fetchUserSimfiles.mockResolvedValue({ success: true, data: [], fromCache: false });
@@ -245,6 +301,107 @@ describe('SimFileService', () => {
 			expect(result.data).toEqual([]);
 			expect(result.fromCache).toBe(false);
 			expect(result.error).toBe('IPC failure');
+		});
+
+		it('marks a deferred response stale after clearCache: no cache write, stale flag set', async () => {
+			let resolveFetch!: (value: {
+				success: boolean;
+				data: unknown[];
+				fromCache: boolean;
+			}) => void;
+			host.fetchUserSimfiles.mockReturnValue(
+				new Promise((resolve) => {
+					resolveFetch = resolve;
+				})
+			);
+
+			const pending = simFileService.fetchUserSimFiles();
+			expect(simFileService.hasPendingFetch()).toBe(true);
+
+			// Logout/refresh/manual clear while the fetch is in flight.
+			simFileService.clearCache();
+			resolveFetch({ success: true, data: [sharedSimfileFixture], fromCache: false });
+
+			const result = await pending;
+
+			expect(result.stale).toBe(true);
+			expect(result.error).toBeUndefined();
+			expect(simFileService.hasPendingFetch()).toBe(false);
+			// The superseded response never reached localStorage.
+			expect(localStorageMock.setItem).not.toHaveBeenCalledWith(
+				'simfiles_cache_v2',
+				expect.anything()
+			);
+		});
+
+		it('marks a deferred error stale after clearCache instead of surfacing it', async () => {
+			let rejectFetch!: (error: Error) => void;
+			host.fetchUserSimfiles.mockReturnValue(
+				new Promise((_resolve, reject) => {
+					rejectFetch = reject;
+				})
+			);
+
+			const pending = simFileService.fetchUserSimFiles();
+			simFileService.clearCache();
+			rejectFetch(new Error('IPC failure'));
+
+			const result = await pending;
+
+			expect(result.stale).toBe(true);
+			expect(result.error).toBeUndefined();
+		});
+
+		it('marks a deferred response stale when the owner switches mid-flight', async () => {
+			let resolveFetch!: (value: {
+				success: boolean;
+				data: unknown[];
+				fromCache: boolean;
+			}) => void;
+			host.fetchUserSimfiles.mockReturnValue(
+				new Promise((resolve) => {
+					resolveFetch = resolve;
+				})
+			);
+
+			const pending = simFileService.fetchUserSimFiles();
+			// Account A → B while A's catalog request is still open. The
+			// response must not be cached or committed under B.
+			authStore.setUser({ id: 'user-2', email: 'user-2@example.com' });
+			resolveFetch({ success: true, data: [sharedSimfileFixture], fromCache: false });
+
+			const result = await pending;
+
+			expect(result.stale).toBe(true);
+			expect(localStorageMock.setItem).not.toHaveBeenCalledWith(
+				'simfiles_cache_v2',
+				expect.anything()
+			);
+		});
+
+		it('a same-owner deferred response still commits and caches normally', async () => {
+			let resolveFetch!: (value: {
+				success: boolean;
+				data: unknown[];
+				fromCache: boolean;
+			}) => void;
+			host.fetchUserSimfiles.mockReturnValue(
+				new Promise((resolve) => {
+					resolveFetch = resolve;
+				})
+			);
+
+			const pending = simFileService.fetchUserSimFiles();
+			resolveFetch({ success: true, data: [sharedSimfileFixture], fromCache: false });
+
+			const result = await pending;
+
+			expect(result.stale).toBeUndefined();
+			expect(result.data).toEqual([sharedSimfileFixture]);
+			expect(localStorageMock.setItem).toHaveBeenCalledWith(
+				'simfiles_cache_v2',
+				expect.stringContaining('user-1')
+			);
 		});
 	});
 

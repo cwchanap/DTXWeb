@@ -47,7 +47,8 @@ vi.mock('./services/workspaceService', () => ({
 vi.mock('./services/simFileService', () => ({
 	simFileService: {
 		fetchUserSimFiles: vi.fn(),
-		clearCache: vi.fn()
+		clearCache: vi.fn(),
+		hasPendingFetch: vi.fn(() => false)
 	}
 }));
 
@@ -445,6 +446,68 @@ describe('App lifecycle', () => {
 			expect(mockWorkspaceService.refreshDriveLinks).toHaveBeenCalledOnce();
 		});
 		expect(get(simFileStore).error).toBe('network down');
+	});
+
+	it('does not commit a stale catalog response or trigger Drive discovery', async () => {
+		const { simFileService } = await import('./services/simFileService');
+		// The previous owner's fetch resolved after logout/refresh superseded
+		// it: the service marks it stale and App must neither commit the data
+		// nor run Drive-link refresh/discovery for it.
+		vi.mocked(simFileService.fetchUserSimFiles).mockResolvedValue({
+			data: [{ id: 1, title: 'Previous Owner Song', artist: 'A', bpm: 120 }] as any,
+			error: null,
+			fromCache: false,
+			stale: true
+		});
+		vi.mocked(simFileService.hasPendingFetch).mockReturnValueOnce(false);
+
+		render(App);
+
+		await waitFor(() => {
+			expect(mockAuthService.restoreSession).toHaveBeenCalledOnce();
+		});
+
+		authStore.setUser({ id: '1', email: 'test@test.com' });
+
+		await waitFor(() => {
+			expect(simFileService.fetchUserSimFiles).toHaveBeenCalled();
+		});
+		await flushPromises();
+		await flushPromises();
+
+		expect(get(simFileStore).userSimFiles).toEqual([]);
+		expect(get(simFileStore).error).toBeNull();
+		expect(get(simFileStore).isLoading).toBe(false);
+		expect(mockWorkspaceService.refreshDriveLinks).not.toHaveBeenCalled();
+	});
+
+	it('keeps loading state when a stale response is superseded by a pending fetch', async () => {
+		const { simFileService } = await import('./services/simFileService');
+		vi.mocked(simFileService.fetchUserSimFiles).mockResolvedValue({
+			data: [],
+			error: null,
+			fromCache: false,
+			stale: true
+		});
+		// A newer fetch is still in flight and owns the loading state.
+		vi.mocked(simFileService.hasPendingFetch).mockReturnValueOnce(true);
+
+		render(App);
+
+		await waitFor(() => {
+			expect(mockAuthService.restoreSession).toHaveBeenCalledOnce();
+		});
+
+		authStore.setUser({ id: '1', email: 'test@test.com' });
+
+		await waitFor(() => {
+			expect(simFileService.fetchUserSimFiles).toHaveBeenCalled();
+		});
+		await flushPromises();
+		await flushPromises();
+
+		expect(get(simFileStore).isLoading).toBe(true);
+		expect(mockWorkspaceService.refreshDriveLinks).not.toHaveBeenCalled();
 	});
 
 	it('sets simfile store error when fetchUserSimFiles rejects', async () => {

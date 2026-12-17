@@ -1660,3 +1660,218 @@ async fn song_link_remove_succeeds_for_deleted_folder() {
     .await
     .is_err());
 }
+
+// ---------------------------------------------------------------------------
+// Fallible read-modify-write: a corrupt/unreadable preferences file must
+// fail durable mutations and stay byte-for-byte untouched; only a missing
+// file means defaults (first run).
+// ---------------------------------------------------------------------------
+
+fn write_corrupt_preferences(data_dir: &std::path::Path) -> std::path::PathBuf {
+    let path = preferences_path(data_dir);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "{ not valid json ").unwrap();
+    path
+}
+
+#[test]
+fn write_score_song_links_fails_on_corrupt_preferences_and_preserves_file() {
+    let _guard = home_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDir::new().unwrap();
+    let _home = HomeEnvGuard::replace(dir.path());
+    let data_dir = dirs::data_dir().expect("data_dir under temp HOME");
+    let path = write_corrupt_preferences(&data_dir);
+    let before = fs::read(&path).unwrap();
+
+    let result = write_score_song_links(HashMap::from([("k".to_string(), "v".to_string())]));
+    assert!(result.is_err(), "corrupt preferences must fail the write");
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        before,
+        "corrupt file must not be rewritten as defaults"
+    );
+}
+
+#[test]
+fn write_preferences_fails_on_corrupt_preferences_and_preserves_file() {
+    let _guard = home_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDir::new().unwrap();
+    let _home = HomeEnvGuard::replace(dir.path());
+    let data_dir = dirs::data_dir().expect("data_dir under temp HOME");
+    let path = write_corrupt_preferences(&data_dir);
+    let before = fs::read(&path).unwrap();
+
+    let result = write_preferences(LayoutPreferences {
+        detail_pane_width: 500.0,
+        detail_pane_visible: false,
+    });
+    assert!(result.is_err(), "corrupt preferences must fail the write");
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        before,
+        "corrupt file must not be rewritten as defaults"
+    );
+}
+
+#[test]
+fn write_score_song_links_fails_when_preferences_path_is_unreadable() {
+    let _guard = home_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDir::new().unwrap();
+    let _home = HomeEnvGuard::replace(dir.path());
+    let data_dir = dirs::data_dir().expect("data_dir under temp HOME");
+    // A directory where preferences.json should be is a real read error,
+    // not a missing file: the mutation must fail rather than write defaults.
+    let path = preferences_path(&data_dir);
+    fs::create_dir_all(&path).unwrap();
+
+    let result = write_score_song_links(HashMap::from([("k".to_string(), "v".to_string())]));
+    assert!(
+        result.is_err(),
+        "unreadable preferences must fail the write"
+    );
+    assert!(path.is_dir(), "no file may replace the unreadable path");
+}
+
+#[tokio::test]
+async fn song_link_mutations_fail_on_corrupt_preferences_and_preserve_file() {
+    let data = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    let song = root.path().join("SongA");
+    fs::create_dir_all(&song).unwrap();
+    let root = canonical_dir(root.path());
+    let song = song.to_string_lossy().into_owned();
+    let path = write_corrupt_preferences(data.path());
+    let before = fs::read(&path).unwrap();
+
+    for result in [
+        set_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            "sim-1",
+        )
+        .await
+        .map(|_| ()),
+        remove_workspace_song_link_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            None,
+        )
+        .await
+        .map(|_| ()),
+        set_workspace_song_link_if_current_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            "sim-1",
+        )
+        .await
+        .map(|_| ()),
+        set_workspace_song_link_if_value_impl(
+            Some(data.path()),
+            None,
+            "user-a",
+            &root,
+            "user-a",
+            &root,
+            &song,
+            "sim-1",
+            None,
+        )
+        .await
+        .map(|_| ()),
+    ] {
+        assert!(
+            result.is_err(),
+            "corrupt preferences must fail the mutation"
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            before,
+            "corrupt file must not be rewritten as defaults"
+        );
+    }
+}
+
+#[tokio::test]
+async fn song_link_mutation_fails_on_corrupt_legacy_preferences_and_preserves_it() {
+    let data = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    let song = root.path().join("SongA");
+    fs::create_dir_all(&song).unwrap();
+    let root = canonical_dir(root.path());
+    let song = song.to_string_lossy().into_owned();
+
+    // New-path file absent → the read falls back to the legacy file, which
+    // is corrupt: the mutation must fail and leave the legacy bytes alone.
+    let legacy = legacy_preferences_path(home.path());
+    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    fs::write(&legacy, "{ corrupt legacy").unwrap();
+    let before = fs::read(&legacy).unwrap();
+
+    assert!(set_workspace_song_link_impl(
+        Some(data.path()),
+        Some(home.path()),
+        "user-a",
+        &root,
+        "user-a",
+        &root,
+        &song,
+        "sim-1",
+    )
+    .await
+    .is_err());
+    assert_eq!(fs::read(&legacy).unwrap(), before);
+    assert!(
+        !preferences_path(data.path()).exists(),
+        "no new-path file may be created after a failed read"
+    );
+}
+
+#[tokio::test]
+async fn song_link_write_succeeds_when_preferences_file_missing() {
+    let data = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    let song = root.path().join("SongA");
+    fs::create_dir_all(&song).unwrap();
+    let root = canonical_dir(root.path());
+    let song = song.to_string_lossy().into_owned();
+
+    // No preferences.json on either path: first-run write must succeed.
+    set_workspace_song_link_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        "user-a",
+        &root,
+        &song,
+        "sim-1",
+    )
+    .await
+    .unwrap();
+    let read = read_workspace_song_links_impl(
+        Some(data.path()),
+        None,
+        "user-a",
+        &root,
+        std::slice::from_ref(&song),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read.get(&song).map(String::as_str), Some("sim-1"));
+}

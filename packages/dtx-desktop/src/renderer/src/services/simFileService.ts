@@ -1,18 +1,35 @@
 import type { SimfileModel } from '@dtx/common';
+import { get } from 'svelte/store';
 import { desktopHost } from './desktopHost';
 import { linkingService } from './linkingService';
+import { authStore } from '../stores/authStore';
 
 // v2: current SimfileModel-shaped cache. The v1 keys ('simfiles_cache' /
 // 'simfiles_cache_timestamp') held the legacy snake_case shape and are
 // deliberately left untouched — no read, migration, or deletion.
+// The v2 payload binds entries to the authenticated owner
+// ({ ownerId, data }): a cache written by another account is dropped on
+// read rather than served.
 const CACHE_KEY = 'simfiles_cache_v2';
 const CACHE_TIMESTAMP_KEY = 'simfiles_cache_timestamp_v2';
 const CACHE_DURATION = 5 * 60 * 1000; // 5 minutes in milliseconds
+
+// Bumped by clearCache() (logout, manual refresh, explicit cache clears) so
+// an in-flight fetch started before the clear is superseded: its response
+// must never reach localStorage or a caller's commit.
+let fetchGeneration = 0;
+let inFlightFetches = 0;
 
 export interface SimFileServiceResult {
 	data: SimfileModel[];
 	fromCache: boolean;
 	error?: string;
+	/**
+	 * True when the fetch was superseded (cache cleared, refresh, or owner
+	 * switch) before its response landed. Callers must not commit the data,
+	 * surface the error, or trigger Drive-link refresh for a stale result.
+	 */
+	stale?: boolean;
 }
 
 class SimFileService {
@@ -21,9 +38,15 @@ class SimFileService {
 	 * Includes caching logic similar to CharList.svelte
 	 */
 	async fetchUserSimFiles(): Promise<SimFileServiceResult> {
+		const ownerId = this.currentOwnerId();
+		const generation = fetchGeneration;
+		const isStale = (): boolean =>
+			generation !== fetchGeneration || this.currentOwnerId() !== ownerId;
 		try {
-			// Check cache first
-			const cachedResult = this.getCachedData();
+			// Check cache first. Entries are bound to the owner that wrote
+			// them; without an authenticated owner there is no safe scope to
+			// serve from or write to, so the cache is bypassed entirely.
+			const cachedResult = ownerId === null ? null : this.getCachedData(ownerId);
 			if (cachedResult) {
 				return {
 					data: cachedResult,
@@ -32,7 +55,20 @@ class SimFileService {
 			}
 
 			// Call host process to fetch simFiles
-			const result = await desktopHost.fetchUserSimfiles();
+			inFlightFetches += 1;
+			let result: Awaited<ReturnType<typeof desktopHost.fetchUserSimfiles>>;
+			try {
+				result = await desktopHost.fetchUserSimfiles();
+			} finally {
+				inFlightFetches -= 1;
+			}
+
+			// A response landing after logout/refresh/owner switch belongs to
+			// the previous scope: never cache it and never let callers commit
+			// it (or treat its failure as the new owner's error).
+			if (isStale()) {
+				return { data: [], fromCache: false, stale: true };
+			}
 
 			if (result.success === false) {
 				return {
@@ -42,14 +78,19 @@ class SimFileService {
 				};
 			}
 
-			// Cache the result
-			this.setCachedData(result.data);
+			// Cache the result under the authenticated owner
+			if (ownerId !== null) {
+				this.setCachedData(result.data, ownerId);
+			}
 
 			return {
 				data: result.data,
 				fromCache: result.fromCache
 			};
 		} catch (error) {
+			if (isStale()) {
+				return { data: [], fromCache: false, stale: true };
+			}
 			console.error('Error fetching simFiles:', error);
 			return {
 				data: [],
@@ -60,15 +101,27 @@ class SimFileService {
 	}
 
 	/**
-	 * Gets cached simFiles data if it exists and is still valid
+	 * Whether a catalog fetch is still in flight. Callers that receive a
+	 * stale result use this to decide if they still own the loading state:
+	 * a superseding fetch keeps it, an orphaned clear releases it.
 	 */
-	private getCachedData(
-		cacheKey: string = CACHE_KEY,
-		timestampKey: string = CACHE_TIMESTAMP_KEY
-	): SimfileModel[] | null {
+	hasPendingFetch(): boolean {
+		return inFlightFetches > 0;
+	}
+
+	private currentOwnerId(): string | null {
+		return get(authStore).user?.id?.trim() || null;
+	}
+
+	/**
+	 * Gets cached simFiles data if it exists, is still valid, and was
+	 * written by the given owner. Foreign-owner or malformed entries are
+	 * removed rather than served.
+	 */
+	private getCachedData(ownerId: string): SimfileModel[] | null {
 		try {
-			const cachedData = localStorage.getItem(cacheKey);
-			const cacheTimestamp = localStorage.getItem(timestampKey);
+			const cachedData = localStorage.getItem(CACHE_KEY);
+			const cacheTimestamp = localStorage.getItem(CACHE_TIMESTAMP_KEY);
 
 			if (!cachedData || !cacheTimestamp) {
 				return null;
@@ -80,41 +133,51 @@ class SimFileService {
 			// Check if cache is still valid
 			if (now - timestamp > CACHE_DURATION) {
 				// Cache expired, remove it
-				localStorage.removeItem(cacheKey);
-				localStorage.removeItem(timestampKey);
+				localStorage.removeItem(CACHE_KEY);
+				localStorage.removeItem(CACHE_TIMESTAMP_KEY);
 				return null;
 			}
 
-			return JSON.parse(cachedData);
+			const payload: unknown = JSON.parse(cachedData);
+			if (
+				typeof payload !== 'object' ||
+				payload === null ||
+				Array.isArray(payload) ||
+				(payload as { ownerId?: unknown }).ownerId !== ownerId ||
+				!Array.isArray((payload as { data?: unknown }).data)
+			) {
+				localStorage.removeItem(CACHE_KEY);
+				localStorage.removeItem(CACHE_TIMESTAMP_KEY);
+				return null;
+			}
+
+			return (payload as { data: SimfileModel[] }).data;
 		} catch (error) {
 			console.error('Error reading cache:', error);
 			// Clear the corrupt entry so it self-heals on next call
-			localStorage.removeItem(cacheKey);
-			localStorage.removeItem(timestampKey);
+			localStorage.removeItem(CACHE_KEY);
+			localStorage.removeItem(CACHE_TIMESTAMP_KEY);
 			return null;
 		}
 	}
 
 	/**
-	 * Caches simFiles data in localStorage
+	 * Caches simFiles data in localStorage, bound to the authenticated owner
 	 */
-	private setCachedData(
-		data: SimfileModel[],
-		cacheKey: string = CACHE_KEY,
-		timestampKey: string = CACHE_TIMESTAMP_KEY
-	): void {
+	private setCachedData(data: SimfileModel[], ownerId: string): void {
 		try {
-			localStorage.setItem(cacheKey, JSON.stringify(data));
-			localStorage.setItem(timestampKey, Date.now().toString());
+			localStorage.setItem(CACHE_KEY, JSON.stringify({ ownerId, data }));
+			localStorage.setItem(CACHE_TIMESTAMP_KEY, Date.now().toString());
 		} catch (error) {
 			console.error('Error caching data:', error);
 		}
 	}
 
 	/**
-	 * Clears cached simFiles data
+	 * Clears cached simFiles data and supersedes any in-flight fetch
 	 */
 	clearCache(): void {
+		fetchGeneration += 1;
 		localStorage.removeItem(CACHE_KEY);
 		localStorage.removeItem(CACHE_TIMESTAMP_KEY);
 		// Cached Drive owner validations are display data from before the

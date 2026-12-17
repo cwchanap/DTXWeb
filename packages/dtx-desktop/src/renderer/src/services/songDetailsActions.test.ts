@@ -8,36 +8,54 @@ import {
 	isSelectionCurrent,
 	computeDriveFieldMerge,
 	getCachedDisplayId,
+	planManualFolderLink,
 	shouldSkipAutoPopulate,
 	type LocalSongAction
 } from '$lib/services/songDetailsActions';
+import type { DriveLinkCandidate } from '$lib/stores/workspaceStore';
 
 const nulByte = String.fromCharCode(0);
 
 describe('getPrimaryOutcomeKey', () => {
-	it('keys by workspace path and song path, separated by a NUL byte', () => {
-		const key = getPrimaryOutcomeKey({ path: '/ws/song', name: 'song' }, '/ws');
-		expect(key).toBe(`workspace:/ws${nulByte}song:/ws/song`);
+	it('keys by owner, workspace path, and song path, separated by NUL bytes', () => {
+		const key = getPrimaryOutcomeKey({ path: '/ws/song', name: 'song' }, '/ws', 'user-1');
+		expect(key).toBe(`owner:user-1${nulByte}workspace:/ws${nulByte}song:/ws/song`);
+	});
+
+	it('produces different keys for different owners on the same song', () => {
+		const song = { path: '/ws/song', name: 'song' };
+		expect(getPrimaryOutcomeKey(song, '/ws', 'user-1')).not.toBe(
+			getPrimaryOutcomeKey(song, '/ws', 'user-2')
+		);
 	});
 
 	it('falls back to song name when path is missing', () => {
-		const key = getPrimaryOutcomeKey({ path: '', name: 'song' }, '/ws');
-		expect(key).toBe(`workspace:/ws${nulByte}song:song`);
+		const key = getPrimaryOutcomeKey({ path: '', name: 'song' }, '/ws', 'user-1');
+		expect(key).toBe(`owner:user-1${nulByte}workspace:/ws${nulByte}song:song`);
 	});
 });
 
 describe('getLocalSongActionKey', () => {
-	it('keys by linked simfile id when the song is linked', () => {
+	it('keys by owner and linked simfile id when the song is linked', () => {
 		const key = getLocalSongActionKey(
 			{ path: '/ws/song', name: 'song', linkedSimFileId: '42' },
-			'/ws'
+			'/ws',
+			'user-1'
 		);
-		expect(key).toBe('simfile:42');
+		expect(key).toBe(`owner:user-1${nulByte}simfile:42`);
+	});
+
+	it('scopes the same simfile id per owner', () => {
+		const song = { path: '/ws/song', name: 'song', linkedSimFileId: '42' };
+		expect(getLocalSongActionKey(song, '/ws', 'user-1')).not.toBe(
+			getLocalSongActionKey(song, '/ws', 'user-2')
+		);
 	});
 
 	it('falls back to the primary outcome key when unlinked', () => {
-		const key = getLocalSongActionKey({ path: '/ws/song', name: 'song' }, '/ws');
-		expect(key).toBe(getPrimaryOutcomeKey({ path: '/ws/song', name: 'song' }, '/ws'));
+		const song = { path: '/ws/song', name: 'song' };
+		const key = getLocalSongActionKey(song, '/ws', 'user-1');
+		expect(key).toBe(getPrimaryOutcomeKey(song, '/ws', 'user-1'));
 	});
 });
 
@@ -207,5 +225,110 @@ describe('shouldSkipAutoPopulate', () => {
 	it('is false when the path is neither cached nor in flight', () => {
 		const inFlight = new Set<string>();
 		expect(shouldSkipAutoPopulate(inFlight, '/ws/song')).toBe(false);
+	});
+});
+
+describe('planManualFolderLink', () => {
+	const candidate = (overrides: Partial<DriveLinkCandidate>): DriveLinkCandidate => ({
+		path: '/ws/song',
+		name: 'song',
+		status: 'UNIQUE',
+		folderId: 'folder-1',
+		folderName: 'Folder',
+		linkedSimfileId: null,
+		candidates: [],
+		candidateSimfileId: null,
+		conflictSimfileId: null,
+		...overrides
+	});
+
+	it('relinks the current record whenever the song is already linked', () => {
+		expect(
+			planManualFolderLink({
+				linkedSimFileId: 'current-1',
+				candidate: candidate({ linkedSimfileId: 'other-9' }),
+				manualFolderId: 'folder-1'
+			})
+		).toEqual({ kind: 'relink' });
+	});
+
+	it('links the existing UNIQUE candidate record instead of drafting', () => {
+		expect(
+			planManualFolderLink({
+				linkedSimFileId: null,
+				candidate: candidate({ candidateSimfileId: 'v2-7' }),
+				manualFolderId: 'folder-1'
+			})
+		).toEqual({ kind: 'linkUnique' });
+	});
+
+	it('prefers the server-linked id over the v2 candidate for UNIQUE', () => {
+		const plan = planManualFolderLink({
+			linkedSimFileId: null,
+			candidate: candidate({ linkedSimfileId: 'srv-3', candidateSimfileId: 'v2-7' }),
+			manualFolderId: 'folder-1'
+		});
+		expect(plan.kind).toBe('linkUnique');
+	});
+
+	it('creates a draft when the UNIQUE folder has no owned record', () => {
+		expect(
+			planManualFolderLink({
+				linkedSimFileId: null,
+				candidate: candidate({}),
+				manualFolderId: 'folder-1'
+			})
+		).toEqual({ kind: 'createDraft' });
+	});
+
+	it('creates a draft when the pasted folder is not the discovered one', () => {
+		expect(
+			planManualFolderLink({
+				linkedSimFileId: null,
+				candidate: candidate({ linkedSimfileId: 'srv-3' }),
+				manualFolderId: 'folder-other'
+			})
+		).toEqual({ kind: 'createDraft' });
+	});
+
+	it('links the matching ambiguous option record', () => {
+		const option = { folderId: 'folder-2', folderName: 'Two', linkedSimfileId: 'opt-5' };
+		const plan = planManualFolderLink({
+			linkedSimFileId: null,
+			candidate: candidate({
+				status: 'AMBIGUOUS',
+				folderId: null,
+				candidates: [
+					{ folderId: 'folder-1', folderName: 'One', linkedSimfileId: null },
+					option
+				]
+			}),
+			manualFolderId: 'folder-2'
+		});
+		expect(plan).toEqual({ kind: 'linkAmbiguous', option });
+	});
+
+	it('creates a draft for an ambiguous option without a record', () => {
+		expect(
+			planManualFolderLink({
+				linkedSimFileId: null,
+				candidate: candidate({
+					status: 'AMBIGUOUS',
+					folderId: null,
+					candidates: [{ folderId: 'folder-1', folderName: 'One', linkedSimfileId: null }]
+				}),
+				manualFolderId: 'folder-1'
+			})
+		).toEqual({ kind: 'createDraft' });
+	});
+
+	it('creates a draft when there is no discovered candidate at all', () => {
+		expect(
+			planManualFolderLink({
+				linkedSimFileId: null,
+				candidate: undefined,
+				manualFolderId: 'folder-9'
+			})
+		).toEqual({ kind: 'createDraft' });
 	});
 });

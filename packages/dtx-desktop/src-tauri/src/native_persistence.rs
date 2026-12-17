@@ -60,6 +60,30 @@ where
     }
 }
 
+/// Strict counterpart of `read_json_or_default` for durable
+/// read-modify-write paths: a MISSING file still yields `T::default()`
+/// (first run), but a present file that cannot be read or parsed is an
+/// error. Callers must fail the mutation rather than persist the defaults
+/// over the existing file and silently drop its state.
+pub(crate) fn read_json_or_default_strict<T>(path: &Path, label: &str) -> Result<T>
+where
+    T: DeserializeOwned + Default,
+{
+    match fs::read_to_string(path) {
+        Ok(contents) => serde_json::from_str(&contents).map_err(|error| {
+            DesktopError::Message(format!(
+                "[{label}] failed to parse {}: {error}",
+                path.display()
+            ))
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(error) => Err(DesktopError::Message(format!(
+            "[{label}] failed to read {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
 fn ensure_private_parent(path: &Path) -> Result<&Path> {
     let parent = path.parent().ok_or_else(|| {
         DesktopError::Message(format!(

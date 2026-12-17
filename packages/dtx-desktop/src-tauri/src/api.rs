@@ -941,7 +941,13 @@ pub(crate) async fn simfile_drive_backup_impl(
     )
     .await?;
     match data.get("simfileDriveBackup") {
-        Some(Value::Null) | None => Ok(None),
+        // Explicit JSON null is the API's "no backup linkage" answer.
+        Some(Value::Null) => Ok(None),
+        // A missing field means server/schema/proxy drift: ownership
+        // validation must never read it as "no server link".
+        None => Err(DesktopError::Message(
+            "Missing simfileDriveBackup in API response".to_string(),
+        )),
         Some(backup) => Ok(Some(simfile_drive_backup_from_graphql(backup)?)),
     }
 }

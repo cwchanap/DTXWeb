@@ -1239,10 +1239,13 @@ describe('linkingService discovery', () => {
 			[result({ linkedSimfileId: 'sim-server' })],
 			new Map()
 		);
-		expect(await linkingService.resolveConflict(candidate, true)).toBe(true);
-		expect(mockHost.setWorkspaceSongLink).toHaveBeenCalledWith(
+		expect(await linkingService.resolveConflict(candidate, true)).toBe('resolved');
+		// Conditional write keyed on the conflicted device association:
+		// lands only while 'sim-local' is still the device entry.
+		expect(mockHost.setWorkspaceSongLinkIfValue).toHaveBeenCalledWith(
 			'/ws/SongA',
 			'sim-server',
+			'sim-local',
 			'user-1',
 			'/ws'
 		);
@@ -1250,6 +1253,58 @@ describe('linkingService discovery', () => {
 			{ '/ws/SongA': 'sim-server' },
 			expect.any(Map)
 		);
+		expect(workspaceStore.removeDriveCandidate).toHaveBeenCalledWith('/ws/SongA');
+	});
+
+	it('resolveConflict preserves a newer device association reported changed', async () => {
+		mockHost.setWorkspaceSongLinkIfValue.mockResolvedValue('changed');
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({ linkedSimFileId: 'sim-local' })],
+			[result({ linkedSimfileId: 'sim-server' })],
+			new Map()
+		);
+		// A newer explicit link landed while the resolution was in flight:
+		// the native write refused to overwrite it, so nothing may apply —
+		// no store link, and the conflict candidate is kept for rediscovery.
+		expect(await linkingService.resolveConflict(candidate, true)).toBe('changed');
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+	});
+
+	it('resolveConflict reports failed when the conditional write rejects', async () => {
+		mockHost.setWorkspaceSongLinkIfValue.mockRejectedValue(new Error('disk full'));
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({ linkedSimFileId: 'sim-local' })],
+			[result({ linkedSimfileId: 'sim-server' })],
+			new Map()
+		);
+		expect(await linkingService.resolveConflict(candidate, true)).toBe('failed');
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		expect(workspaceStore.removeDriveCandidate).not.toHaveBeenCalled();
+	});
+
+	it('resolveConflict is refused while another same-path link operation is in flight', async () => {
+		const [candidate] = linkingService.buildCandidates(
+			[makeNode({ linkedSimFileId: 'sim-local' })],
+			[result({ linkedSimfileId: 'sim-server' })],
+			new Map()
+		);
+		// Hold an unlink open on the same path: the shared operation guard
+		// must refuse the conflict resolution instead of overlapping writes.
+		let releaseUnlink!: (value: string) => void;
+		mockHost.removeWorkspaceSongLink.mockReturnValue(
+			new Promise<string>((resolve) => {
+				releaseUnlink = resolve;
+			})
+		);
+		const unlinkPromise = linkingService.unlinkDriveFolder(
+			{ path: '/ws/SongA', linkedSimFileId: 'sim-local' },
+			{ localOnly: true }
+		);
+		expect(await linkingService.resolveConflict(candidate, true)).toBe('busy');
+		expect(mockHost.setWorkspaceSongLinkIfValue).not.toHaveBeenCalled();
+		releaseUnlink('removed');
+		await unlinkPromise;
 	});
 });
 

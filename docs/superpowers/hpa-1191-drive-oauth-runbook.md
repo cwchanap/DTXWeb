@@ -25,15 +25,22 @@ Access operator policy. No production OAuth configuration was changed.
 - **Decision (owner, 2026-12-13): reuse the existing shared client for
   the live gate instead of provisioning a test project**, with a
   dedicated throwaway Google account (matching pre-prod app user) as
-  the only test identity. Documented production impact: no Google
-  Console or Worker-secret changes (the existing client already serves
-  pre-prod sign-in, both secrets already set on the pre-prod worker);
-  every grant-affecting experiment (D1 reset is pre-prod-local; revoke/
-  deny tests; broader-scope pre-grant) applies only to the throwaway
-  account's grant to the shared client — production users' grants are
-  untouched as long as the throwaway account is no real user's Google
-  account. Consent-screen/publishing behavior measured is therefore
-  production's, not a Testing-mode project's.
+  the only test identity. Documented production impact: no Worker-secret
+  or client/config changes (both secrets already set on the pre-prod
+  worker; the existing client already serves pre-prod sign-in). The one
+  temporary Console change: the throwaway gate account was added to the
+  shared client's OAuth consent-screen **Test users** list so
+  `drive.readonly` consent could be exercised while the client is in
+  Testing. That tester entry is temporary and **must be removed when the
+  remaining live acceptance is complete or waived** (unchecked items in
+  "Live gate checklist"); until then arbitrary users still cannot
+  consent to `drive.readonly`. Every grant-affecting experiment (D1
+  reset is pre-prod-local; revoke/deny tests; broader-scope pre-grant)
+  applies only to the throwaway account's grant to the shared client —
+  production users' grants are untouched as long as the throwaway
+  account is no real user's Google account. Consent-screen/publishing
+  behavior measured is therefore production's, not a Testing-mode
+  project's.
 - Exact redirect URI (already registered on the shared client via
   existing pre-prod sign-in):
   `https://api.pre-prod.dtx.hapadona.com/api/auth/callback/google`
@@ -65,8 +72,8 @@ the design's pinned references (`account.ts`, `link-account.ts`, `utils.ts`):
 - `options.ts` now sets Google `accessType: 'offline'` (→ `access_type=offline`),
   `account.encryptOAuthTokens: true`, `account.updateAccountOnSignIn: false`,
   `accountLinking.allowDifferentEmails: false`, and
-  `disabledPaths: ['/get-access-token', '/refresh-token']` (404 over HTTP;
-  proven by integration test).
+  `disabledPaths: ['/get-access-token', '/refresh-token', '/account-info']`
+  (404 over HTTP; proven by integration test).
 - `setTokenUtil` encrypts access/refresh tokens before storage (XChaCha20-
   Poly1305 under the auth secret); decryption falls back to plaintext only
   for legacy values. Refresh without a replacement refresh token preserves
@@ -84,8 +91,12 @@ the design's pinned references (`account.ts`, `link-account.ts`, `utils.ts`):
   the full selected credential snapshot to still match. No
   browser/desktop token route exists.
 - Audit of other responses: `/list-accounts` strips token fields
-  (`parseAccountOutput`); `/account-info` requires a session and returns
-  provider profile only (no tokens). No custom token-returning endpoint.
+  (`parseAccountOutput`). `/account-info` is **disabled**, not merely
+  profile-only: Better Auth 1.7.29 shares the same unconditional refresh
+  writer between `/get-access-token` and `/account-info`, so enabling it
+  would restore cleared/overwritten credentials (it is in
+  `disabledPaths`, `options.ts`). No custom token-returning endpoint
+  exists.
 
 ## Secrets (per isolated environment, before exposing Drive consent)
 
@@ -193,7 +204,9 @@ live-validated grant. Revoked/denied/wrong-account consent leaves it at
 ## Live gate checklist (existing shared client + throwaway account)
 
 - [x] Owner decision recorded above (shared client reuse, 2026-12-13);
-      no test project, Console, or secret changes.
+      no test project or secret changes; the only Console change was the
+      temporary test-user entry recorded above (to be removed when live
+      acceptance completes).
 - [x] Migration `0010` applied to pre-prod D1 (2026-12-13, sole pending
       migration; list verified empty afterwards).
 - [x] API slice deployed to pre-prod (flags still `"false"`); one-time

@@ -9,7 +9,10 @@
 	import WorkspaceBookmarksMenu from './WorkspaceBookmarksMenu.svelte';
 	import { linkingService } from '../services/linkingService';
 	import { authStore } from '../stores/authStore';
+	import { simFileStore } from '../stores/simFileStore';
+	import { catalogRecordLabel } from '../lib/catalogRecord';
 	import type { DriveLinkCandidate, DriveRestoreCandidate } from '../stores/workspaceStore';
+	import type { SimfileModel } from '@dtx/common';
 	import { _ } from 'svelte-i18n';
 
 	const workspacePath = $derived($workspaceStore.path);
@@ -28,6 +31,16 @@
 	const driveRestoreCandidates = $derived<DriveRestoreCandidate[]>(
 		$workspaceStore.driveRestoreCandidates ?? []
 	);
+	// Catalog models already loaded for this owner — confirmation previews
+	// label each write target with its catalog id (plus title/artist when
+	// the record is local) without triggering any new fetch.
+	const catalogModelsById = $derived.by(() => {
+		const map = new Map<string, SimfileModel>();
+		for (const file of $simFileStore.userSimFiles) {
+			map.set(String(file.id), file);
+		}
+		return map;
+	});
 	let showBatchPreview = $state(false);
 	let showRestorePreview = $state(false);
 	let restoreBusy = $state(false);
@@ -385,7 +398,13 @@
 								<li class="text-hi text-sm">
 									{candidate.name} → {candidate.folderName ??
 										candidate.folderId ??
-										candidate.simfileId}
+										'—'}
+									<span class="text-dim text-xs">
+										· {catalogRecordLabel(
+											catalogModelsById,
+											candidate.simfileId
+										)}
+									</span>
 								</li>
 							{/each}
 						</ul>
@@ -437,7 +456,16 @@
 						<ul class="mt-2 space-y-1">
 							{#each batchCandidates as candidate (candidate.path)}
 								<li class="text-hi text-sm">
-									{candidate.name} → {candidate.folderName ?? candidate.folderId}
+									{candidate.name} → {candidate.folderName ??
+										candidate.folderId ??
+										'—'}
+									<span class="text-dim text-xs">
+										· {catalogRecordLabel(
+											catalogModelsById,
+											candidate.linkedSimfileId ??
+												candidate.candidateSimfileId
+										)}
+									</span>
 								</li>
 							{/each}
 						</ul>

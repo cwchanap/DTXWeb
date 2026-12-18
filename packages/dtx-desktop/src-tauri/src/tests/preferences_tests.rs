@@ -1709,9 +1709,9 @@ async fn song_link_remove_succeeds_for_deleted_folder() {
 }
 
 // ---------------------------------------------------------------------------
-// Fallible read-modify-write: a corrupt/unreadable preferences file must
-// fail durable mutations and stay byte-for-byte untouched; only a missing
-// file means defaults (first run).
+// Read-modify-write recovery: a corrupt preferences file is quarantined
+// aside (`*.corrupt-<ts>`) so mutations continue with defaults while the
+// original bytes stay recoverable; an unreadable file still fails.
 // ---------------------------------------------------------------------------
 
 fn write_corrupt_preferences(data_dir: &std::path::Path) -> std::path::PathBuf {
@@ -1721,8 +1721,23 @@ fn write_corrupt_preferences(data_dir: &std::path::Path) -> std::path::PathBuf {
     path
 }
 
+fn quarantine_files_for(path: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let prefix = format!("{}.corrupt-", path.file_name().unwrap().to_string_lossy());
+    let mut files: Vec<_> = fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|candidate| {
+            candidate
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
 #[test]
-fn write_score_song_links_fails_on_corrupt_preferences_and_preserves_file() {
+fn write_score_song_links_quarantines_corrupt_preferences_and_writes_new_state() {
     let _guard = home_env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new().unwrap();
     let _home = HomeEnvGuard::replace(dir.path());
@@ -1731,16 +1746,21 @@ fn write_score_song_links_fails_on_corrupt_preferences_and_preserves_file() {
     let before = fs::read(&path).unwrap();
 
     let result = write_score_song_links(HashMap::from([("k".to_string(), "v".to_string())]));
-    assert!(result.is_err(), "corrupt preferences must fail the write");
-    assert_eq!(
-        fs::read(&path).unwrap(),
-        before,
-        "corrupt file must not be rewritten as defaults"
+    assert!(
+        result.is_ok(),
+        "corrupt preferences must not block the write"
     );
+    assert_eq!(
+        read_score_song_links().get("k").map(String::as_str),
+        Some("v")
+    );
+    let quarantined = quarantine_files_for(&path);
+    assert_eq!(quarantined.len(), 1);
+    assert_eq!(fs::read(&quarantined[0]).unwrap(), before);
 }
 
 #[test]
-fn write_preferences_fails_on_corrupt_preferences_and_preserves_file() {
+fn write_preferences_quarantines_corrupt_preferences_and_writes_layout() {
     let _guard = home_env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let dir = TempDir::new().unwrap();
     let _home = HomeEnvGuard::replace(dir.path());
@@ -1752,12 +1772,16 @@ fn write_preferences_fails_on_corrupt_preferences_and_preserves_file() {
         detail_pane_width: 500.0,
         detail_pane_visible: false,
     });
-    assert!(result.is_err(), "corrupt preferences must fail the write");
-    assert_eq!(
-        fs::read(&path).unwrap(),
-        before,
-        "corrupt file must not be rewritten as defaults"
+    assert!(
+        result.is_ok(),
+        "corrupt preferences must not block the write"
     );
+    let prefs = read_preferences();
+    assert_eq!(prefs.detail_pane_width, 500.0);
+    assert!(!prefs.detail_pane_visible);
+    let quarantined = quarantine_files_for(&path);
+    assert_eq!(quarantined.len(), 1);
+    assert_eq!(fs::read(&quarantined[0]).unwrap(), before);
 }
 
 #[test]
@@ -1780,81 +1804,80 @@ fn write_score_song_links_fails_when_preferences_path_is_unreadable() {
 }
 
 #[tokio::test]
-async fn song_link_mutations_fail_on_corrupt_preferences_and_preserve_file() {
-    let data = TempDir::new().unwrap();
+async fn song_link_mutations_quarantine_corrupt_preferences_and_continue() {
     let root = TempDir::new().unwrap();
     let song = root.path().join("SongA");
     fs::create_dir_all(&song).unwrap();
     let root = canonical_dir(root.path());
     let song = song.to_string_lossy().into_owned();
-    let path = write_corrupt_preferences(data.path());
-    let before = fs::read(&path).unwrap();
 
-    for result in [
-        set_workspace_song_link_impl(
-            Some(data.path()),
-            None,
-            "user-a",
-            &root,
-            "user-a",
-            &root,
-            &song,
-            "sim-1",
-        )
-        .await
-        .map(|_| ()),
-        remove_workspace_song_link_impl(
-            Some(data.path()),
-            None,
-            "user-a",
-            &root,
-            "user-a",
-            &root,
-            &song,
-            None,
-        )
-        .await
-        .map(|_| ()),
-        set_workspace_song_link_if_current_impl(
-            Some(data.path()),
-            None,
-            "user-a",
-            &root,
-            "user-a",
-            &root,
-            &song,
-            "sim-1",
-        )
-        .await
-        .map(|_| ()),
-        set_workspace_song_link_if_value_impl(
-            Some(data.path()),
-            None,
-            "user-a",
-            &root,
-            "user-a",
-            &root,
-            &song,
-            "sim-1",
-            None,
-        )
-        .await
-        .map(|_| ()),
-    ] {
+    for index in 0..4 {
+        let data = TempDir::new().unwrap();
+        let path = write_corrupt_preferences(data.path());
+        let before = fs::read(&path).unwrap();
+        let result = match index {
+            0 => set_workspace_song_link_impl(
+                Some(data.path()),
+                None,
+                "user-a",
+                &root,
+                "user-a",
+                &root,
+                &song,
+                "sim-1",
+            )
+            .await
+            .map(|_| ()),
+            1 => remove_workspace_song_link_impl(
+                Some(data.path()),
+                None,
+                "user-a",
+                &root,
+                "user-a",
+                &root,
+                &song,
+                None,
+            )
+            .await
+            .map(|_| ()),
+            2 => set_workspace_song_link_if_current_impl(
+                Some(data.path()),
+                None,
+                "user-a",
+                &root,
+                "user-a",
+                &root,
+                &song,
+                "sim-1",
+            )
+            .await
+            .map(|_| ()),
+            _ => set_workspace_song_link_if_value_impl(
+                Some(data.path()),
+                None,
+                "user-a",
+                &root,
+                "user-a",
+                &root,
+                &song,
+                "sim-1",
+                None,
+            )
+            .await
+            .map(|_| ()),
+        };
         assert!(
-            result.is_err(),
-            "corrupt preferences must fail the mutation"
+            result.is_ok(),
+            "corrupt preferences must be quarantined, not fail mutation {index}"
         );
-        assert_eq!(
-            fs::read(&path).unwrap(),
-            before,
-            "corrupt file must not be rewritten as defaults"
-        );
+        let quarantined = quarantine_files_for(&path);
+        assert_eq!(quarantined.len(), 1, "iteration {index}");
+        assert_eq!(fs::read(&quarantined[0]).unwrap(), before);
     }
 }
 
 #[tokio::test]
-async fn song_link_mutation_fails_on_corrupt_legacy_preferences_and_preserves_it() {
+async fn song_link_mutation_quarantines_corrupt_legacy_preferences_and_continues() {
     let data = TempDir::new().unwrap();
     let home = TempDir::new().unwrap();
     let root = TempDir::new().unwrap();
@@ -1864,13 +1887,14 @@ async fn song_link_mutation_fails_on_corrupt_legacy_preferences_and_preserves_it
     let song = song.to_string_lossy().into_owned();
 
     // New-path file absent → the read falls back to the legacy file, which
-    // is corrupt: the mutation must fail and leave the legacy bytes alone.
+    // is corrupt: the mutation quarantines it and writes the link to the
+    // new path.
     let legacy = legacy_preferences_path(home.path());
     fs::create_dir_all(legacy.parent().unwrap()).unwrap();
     fs::write(&legacy, "{ corrupt legacy").unwrap();
     let before = fs::read(&legacy).unwrap();
 
-    assert!(set_workspace_song_link_impl(
+    set_workspace_song_link_impl(
         Some(data.path()),
         Some(home.path()),
         "user-a",
@@ -1881,12 +1905,22 @@ async fn song_link_mutation_fails_on_corrupt_legacy_preferences_and_preserves_it
         "sim-1",
     )
     .await
-    .is_err());
-    assert_eq!(fs::read(&legacy).unwrap(), before);
-    assert!(
-        !preferences_path(data.path()).exists(),
-        "no new-path file may be created after a failed read"
-    );
+    .expect("corrupt legacy preferences must not block the mutation");
+    let quarantined = quarantine_files_for(&legacy);
+    assert_eq!(quarantined.len(), 1);
+    assert_eq!(fs::read(&quarantined[0]).unwrap(), before);
+    assert!(!legacy.exists());
+    assert!(preferences_path(data.path()).is_file());
+    let read = read_workspace_song_links_impl(
+        Some(data.path()),
+        Some(home.path()),
+        "user-a",
+        &root,
+        std::slice::from_ref(&song),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read.get(&song).map(String::as_str), Some("sim-1"));
 }
 
 #[tokio::test]

@@ -206,6 +206,33 @@ describe('linkageCacheService', () => {
 		});
 	});
 
+	describe('getCache', () => {
+		it('returns an empty cache for a malformed top-level value', () => {
+			// localStorage can hold any JSON: 'null', a primitive, or an
+			// array all deserialize successfully but are not usable caches.
+			// Every reader (getLinkage, getLinkedSongPaths, the catalog
+			// label map's Object.values) must see {} instead of throwing.
+			for (const raw of ['null', '"text"', '42', 'true', '[1,2,3]']) {
+				localStorageMock.getItem.mockReturnValue(raw);
+				expect(linkageCacheService.getCache()).toEqual({});
+				expect(linkageCacheService.getLinkedSongPaths()).toEqual([]);
+				expect(linkageCacheService.getLinkage('/path')).toBeNull();
+			}
+		});
+
+		it('still returns a real record unchanged', () => {
+			const cache = {
+				'/path/to/song': {
+					linkedSimFileId: 'id1',
+					linkedAt: '',
+					cloudSongData: sampleSimfile
+				}
+			};
+			localStorageMock.getItem.mockReturnValue(JSON.stringify(cache));
+			expect(linkageCacheService.getCache()).toEqual(cache);
+		});
+	});
+
 	describe('getLinkedSongPaths', () => {
 		it('should return all song paths with linkage data', () => {
 			const cache = {

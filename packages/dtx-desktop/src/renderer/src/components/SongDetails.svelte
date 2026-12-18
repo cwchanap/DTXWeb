@@ -11,7 +11,8 @@
 	import { editorMappingStore } from '$lib/stores/editorMappingStore';
 	import { authStore } from '$lib/stores/authStore';
 	import { simFileStore } from '$lib/stores/simFileStore';
-	import { catalogRecordLabel } from '$lib/lib/catalogRecord';
+	import { catalogModelsWithLinkageCache, catalogRecordLabel } from '$lib/lib/catalogRecord';
+	import { linkageCacheService } from '$lib/services/linkageCacheService';
 	import { ChartDetail } from '@dtx/common/components';
 	import { isValidDtxFile } from '@dtx/common';
 	import type { SimfileModel, SimfileDtxFile } from '@dtx/common';
@@ -29,7 +30,8 @@
 	import {
 		isDefinitiveCatalogOwnershipError,
 		linkingService,
-		parseDriveFolderIdOrUrl
+		parseDriveFolderIdOrUrl,
+		tryBeginLinkOperation
 	} from '$lib/services/linkingService';
 	import { workspaceService } from '$lib/services/workspaceService';
 	import { googleDriveService, type SongSaveOutcome } from '$lib/services/googleDriveService';
@@ -257,8 +259,15 @@
 	);
 	const currentLocalSongAction = $derived(localSongActions.get(currentLocalSongActionKey));
 	const isLinking = $derived(currentLocalSongAction?.kind === 'link');
+	// Only actions keyed to the CURRENT owner block a new link: action keys
+	// are `owner:{id}\0…`, so a delayed account-B link must not freeze this
+	// owner's manual-link UI (and vice versa).
 	const isAnyLinking = $derived(
-		[...localSongActions.values()].some((action) => action.kind === 'link')
+		[...localSongActions.entries()].some(
+			([key, action]) =>
+				action.kind === 'link' &&
+				key.startsWith(`owner:${currentOwnerId}${String.fromCharCode(0)}`)
+		)
 	);
 	const isUploading = $derived(currentLocalSongAction?.kind === 'create');
 	const isUpdating = $derived(currentLocalSongAction?.kind === 'update');
@@ -380,16 +389,25 @@
 	const backupCandidate = $derived(
 		$workspaceStore.driveCandidates?.find((c) => c.path === song.path)
 	);
-	// Catalog models already loaded for this owner — confirmation surfaces
-	// label each adopted record with its catalog id (plus title/artist when
-	// the record is local) without a new fetch. The node's own linked model
+	// Catalog models already loaded for this owner, plus v2 linkage-cache
+	// cloudSongData as a fallback — confirmation surfaces label each
+	// adopted record with its catalog id (plus title/artist when the
+	// record is local) without a new fetch. The node's own linked model
 	// is included so the current record labels even before the catalog
-	// list contains it.
+	// list contains it. The cache read itself is not reactive, so the
+	// derived also depends on the Drive candidate stores and the link
+	// mutation seq (same pattern as Workspace): any link write or
+	// candidate change re-runs it and labels cannot stay stale.
 	const catalogModelsById = $derived.by(() => {
-		const map = new Map<string, SimfileModel>();
-		for (const file of $simFileStore.userSimFiles) {
-			map.set(String(file.id), file);
-		}
+		void $workspaceStore.driveCandidates;
+		void $workspaceStore.driveRestoreCandidates;
+		void $workspaceStore.driveLinkMutationSeq;
+		const map = catalogModelsWithLinkageCache(
+			$simFileStore.userSimFiles,
+			linkageCacheService.getCache()
+		);
+		// The node's own linked model wins over catalog/cache entries so
+		// the current record labels even before the catalog list has it.
 		if (song.linkedSimFile) {
 			map.set(String(song.linkedSimFile.id), song.linkedSimFile);
 		}
@@ -477,37 +495,58 @@
 		return status === 'set' ? 'set' : 'failed';
 	};
 
-	type CreatedLinkPersistResult = 'set' | 'changed' | 'failed';
+	type CreatedLinkPersistResult = 'set' | 'changed' | 'failed' | 'busy';
 
 	// Newly created records may lose a race with a restore/confirmation that
 	// lands while their server request is in flight. Their device write is
 	// therefore retain-only: 'changed' means another association exists and
 	// must be preserved rather than treated as a retryable write failure.
+	// The retain-only native write AND the caller's store/selection commit
+	// run under the shared per-path link-operation guard (same one
+	// confirm/unlink/resolve and the update/manual-link flows use), so no
+	// competing same-path link operation can interleave between them.
+	// 'busy' means another operation holds the path: nothing was written
+	// and callers treat it exactly like a retryable persist failure —
+	// post-create flows keep the created id through pending recovery.
 	const persistCreatedSongLink = async (
 		path: string,
 		simfileId: string,
 		expectedOwnerId: string,
-		expectedWorkspacePath: string
+		expectedWorkspacePath: string,
+		commit?: () => void
 	): Promise<CreatedLinkPersistResult> => {
-		let status: string;
+		const release = tryBeginLinkOperation(path);
+		if (!release) return 'busy';
 		try {
-			status = await desktopHost.setWorkspaceSongLinkIfCurrent(
-				path,
-				simfileId,
-				expectedOwnerId,
-				expectedWorkspacePath
-			);
-		} catch (error) {
-			console.warn('Failed to persist created device song link:', error);
-			return 'failed';
+			let status: string;
+			try {
+				status = await desktopHost.setWorkspaceSongLinkIfCurrent(
+					path,
+					simfileId,
+					expectedOwnerId,
+					expectedWorkspacePath
+				);
+			} catch (error) {
+				console.warn('Failed to persist created device song link:', error);
+				return 'failed';
+			}
+			if (
+				expectedOwnerId !== currentOwnerId ||
+				expectedWorkspacePath !== currentWorkspacePath
+			) {
+				// A conflict belongs to the initiating scope too; keep it out of
+				// the new scope's UI and retain the created id for scoped recovery.
+				return 'failed';
+			}
+			if (status === 'changed') return 'changed';
+			if (status !== 'set') return 'failed';
+			// The workspace/store/selection commit runs while the guard is
+			// still held: synchronous, so it cannot be interleaved.
+			commit?.();
+			return 'set';
+		} finally {
+			release();
 		}
-		if (expectedOwnerId !== currentOwnerId || expectedWorkspacePath !== currentWorkspacePath) {
-			// A conflict belongs to the initiating scope too; keep it out of
-			// the new scope's UI and retain the created id for scoped recovery.
-			return 'failed';
-		}
-		if (status === 'changed') return 'changed';
-		return status === 'set' ? 'set' : 'failed';
 	};
 
 	const createdRecordConflictMessage = (
@@ -540,11 +579,33 @@
 		if (!localAction) return;
 		pendingDeviceLinkStore.setError(pendingKey, null);
 		try {
+			// 'busy' (a competing same-path link operation holds the guard)
+			// lands in the same retryable-failure bucket as 'failed': the
+			// pending entry is preserved and nothing was written.
 			const persistResult = await persistCreatedSongLink(
 				pending.path,
 				pending.simfileId,
 				pending.ownerId,
-				pending.workspacePath
+				pending.workspacePath,
+				() => {
+					workspaceStore.linkSimFileToFolder(pending.path, pending.model);
+					pendingDeviceLinkStore.clear(pendingKey);
+					if (song.path === pending.path) {
+						song = {
+							...song,
+							linkedSimFileId: pending.simfileId,
+							linkedSimFile: pending.model
+						};
+						primarySaveSuccess = {
+							simfileId: pending.simfileId,
+							messageKey: pending.messageKey
+						};
+						uploadErrorsBySong = withoutMapKey(
+							uploadErrorsBySong,
+							getPrimaryOutcomeKey(song, pending.workspacePath, pending.ownerId)
+						);
+					}
+				}
 			);
 			// Scope switched while the persist was in flight: leave the
 			// pending entry intact for its own scope (never clear it, never
@@ -571,23 +632,6 @@
 					'The link on this device could not be saved. Try again.'
 				);
 				return;
-			}
-			workspaceStore.linkSimFileToFolder(pending.path, pending.model);
-			pendingDeviceLinkStore.clear(pendingKey);
-			if (song.path === pending.path) {
-				song = {
-					...song,
-					linkedSimFileId: pending.simfileId,
-					linkedSimFile: pending.model
-				};
-				primarySaveSuccess = {
-					simfileId: pending.simfileId,
-					messageKey: pending.messageKey
-				};
-				uploadErrorsBySong = withoutMapKey(
-					uploadErrorsBySong,
-					getPrimaryOutcomeKey(song, pending.workspacePath, pending.ownerId)
-				);
 			}
 		} finally {
 			finishLocalSongAction(localActionKey, localAction);
@@ -1021,11 +1065,28 @@
 			}
 			const model = result.data as unknown as SimfileModel;
 			const newId = result.simfileId || String(model.id);
+			// 'busy' (competing same-path link operation) lands in the same
+			// retryable-failure bucket as 'failed': the created id is kept
+			// for pending recovery — a retry re-links THIS record.
 			const persistResult = await persistCreatedSongLink(
 				targetPath,
 				newId,
 				createOwnerId,
-				createWorkspacePath
+				createWorkspacePath,
+				() => {
+					workspaceStore.linkSimFileToFolder(targetPath, model);
+					if (song.path === targetPath) {
+						song = { ...song, linkedSimFileId: newId, linkedSimFile: model };
+						driveBackup = {
+							simfileId: newId,
+							folderId,
+							folderName: backupCandidate?.folderName ?? null,
+							status: 'LINKED'
+						};
+						driveBackupNullKey = null;
+					}
+					workspaceStore.removeDriveCandidate(targetPath);
+				}
 			);
 			if (persistResult === 'changed') {
 				throw new Error(
@@ -1046,18 +1107,6 @@
 				);
 				return false;
 			}
-			workspaceStore.linkSimFileToFolder(targetPath, model);
-			if (song.path === targetPath) {
-				song = { ...song, linkedSimFileId: newId, linkedSimFile: model };
-				driveBackup = {
-					simfileId: newId,
-					folderId,
-					folderName: backupCandidate?.folderName ?? null,
-					status: 'LINKED'
-				};
-				driveBackupNullKey = null;
-			}
-			workspaceStore.removeDriveCandidate(targetPath);
 			return true;
 		});
 	};
@@ -1368,12 +1417,36 @@
 					// Persist the device link BEFORE marking anything linked.
 					// A write failure keeps the created id for recovery (a retry
 					// must not create a second record); a changed association is
-					// a conflict instead and is never queued for retry.
+					// a conflict instead and is never queued for retry. 'busy'
+					// (a competing same-path link operation holds the guard)
+					// is the same retryable bucket: nothing was written and
+					// the created id is kept for pending recovery.
 					const persistResult = await persistCreatedSongLink(
 						targetPath,
 						savedSimfileId,
 						createOwnerId,
-						createWorkspacePath
+						createWorkspacePath,
+						() => {
+							targetSong.linkedSimFileId = savedSimfileId;
+							targetSong.linkedSimFile = linkedSimfile;
+							workspaceStore.linkSimFileToFolder(targetPath, linkedSimfile);
+							if (
+								isSelectionCurrent({
+									generation: selectionGeneration,
+									token: selectionToken,
+									currentPath: song.path,
+									targetPath
+								})
+							) {
+								song = { ...targetSong };
+								primarySaveSuccess = {
+									simfileId: savedSimfileId,
+									messageKey: published
+										? 'googleDrive.songDetails.published'
+										: 'googleDrive.songDetails.draftSaved'
+								};
+							}
+						}
 					);
 					if (persistResult === 'changed') {
 						const conflictMessage = createdRecordConflictMessage(
@@ -1408,31 +1481,18 @@
 							error: 'Song saved on the server, but the link on this device could not be saved.'
 						};
 					}
-					targetSong.linkedSimFileId = savedSimfileId;
-					targetSong.linkedSimFile = linkedSimfile;
-					workspaceStore.linkSimFileToFolder(targetPath, linkedSimfile);
-					if (
-						isSelectionCurrent({
-							generation: selectionGeneration,
-							token: selectionToken,
-							currentPath: song.path,
-							targetPath
-						})
-					) {
-						song = { ...targetSong };
-						primarySaveSuccess = {
-							simfileId: savedSimfileId,
-							messageKey: published
-								? 'googleDrive.songDetails.published'
-								: 'googleDrive.songDetails.draftSaved'
-						};
-					}
 
 					return { success: true, simfileId: savedSimfileId };
 				},
 				workspacePath,
 				songPath: targetPath,
-				driveConnected: $googleDriveStore.connection?.connected === true
+				driveConnected: $googleDriveStore.connection?.connected === true,
+				// Same currency gate as the update flow: a scope switch while
+				// the create (or the listener setup inside uploadSongZip) is
+				// in flight skips the Drive upload instead of pushing bytes
+				// under a stale scope.
+				isCurrent: () =>
+					currentOwnerId === ownerId && currentWorkspacePath === workspacePath
 			});
 
 			if (!outcome.simfileSave.success) {
@@ -1466,26 +1526,25 @@
 			}
 		} catch (error) {
 			console.error('Error uploading song:', error);
-			// A scope-change abort is a transition notice for the scope now on
-			// screen, not account-A outcome data: key it to the current owner
-			// and workspace so the save error banner surfaces it after the
-			// switch. Every other outcome stays bound to the initiating owner.
-			const outcomeKey =
-				error instanceof Error && error.message === scopeChangedDuringPrepareError
-					? getPrimaryOutcomeKey(targetSong, currentWorkspacePath, currentOwnerId)
-					: primaryOutcomeKey;
+			// Every outcome — including a scope-change abort — stays bound
+			// to the initiating owner/workspace: a transition notice keyed
+			// to the NEW scope would leak account-A outcome data into
+			// account-B's UI.
 			const uploadErrorOutcome = {
 				id: ++primaryOutcomeSequence,
 				message: error instanceof Error ? error.message : 'Failed to upload song'
 			};
-			uploadErrorsBySong = new Map(uploadErrorsBySong).set(outcomeKey, uploadErrorOutcome);
+			uploadErrorsBySong = new Map(uploadErrorsBySong).set(
+				primaryOutcomeKey,
+				uploadErrorOutcome
+			);
 
 			// Clear error message after 10 seconds
 			setTimeout(() => {
-				if (uploadErrorsBySong.get(outcomeKey)?.id !== uploadErrorOutcome.id) {
+				if (uploadErrorsBySong.get(primaryOutcomeKey)?.id !== uploadErrorOutcome.id) {
 					return;
 				}
-				uploadErrorsBySong = withoutMapKey(uploadErrorsBySong, outcomeKey);
+				uploadErrorsBySong = withoutMapKey(uploadErrorsBySong, primaryOutcomeKey);
 			}, 10000);
 		} finally {
 			finishLocalSongAction(localActionKey, localAction);
@@ -1584,12 +1643,29 @@
 		const action = beginLocalSongAction(key, 'link');
 		if (!action) return;
 		linkingError = null;
+		// Scope-generation token captured before the prior read and cloud
+		// fetch: an A→B→A switch restores equal store values, so only the
+		// generation distinguishes this request's scope.
+		const generationToken = linkingService.captureGeneration();
 		const isCurrentWorkspace = () =>
 			!disposed &&
 			$workspaceStore.path === workspacePath &&
 			$workspaceStore.currentSubWorkspace === subWorkspace &&
 			$authStore.isAuthenticated &&
-			$authStore.user?.id === userId;
+			$authStore.user?.id === userId &&
+			linkingService.isGenerationCurrent(generationToken);
+		// Same per-path guard as confirm/unlink/resolve: a competing
+		// same-path link operation must not interleave with this link's
+		// prior read, conditional native write, and store commit.
+		const releaseLinkOperation = tryBeginLinkOperation(targetPath);
+		if (!releaseLinkOperation) {
+			if (isCurrentWorkspace() && song.path === targetPath) {
+				linkingError =
+					'Another link operation is in progress for this song. Please try again.';
+			}
+			finishLocalSongAction(key, action);
+			return;
+		}
 
 		try {
 			// Capture the device association before the catalog await. If a
@@ -1605,6 +1681,7 @@
 			// Manual link: durable only once the native write succeeds;
 			// on failure surface the error and do not mark it linked.
 			const expectedDeviceId = await expectedDeviceIdPromise;
+			if (!isCurrentWorkspace()) return;
 			const persistResult = await persistSongLink(
 				targetPath,
 				String(result.cloudSongData.id),
@@ -1620,6 +1697,9 @@
 			if (persistResult !== 'set') {
 				throw new Error('Song found, but the link on this device could not be saved.');
 			}
+			// Generation recheck before the commit: persistSongLink's own
+			// scope check compares values, which an A→B→A switch satisfies.
+			if (!isCurrentWorkspace()) return;
 			workspaceStore.linkSimFileToFolder(targetPath, result.cloudSongData);
 			workspaceStore.removeDriveCandidate(targetPath);
 		} catch (error) {
@@ -1628,6 +1708,7 @@
 					error instanceof Error ? error.message : 'Failed to link song to cloud';
 			}
 		} finally {
+			releaseLinkOperation();
 			finishLocalSongAction(key, action);
 		}
 	};
@@ -1645,9 +1726,17 @@
 		const workspacePath = $workspaceStore.path || '';
 		// Initiating scope, bound into the update-time device-link persist
 		// below: an account/workspace switch while the server update is in
-		// flight must not rebind this scope to the new current one.
+		// flight must not rebind this scope to the new current one. The
+		// linking-scope GENERATION is captured too: an A→B→A or
+		// subworkspace switch restores equal store values, so only the
+		// generation distinguishes this update's scope at each recheck.
 		const ownerAtStart = currentOwnerId;
 		const workspaceAtStart = currentWorkspacePath;
+		const linkingGeneration = linkingService.captureGeneration();
+		const isUpdateScopeCurrent = () =>
+			currentOwnerId === ownerAtStart &&
+			currentWorkspacePath === workspaceAtStart &&
+			linkingService.isGenerationCurrent(linkingGeneration);
 		const localActionKey = getLocalSongActionKey(targetSong, workspacePath, ownerAtStart);
 		const primaryOutcomeKey = getPrimaryOutcomeKey(targetSong, workspacePath, ownerAtStart);
 		if (currentDriveOperation) return;
@@ -1659,8 +1748,29 @@
 		driveOutcome = undefined;
 		primarySaveSuccess = undefined;
 
+		// Shared per-path guard (same one confirm/unlink/resolve and the
+		// manual cloud link use). Released inside save() before the long
+		// Drive ZIP upload, or by the outer finally on every other path.
+		let linkOperationRelease: (() => void) | null = null;
 		try {
-			// Build update data object
+			// Acquire BEFORE the server update so the captured native prior
+			// below cannot be invalidated by a competing same-path link
+			// operation. Busy aborts before any server mutation.
+			const release = tryBeginLinkOperation(targetPath);
+			if (!release) {
+				throw new Error(
+					'Another link operation is in progress for this song. Please try again.'
+				);
+			}
+			linkOperationRelease = release;
+			// Snapshot EVERYTHING the server update needs BEFORE the awaited
+			// native prior read below: a selection change while that read is
+			// in flight reparses another song into parsedLocalData/parsedPath
+			// and swaps the `song` prop, so values read after the await could
+			// belong to a different record. targetSong/targetPath are the
+			// captured node; parsed data counts only while it still describes
+			// targetPath, and the title comes from the captured node — never
+			// the live `song`.
 			// Omit downloadUrl for Drive-bound records: the Drive upload flow
 			// owns the URL via the guarded updateSimfileDriveFile mutation.
 			// Sending a cached downloadUrl here would reintroduce the
@@ -1676,15 +1786,39 @@
 				updateData.downloadUrl = String(event.detail.downloadUrl);
 			}
 
-			// Add parsed local data if available (BPM, artist, title)
-			if (parsedLocalData.bpm) {
-				updateData.bpm = parsedLocalData.bpm;
+			// Add parsed local data if available (BPM, artist) — frozen at
+			// initiation: only a parse that still describes THIS path may
+			// ride the update.
+			if (parsedPath === targetPath) {
+				if (parsedLocalData.bpm) {
+					updateData.bpm = parsedLocalData.bpm;
+				}
+				if (parsedLocalData.artist) {
+					updateData.artist = parsedLocalData.artist;
+				}
 			}
-			if (parsedLocalData.artist) {
-				updateData.artist = parsedLocalData.artist;
+			if (targetSong.songTitle || targetSong.name) {
+				updateData.title = targetSong.songTitle || targetSong.name;
 			}
-			if (song.songTitle || song.name) {
-				updateData.title = song.songTitle || song.name;
+
+			// The device association this update believes is current, read
+			// natively and AWAITED before the server update: a
+			// server-restored link may legitimately have no native entry
+			// (null), and a real prior naming a DIFFERENT simfile means
+			// the device link moved — abort before any server mutation
+			// and preserve that link. Only null or the same simfileId may
+			// proceed; the conditional write below still compares against
+			// this real prior (never a third id).
+			const expectedDevicePrior = await linkingService.deviceLinkPriorAtPath(targetPath);
+			if (!isUpdateScopeCurrent()) {
+				throw new Error(
+					'Account or workspace changed while preparing this update. Nothing was changed.'
+				);
+			}
+			if (expectedDevicePrior !== null && String(expectedDevicePrior) !== String(simfileId)) {
+				throw new Error(
+					'This song’s link on this device changed to a different record. The update was not saved and the newer link was preserved.'
+				);
 			}
 
 			const outcome = await googleDriveService.saveAndUpload({
@@ -1699,6 +1833,19 @@
 							error: result.error || 'Failed to update simfile'
 						};
 					}
+					// The scope may have flipped while the server update was in
+					// flight: recheck BEFORE the conditional native persist so
+					// a stale scope cannot write the device link, commit the
+					// workspace model, or start a Drive upload. The server
+					// write already landed — report that honestly (same
+					// message as the post-persist recheck below) instead of
+					// claiming nothing changed.
+					if (!isUpdateScopeCurrent()) {
+						return {
+							success: false,
+							error: 'Song updated on the server, but the account or workspace changed before this device’s link could be updated.'
+						};
+					}
 
 					const updatedSimfile: SimfileModel = {
 						...targetSong.linkedSimFile,
@@ -1707,14 +1854,16 @@
 					// Persist before marking linked (see create path): failure
 					// surfaces through the update error banner instead of a
 					// console-only warning. The re-assert is conditional on the
-					// device entry still being the association this update
-					// started with: a conflict resolution or manual link that
-					// moved it mid-update is preserved ('changed') and reported
-					// honestly instead of silently overwritten back to simfileId.
+					// device entry still being the association captured before
+					// the server update (expectedDevicePrior — the REAL native
+					// prior, null when a server-restored link has no device
+					// entry): a conflict resolution or manual link that moved
+					// it mid-update is preserved ('changed') and reported
+					// honestly instead of silently overwritten back.
 					const persistResult = await persistSongLink(
 						targetPath,
 						simfileId,
-						simfileId,
+						expectedDevicePrior,
 						ownerAtStart,
 						workspaceAtStart
 					);
@@ -1733,9 +1882,23 @@
 							error: 'Song updated on the server, but the link on this device could not be saved.'
 						};
 					}
+					// Scope/generation recheck AFTER the native persist and
+					// BEFORE the workspace commit: an A→B→A switch satisfies
+					// the value comparisons inside persistSongLink, so only
+					// the generation catches it. The native write already
+					// landed (scope-conditional natively); what must not
+					// commit is the stale model/store state — and no Drive
+					// upload may follow a failed save().
+					if (!isUpdateScopeCurrent()) {
+						return {
+							success: false,
+							error: 'Song updated on the server, but the account or workspace changed before this device’s link could be updated.'
+						};
+					}
 					targetSong.linkedSimFile = updatedSimfile;
 					workspaceStore.linkSimFileToFolder(targetPath, updatedSimfile);
 					if (
+						isUpdateScopeCurrent() &&
 						isSelectionCurrent({
 							generation: selectionGeneration,
 							token: selectionToken,
@@ -1750,18 +1913,26 @@
 								: 'googleDrive.songDetails.draftSaved'
 						};
 					}
+					// The guarded section (server update + conditional native
+					// write + workspace commit) is complete: release BEFORE
+					// saveAndUpload proceeds to the long Drive ZIP upload.
+					// Failure returns above keep the guard until the outer
+					// finally — no upload runs on those paths anyway.
+					linkOperationRelease?.();
+					linkOperationRelease = null;
 					return { success: true, simfileId };
 				},
 				workspacePath,
 				songPath: targetPath,
-				driveConnected: $googleDriveStore.connection?.connected === true
+				driveConnected: $googleDriveStore.connection?.connected === true,
+				isCurrent: isUpdateScopeCurrent
 			});
 
 			if (!outcome.simfileSave.success) {
 				throw new Error(outcome.simfileSave.error || 'Failed to update simfile');
 			}
 			if (
-				currentOwnerId === ownerAtStart &&
+				isUpdateScopeCurrent() &&
 				isSelectionCurrent({
 					generation: selectionGeneration,
 					token: selectionToken,
@@ -1776,7 +1947,7 @@
 					source: 'automatic'
 				};
 			}
-			if (currentOwnerId === ownerAtStart) {
+			if (isUpdateScopeCurrent()) {
 				mergeSuccessfulDriveFields(targetSong, targetPath, simfileId, outcome.driveUpload);
 			}
 		} catch (error) {
@@ -1798,6 +1969,10 @@
 				updateErrorsBySong = withoutMapKey(updateErrorsBySong, primaryOutcomeKey);
 			}, 10000);
 		} finally {
+			// Covers every path where save() did not reach its success
+			// return (busy abort, server failure, persist failure, throw).
+			// Idempotent with the release inside save().
+			linkOperationRelease?.();
 			finishLocalSongAction(localActionKey, localAction);
 		}
 	};
@@ -1876,7 +2051,13 @@
 				simfileId,
 				workspacePath,
 				songPath: targetPath,
-				...(forceCreateReplacement ? { forceCreateReplacement: true } : {})
+				...(forceCreateReplacement ? { forceCreateReplacement: true } : {}),
+				// Re-evaluated inside uploadSongZip after the progress-listener
+				// await, immediately before the native invoke: an account or
+				// workspace switch during listener setup must not push bytes
+				// for a record the user no longer owns here.
+				isCurrent: () =>
+					currentOwnerId === ownerAtStart && currentWorkspacePath === workspacePath
 			});
 			if (
 				currentOwnerId === ownerAtStart &&

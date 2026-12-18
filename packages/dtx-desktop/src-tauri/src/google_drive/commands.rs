@@ -33,6 +33,10 @@ pub(crate) struct UploadSongZipToGoogleDriveInput {
     operation_id: Uuid,
     simfile_id: String,
     song_relative_path: String,
+    // The workspace root that initiated the upload. Compared once against
+    // the natively captured trusted root at command entry; it is never
+    // used to resolve paths itself.
+    workspace_path: String,
     force_create_replacement: Option<bool>,
 }
 
@@ -210,6 +214,26 @@ pub(crate) async fn upload_song_zip_to_google_drive<R: Runtime>(
             ))
         }
     };
+    // Bind the upload to the workspace that initiated it: capture the
+    // trusted root ONCE here — before the operation lease and before the
+    // resource-slot wait inside the transaction — and require it to equal
+    // the renderer-supplied initiating path exactly. A workspace switch
+    // between initiation and this invoke is rejected outright, and the
+    // captured root is what the whole transaction reads files under, so
+    // old/new roots can never mix mid-upload.
+    let workspace_root = match app.state::<WorkspaceRootState>().current() {
+        Ok(root) => root,
+        Err(_) => {
+            return Ok(GoogleDriveUploadResult::failed(
+                GoogleDriveErrorCode::WorkspaceRequired,
+            ))
+        }
+    };
+    if workspace_root.to_string_lossy() != input.workspace_path {
+        return Ok(GoogleDriveUploadResult::failed(
+            GoogleDriveErrorCode::WorkspaceRequired,
+        ));
+    }
     let drive = app.state::<GoogleDriveState>();
     let lease =
         match drive
@@ -234,8 +258,16 @@ pub(crate) async fn upload_song_zip_to_google_drive<R: Runtime>(
         None,
         None,
     );
-    let result =
-        run_upload_transaction(&app, &drive, &lease, &user_id, &input, relative_path).await;
+    let result = run_upload_transaction(
+        &app,
+        &drive,
+        &lease,
+        &user_id,
+        &input,
+        relative_path,
+        &workspace_root,
+    )
+    .await;
     if let Err(failure) = &result {
         let code = error_code(failure.error.clone());
         emit_progress(
@@ -293,6 +325,10 @@ async fn run_upload_transaction<R: Runtime>(
     user_id: &str,
     input: &UploadSongZipToGoogleDriveInput,
     relative_path: PathBuf,
+    // Captured once at command entry and verified against the initiating
+    // workspace path there; re-reading `current()` after the resource-slot
+    // wait could observe a different root and mix files across workspaces.
+    workspace_root: &Path,
 ) -> std::result::Result<(DriveUploadOutcome, bool), DriveUploadFailure> {
     let _resource_slot = lease
         .acquire_resource_slot()
@@ -309,10 +345,6 @@ async fn run_upload_transaction<R: Runtime>(
         None,
     );
 
-    let workspace_root = app
-        .state::<WorkspaceRootState>()
-        .current()
-        .map_err(|_| upload_failure(DriveApiError::WorkspaceRequired))?;
     let joined = workspace_root.join(relative_path);
     // to_string_lossy is safe here: the renderer only ever sends UTF-8 paths
     // (it reads them from Tauri filesystem commands, which surface OS paths as
@@ -323,7 +355,7 @@ async fn run_upload_transaction<R: Runtime>(
     )
     .await
     .map_err(map_local_upload_error)?;
-    let files = crate::songs::collect_valid_song_files(&canonical_song, &workspace_root)
+    let files = crate::songs::collect_valid_song_files(&canonical_song, workspace_root)
         .await
         .map_err(map_local_upload_error)?;
     let cache_dir = app
@@ -994,9 +1026,20 @@ mod tests {
             "operationId": "a52d3d3c-46b0-4da8-b12b-4491d3bfc999",
             "simfileId": "sim-42",
             "songRelativePath": "pack/song",
+            "workspacePath": "/private/workspace",
             "forceCreateReplacement": false
         });
         assert!(serde_json::from_value::<UploadSongZipToGoogleDriveInput>(base.clone()).is_ok());
+        // workspacePath is required: the command compares it against the
+        // natively captured root, so an input without it must not parse.
+        let mut missing_workspace = base.clone();
+        missing_workspace
+            .as_object_mut()
+            .unwrap()
+            .remove("workspacePath");
+        assert!(
+            serde_json::from_value::<UploadSongZipToGoogleDriveInput>(missing_workspace).is_err()
+        );
         for (field, value) in [
             ("userId", serde_json::json!("user-1")),
             ("workspaceRoot", serde_json::json!("/private/workspace")),
@@ -1688,6 +1731,32 @@ mod tests {
         app.handle().clone()
     }
 
+    /// Builds a test app whose `WorkspaceRootState` holds a real temp root,
+    /// returning the canonical root string an upload input must echo back
+    /// via `workspacePath` (the TempDir must outlive the app handle).
+    fn build_upload_test_app(
+        auth: AuthState,
+        drive: GoogleDriveState,
+    ) -> (
+        AppHandle<tauri::test::MockRuntime>,
+        String,
+        tempfile::TempDir,
+    ) {
+        use tauri::Manager as _;
+        let root = tempfile::tempdir().expect("temp workspace");
+        let workspace = crate::workspace::test_support::managed_workspace_state(root.path());
+        let workspace_path = workspace
+            .current()
+            .expect("managed workspace root")
+            .to_string_lossy()
+            .into_owned();
+        let app = tauri::test::mock_app();
+        app.manage(auth);
+        app.manage(drive);
+        app.manage(workspace);
+        (app.handle().clone(), workspace_path, root)
+    }
+
     async fn authenticated_state(user_id: &str) -> AuthState {
         let auth = AuthState::default();
         auth.set_current_session(Some(serde_json::json!({
@@ -1763,8 +1832,10 @@ mod tests {
         let result = disconnect_google_drive(app)
             .await
             .expect("disconnect result");
-        // UnavailableOAuthProvider always fails revocation → unconfirmed.
+        // UnavailableOAuthProvider always fails revocation → unconfirmed,
+        // and nothing was confirmed on Google's side.
         assert!(result.revocation_unconfirmed);
+        assert!(!result.revocation_confirmed);
         assert!(!result.connection.connected);
         assert!(
             credentials
@@ -1850,6 +1921,7 @@ mod tests {
                 operation_id: Uuid::nil(),
                 simfile_id: "sim-42".to_string(),
                 song_relative_path: "pack/song".to_string(),
+                workspace_path: "/private/workspace".to_string(),
                 force_create_replacement: None,
             },
         )
@@ -1872,6 +1944,7 @@ mod tests {
                 operation_id: Uuid::new_v4(),
                 simfile_id: "  ".to_string(),
                 song_relative_path: "pack/song".to_string(),
+                workspace_path: "/private/workspace".to_string(),
                 force_create_replacement: None,
             },
         )
@@ -1895,6 +1968,7 @@ mod tests {
                     operation_id: Uuid::new_v4(),
                     simfile_id: "sim-42".to_string(),
                     song_relative_path: invalid.to_string(),
+                    workspace_path: "/private/workspace".to_string(),
                     force_create_replacement: None,
                 },
             )
@@ -1917,6 +1991,7 @@ mod tests {
                 operation_id: Uuid::new_v4(),
                 simfile_id: "sim-42".to_string(),
                 song_relative_path: "pack/song".to_string(),
+                workspace_path: "/private/workspace".to_string(),
                 force_create_replacement: None,
             },
         )
@@ -1924,6 +1999,55 @@ mod tests {
         .expect("upload result");
         assert!(!result.success);
         assert_eq!(result.error_code, Some(GoogleDriveErrorCode::NotConnected));
+    }
+
+    #[tokio::test]
+    async fn upload_song_zip_returns_workspace_required_without_a_managed_root() {
+        let (_credentials, drive) = connected_drive();
+        // build_test_app manages a default WorkspaceRootState with no root:
+        // the command must fail closed before registering the operation.
+        let app = build_test_app(authenticated_state("user-42").await, drive);
+        let result = upload_song_zip_to_google_drive(
+            app,
+            UploadSongZipToGoogleDriveInput {
+                operation_id: Uuid::new_v4(),
+                simfile_id: "sim-42".to_string(),
+                song_relative_path: "pack/song".to_string(),
+                workspace_path: "/private/workspace".to_string(),
+                force_create_replacement: None,
+            },
+        )
+        .await
+        .expect("upload result");
+        assert!(!result.success);
+        assert_eq!(
+            result.error_code,
+            Some(GoogleDriveErrorCode::WorkspaceRequired)
+        );
+    }
+
+    #[tokio::test]
+    async fn upload_song_zip_returns_workspace_required_on_path_mismatch() {
+        let (_credentials, drive) = connected_drive();
+        let (app, _workspace_path, _root) =
+            build_upload_test_app(authenticated_state("user-42").await, drive);
+        let result = upload_song_zip_to_google_drive(
+            app,
+            UploadSongZipToGoogleDriveInput {
+                operation_id: Uuid::new_v4(),
+                simfile_id: "sim-42".to_string(),
+                song_relative_path: "pack/song".to_string(),
+                workspace_path: "/definitely/not/the/managed/workspace".to_string(),
+                force_create_replacement: None,
+            },
+        )
+        .await
+        .expect("upload result");
+        assert!(!result.success);
+        assert_eq!(
+            result.error_code,
+            Some(GoogleDriveErrorCode::WorkspaceRequired)
+        );
     }
 
     #[tokio::test]
@@ -1935,13 +2059,15 @@ mod tests {
             .operation_manager
             .register("user-42", Uuid::new_v4(), "sim-42")
             .expect("blocking lease");
-        let app = build_test_app(authenticated_state("user-42").await, drive);
+        let (app, workspace_path, _root) =
+            build_upload_test_app(authenticated_state("user-42").await, drive);
         let result = upload_song_zip_to_google_drive(
             app,
             UploadSongZipToGoogleDriveInput {
                 operation_id: Uuid::new_v4(),
                 simfile_id: "sim-42".to_string(),
                 song_relative_path: "pack/song".to_string(),
+                workspace_path,
                 force_create_replacement: None,
             },
         )

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { linkingService, parseDriveFolderIdOrUrl } from './linkingService';
+import { linkingService, parseDriveFolderIdOrUrl, tryBeginLinkOperation } from './linkingService';
 import {
 	workspaceStore,
 	type DriveLinkCandidate,
@@ -482,6 +482,48 @@ describe('linkingService discovery', () => {
 		mockScope.emit();
 		await linkingService.discoverCandidates([node], () => true);
 		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(3);
+	});
+
+	it('deduplicates a pending owner validation across requests, then serves the settled result from cache', async () => {
+		linkingService.invalidateOwnerValidationCache();
+		const node = makeNode({ name: 'A', path: '/ws/A' });
+		vi.spyOn(linkageCacheService, 'getLinkage').mockReturnValue({
+			linkedSimFileId: 'sim-dedup',
+			linkedAt: '2026-01-01T00:00:00.000Z',
+			cloudSongData: { id: 'sim-dedup' } as never
+		});
+		mockHost.readWorkspaceSongLinks.mockResolvedValue({});
+		mockHost.discoverBackupFolders.mockResolvedValue([result({ path: 'A' })]);
+		let resolveValidation!: (value: unknown) => void;
+		mockHost.simfileDriveBackup.mockReturnValue(
+			new Promise<unknown>((resolve) => {
+				resolveValidation = resolve;
+			}) as never
+		);
+
+		// A restore collection and a discovery validate the same
+		// owner+simfile concurrently: the second joins the first's pending
+		// entry as another waiter instead of issuing a second read — one
+		// IPC total while any waiter is still relevant. (A second
+		// DISCOVERY would supersede the first via the request generation;
+		// collection and discovery track independent tokens.)
+		const collecting = linkingService.collectRestoreCandidates([node], () => true);
+		const discovering = linkingService.discoverCandidates([node], () => true);
+		await vi.waitFor(() => expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(1));
+
+		resolveValidation(null);
+		const collected = await collecting;
+		const discovered = await discovering;
+		expect(collected).toHaveLength(1);
+		expect(discovered).not.toBe('stale');
+		expect(discovered).not.toBeNull();
+
+		// Once settled, the cached success answers later validations with
+		// no further IPC — the dropped relevance closures are never
+		// consulted again.
+		const recollected = await linkingService.collectRestoreCandidates([node], () => true);
+		expect(recollected).toHaveLength(1);
+		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(1);
 	});
 
 	it('confirmation keys the device write on the native prior, not a server-restored link', async () => {
@@ -1306,6 +1348,280 @@ describe('linkingService discovery', () => {
 		releaseUnlink('removed');
 		await unlinkPromise;
 	});
+
+	it('stops scheduling owner validation once the request goes stale', async () => {
+		// Eight candidates exceed the per-batch fanout of six: the first
+		// wave stays in flight on deferred IPC while the request goes
+		// stale. Queued candidates must never issue validation reads —
+		// their result is discarded either way.
+		const nodes = Array.from({ length: 8 }, (_, i) =>
+			makeNode({ name: `S${i}`, path: `/ws/S${i}` })
+		);
+		const idsByPath = new Map(nodes.map((n, i) => [n.path, `sim-stale-${i}`]));
+		vi.spyOn(linkageCacheService, 'getLinkage').mockImplementation(
+			(path: string) =>
+				({
+					linkedSimFileId: idsByPath.get(path),
+					linkedAt: '2026-01-01T00:00:00.000Z',
+					cloudSongData: { id: idsByPath.get(path) }
+				}) as never
+		);
+		mockHost.readWorkspaceSongLinks.mockResolvedValue({});
+		mockHost.discoverBackupFolders.mockResolvedValue(
+			nodes.map((n) => result({ path: n.name }))
+		);
+		const releases: Array<() => void> = [];
+		mockHost.simfileDriveBackup.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					releases.push(() => resolve(null));
+				})
+		);
+
+		let current = true;
+		const pending = linkingService.discoverCandidates(nodes, () => current);
+		await vi.waitFor(() => expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(6));
+
+		current = false;
+		releases.splice(0).forEach((release) => release());
+
+		await expect(pending).resolves.toBe('stale');
+		// Only the in-flight wave issued reads; the two queued candidates
+		// were skipped by the stale gate instead of validating.
+		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(6);
+	});
+
+	it('caps owner-validation IPC globally across concurrent fanouts', async () => {
+		// A discovery batch and a restore collection run at the same time:
+		// their combined demand (8 validations) must share the single
+		// global cap of six in-flight reads, not six per batch.
+		const discNodes = Array.from({ length: 4 }, (_, i) =>
+			makeNode({ name: `D${i}`, path: `/ws/D${i}` })
+		);
+		const restNodes = Array.from({ length: 4 }, (_, i) =>
+			makeNode({ name: `R${i}`, path: `/ws/R${i}` })
+		);
+		const idsByPath = new Map([
+			...discNodes.map((n, i) => [n.path, `sim-cap-d${i}`] as const),
+			...restNodes.map((n, i) => [n.path, `sim-cap-r${i}`] as const)
+		]);
+		vi.spyOn(linkageCacheService, 'getLinkage').mockImplementation(
+			(path: string) =>
+				({
+					linkedSimFileId: idsByPath.get(path),
+					linkedAt: '2026-01-01T00:00:00.000Z',
+					cloudSongData: { id: idsByPath.get(path) }
+				}) as never
+		);
+		mockHost.readWorkspaceSongLinks.mockResolvedValue({});
+		mockHost.discoverBackupFolders.mockResolvedValue(
+			discNodes.map((n) => result({ path: n.name }))
+		);
+		let inFlight = 0;
+		let maxInFlight = 0;
+		mockHost.simfileDriveBackup.mockImplementation(async () => {
+			inFlight += 1;
+			maxInFlight = Math.max(maxInFlight, inFlight);
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			inFlight -= 1;
+			return null;
+		});
+
+		const [discovered, restored] = await Promise.all([
+			linkingService.discoverCandidates(discNodes, () => true),
+			linkingService.collectRestoreCandidates(restNodes, () => true)
+		]);
+
+		expect(discovered).toHaveLength(4);
+		expect(restored).toHaveLength(4);
+		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(8);
+		// Without the shared semaphore the two six-wide fanouts could run
+		// all eight reads concurrently.
+		expect(maxInFlight).toBeLessThanOrEqual(6);
+		expect(maxInFlight).toBeGreaterThan(1);
+	});
+
+	it('does not issue a queued owner validation under a switched account', async () => {
+		// A restore collection's six validations fill the global semaphore;
+		// a concurrent discovery's single validation queues behind it.
+		// The account switch while queued must stop the read from being
+		// issued under the new owner.
+		const restNodes = Array.from({ length: 6 }, (_, i) =>
+			makeNode({ name: `R${i}`, path: `/ws/R${i}` })
+		);
+		const discNode = makeNode({ name: 'D0', path: '/ws/D0' });
+		const idsByPath = new Map([
+			...restNodes.map((n, i) => [n.path, `sim-queued-r${i}`] as const),
+			[discNode.path, 'sim-queued-d0'] as const
+		]);
+		vi.spyOn(linkageCacheService, 'getLinkage').mockImplementation(
+			(path: string) =>
+				({
+					linkedSimFileId: idsByPath.get(path),
+					linkedAt: '2026-01-01T00:00:00.000Z',
+					cloudSongData: { id: idsByPath.get(path) }
+				}) as never
+		);
+		mockHost.readWorkspaceSongLinks.mockResolvedValue({});
+		mockHost.discoverBackupFolders.mockResolvedValue([result({ path: 'D0' })]);
+		const releases: Array<() => void> = [];
+		mockHost.simfileDriveBackup.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					releases.push(() => resolve(null));
+				})
+		);
+
+		const restorePromise = linkingService.collectRestoreCandidates(restNodes, () => true);
+		// Let the collection's fanout occupy every semaphore slot.
+		await vi.waitFor(() => expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(6));
+		const discoverPromise = linkingService.discoverCandidates([discNode], () => true);
+		// Flush microtasks so the discovery's validation reaches its
+		// semaphore wait before the account switch.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		mockScope.userId = 'user-2';
+		mockScope.emit();
+		releases.splice(0).forEach((release) => release());
+
+		await expect(restorePromise).resolves.toBeNull();
+		await expect(discoverPromise).resolves.toBe('stale');
+		// The queued validation never issued its read under user-2: only
+		// the six already in flight under user-1 ran.
+		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(6);
+	});
+
+	it('issues no IPC for semaphore-queued validations whose waiters all went stale', async () => {
+		// Six restore validations occupy every semaphore slot on deferred
+		// IPC; a concurrent discovery's TWO validations queue behind them
+		// (separate cache entries). The discovery goes stale while queued —
+		// at admission every waiter is irrelevant, so neither read may be
+		// issued even though slots free up.
+		const restNodes = Array.from({ length: 6 }, (_, i) =>
+			makeNode({ name: `Q${i}`, path: `/ws/Q${i}` })
+		);
+		const discNodes = [
+			makeNode({ name: 'QD0', path: '/ws/QD0' }),
+			makeNode({ name: 'QD1', path: '/ws/QD1' })
+		];
+		const idsByPath = new Map([
+			...restNodes.map((n, i) => [n.path, `sim-qall-r${i}`] as const),
+			[discNodes[0].path, 'sim-qall-d0'] as const,
+			[discNodes[1].path, 'sim-qall-d1'] as const
+		]);
+		vi.spyOn(linkageCacheService, 'getLinkage').mockImplementation(
+			(path: string) =>
+				({
+					linkedSimFileId: idsByPath.get(path),
+					linkedAt: '2026-01-01T00:00:00.000Z',
+					cloudSongData: { id: idsByPath.get(path) }
+				}) as never
+		);
+		mockHost.readWorkspaceSongLinks.mockResolvedValue({});
+		mockHost.discoverBackupFolders.mockImplementation(async (paths: string[]) =>
+			paths.map((p) => result({ path: p.split('/').pop() ?? p }))
+		);
+		const releases: Array<() => void> = [];
+		mockHost.simfileDriveBackup.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					releases.push(() => resolve(null));
+				})
+		);
+
+		const restorePromise = linkingService.collectRestoreCandidates(restNodes, () => true);
+		// Let the collection's fanout occupy every semaphore slot.
+		await vi.waitFor(() => expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(6));
+
+		let current = true;
+		const discoverPromise = linkingService.discoverCandidates(discNodes, () => current);
+		// Flush microtasks so both queued validations reach their
+		// semaphore waits before the request goes stale.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		current = false;
+		releases.splice(0).forEach((release) => release());
+
+		await expect(discoverPromise).resolves.toBe('stale');
+		await restorePromise;
+		// Only the six already in flight issued reads: both queued
+		// validations found every waiter stale at admission and skipped
+		// the IPC entirely.
+		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(6);
+	});
+
+	it('issues exactly one shared IPC when a semaphore-queued waiter remains current', async () => {
+		// Same saturation, but the queued entry has TWO waiters: a
+		// discovery that goes stale and a second discovery validating the
+		// SAME simfile id that stays current. Dedup puts both waiters on
+		// one entry, so at admission the surviving waiter triggers
+		// exactly one read — shared by both callers.
+		const restNodes = Array.from({ length: 6 }, (_, i) =>
+			makeNode({ name: `H${i}`, path: `/ws/H${i}` })
+		);
+		const staleNode = makeNode({ name: 'HD0', path: '/ws/HD0' });
+		const currentNode = makeNode({ name: 'HC0', path: '/ws/HC0' });
+		const idsByPath = new Map([
+			...restNodes.map((n, i) => [n.path, `sim-qshr-h${i}`] as const),
+			[staleNode.path, 'sim-qshr-shared'] as const,
+			[currentNode.path, 'sim-qshr-shared'] as const
+		]);
+		vi.spyOn(linkageCacheService, 'getLinkage').mockImplementation(
+			(path: string) =>
+				({
+					linkedSimFileId: idsByPath.get(path),
+					linkedAt: '2026-01-01T00:00:00.000Z',
+					cloudSongData: { id: idsByPath.get(path) }
+				}) as never
+		);
+		mockHost.readWorkspaceSongLinks.mockResolvedValue({});
+		mockHost.discoverBackupFolders.mockImplementation(async (paths: string[]) =>
+			paths.map((p) => result({ path: p.split('/').pop() ?? p }))
+		);
+		const releases: Array<() => void> = [];
+		mockHost.simfileDriveBackup.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					releases.push(() => resolve(null));
+				})
+		);
+
+		const restorePromise = linkingService.collectRestoreCandidates(restNodes, () => true);
+		await vi.waitFor(() => expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(6));
+
+		let staleCurrent = true;
+		// The first discovery creates the shared validation entry and
+		// queues it behind the full semaphore.
+		const staleDiscovery = linkingService.discoverCandidates([staleNode], () => staleCurrent);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		// The second discovery validates the SAME simfile id: it joins the
+		// queued entry as a second waiter instead of queueing separately.
+		const currentDiscovery = linkingService.discoverCandidates([currentNode], () => true);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		staleCurrent = false;
+		// Free the six saturated slots; the queued entry admits, sees one
+		// live waiter, and issues its single read.
+		releases.splice(0).forEach((release) => release());
+		await vi.waitFor(() => expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(7));
+		releases.splice(0).forEach((release) => release());
+
+		await expect(staleDiscovery).resolves.toBe('stale');
+		const currentCandidates = await currentDiscovery;
+		await restorePromise;
+		expect(currentCandidates).toHaveLength(1);
+		expect(currentCandidates?.[0]?.candidateSimfileId).toBe('sim-qshr-shared');
+		// Six saturated reads plus exactly ONE shared read for the queued
+		// entry — the stale waiter did not trigger a second IPC.
+		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(7);
+		expect(
+			mockHost.simfileDriveBackup.mock.calls.filter(([id]) => id === 'sim-qshr-shared')
+		).toHaveLength(1);
+	});
 });
 
 describe('parseDriveFolderIdOrUrl (manual entry validation)', () => {
@@ -1526,6 +1842,7 @@ describe('restore step (upgrade path)', () => {
 		const oldGeneration = capturedA.offerGeneration;
 		const failB = async (path: string) => {
 			if (path === '/ws/B') throw new Error('disk full');
+			return 'set';
 		};
 		mockHost.setWorkspaceSongLinkIfCurrent.mockImplementation(failB);
 		const outcome = await linkingService.confirmRestoreCandidates([capturedA, capturedB]);
@@ -1719,6 +2036,99 @@ describe('restore step (upgrade path)', () => {
 		expect(outcome.stopped).toBe(true);
 		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
 		expect(workspaceStore.setDriveRestoreCandidates).not.toHaveBeenCalled();
+	});
+
+	it('restore confirmation queues its fresh validation behind a saturated fanout', async () => {
+		// Six discovery validations saturate every global semaphore slot;
+		// the confirmation's uncached ownership recheck must queue behind
+		// them — total in-flight simfileDriveBackup reads never exceed
+		// the shared cap of six, and the offer still confirms once a
+		// slot frees.
+		const discNodes = Array.from({ length: 6 }, (_, i) =>
+			makeNode({ name: `D${i}`, path: `/ws/D${i}` })
+		);
+		const idsByPath = new Map(discNodes.map((n, i) => [n.path, `sim-cap-d${i}`] as const));
+		vi.spyOn(linkageCacheService, 'getLinkage').mockImplementation((path: string) =>
+			idsByPath.has(path)
+				? ({
+						linkedSimFileId: idsByPath.get(path),
+						linkedAt: '2026-01-01T00:00:00.000Z',
+						cloudSongData: { id: idsByPath.get(path) }
+					} as never)
+				: null
+		);
+		mockHost.readWorkspaceSongLinks.mockResolvedValue({});
+		mockHost.discoverBackupFolders.mockResolvedValue(
+			discNodes.map((n) => result({ path: n.name }))
+		);
+		let inFlight = 0;
+		let maxInFlight = 0;
+		const releases: Array<() => void> = [];
+		mockHost.simfileDriveBackup.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					inFlight += 1;
+					maxInFlight = Math.max(maxInFlight, inFlight);
+					releases.push(() => {
+						inFlight -= 1;
+						resolve(null);
+					});
+				})
+		);
+
+		const discovery = linkingService.discoverCandidates(discNodes, () => true);
+		await vi.waitFor(() => expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(6));
+
+		// The confirmation's fresh (uncached) validation queues behind the
+		// saturated fanout: no seventh read may start while all six run.
+		const confirm = linkingService.confirmRestoreCandidates([offer()]);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(6);
+
+		releases.splice(0).forEach((release) => release());
+		await discovery;
+		// The queued fresh validation acquires a freed slot and issues its
+		// read — still capped — then the offer writes and confirms.
+		await vi.waitFor(() => expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(7));
+		releases.splice(0).forEach((release) => release());
+
+		const outcome = await confirm;
+		expect(maxInFlight).toBeLessThanOrEqual(6);
+		expect(outcome).toEqual({ linked: ['/ws/A'], failed: [], stopped: false });
+	});
+
+	it('keeps an offer for retry when the native write does not confirm with set', async () => {
+		// Only an explicit 'set' confirms the conditional write: any other
+		// status is an unconfirmed persist, so the candidate must fail,
+		// stay in the remaining offer set, and never touch the store.
+		mockHost.setWorkspaceSongLinkIfCurrent.mockResolvedValue('busy');
+		const outcome = await linkingService.confirmRestoreCandidates([offer()]);
+		expect(outcome).toEqual({ linked: [], failed: ['/ws/A'], stopped: false });
+		expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+		const remaining =
+			vi.mocked(workspaceStore.setDriveRestoreCandidates).mock.calls.at(-1)?.[0] ?? [];
+		expect(remaining.map((c) => c.path)).toEqual(['/ws/A']);
+	});
+
+	it('reports a candidate failed when a competing same-path operation holds the link guard', async () => {
+		// tryBeginLinkOperation inside the write loop must refuse while
+		// another operation owns the path: the candidate fails honestly
+		// and its offer survives for retry — the competing write is never
+		// overwritten.
+		const release = tryBeginLinkOperation('/ws/A');
+		expect(release).not.toBeNull();
+		try {
+			const outcome = await linkingService.confirmRestoreCandidates([offer()]);
+			expect(outcome).toEqual({ linked: [], failed: ['/ws/A'], stopped: false });
+			expect(mockHost.setWorkspaceSongLinkIfCurrent).not.toHaveBeenCalled();
+			expect(workspaceStore.applySongLinkIds).not.toHaveBeenCalled();
+			const remaining =
+				vi.mocked(workspaceStore.setDriveRestoreCandidates).mock.calls.at(-1)?.[0] ?? [];
+			expect(remaining.map((c) => c.path)).toEqual(['/ws/A']);
+		} finally {
+			release?.();
+		}
 	});
 });
 

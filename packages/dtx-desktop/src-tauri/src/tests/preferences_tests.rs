@@ -540,6 +540,54 @@ fn resolve_read_path_returns_none_when_neither_exists() {
 }
 
 #[test]
+fn write_side_read_path_resolution_propagates_non_not_found_errors() {
+    let data_dir = TempDir::new().unwrap();
+    // `<data_dir>/dtxweb` is a regular FILE, not a directory: the
+    // preferences path then has a non-directory component and metadata
+    // fails with a deterministic non-NotFound error (ENOTDIR).
+    fs::write(data_dir.path().join("dtxweb"), "not a directory").unwrap();
+
+    // Tolerant read-only resolution is unchanged: the unreachable file
+    // still looks absent and yields defaults.
+    assert_eq!(resolve_read_path_from(Some(data_dir.path()), None), None);
+    assert!(read_preferences_from_dirs(Some(data_dir.path()), None)
+        .score_links
+        .is_empty());
+
+    // The write-side resolution must NOT treat the file as absent:
+    // falling through would let a read-modify-write persist defaults
+    // over state it could not see. The error propagates instead.
+    assert!(resolve_read_path_for_write_from(Some(data_dir.path()), None).is_err());
+    assert!(read_preferences_for_write_from_dirs(Some(data_dir.path()), None).is_err());
+}
+
+#[test]
+fn write_side_read_path_resolution_still_falls_back_on_genuine_absence() {
+    let new_dir = TempDir::new().unwrap();
+    let legacy_dir = TempDir::new().unwrap();
+    let legacy_path = legacy_preferences_path(legacy_dir.path());
+    fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+    fs::write(
+        &legacy_path,
+        r#"{"detailPaneWidth": 350, "detailPaneVisible": false}"#,
+    )
+    .unwrap();
+
+    // New path genuinely absent (NotFound) → legacy fallback preserved.
+    let resolved = resolve_read_path_for_write_from(Some(new_dir.path()), Some(legacy_dir.path()))
+        .expect("resolution succeeds");
+    assert_eq!(resolved, Some(legacy_path));
+    // Both absent → Ok(None), same as the tolerant variant.
+    let empty_new = TempDir::new().unwrap();
+    let empty_legacy = TempDir::new().unwrap();
+    assert_eq!(
+        resolve_read_path_for_write_from(Some(empty_new.path()), Some(empty_legacy.path()))
+            .expect("resolution succeeds"),
+        None
+    );
+}
+
+#[test]
 fn resolve_write_path_uses_data_dir_when_available() {
     let data_dir = TempDir::new().unwrap();
     let home = TempDir::new().unwrap();

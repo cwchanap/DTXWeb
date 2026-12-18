@@ -155,6 +155,41 @@ fn resolve_read_path_from(data_dir: Option<&Path>, home: Option<&Path>) -> Optio
     None
 }
 
+/// Fallible counterpart of `resolve_read_path_from` for durable
+/// read-modify-write paths. `Path::exists()` collapses EVERY error into
+/// "absent", so a present-but-unreachable preferences file (permission
+/// denied on a parent, a non-directory path component, …) would look
+/// missing: the RMW would then read defaults and persist them over the
+/// real file's links. Only a genuine `NotFound` falls through to the
+/// next candidate; every other error propagates so the mutation fails
+/// instead of silently dropping state. Tolerant read-only callers keep
+/// using `resolve_read_path_from`.
+fn resolve_read_path_for_write_from(
+    data_dir: Option<&Path>,
+    home: Option<&Path>,
+) -> Result<Option<PathBuf>> {
+    for candidate in [
+        data_dir.map(preferences_path),
+        home.map(legacy_preferences_path),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        match candidate.try_exists() {
+            Ok(true) => return Ok(Some(candidate)),
+            // Genuine absence: keep looking (new path → legacy path).
+            Ok(false) => {}
+            Err(error) => {
+                return Err(DesktopError::Message(format!(
+                    "Could not inspect preferences file {}: {error}",
+                    candidate.display()
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Resolves the write path: `<data_dir>/dtxweb/...` when `data_dir` is
 /// available, else falls back to the legacy `~/.dtxweb/...` path so a
 /// missing data dir (rare, but possible in headless/sandboxed envs) doesn't
@@ -300,12 +335,14 @@ fn read_preferences_from_dirs(data_dir: Option<&Path>, home: Option<&Path>) -> P
 /// Fallible read for durable read-modify-write paths. Resolves the same
 /// new-then-legacy read path as the tolerant variant so a valid legacy
 /// file still migrates with its links intact; only a file that exists but
-/// cannot be parsed/read turns the mutation into an error.
+/// cannot be parsed/read turns the mutation into an error. Path
+/// resolution itself is fallible too: a present-but-unreachable file is
+/// an error, never "absent" (see `resolve_read_path_for_write_from`).
 fn read_preferences_for_write_from_dirs(
     data_dir: Option<&Path>,
     home: Option<&Path>,
 ) -> Result<Preferences> {
-    match resolve_read_path_from(data_dir, home) {
+    match resolve_read_path_for_write_from(data_dir, home)? {
         Some(path) => read_preferences_for_write_from(&path),
         None => Ok(Preferences::default()),
     }

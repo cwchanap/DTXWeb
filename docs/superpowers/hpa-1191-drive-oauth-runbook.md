@@ -13,7 +13,10 @@ sign-in preserved the grant, and revoke → reconnect restored READY.
 Cleanup completed: pre-prod API redeployed with
 `BETTER_AUTH_ALLOW_SIGN_UP=false` (consent flag remains `"true"` on
 pre-prod only), and the throwaway email removed from the live Cloudflare
-Access operator policy. No production OAuth configuration was changed.
+Access operator policy. No production Worker secret, client-id, or
+config changed; the temporary consent-screen **test-user entry**
+recorded below is production-visible (the shared client serves
+production) until it is removed.
 
 ## Recorded current configuration
 

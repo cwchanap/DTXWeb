@@ -32,6 +32,9 @@ struct CommandFixture {
     _workspace: TempDir,
     app: AppHandle<tauri::test::MockRuntime>,
     fake: Arc<E2eGoogleDriveFake>,
+    // Canonical form of the managed workspace root — the upload command
+    // compares it exactly against the input's workspacePath.
+    workspace_path: String,
 }
 
 impl CommandFixture {
@@ -87,24 +90,35 @@ impl CommandFixture {
                 .expect("seed existing Drive object");
         }
 
+        let workspace_state = managed_workspace_state(workspace.path());
+        let workspace_path = workspace_state
+            .current()
+            .expect("managed workspace root")
+            .to_string_lossy()
+            .into_owned();
         let app = tauri::test::mock_app();
         app.manage(AuthState::for_e2e_user(USER_ID).expect("E2E auth"));
         app.manage(drive);
-        app.manage(managed_workspace_state(workspace.path()));
+        app.manage(workspace_state);
 
         Self {
             _data_dir: data_dir,
             _workspace: workspace,
             app: app.handle().clone(),
             fake,
+            workspace_path,
         }
     }
 
-    fn input(force_create_replacement: bool) -> UploadSongZipToGoogleDriveInput {
+    fn input(
+        workspace_path: &str,
+        force_create_replacement: bool,
+    ) -> UploadSongZipToGoogleDriveInput {
         serde_json::from_value(json!({
             "operationId": Uuid::new_v4(),
             "simfileId": SIMFILE_ID,
             "songRelativePath": "pack/song",
+            "workspacePath": workspace_path,
             "forceCreateReplacement": force_create_replacement
         }))
         .expect("valid upload command input")
@@ -115,9 +129,12 @@ impl CommandFixture {
 async fn upload_command_updates_an_existing_drive_object_and_metadata() {
     let fixture = CommandFixture::new(Some(EXISTING_FILE_ID), E2eExistingFileFailure::None).await;
 
-    let result = upload_song_zip_to_google_drive(fixture.app.clone(), CommandFixture::input(false))
-        .await
-        .expect("upload command result");
+    let result = upload_song_zip_to_google_drive(
+        fixture.app.clone(),
+        CommandFixture::input(&fixture.workspace_path, false),
+    )
+    .await
+    .expect("upload command result");
 
     assert!(result.success);
     assert_eq!(result.file_id.as_deref(), Some(EXISTING_FILE_ID));
@@ -137,9 +154,12 @@ async fn upload_command_creates_a_replacement_after_a_permanent_not_found() {
     let fixture =
         CommandFixture::new(Some(EXISTING_FILE_ID), E2eExistingFileFailure::NotFound).await;
 
-    let result = upload_song_zip_to_google_drive(fixture.app.clone(), CommandFixture::input(true))
-        .await
-        .expect("replacement upload result");
+    let result = upload_song_zip_to_google_drive(
+        fixture.app.clone(),
+        CommandFixture::input(&fixture.workspace_path, true),
+    )
+    .await
+    .expect("replacement upload result");
 
     assert!(result.success);
     assert_eq!(result.replaced_existing_file, Some(true));
@@ -155,9 +175,12 @@ async fn upload_command_preserves_the_existing_binding_when_replacement_is_not_a
     let fixture =
         CommandFixture::new(Some(EXISTING_FILE_ID), E2eExistingFileFailure::NotFound).await;
 
-    let result = upload_song_zip_to_google_drive(fixture.app.clone(), CommandFixture::input(false))
-        .await
-        .expect("failed upload result");
+    let result = upload_song_zip_to_google_drive(
+        fixture.app.clone(),
+        CommandFixture::input(&fixture.workspace_path, false),
+    )
+    .await
+    .expect("failed upload result");
 
     assert!(!result.success);
     assert_eq!(result.error_code, Some(GoogleDriveErrorCode::FileNotFound));
@@ -214,9 +237,12 @@ async fn connection_command_wrappers_preserve_adapter_results() {
 async fn upload_command_creates_a_new_drive_object_when_no_existing_file_is_bound() {
     let fixture = CommandFixture::new(None, E2eExistingFileFailure::None).await;
 
-    let result = upload_song_zip_to_google_drive(fixture.app.clone(), CommandFixture::input(false))
-        .await
-        .expect("create upload result");
+    let result = upload_song_zip_to_google_drive(
+        fixture.app.clone(),
+        CommandFixture::input(&fixture.workspace_path, false),
+    )
+    .await
+    .expect("create upload result");
 
     assert!(result.success);
     assert_eq!(result.replaced_existing_file, Some(false));
@@ -236,9 +262,12 @@ async fn upload_command_creates_a_replacement_after_a_permanent_permission_denie
     )
     .await;
 
-    let result = upload_song_zip_to_google_drive(fixture.app.clone(), CommandFixture::input(true))
-        .await
-        .expect("replacement upload result");
+    let result = upload_song_zip_to_google_drive(
+        fixture.app.clone(),
+        CommandFixture::input(&fixture.workspace_path, true),
+    )
+    .await
+    .expect("replacement upload result");
 
     assert!(result.success);
     assert_eq!(result.replaced_existing_file, Some(true));
@@ -272,9 +301,12 @@ async fn upload_command_returns_simfile_unavailable_when_owner_id_mismatches() {
         .await
         .expect("reconfigure fake");
 
-    let result = upload_song_zip_to_google_drive(fixture.app.clone(), CommandFixture::input(false))
-        .await
-        .expect("upload result");
+    let result = upload_song_zip_to_google_drive(
+        fixture.app.clone(),
+        CommandFixture::input(&fixture.workspace_path, false),
+    )
+    .await
+    .expect("upload result");
 
     assert!(!result.success);
     assert_eq!(
@@ -449,21 +481,29 @@ async fn fake_snapshot_returns_empty_zip_entries_when_the_object_file_is_missing
 // all three during input validation and upload-transaction branching.
 // ---------------------------------------------------------------------------
 
-fn input_with_operation_id(operation_id: Uuid) -> UploadSongZipToGoogleDriveInput {
+fn input_with_operation_id(
+    workspace_path: &str,
+    operation_id: Uuid,
+) -> UploadSongZipToGoogleDriveInput {
     serde_json::from_value(json!({
         "operationId": operation_id,
         "simfileId": SIMFILE_ID,
         "songRelativePath": "pack/song",
+        "workspacePath": workspace_path,
         "forceCreateReplacement": false
     }))
     .expect("valid upload command input")
 }
 
-fn input_with_song_relative_path(relative_path: &str) -> UploadSongZipToGoogleDriveInput {
+fn input_with_song_relative_path(
+    workspace_path: &str,
+    relative_path: &str,
+) -> UploadSongZipToGoogleDriveInput {
     serde_json::from_value(json!({
         "operationId": Uuid::new_v4(),
         "simfileId": SIMFILE_ID,
         "songRelativePath": relative_path,
+        "workspacePath": workspace_path,
         "forceCreateReplacement": false
     }))
     .expect("valid upload command input")
@@ -476,9 +516,12 @@ async fn upload_command_rejects_a_uuid_v3_operation_id() {
     let fixture = CommandFixture::new(None, E2eExistingFileFailure::None).await;
     let v3 = Uuid::parse_str("a3bb189e-8bf9-3388-8c89-0123456789ab").expect("valid v3 uuid");
 
-    let result = upload_song_zip_to_google_drive(fixture.app.clone(), input_with_operation_id(v3))
-        .await
-        .expect("upload result");
+    let result = upload_song_zip_to_google_drive(
+        fixture.app.clone(),
+        input_with_operation_id(&fixture.workspace_path, v3),
+    )
+    .await
+    .expect("upload result");
 
     assert!(!result.success);
     assert_eq!(
@@ -492,9 +535,12 @@ async fn upload_command_rejects_a_uuid_v5_operation_id() {
     let fixture = CommandFixture::new(None, E2eExistingFileFailure::None).await;
     let v5 = Uuid::parse_str("a3bb189e-8bf9-53d1-8b89-0123456789ab").expect("valid v5 uuid");
 
-    let result = upload_song_zip_to_google_drive(fixture.app.clone(), input_with_operation_id(v5))
-        .await
-        .expect("upload result");
+    let result = upload_song_zip_to_google_drive(
+        fixture.app.clone(),
+        input_with_operation_id(&fixture.workspace_path, v5),
+    )
+    .await
+    .expect("upload result");
 
     assert!(!result.success);
     assert_eq!(
@@ -507,10 +553,12 @@ async fn upload_command_rejects_a_uuid_v5_operation_id() {
 async fn upload_command_rejects_a_nil_uuid_operation_id() {
     let fixture = CommandFixture::new(None, E2eExistingFileFailure::None).await;
 
-    let result =
-        upload_song_zip_to_google_drive(fixture.app.clone(), input_with_operation_id(Uuid::nil()))
-            .await
-            .expect("upload result");
+    let result = upload_song_zip_to_google_drive(
+        fixture.app.clone(),
+        input_with_operation_id(&fixture.workspace_path, Uuid::nil()),
+    )
+    .await
+    .expect("upload result");
 
     assert!(!result.success);
     assert_eq!(
@@ -525,10 +573,12 @@ async fn upload_command_rejects_a_nil_uuid_operation_id() {
 async fn upload_command_rejects_an_empty_song_relative_path() {
     let fixture = CommandFixture::new(None, E2eExistingFileFailure::None).await;
 
-    let result =
-        upload_song_zip_to_google_drive(fixture.app.clone(), input_with_song_relative_path(""))
-            .await
-            .expect("upload result");
+    let result = upload_song_zip_to_google_drive(
+        fixture.app.clone(),
+        input_with_song_relative_path(&fixture.workspace_path, ""),
+    )
+    .await
+    .expect("upload result");
 
     assert!(!result.success);
     assert_eq!(
@@ -543,7 +593,7 @@ async fn upload_command_rejects_a_song_relative_path_with_a_backslash() {
 
     let result = upload_song_zip_to_google_drive(
         fixture.app.clone(),
-        input_with_song_relative_path("foo\\bar"),
+        input_with_song_relative_path(&fixture.workspace_path, "foo\\bar"),
     )
     .await
     .expect("upload result");
@@ -561,7 +611,7 @@ async fn upload_command_rejects_a_song_relative_path_with_a_null_byte() {
 
     let result = upload_song_zip_to_google_drive(
         fixture.app.clone(),
-        input_with_song_relative_path("foo\0bar"),
+        input_with_song_relative_path(&fixture.workspace_path, "foo\0bar"),
     )
     .await
     .expect("upload result");
@@ -579,7 +629,7 @@ async fn upload_command_rejects_a_song_relative_path_with_a_dot_component() {
 
     let result = upload_song_zip_to_google_drive(
         fixture.app.clone(),
-        input_with_song_relative_path("foo/./bar"),
+        input_with_song_relative_path(&fixture.workspace_path, "foo/./bar"),
     )
     .await
     .expect("upload result");
@@ -597,7 +647,7 @@ async fn upload_command_rejects_a_song_relative_path_with_a_parent_directory_com
 
     let result = upload_song_zip_to_google_drive(
         fixture.app.clone(),
-        input_with_song_relative_path("foo/../bar"),
+        input_with_song_relative_path(&fixture.workspace_path, "foo/../bar"),
     )
     .await
     .expect("upload result");
@@ -615,7 +665,7 @@ async fn upload_command_rejects_a_song_relative_path_with_an_empty_component() {
 
     let result = upload_song_zip_to_google_drive(
         fixture.app.clone(),
-        input_with_song_relative_path("foo//bar"),
+        input_with_song_relative_path(&fixture.workspace_path, "foo//bar"),
     )
     .await
     .expect("upload result");
@@ -633,7 +683,7 @@ async fn upload_command_rejects_a_song_relative_path_with_a_windows_drive_letter
 
     let result = upload_song_zip_to_google_drive(
         fixture.app.clone(),
-        input_with_song_relative_path("C:song"),
+        input_with_song_relative_path(&fixture.workspace_path, "C:song"),
     )
     .await
     .expect("upload result");
@@ -651,7 +701,7 @@ async fn upload_command_rejects_an_absolute_song_relative_path() {
 
     let result = upload_song_zip_to_google_drive(
         fixture.app.clone(),
-        input_with_song_relative_path("/foo/bar"),
+        input_with_song_relative_path(&fixture.workspace_path, "/foo/bar"),
     )
     .await
     .expect("upload result");
@@ -661,6 +711,30 @@ async fn upload_command_rejects_an_absolute_song_relative_path() {
         result.error_code,
         Some(GoogleDriveErrorCode::InvalidResponse)
     );
+}
+
+#[tokio::test]
+async fn upload_command_rejects_an_input_workspace_path_that_differs_from_the_managed_root() {
+    let fixture = CommandFixture::new(None, E2eExistingFileFailure::None).await;
+
+    // The renderer echoes the workspace that initiated the upload; a path
+    // that does not exactly match the natively captured root is rejected
+    // before any file is read or any Drive call is made.
+    let result = upload_song_zip_to_google_drive(
+        fixture.app.clone(),
+        CommandFixture::input("/definitely/not/the/managed/workspace", false),
+    )
+    .await
+    .expect("upload result");
+
+    assert!(!result.success);
+    assert_eq!(
+        result.error_code,
+        Some(GoogleDriveErrorCode::WorkspaceRequired)
+    );
+    let snapshot = fixture.fake.snapshot().await.expect("Drive snapshot");
+    assert_eq!(snapshot.create_count, 0);
+    assert_eq!(snapshot.update_count, 0);
 }
 
 // --- replacement_is_explicitly_allowed ------------------------------------
@@ -673,9 +747,12 @@ async fn upload_command_preserves_binding_when_permission_denied_and_force_is_fa
     )
     .await;
 
-    let result = upload_song_zip_to_google_drive(fixture.app.clone(), CommandFixture::input(false))
-        .await
-        .expect("failed upload result");
+    let result = upload_song_zip_to_google_drive(
+        fixture.app.clone(),
+        CommandFixture::input(&fixture.workspace_path, false),
+    )
+    .await
+    .expect("failed upload result");
 
     assert!(!result.success);
     assert_eq!(

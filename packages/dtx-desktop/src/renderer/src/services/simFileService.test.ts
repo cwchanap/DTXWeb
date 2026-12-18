@@ -403,6 +403,42 @@ describe('SimFileService', () => {
 				expect.stringContaining('user-1')
 			);
 		});
+
+		it('isCurrent() flips false when a scope invalidation lands after resolution', async () => {
+			// The service's stale check runs before the result resolves; a
+			// caller commits after an await boundary. The predicate must
+			// still report the result superseded when clearCache lands in
+			// that microtask gap.
+			host.fetchUserSimfiles.mockResolvedValue({
+				success: true,
+				data: [sharedSimfileFixture],
+				fromCache: false
+			});
+
+			const result = await simFileService.fetchUserSimFiles();
+
+			expect(result.stale).toBeUndefined();
+			expect(result.isCurrent?.()).toBe(true);
+
+			simFileService.clearCache();
+
+			expect(result.isCurrent?.()).toBe(false);
+		});
+
+		it('isCurrent() flips false when the owner switches after resolution', async () => {
+			host.fetchUserSimfiles.mockResolvedValue({
+				success: true,
+				data: [sharedSimfileFixture],
+				fromCache: false
+			});
+
+			const result = await simFileService.fetchUserSimFiles();
+			expect(result.isCurrent?.()).toBe(true);
+
+			authStore.setUser({ id: 'user-2', email: 'user-2@example.com' });
+
+			expect(result.isCurrent?.()).toBe(false);
+		});
 	});
 
 	describe('getPreviewUrl', () => {

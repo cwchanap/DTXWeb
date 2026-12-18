@@ -4831,6 +4831,31 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 	});
 
+	it('manual folder ID/URL relinks a linked backup to a different folder with replace:true', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-old',
+			folderName: 'Old Folder',
+			status: 'LINKED'
+		});
+		mockDesktopHost.linkBackupFolder.mockResolvedValue({ success: true });
+		render(SongDetails, { props: { song: linkedSong() } });
+
+		await screen.findByText(/Linked to Drive backup folder/i);
+		const input = screen.getByLabelText('Backup folder ID or URL');
+		await fireEvent.input(input, {
+			target: { value: 'https://drive.google.com/drive/folders/manual-new' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: 'Link by folder ID/URL' }));
+		await waitFor(() => {
+			expect(mockDesktopHost.linkBackupFolder).toHaveBeenCalledWith({
+				simfileId: 'sim-1',
+				folderId: 'manual-new',
+				replace: true
+			});
+		});
+	});
+
 	it('refreshes a confirmed-null status after a batch confirmation creates the association', async () => {
 		mockDesktopHost.simfileDriveBackup.mockResolvedValueOnce(null).mockResolvedValue({
 			simfileId: 'sim-1',

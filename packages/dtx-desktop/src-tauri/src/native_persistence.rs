@@ -41,20 +41,14 @@ where
     match fs::read_to_string(path) {
         Ok(contents) => match serde_json::from_str(&contents) {
             Ok(value) => value,
-            Err(error) => {
-                eprintln!(
-                    "[{label}] failed to parse {}: {error} — using defaults",
-                    path.display()
-                );
+            Err(_) => {
+                eprintln!("[{label}] failed to parse persisted state — using defaults");
                 T::default()
             }
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => T::default(),
-        Err(error) => {
-            eprintln!(
-                "[{label}] failed to read {}: {error} — using defaults",
-                path.display()
-            );
+        Err(_) => {
+            eprintln!("[{label}] failed to read persisted state — using defaults");
             T::default()
         }
     }

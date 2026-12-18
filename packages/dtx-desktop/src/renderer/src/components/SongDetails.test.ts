@@ -1293,6 +1293,48 @@ describe('SongDetails', () => {
 			// No error banner should be visible for SongB
 			expect(screen.queryByText(/Could not fetch the next display ID/)).toBeNull();
 		});
+
+		it('starts a same-path display-ID request for owner B while owner A request is in flight', async () => {
+			authState = {
+				isAuthenticated: true,
+				isLoading: false,
+				user: { id: 'user-1' } as never,
+				error: null
+			};
+			const resolvers: Array<(value: number) => void> = [];
+			mockHostInvoke.mockImplementation(async (channel: string) => {
+				if (channel === 'get-next-display-id') {
+					return new Promise<number>((resolve) => {
+						resolvers.push(resolve);
+					});
+				}
+				return { files: [] };
+			});
+			const song = makeNode('TestSong', '/test/TestSong');
+			render(SongDetails, { props: { song } });
+			await waitFor(() => {
+				expect(resolvers).toHaveLength(1);
+			});
+
+			authState = {
+				isAuthenticated: true,
+				isLoading: false,
+				user: { id: 'user-2' } as never,
+				error: null
+			};
+			notifyAuthListeners();
+			await waitFor(() => {
+				expect(resolvers).toHaveLength(2);
+			});
+
+			// A's late response is discarded; B's owner-scoped response applies.
+			resolvers[0](41);
+			resolvers[1](42);
+			await waitFor(() => {
+				const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+				expect(props?.simfile?.displayId).toBe(42);
+			});
+		});
 	});
 
 	describe('handleUpdateSimfile', () => {
@@ -4138,6 +4180,85 @@ describe('SongDetails – Drive backup panel', () => {
 		);
 	});
 
+	it('keeps a newer hydrated linked model when the ID-only fetch resolves late', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Backup Folder',
+			status: 'LINKED'
+		});
+		const modelPending = deferred<{ success: boolean; cloudSongData: unknown }>();
+		mockDesktopHost.fetchCloudSong.mockReturnValueOnce(modelPending.promise);
+		const idOnlySong = makeNode('TestSong', '/test/TestSong', {
+			containsDtxFiles: true,
+			linkedSimFileId: 'sim-1',
+			linkedSimFile: null
+		});
+		const { rerender } = render(SongDetails, { props: { song: idOnlySong } });
+		await waitFor(() => {
+			expect(mockDesktopHost.fetchCloudSong).toHaveBeenCalledWith('sim-1');
+		});
+
+		const freshModel = { ...makeLinkedSimFile(), id: 1, title: 'Fresh Model' };
+		await rerender({
+			props: {
+				song: makeNode('TestSong', '/test/TestSong', {
+					containsDtxFiles: true,
+					linkedSimFileId: 'sim-1',
+					linkedSimFile: freshModel as never
+				})
+			}
+		});
+		modelPending.resolve({
+			success: true,
+			cloudSongData: { ...makeLinkedSimFile(), id: 1, title: 'Stale Fetched Model' }
+		});
+		await tick();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(workspaceStore.setLinkedSimFileModel).not.toHaveBeenCalledWith(
+			'/test/TestSong',
+			'sim-1',
+			expect.objectContaining({ title: 'Stale Fetched Model' })
+		);
+		const props = getLastProps<{ simfile?: { title?: string } }>(vi.mocked(ChartDetail));
+		expect(props?.simfile?.title).toBe('Fresh Model');
+	});
+
+	it('keeps local files visible when ID-only linked cloud details cannot load', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Backup Folder',
+			status: 'LINKED'
+		});
+		mockDesktopHost.fetchCloudSong.mockResolvedValueOnce({ success: false, error: 'offline' });
+		mockDesktopHost.listFiles.mockResolvedValueOnce({
+			files: [
+				{
+					fileName: 'song.wav',
+					key: '/song.wav',
+					size: 35_000_000,
+					lastModified: '2026-01-01T00:00:00Z'
+				}
+			]
+		});
+		const song = makeNode('TestSong', '/test/TestSong', {
+			containsDtxFiles: true,
+			linkedSimFileId: 'sim-1',
+			linkedSimFile: null
+		});
+		render(SongDetails, { props: { song } });
+
+		expect(
+			await screen.findByText(/Could not load the linked song details/i)
+		).toBeInTheDocument();
+		await waitFor(() => expect(vi.mocked(UploadedAssetFiles)).toHaveBeenCalled());
+		expect(vi.mocked(ChartDetail)).not.toHaveBeenCalled();
+		const assets = getLastProps<{ userFiles: unknown[] }>(vi.mocked(UploadedAssetFiles));
+		expect(assets?.userFiles).toMatchObject([{ name: 'song.wav' }]);
+	});
+
 	it('blocks new-record creation and shows loading with unlink while a restored id-only link loads', async () => {
 		const modelPending = deferred<{ success: boolean; cloudSongData: unknown }>();
 		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
@@ -5048,6 +5169,79 @@ describe('SongDetails – Drive backup panel', () => {
 			'user-1',
 			''
 		);
+	});
+
+	it('clears a prior conflict error when keep-device resolution succeeds', async () => {
+		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+			simfileId: 'sim-1',
+			folderId: 'folder-1',
+			folderName: 'Mine',
+			status: 'LINKED'
+		});
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-2',
+					folderName: 'Theirs',
+					linkedSimfileId: 'sim-other',
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: 'sim-1'
+				}
+			]
+		};
+		mockDesktopHost.setWorkspaceSongLinkIfValue.mockResolvedValueOnce('failed');
+		render(SongDetails, { props: { song: linkedSong() } });
+		await fireEvent.click(await screen.findByRole('button', { name: /Use the server link/i }));
+		expect(
+			await screen.findByText(/Could not save the resolved link on this device/i)
+		).toBeInTheDocument();
+
+		await fireEvent.click(screen.getByRole('button', { name: /Keep this device's link/i }));
+		await waitFor(() => {
+			expect(workspaceStore.removeDriveCandidate).toHaveBeenCalledWith('/test/TestSong');
+			expect(
+				screen.queryByText(/Could not save the resolved link on this device/i)
+			).not.toBeInTheDocument();
+		});
+	});
+
+	it('explains that retention is impossible for a deleted catalog record until removal is explicit', async () => {
+		mockDesktopHost.simfileDriveBackup.mockRejectedValue(
+			new Error('NOT_FOUND: Simfile not found')
+		);
+		render(SongDetails, { props: { song: linkedSong() } });
+		const unlinkBtn = await screen.findByRole('button', { name: /Unlink Drive backup/i });
+		await waitFor(() => expect(unlinkBtn).toBeEnabled());
+		const retainCheckbox = screen.getByRole('checkbox');
+		await fireEvent.click(retainCheckbox);
+		await fireEvent.click(unlinkBtn);
+
+		expect(
+			await screen.findByText(/cloud catalog record no longer exists/i)
+		).toBeInTheDocument();
+		expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).not.toHaveBeenCalled();
+		expect(mockDesktopHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
+
+		await tick();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await fireEvent.click(screen.getByRole('checkbox'));
+		await fireEvent.click(screen.getByRole('button', { name: /Unlink Drive backup/i }));
+		await waitFor(() => {
+			expect(mockDesktopHost.removeWorkspaceSongLink).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'sim-1',
+				'user-1',
+				''
+			);
+		});
+		expect(
+			screen.queryByText(/cloud catalog record no longer exists/i)
+		).not.toBeInTheDocument();
 	});
 
 	it('stale relink sends explicit replace:true against the server contract', async () => {

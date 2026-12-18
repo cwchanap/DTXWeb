@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex as StdMutex;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use super::upload::{
     DriveOperationLease, DriveOperationPhase, DriveUploadFailure, DriveUploadOutcome,
     DriveUploadRequest, DriveUploadTarget, MonotonicDriveProgress, TokioDriveSleeper,
 };
-use super::GoogleDriveState;
+use super::{GoogleDriveState, ScopedAccessToken};
 use crate::auth::AuthState;
 use crate::error::{DesktopError, Result};
 #[cfg(all(feature = "e2e", debug_assertions))]
@@ -326,14 +326,19 @@ async fn run_upload_transaction<R: Runtime>(
     input: &UploadSongZipToGoogleDriveInput,
     relative_path: PathBuf,
     // Captured once at command entry and verified against the initiating
-    // workspace path there; re-reading `current()` after the resource-slot
-    // wait could observe a different root and mix files across workspaces.
+    // workspace path there. The active root is re-checked after the
+    // resource-slot wait, but all file reads still use this captured path so
+    // an in-flight upload can never mix files across workspaces.
     workspace_root: &Path,
 ) -> std::result::Result<(DriveUploadOutcome, bool), DriveUploadFailure> {
     let _resource_slot = lease
         .acquire_resource_slot()
         .await
         .map_err(upload_failure)?;
+    match app.state::<WorkspaceRootState>().current() {
+        Ok(active_root) if active_root == workspace_root => {}
+        _ => return Err(upload_failure(DriveApiError::WorkspaceRequired)),
+    }
     lease.set_phase(DriveOperationPhase::Preparing);
     emit_progress(
         app,
@@ -399,7 +404,7 @@ async fn run_upload_transaction<R: Runtime>(
     }
     ensure_current_user(app, user_id).await?;
     let access_token = drive
-        .access_token_for_user(user_id)
+        .scoped_access_token_for_user(user_id)
         .await
         .map_err(|error| upload_failure(oauth_error(error)))?;
     if lease.cancellation().is_cancelled() {
@@ -428,7 +433,7 @@ async fn run_upload_transaction<R: Runtime>(
             },
         };
         let progress = StdMutex::new(MonotonicDriveProgress::default());
-        let update = run_upload_with_single_access_token_refresh(
+        let (update, credential_scope) = run_upload_with_single_access_token_refresh(
             drive,
             lease,
             user_id,
@@ -470,7 +475,9 @@ async fn run_upload_transaction<R: Runtime>(
             .as_ref()
             .is_err_and(|failure| failure.error == DriveApiError::TokenExpired)
         {
-            drive.set_requires_reconnect(user_id, true).await;
+            drive
+                .set_requires_reconnect_if_credential_current(user_id, credential_scope.as_deref())
+                .await;
         }
         match update {
             Ok(outcome) => {
@@ -519,7 +526,7 @@ async fn create_and_bind<R: Runtime>(
         .folder_for_user(user_id)
         .ok_or_else(|| upload_failure(DriveApiError::FolderRequired))?;
     let access_token = drive
-        .access_token_for_user(user_id)
+        .scoped_access_token_for_user(user_id)
         .await
         .map_err(|error| upload_failure(oauth_error(error)))?;
     let api = drive
@@ -542,7 +549,7 @@ async fn create_and_bind<R: Runtime>(
         },
     };
     let progress = StdMutex::new(MonotonicDriveProgress::default());
-    let result = run_upload_with_single_access_token_refresh(
+    let (result, credential_scope) = run_upload_with_single_access_token_refresh(
         drive,
         lease,
         user_id,
@@ -594,7 +601,9 @@ async fn create_and_bind<R: Runtime>(
         .as_ref()
         .is_err_and(|failure| failure.error == DriveApiError::TokenExpired)
     {
-        drive.set_requires_reconnect(user_id, true).await;
+        drive
+            .set_requires_reconnect_if_credential_current(user_id, credential_scope.as_deref())
+            .await;
     }
     result
 }
@@ -780,11 +789,11 @@ async fn refresh_upload_access_token(
     user_id: &str,
     expired_access_token: &str,
     cancellation: &tokio_util::sync::CancellationToken,
-) -> std::result::Result<zeroize::Zeroizing<String>, DriveApiError> {
+) -> std::result::Result<ScopedAccessToken, DriveApiError> {
     tokio::select! {
         biased;
         _ = cancellation.cancelled() => Err(DriveApiError::Canceled),
-        result = drive.refresh_access_token_after_expiry(user_id, expired_access_token) => {
+        result = drive.scoped_refresh_access_token_after_expiry(user_id, expired_access_token) => {
             result.map_err(oauth_error)
         }
     }
@@ -794,23 +803,43 @@ async fn run_upload_with_single_access_token_refresh<T, Run, RunFuture>(
     drive: &GoogleDriveState,
     lease: &DriveOperationLease,
     user_id: &str,
-    access_token: zeroize::Zeroizing<String>,
+    access_token: ScopedAccessToken,
     run: Run,
-) -> std::result::Result<T, DriveUploadFailure>
+) -> (std::result::Result<T, DriveUploadFailure>, Option<String>)
 where
     Run: FnMut(zeroize::Zeroizing<String>) -> RunFuture,
     RunFuture: Future<Output = std::result::Result<T, DriveUploadFailure>>,
 {
-    run_with_single_access_token_refresh(
-        access_token,
+    let active_credential_scope = Arc::new(StdMutex::new(access_token.credential_scope.clone()));
+    let refresh_credential_scope = active_credential_scope.clone();
+    let result = run_with_single_access_token_refresh(
+        access_token.token,
         run,
         || lease.set_phase(DriveOperationPhase::Transferring),
-        |expired_access_token| async move {
-            refresh_upload_access_token(drive, user_id, &expired_access_token, lease.cancellation())
-                .await
+        move |expired_access_token| {
+            let refresh_credential_scope = refresh_credential_scope.clone();
+            async move {
+                let replacement = refresh_upload_access_token(
+                    drive,
+                    user_id,
+                    &expired_access_token,
+                    lease.cancellation(),
+                )
+                .await?;
+                *refresh_credential_scope
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    replacement.credential_scope.clone();
+                Ok(replacement.token)
+            }
         },
     )
-    .await
+    .await;
+    let credential_scope = active_credential_scope
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    (result, credential_scope)
 }
 
 fn error_code(error: DriveApiError) -> GoogleDriveErrorCode {
@@ -1189,7 +1218,10 @@ mod tests {
                         drive.as_ref(),
                         &lease,
                         "user-42",
-                        zeroize::Zeroizing::new("expired-access-token".to_string()),
+                        ScopedAccessToken {
+                            token: zeroize::Zeroizing::new("expired-access-token".to_string()),
+                            credential_scope: None,
+                        },
                         |_| {
                             let attempts = attempts.clone();
                             async move {
@@ -1202,6 +1234,7 @@ mod tests {
                         },
                     )
                     .await
+                    .0
                 }
             });
             provider
@@ -1260,13 +1293,15 @@ mod tests {
                 .expect("second real refresh started")
                 .forget();
             second_cancellation.cancel();
-            assert_eq!(
+            let second_refresh_result =
                 tokio::time::timeout(Duration::from_millis(500), second_refresh)
                     .await
                     .expect("second refresh must cancel promptly")
-                    .expect("second refresh task"),
+                    .expect("second refresh task");
+            assert!(matches!(
+                second_refresh_result,
                 Err(DriveApiError::Canceled)
-            );
+            ));
         }
     }
 
@@ -2048,6 +2083,63 @@ mod tests {
             result.error_code,
             Some(GoogleDriveErrorCode::WorkspaceRequired)
         );
+    }
+
+    #[tokio::test]
+    async fn upload_song_zip_rechecks_the_active_workspace_after_waiting_for_a_resource_slot() {
+        let (_credentials, drive) = connected_drive();
+        let manager = drive.operation_manager.clone();
+        let blocker_one = manager
+            .register("user-42", Uuid::new_v4(), "blocker-one")
+            .expect("first blocking operation");
+        let blocker_two = manager
+            .register("user-42", Uuid::new_v4(), "blocker-two")
+            .expect("second blocking operation");
+        let slot_one = blocker_one
+            .acquire_resource_slot()
+            .await
+            .expect("first resource slot");
+        let slot_two = blocker_two
+            .acquire_resource_slot()
+            .await
+            .expect("second resource slot");
+        let (app, workspace_path, _root) =
+            build_upload_test_app(authenticated_state("user-42").await, drive);
+
+        let upload = tokio::spawn(upload_song_zip_to_google_drive(
+            app.clone(),
+            UploadSongZipToGoogleDriveInput {
+                operation_id: Uuid::new_v4(),
+                simfile_id: "sim-42".to_string(),
+                song_relative_path: "pack/song".to_string(),
+                workspace_path,
+                force_create_replacement: None,
+            },
+        ));
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while manager.active_count() < 3 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("upload must register and wait for a resource slot");
+
+        crate::workspace::test_support::clear_root_in_memory(&app.state::<WorkspaceRootState>());
+        drop(slot_one);
+        drop(slot_two);
+
+        let result = tokio::time::timeout(Duration::from_secs(1), upload)
+            .await
+            .expect("queued upload must finish")
+            .expect("upload task")
+            .expect("upload result");
+        assert!(!result.success);
+        assert_eq!(
+            result.error_code,
+            Some(GoogleDriveErrorCode::WorkspaceRequired)
+        );
+        drop(blocker_one);
+        drop(blocker_two);
     }
 
     #[tokio::test]

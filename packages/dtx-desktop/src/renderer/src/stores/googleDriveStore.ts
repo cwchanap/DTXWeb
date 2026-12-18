@@ -169,22 +169,25 @@ export const createGoogleDriveStore = () => {
 			candidate: number,
 			connection: GoogleDriveConnectionState,
 			source: GoogleDriveConnectionSource = 'refresh'
-		) => {
-			if (!isCurrent(candidate)) return;
+		): boolean => {
+			if (!isCurrent(candidate)) return false;
 			if (isSessionReconnect(source) && connection.connected) {
 				lastAppliedReconnectGeneration = candidate;
 			}
 			update((state) => applyConnection(state, connection, source));
+			return true;
 		},
-		// Read-path connection apply: refresh results only, gated on BOTH
-		// the read sequence still being latest and the mutation generation
-		// being unchanged since the read began.
+		// Read-path connection apply, gated on BOTH the read sequence still
+		// being latest and the mutation generation being unchanged since the
+		// read began. Reconciliation may pass proven reconnect evidence.
 		setConnectionIfReadCurrent: (
 			token: GoogleDriveReadToken,
-			connection: GoogleDriveConnectionState
-		) => {
-			if (!isReadCurrent(token)) return;
-			update((state) => applyConnection(state, connection, 'refresh'));
+			connection: GoogleDriveConnectionState,
+			source: GoogleDriveConnectionSource = 'refresh'
+		): boolean => {
+			if (!isReadCurrent(token)) return false;
+			update((state) => applyConnection(state, connection, source));
+			return true;
 		},
 		// Disconnect warning evidence, recorded independently of whether
 		// the disconnect's generation still wins the connection state.
@@ -207,8 +210,11 @@ export const createGoogleDriveStore = () => {
 				partialDisconnectError: result.localErrorCode ?? state.partialDisconnectError
 			}));
 		},
-		setDisconnectIfCurrent: (candidate: number, result: GoogleDriveDisconnectResult) => {
-			if (!isCurrent(candidate)) return;
+		setDisconnectIfCurrent: (
+			candidate: number,
+			result: GoogleDriveDisconnectResult
+		): boolean => {
+			if (!isCurrent(candidate)) return false;
 			update((state) => ({
 				...state,
 				connection: result.connection,
@@ -231,6 +237,7 @@ export const createGoogleDriveStore = () => {
 				// disconnect (no localErrorCode) clears it.
 				partialDisconnectError: result.localErrorCode ?? null
 			}));
+			return true;
 		},
 		setErrorIfCurrent: (candidate: number, error: string | null) => {
 			if (!isCurrent(candidate)) return;

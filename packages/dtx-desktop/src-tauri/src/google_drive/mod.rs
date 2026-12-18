@@ -8,6 +8,7 @@ use crate::error::{DesktopError, Result};
 #[cfg(feature = "google-drive")]
 use crate::native_persistence::resolve_dirs;
 use async_trait::async_trait;
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, Runtime};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
@@ -151,6 +152,20 @@ pub(crate) mod upload;
 struct CachedAccessToken {
     token: Zeroizing<String>,
     expires_at: Instant,
+    /// SHA-256 fingerprint of the refresh credential this access token was
+    /// scoped to when cached. The fingerprint never crosses the renderer
+    /// boundary; it exists only so a delayed upload failure can tell whether
+    /// the credential that failed is still the user's current connection.
+    credential_scope: Option<String>,
+}
+
+pub(crate) struct ScopedAccessToken {
+    pub(crate) token: Zeroizing<String>,
+    pub(crate) credential_scope: Option<String>,
+}
+
+fn credential_scope(refresh_token: &str) -> String {
+    hex::encode(Sha256::digest(refresh_token.as_bytes()))
 }
 
 /// Rust-owned cross-command Drive state. Every adapter enters through this
@@ -327,7 +342,14 @@ impl GoogleDriveState {
     ) {
         let lifecycle = self.lifecycle_lock_for_user(user_id);
         let _guard = lifecycle.lock().await;
-        self.cache_access_token_until_locked(user_id, token, expires_at)
+        let credential_scope = self
+            .credentials
+            .get_refresh_token(user_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|refresh_token| credential_scope(&refresh_token));
+        self.cache_access_token_until_locked(user_id, token, expires_at, credential_scope)
             .await;
     }
 
@@ -336,11 +358,16 @@ impl GoogleDriveState {
         user_id: &str,
         token: Zeroizing<String>,
         expires_at: Instant,
+        credential_scope: Option<String>,
     ) {
-        self.access_tokens_by_user
-            .lock()
-            .await
-            .insert(user_id.to_string(), CachedAccessToken { token, expires_at });
+        self.access_tokens_by_user.lock().await.insert(
+            user_id.to_string(),
+            CachedAccessToken {
+                token,
+                expires_at,
+                credential_scope,
+            },
+        );
     }
 
     pub(crate) async fn cached_access_token(&self, user_id: &str) -> Option<Zeroizing<String>> {
@@ -355,9 +382,44 @@ impl GoogleDriveState {
         &self,
         user_id: &str,
     ) -> std::result::Result<Zeroizing<String>, GoogleDriveOAuthError> {
+        self.scoped_access_token_for_user(user_id)
+            .await
+            .map(|scoped| scoped.token)
+    }
+
+    pub(crate) async fn scoped_access_token_for_user(
+        &self,
+        user_id: &str,
+    ) -> std::result::Result<ScopedAccessToken, GoogleDriveOAuthError> {
         let lifecycle = self.lifecycle_lock_for_user(user_id);
         let _guard = lifecycle.lock().await;
         self.access_token_for_user_locked(user_id).await
+    }
+
+    /// Uploads evidence a credential failure outside the OAuth lifecycle.
+    /// Compare and apply under one lifecycle lock: a picker reconnect that
+    /// lands while the transfer was in flight must not be disabled by the
+    /// superseded credential's late failure.
+    pub(crate) async fn set_requires_reconnect_if_credential_current(
+        &self,
+        user_id: &str,
+        expected_scope: Option<&str>,
+    ) {
+        let Some(expected_scope) = expected_scope else {
+            return;
+        };
+        let lifecycle = self.lifecycle_lock_for_user(user_id);
+        let _guard = lifecycle.lock().await;
+        let credential_is_current = match self.credentials.get_refresh_token(user_id).await {
+            Ok(Some(refresh_token)) => credential_scope(&refresh_token) == expected_scope,
+            _ => false,
+        };
+        if credential_is_current {
+            self.requires_reconnect_by_user
+                .lock()
+                .await
+                .insert(user_id.to_string());
+        }
     }
 
     /// Quarantine flag: set when a disconnect's credential cleanup failed
@@ -376,6 +438,16 @@ impl GoogleDriveState {
         user_id: &str,
         expired_access_token: &str,
     ) -> std::result::Result<Zeroizing<String>, GoogleDriveOAuthError> {
+        self.scoped_refresh_access_token_after_expiry(user_id, expired_access_token)
+            .await
+            .map(|scoped| scoped.token)
+    }
+
+    pub(crate) async fn scoped_refresh_access_token_after_expiry(
+        &self,
+        user_id: &str,
+        expired_access_token: &str,
+    ) -> std::result::Result<ScopedAccessToken, GoogleDriveOAuthError> {
         let lifecycle = self.lifecycle_lock_for_user(user_id);
         let _guard = lifecycle.lock().await;
         // Same quarantine as access_token_for_user_locked: the early
@@ -390,7 +462,10 @@ impl GoogleDriveState {
                 if cached.token.as_str() != expired_access_token
                     && access_token_is_reusable(cached.expires_at, Instant::now())
                 {
-                    return Ok(Zeroizing::new(cached.token.to_string()));
+                    return Ok(ScopedAccessToken {
+                        token: Zeroizing::new(cached.token.to_string()),
+                        credential_scope: cached.credential_scope.clone(),
+                    });
                 }
             }
             cache.remove(user_id);
@@ -401,7 +476,7 @@ impl GoogleDriveState {
     async fn access_token_for_user_locked(
         &self,
         user_id: &str,
-    ) -> std::result::Result<Zeroizing<String>, GoogleDriveOAuthError> {
+    ) -> std::result::Result<ScopedAccessToken, GoogleDriveOAuthError> {
         // Quarantine: a disconnect whose credential cleanup failed left a
         // possibly-live refresh token behind while its revocation is still
         // pending or failed. Neither a cached access token nor a refresh
@@ -415,7 +490,10 @@ impl GoogleDriveState {
             let cache = self.access_tokens_by_user.lock().await;
             if let Some(cached) = cache.get(user_id) {
                 if access_token_is_reusable(cached.expires_at, Instant::now()) {
-                    return Ok(Zeroizing::new(cached.token.to_string()));
+                    return Ok(ScopedAccessToken {
+                        token: Zeroizing::new(cached.token.to_string()),
+                        credential_scope: cached.credential_scope.clone(),
+                    });
                 }
             }
         }
@@ -471,6 +549,10 @@ impl GoogleDriveState {
             self.access_tokens_by_user.lock().await.remove(user_id);
             return Err(GoogleDriveOAuthError::InvalidResponse);
         };
+        let current_credential_scope = replacement_refresh_token
+            .as_ref()
+            .map(|replacement| credential_scope(replacement.trim()))
+            .unwrap_or_else(|| credential_scope(&refresh_token));
         if let Some(replacement) = replacement_refresh_token {
             self.credentials
                 .set_refresh_token(user_id, Zeroizing::new(replacement.trim().to_string()))
@@ -481,10 +563,14 @@ impl GoogleDriveState {
             user_id,
             Zeroizing::new(access_token.to_string()),
             expires_at,
+            Some(current_credential_scope.clone()),
         )
         .await;
         self.set_requires_reconnect(user_id, false).await;
-        Ok(access_token)
+        Ok(ScopedAccessToken {
+            token: access_token,
+            credential_scope: Some(current_credential_scope),
+        })
     }
 
     pub(crate) async fn connection_state_for_user(
@@ -569,13 +655,13 @@ impl GoogleDriveState {
         let lifecycle = self.lifecycle_lock_for_user(user_id);
         let _guard = lifecycle.lock().await;
         let access_token = self.access_token_for_user_locked(user_id).await?;
-        match request.execute(&access_token).await {
+        match request.execute(access_token.token.as_str()).await {
             Ok(value) => Ok(value),
             Err(AuthorizedDriveRequestError::Request(error)) => Err(error),
             Err(AuthorizedDriveRequestError::TokenExpired) => {
                 self.access_tokens_by_user.lock().await.remove(user_id);
                 let replacement = self.access_token_for_user_locked(user_id).await?;
-                match request.execute(&replacement).await {
+                match request.execute(replacement.token.as_str()).await {
                     Ok(value) => Ok(value),
                     Err(AuthorizedDriveRequestError::Request(error)) => Err(error),
                     Err(AuthorizedDriveRequestError::TokenExpired) => {

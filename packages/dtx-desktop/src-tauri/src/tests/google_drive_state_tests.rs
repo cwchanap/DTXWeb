@@ -41,6 +41,72 @@ async fn state_keeps_cached_access_tokens_isolated_by_authenticated_user() {
 }
 
 #[tokio::test]
+async fn reconnect_marker_applies_only_while_the_failed_credential_is_current() {
+    let data_dir = tempdir().expect("data dir");
+    let state = GoogleDriveState::with_adapters(
+        Arc::new(InMemoryGoogleDriveCredentialStore::default()),
+        Arc::new(UnavailableDriveMetadataClient),
+        Arc::new(GoogleDriveSettingsStore::new(data_dir.path().to_path_buf())),
+    );
+    state
+        .credentials
+        .set_refresh_token("user-1", Zeroizing::new("old-refresh".to_string()))
+        .await
+        .expect("old credential");
+    state.cache_access_token("user-1", "old-access").await;
+    let scoped = state
+        .scoped_access_token_for_user("user-1")
+        .await
+        .expect("scoped cached token");
+    let failed_scope = scoped.credential_scope.clone();
+
+    // Same credential: the upload failure remains valid reconnect evidence.
+    state
+        .set_requires_reconnect_if_credential_current("user-1", failed_scope.as_deref())
+        .await;
+    assert!(
+        state
+            .connection_state_for_user("user-1")
+            .await
+            .requires_reconnect
+    );
+
+    // A replacement credential then reconnects successfully. The delayed
+    // failure scoped to old-refresh must not disable that connection.
+    state
+        .credentials
+        .set_refresh_token("user-1", Zeroizing::new("replacement-refresh".to_string()))
+        .await
+        .expect("replacement credential");
+    state.set_requires_reconnect("user-1", false).await;
+    state
+        .set_requires_reconnect_if_credential_current("user-1", failed_scope.as_deref())
+        .await;
+    assert!(
+        !state
+            .connection_state_for_user("user-1")
+            .await
+            .requires_reconnect
+    );
+
+    // No current credential is also not a match for the stale failure.
+    state
+        .credentials
+        .delete_refresh_token("user-1")
+        .await
+        .expect("delete credential");
+    state
+        .set_requires_reconnect_if_credential_current("user-1", failed_scope.as_deref())
+        .await;
+    assert!(
+        !state
+            .connection_state_for_user("user-1")
+            .await
+            .requires_reconnect
+    );
+}
+
+#[tokio::test]
 async fn logout_clear_removes_only_volatile_drive_state_and_visible_operations() {
     let data_dir = tempdir().expect("data dir");
     let credentials = Arc::new(InMemoryGoogleDriveCredentialStore::default());

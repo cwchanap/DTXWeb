@@ -217,6 +217,16 @@ pub(crate) fn logout_env_lock() -> &'static std::sync::Mutex<()> {
     LOCK.get_or_init(|| std::sync::Mutex::new(()))
 }
 
+/// Process-wide guard for tests that read or mutate `HOME`. Preferences and
+/// song-export tests live in different modules but share one process, so
+/// module-local locks cannot prevent one test's temporary HOME leaking into
+/// another test's dirs-based path resolution or restore ordering.
+#[cfg(test)]
+pub(crate) fn home_env_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
 #[cfg(test)]
 #[path = "tests/lib_tests.rs"]
 mod tests;

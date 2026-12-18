@@ -816,6 +816,7 @@ impl GoogleDriveState {
         {
             return Err(GoogleDriveOAuthError::Canceled);
         }
+        let credential_scope = super::credential_scope(tokens.refresh_token.as_str());
         persist_validated_connection(
             &self.credentials,
             self.settings.as_ref(),
@@ -828,8 +829,13 @@ impl GoogleDriveState {
             user_id.to_string(),
             super::drive_client::PublicPermissionStatus::Public,
         );
-        self.cache_access_token_until_locked(user_id, tokens.access_token, expires_at)
-            .await;
+        self.cache_access_token_until_locked(
+            user_id,
+            tokens.access_token,
+            expires_at,
+            Some(credential_scope),
+        )
+        .await;
         self.set_requires_reconnect(user_id, false).await;
         Ok(self.connection_state_for_user(user_id).await)
     }

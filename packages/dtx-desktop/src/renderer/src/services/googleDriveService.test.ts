@@ -1008,12 +1008,158 @@ describe('googleDriveService', () => {
 			revocationConfirmed: false,
 			localErrorCode: 'LOCAL_STATE'
 		});
+		mockHost.getGoogleDriveConnectionState.mockResolvedValue({ connected: false });
 		await first;
 		expect(get(googleDriveStore).revocationUnconfirmed).toBe(false);
 		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
 		expect(get(googleDriveStore).connection).toEqual({ connected: false });
-		// Both disconnects natively succeeded — no reconciliation read.
-		expect(mockHost.getGoogleDriveConnectionState).not.toHaveBeenCalled();
+		// The older successful disconnect completed after the newest result:
+		// even though both operations are disconnects, native-completion order
+		// is no longer certain, so one current read reconciles the outcome.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(mockHost.getGoogleDriveConnectionState).toHaveBeenCalledOnce();
+	});
+
+	it('reconciles native state when an older successful mutation completes after the newest result', async () => {
+		// connect (older) and change-folder (newer) overlap. The newer result
+		// applies first, but the older native write finishes afterwards and may
+		// own native state even though its renderer response is generation-stale.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		const deferred = <T>() => {
+			let resolve!: (value: T) => void;
+			const promise = new Promise<T>((res) => {
+				resolve = res;
+			});
+			return { promise, resolve };
+		};
+		const connect = deferred<{ connected: boolean; folder: { id: string; name: string } }>();
+		const change = deferred<{ connected: boolean; folder: { id: string; name: string } }>();
+		mockHost.connectGoogleDriveAndChooseFolder.mockReturnValue(connect.promise);
+		mockHost.changeGoogleDriveFolder.mockReturnValue(change.promise);
+		const newerFolder = { connected: true, folder: { id: 'new', name: 'New' } };
+		const olderFolder = { connected: true, folder: { id: 'old', name: 'Old' } };
+		mockHost.getGoogleDriveConnectionState.mockResolvedValue(olderFolder);
+
+		const connecting = googleDriveService.connectAndChooseFolder();
+		const changing = googleDriveService.changeFolder();
+		change.resolve(newerFolder);
+		await changing;
+		expect(get(googleDriveStore).connection).toEqual(newerFolder);
+
+		connect.resolve(olderFolder);
+		await connecting;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(mockHost.getGoogleDriveConnectionState).toHaveBeenCalledOnce();
+		expect(get(googleDriveStore).connection).toEqual(olderFolder);
+	});
+
+	it('reconciles when a newer recheck succeeds before an older disconnect finishes', async () => {
+		// Exact native-completion inversion: recheck owns the newer renderer
+		// generation and applies Connected first, but the older disconnect is
+		// the later native mutation and must be recovered by a current read.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		const deferred = <T>() => {
+			let resolve!: (value: T) => void;
+			const promise = new Promise<T>((res) => {
+				resolve = res;
+			});
+			return { promise, resolve };
+		};
+		const disconnect = deferred<{
+			connection: { connected: boolean };
+			revocationUnconfirmed: boolean;
+			revocationConfirmed: boolean;
+		}>();
+		const recheck = deferred<{ connected: boolean; folder: { id: string; name: string } }>();
+		mockHost.disconnectGoogleDrive.mockReturnValue(disconnect.promise);
+		mockHost.recheckGoogleDriveSharing.mockReturnValue(recheck.promise);
+		mockHost.getGoogleDriveConnectionState.mockResolvedValue({ connected: false });
+		const connected = { connected: true, folder: { id: 'folder', name: 'Exports' } };
+
+		const disconnecting = googleDriveService.disconnect();
+		const rechecking = googleDriveService.recheckSharing();
+		recheck.resolve(connected);
+		await rechecking;
+		expect(get(googleDriveStore).connection).toEqual(connected);
+
+		disconnect.resolve({
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true
+		});
+		await disconnecting;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(mockHost.getGoogleDriveConnectionState).toHaveBeenCalledOnce();
+		expect(get(googleDriveStore).connection).toEqual({ connected: false });
+	});
+
+	it('keeps a reconciliation obligation across a failed action and applies reconnect evidence', async () => {
+		// A successful reconnect hidden by a newer failure creates an obligation.
+		// The first read is made inert by a later disconnect; when that disconnect
+		// also fails, the obligation must survive and retry instead of vanishing.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		googleDriveStore.setDisconnectIfCurrent(googleDriveStore.beginConnectionRequest(), {
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		const deferred = <T>() => {
+			let resolve!: (value: T) => void;
+			let reject!: (error?: unknown) => void;
+			const promise = new Promise<T>((res, rej) => {
+				resolve = res;
+				reject = rej;
+			});
+			return { promise, resolve, reject };
+		};
+		const connect = deferred<{ connected: boolean; folder: { id: string; name: string } }>();
+		const change = deferred<{ connected: boolean }>();
+		const disconnect = deferred<{
+			connection: { connected: boolean };
+			revocationUnconfirmed: boolean;
+			revocationConfirmed: boolean;
+		}>();
+		const reads: Array<ReturnType<typeof deferred<{ connected: boolean }>>> = [];
+		mockHost.connectGoogleDriveAndChooseFolder.mockReturnValue(connect.promise);
+		mockHost.changeGoogleDriveFolder.mockReturnValue(change.promise);
+		mockHost.disconnectGoogleDrive.mockReturnValue(disconnect.promise);
+		mockHost.getGoogleDriveConnectionState.mockImplementation(() => {
+			const read = deferred<{ connected: boolean }>();
+			reads.push(read);
+			return read.promise;
+		});
+		const connected = { connected: true, folder: { id: 'reconnected', name: 'Exports' } };
+
+		const connecting = googleDriveService.connectAndChooseFolder();
+		const changing = googleDriveService.changeFolder();
+		change.reject('CANCELED');
+		connect.resolve(connected);
+		await changing;
+		await connecting;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(reads).toHaveLength(1);
+
+		// The first read is in flight when the disconnect starts, so its result is
+		// generation-inert and cannot satisfy the obligation.
+		const disconnecting = googleDriveService.disconnect();
+		reads[0].resolve({ connected: true });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(reads).toHaveLength(1);
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(true);
+
+		disconnect.reject('CANCELED');
+		await disconnecting;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(reads).toHaveLength(2);
+
+		reads[1].resolve({ connected: true });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(get(googleDriveStore).connection).toEqual({ connected: true });
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(false);
+		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
 	});
 
 	it('treats a successful change-folder as the reconnect: clears warnings and suppresses older disconnect evidence', async () => {

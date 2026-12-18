@@ -23,9 +23,10 @@ function createSimFileStore() {
 	return {
 		subscribe,
 
-		// Set loading state
+		// Set loading state. Starting a fetch clears the previous error;
+		// finishing one must not erase an error a concurrent fetch just set.
 		setLoading: (isLoading: boolean) => {
-			update((state) => ({ ...state, isLoading, error: null }));
+			update((state) => ({ ...state, isLoading, error: isLoading ? null : state.error }));
 		},
 
 		// Set error state

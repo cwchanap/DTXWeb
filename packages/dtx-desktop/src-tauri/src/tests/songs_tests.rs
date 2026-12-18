@@ -820,6 +820,9 @@ impl Drop for HomeEnvGuard {
 #[test]
 fn resolve_export_directory_expands_tilde_and_defaults_to_downloads() {
     let temp = tempdir().expect("tempdir");
+    let _lock = crate::home_env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     // `_guard` restores HOME on drop — even if an assertion below panics.
     let _guard = HomeEnvGuard::replace(temp.path());
 

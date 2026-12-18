@@ -238,24 +238,35 @@ const saveAndUpload = async (request: SaveAndUploadRequest): Promise<SongSaveOut
 // different accounts can never overwrite or block each other's entries.
 const currentAuthOwnerId = (): string => String(get(authStore).user?.id ?? '');
 
+type ConnectionMutationKind = 'connect' | 'change-folder' | 'recheck-sharing' | 'disconnect';
+type StateChangingMutationOutcome = 'reconnect' | 'disconnect';
+
 type PendingScope = {
 	count: number;
 	// Outcome of the highest-generation mutation that has settled in this
-	// scope. When the scope drains, reconciliation is scheduled only when
-	// that newest mutation failed natively AND at least one mutation in
-	// the same overlapping scope succeeded — the success may have changed
-	// native state without its renderer result surviving generation
-	// ordering. Standalone failures and all-failure groups reconcile
-	// nothing: their visible error/verification state is already honest.
+	// scope. Generation order expresses renderer intent, not native
+	// completion order, so settlement also tracks whether a lower-generation
+	// success completed after that newest-generation result.
 	settledGeneration: number;
 	settledSucceeded: boolean;
+	succeededAfterNewestGeneration: boolean;
 	// Whether ANY mutation in this scope resolved its native call
 	// successfully — tracked independently of generation ordering.
 	hadSuccessfulMutation: boolean;
+	// Last successful state-changing mutation in native-completion (promise
+	// settlement) order. Recheck-sharing validates but does not change the
+	// connection, so it never supersedes reconnect evidence.
+	lastSuccessfulStateChange: StateChangingMutationOutcome | null;
+};
+
+type ReconciliationObligation = {
+	reconnectEvidence: boolean;
+	readInFlight: boolean;
 };
 
 const pendingScopes = new Map<string, PendingScope>();
 const activeDisconnects = new Map<string, { generation: number; promise: Promise<void> }>();
+const reconciliationObligations = new Map<string, ReconciliationObligation>();
 
 const pendingScopeKey = (ownerId: string, epoch: number): string => `${ownerId}\0${epoch}`;
 
@@ -269,7 +280,9 @@ const beginPendingMutation = (ownerId: string, epoch: number): void => {
 			count: 1,
 			settledGeneration: -1,
 			settledSucceeded: true,
-			hadSuccessfulMutation: false
+			succeededAfterNewestGeneration: false,
+			hadSuccessfulMutation: false,
+			lastSuccessfulStateChange: null
 		});
 	}
 };
@@ -277,11 +290,81 @@ const beginPendingMutation = (ownerId: string, epoch: number): void => {
 const hasPendingMutation = (ownerId: string, epoch: number): boolean =>
 	(pendingScopes.get(pendingScopeKey(ownerId, epoch))?.count ?? 0) > 0;
 
+const mutationStateChange = (kind: ConnectionMutationKind): StateChangingMutationOutcome | null => {
+	if (kind === 'connect' || kind === 'change-folder') return 'reconnect';
+	if (kind === 'disconnect') return 'disconnect';
+	return null;
+};
+
+const upsertReconciliationObligation = (
+	ownerId: string,
+	epoch: number,
+	stateChange: StateChangingMutationOutcome | null
+): void => {
+	const key = pendingScopeKey(ownerId, epoch);
+	const existing = reconciliationObligations.get(key);
+	// A newer successful state change replaces the evidence basis entirely:
+	// reconnect evidence is valid only while the reconnect remains the latest
+	// successful connection mutation. Scopes without a state change preserve
+	// an existing obligation because nothing superseded it.
+	const reconnectEvidence = stateChange
+		? stateChange === 'reconnect'
+		: (existing?.reconnectEvidence ?? false);
+	if (existing) {
+		existing.reconnectEvidence = reconnectEvidence;
+	} else {
+		reconciliationObligations.set(key, { reconnectEvidence, readInFlight: false });
+	}
+};
+
+const clearReconciliationObligation = (ownerId: string, epoch: number): void => {
+	reconciliationObligations.delete(pendingScopeKey(ownerId, epoch));
+};
+
+const queueReconciliationAttempt = (ownerId: string, epoch: number): void => {
+	queueMicrotask(() => {
+		void attemptReconciliation(ownerId, epoch);
+	});
+};
+
+const attemptReconciliation = async (ownerId: string, epoch: number): Promise<void> => {
+	const key = pendingScopeKey(ownerId, epoch);
+	const obligation = reconciliationObligations.get(key);
+	if (!obligation || obligation.readInFlight) return;
+	if (currentAuthOwnerId() !== ownerId || googleDriveStore.captureResetEpoch() !== epoch) {
+		reconciliationObligations.delete(key);
+		return;
+	}
+	// A mutation now owns state. Keep the obligation rather than erasing it;
+	// settlement of that mutation queues another attempt.
+	if (hasPendingMutation(ownerId, epoch)) return;
+
+	obligation.readInFlight = true;
+	const reconnectEvidence = obligation.reconnectEvidence;
+	try {
+		const { applied } = await refreshConnectionImpl({ reconnectEvidence });
+		if (
+			applied &&
+			currentAuthOwnerId() === ownerId &&
+			googleDriveStore.captureResetEpoch() === epoch &&
+			reconciliationObligations.get(key) === obligation
+		) {
+			reconciliationObligations.delete(key);
+		}
+	} finally {
+		obligation.readInFlight = false;
+		if (currentAuthOwnerId() !== ownerId || googleDriveStore.captureResetEpoch() !== epoch) {
+			reconciliationObligations.delete(key);
+		}
+	}
+};
+
 const settlePendingMutation = (
 	ownerId: string,
 	epoch: number,
 	generation: number,
-	nativeSucceeded: boolean
+	nativeSucceeded: boolean,
+	kind: ConnectionMutationKind
 ): void => {
 	const key = pendingScopeKey(ownerId, epoch);
 	const scope = pendingScopes.get(key);
@@ -289,49 +372,79 @@ const settlePendingMutation = (
 	if (generation > scope.settledGeneration) {
 		scope.settledGeneration = generation;
 		scope.settledSucceeded = nativeSucceeded;
+		// Ordering is relative to the FINAL highest generation. If a newer
+		// generation settles later, earlier lower-generation completions are
+		// before it by definition and no longer count as out-of-order.
+		scope.succeededAfterNewestGeneration = false;
+	} else if (nativeSucceeded) {
+		// This lower-generation success reached native completion after the
+		// newest-generation result. Its renderer result is generation-inert,
+		// but native state may now belong to it rather than to the applied
+		// newest-generation mutation.
+		scope.succeededAfterNewestGeneration = true;
 	}
 	scope.hadSuccessfulMutation ||= nativeSucceeded;
+	const stateChange = mutationStateChange(kind);
+	if (nativeSucceeded && stateChange) {
+		scope.lastSuccessfulStateChange = stateChange;
+	}
 	scope.count -= 1;
 	if (scope.count > 0) return;
 	pendingScopes.delete(key);
-	if (scope.settledSucceeded || !scope.hadSuccessfulMutation) return;
-	// The newest settled mutation failed natively while another
-	// overlapping mutation succeeded: the success may have changed native
-	// state without its renderer result surviving generation ordering, so
-	// reconcile once against native truth. The microtask guard re-checks
-	// owner and reset epoch so a session change between scheduling and
-	// execution makes it a no-op; refreshConnection itself re-checks for
-	// newly pending mutations, and the read sequence makes duplicate
-	// scheduled reads harmless.
-	queueMicrotask(() => {
-		if (currentAuthOwnerId() !== ownerId) return;
-		if (googleDriveStore.captureResetEpoch() !== epoch) return;
-		void googleDriveService.refreshConnection();
-	});
+	const shouldReconcile =
+		scope.succeededAfterNewestGeneration ||
+		(!scope.settledSucceeded && scope.hadSuccessfulMutation);
+	if (shouldReconcile) {
+		upsertReconciliationObligation(ownerId, epoch, scope.lastSuccessfulStateChange);
+	}
+	// Retry an outstanding obligation when a mutation scope drains. A failed
+	// mutation does not erase it, while an authoritative applied result clears
+	// it in the mutation path itself.
+	if (reconciliationObligations.has(key)) queueReconciliationAttempt(ownerId, epoch);
+};
+
+type RefreshConnectionImplResult = {
+	connection: GoogleDriveConnectionState | null;
+	applied: boolean;
+};
+
+const refreshConnectionImpl = async (
+	options: { reconnectEvidence?: boolean } = {}
+): Promise<RefreshConnectionImplResult> => {
+	const ownerId = currentAuthOwnerId();
+	const epoch = googleDriveStore.captureResetEpoch();
+	// A same-scope mutation in flight owns state and error reporting —
+	// a read must not queue behind it or race its result. The mutation
+	// itself reports the outcome; returning null is the honest answer.
+	if (hasPendingMutation(ownerId, epoch)) return { connection: null, applied: false };
+	// Reads take a token pinning the read sequence and the CURRENT
+	// mutation generation — never claiming one. Any mutation or reset
+	// that begins while this read is in flight bumps the generation and
+	// makes the result inert, and only the newest concurrent read can apply.
+	const token = googleDriveStore.beginConnectionRead();
+	try {
+		const connection = await desktopHost.getGoogleDriveConnectionState();
+		const applied = googleDriveStore.setConnectionIfReadCurrent(
+			token,
+			connection,
+			options.reconnectEvidence ? 'connect' : 'refresh'
+		);
+		return { connection, applied };
+	} catch (error) {
+		googleDriveStore.setErrorIfReadCurrent(token, connectionErrorCode(error));
+		return { connection: null, applied: false };
+	}
 };
 
 export const googleDriveService = {
 	refreshConnection: async (): Promise<GoogleDriveConnectionState | null> => {
 		const ownerId = currentAuthOwnerId();
 		const epoch = googleDriveStore.captureResetEpoch();
-		// A same-scope mutation in flight owns state and error reporting —
-		// a read must not queue behind it or race its result. The mutation
-		// itself reports the outcome; returning null is the honest answer.
-		if (hasPendingMutation(ownerId, epoch)) return null;
-		// Reads take a token pinning the read sequence and the CURRENT
-		// mutation generation — never claiming one. Any mutation or reset
-		// that begins while this read is in flight bumps the generation and
-		// makes the result inert; a newer concurrent read supersedes it on
-		// the read sequence.
-		const token = googleDriveStore.beginConnectionRead();
-		try {
-			const connection = await desktopHost.getGoogleDriveConnectionState();
-			googleDriveStore.setConnectionIfReadCurrent(token, connection);
-			return connection;
-		} catch (error) {
-			googleDriveStore.setErrorIfReadCurrent(token, connectionErrorCode(error));
-			return null;
-		}
+		const result = await refreshConnectionImpl();
+		// Any current read — not only the scheduler's own attempt — satisfies
+		// the reconciliation obligation for this owner/session.
+		if (result.applied) clearReconciliationObligation(ownerId, epoch);
+		return result.connection;
 	},
 	connectAndChooseFolder: async (): Promise<GoogleDriveConnectionState | null> => {
 		const generation = googleDriveStore.beginConnectionRequest();
@@ -342,13 +455,15 @@ export const googleDriveService = {
 		try {
 			const connection = await desktopHost.connectGoogleDriveAndChooseFolder();
 			nativeSucceeded = true;
-			googleDriveStore.setConnectionIfCurrent(generation, connection, 'connect');
+			if (googleDriveStore.setConnectionIfCurrent(generation, connection, 'connect')) {
+				clearReconciliationObligation(ownerId, epoch);
+			}
 			return connection;
 		} catch (error) {
 			googleDriveStore.setErrorIfCurrent(generation, connectionErrorCode(error));
 			return null;
 		} finally {
-			settlePendingMutation(ownerId, epoch, generation, nativeSucceeded);
+			settlePendingMutation(ownerId, epoch, generation, nativeSucceeded, 'connect');
 		}
 	},
 	changeFolder: async (): Promise<GoogleDriveConnectionState | null> => {
@@ -360,13 +475,15 @@ export const googleDriveService = {
 		try {
 			const connection = await desktopHost.changeGoogleDriveFolder();
 			nativeSucceeded = true;
-			googleDriveStore.setConnectionIfCurrent(generation, connection, 'change-folder');
+			if (googleDriveStore.setConnectionIfCurrent(generation, connection, 'change-folder')) {
+				clearReconciliationObligation(ownerId, epoch);
+			}
 			return connection;
 		} catch (error) {
 			googleDriveStore.setErrorIfCurrent(generation, connectionErrorCode(error));
 			return null;
 		} finally {
-			settlePendingMutation(ownerId, epoch, generation, nativeSucceeded);
+			settlePendingMutation(ownerId, epoch, generation, nativeSucceeded, 'change-folder');
 		}
 	},
 	recheckSharing: async (): Promise<GoogleDriveConnectionState | null> => {
@@ -378,13 +495,17 @@ export const googleDriveService = {
 		try {
 			const connection = await desktopHost.recheckGoogleDriveSharing();
 			nativeSucceeded = true;
-			googleDriveStore.setConnectionIfCurrent(generation, connection, 'recheck-sharing');
+			if (
+				googleDriveStore.setConnectionIfCurrent(generation, connection, 'recheck-sharing')
+			) {
+				clearReconciliationObligation(ownerId, epoch);
+			}
 			return connection;
 		} catch (error) {
 			googleDriveStore.setErrorIfCurrent(generation, connectionErrorCode(error));
 			return null;
 		} finally {
-			settlePendingMutation(ownerId, epoch, generation, nativeSucceeded);
+			settlePendingMutation(ownerId, epoch, generation, nativeSucceeded, 'recheck-sharing');
 		}
 	},
 	disconnect: async (): Promise<void> => {
@@ -426,7 +547,9 @@ export const googleDriveService = {
 				) {
 					googleDriveStore.recordDisconnectEvidence(generation, result);
 				}
-				googleDriveStore.setDisconnectIfCurrent(generation, result);
+				if (googleDriveStore.setDisconnectIfCurrent(generation, result)) {
+					clearReconciliationObligation(ownerId, epoch);
+				}
 			} catch (error) {
 				googleDriveStore.setErrorIfCurrent(generation, connectionErrorCode(error));
 			}
@@ -435,7 +558,7 @@ export const googleDriveService = {
 		try {
 			await run;
 		} finally {
-			settlePendingMutation(ownerId, epoch, generation, nativeSucceeded);
+			settlePendingMutation(ownerId, epoch, generation, nativeSucceeded, 'disconnect');
 			if (activeDisconnects.get(ownerId)?.promise === run) {
 				activeDisconnects.delete(ownerId);
 			}

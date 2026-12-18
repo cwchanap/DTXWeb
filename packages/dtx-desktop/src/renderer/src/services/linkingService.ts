@@ -376,6 +376,12 @@ export const isDefinitiveCatalogOwnershipError = (error: unknown): boolean => {
 	return /^(?:FORBIDDEN|NOT_FOUND)(?::|\b)/.test(message.trimStart());
 };
 
+/** True only when the catalog row itself is gone (not merely non-owned). */
+export const isCatalogRecordMissingError = (error: unknown): boolean => {
+	const message = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+	return /^NOT_FOUND(?::|\b)/.test(message.trimStart());
+};
+
 /**
  * Parses a user-supplied Drive folder ID or recognized Drive URL into a
  * bare folder ID (same shapes the API accepts). Pure string handling —
@@ -536,9 +542,16 @@ const confirmCandidateImpl = async (
 
 const unlinkDriveFolderImpl = async (
 	node: Pick<TreeNode, 'path' | 'linkedSimFileId'>,
-	options: { retainLocal?: boolean; localOnly?: boolean } = {}
+	options: { retainLocal?: boolean; localOnly?: boolean; catalogRecordMissing?: boolean } = {}
 ): Promise<
-	'removed' | 'absent' | 'changed' | 'server-failed' | 'device-failed' | 'retained' | 'stale'
+	| 'removed'
+	| 'absent'
+	| 'changed'
+	| 'server-failed'
+	| 'device-failed'
+	| 'retained'
+	| 'stale'
+	| 'missing-record'
 > => {
 	const simfileId = node.linkedSimFileId ? String(node.linkedSimFileId) : null;
 	if (!simfileId) return 'device-failed';
@@ -546,6 +559,7 @@ const unlinkDriveFolderImpl = async (
 	// during the server unlink must not delete the new scope's entry.
 	const expected = currentExpectedScope();
 	const generation = captureScopeGeneration();
+	let catalogRecordMissing = options.catalogRecordMissing === true;
 	// Re-verified after EVERY await, before any store/tree update. The
 	// generation catches an A→B→A switch that restores the same values.
 	const scopeStillCurrent = () => {
@@ -567,6 +581,7 @@ const unlinkDriveFolderImpl = async (
 			}
 			// Non-owned or deleted catalog record: there is no owned server
 			// source to clear, so continue to device-only removal below.
+			catalogRecordMissing ||= isCatalogRecordMissingError(error);
 		}
 		if (!scopeStillCurrent()) return 'stale';
 		// Server association cleared: cached validation display data
@@ -574,6 +589,10 @@ const unlinkDriveFolderImpl = async (
 		forgetOwnerValidation(expected.ownerId, simfileId);
 	}
 	if (options.retainLocal) {
+		// R2-only retention points at an existing catalog record. When that
+		// record is already gone there is nothing to retain, so stop before
+		// writing the device id: the user must explicitly opt into removal.
+		if (catalogRecordMissing) return 'missing-record';
 		// Persist the scoped device id BEFORE reporting retention: a
 		// server-restored (in-memory-only) link otherwise vanishes on
 		// reload instead of surviving as the retained R2-only link.
@@ -1278,6 +1297,8 @@ export const linkingService = {
 	 * owner/workspace switched (value- or generation-wise) while an await
 	 * was in flight — no store/tree state may change under the new view.
 	 * 'server-failed' (server unlink failed; local link untouched) and
+	 * 'missing-record' (retention was requested for an already-deleted
+	 * catalog record; nothing changed, so the user can opt into removal) and
 	 * 'device-failed' (server unlink succeeded; this device's entry could
 	 * not be updated/retained) are distinct so callers surface the right
 	 * failure and keep the selection either way. 'busy' means a link
@@ -1287,7 +1308,7 @@ export const linkingService = {
 	 */
 	unlinkDriveFolder: async (
 		node: Pick<TreeNode, 'path' | 'linkedSimFileId'>,
-		options: { retainLocal?: boolean; localOnly?: boolean } = {}
+		options: { retainLocal?: boolean; localOnly?: boolean; catalogRecordMissing?: boolean } = {}
 	): Promise<
 		| 'removed'
 		| 'absent'
@@ -1296,6 +1317,7 @@ export const linkingService = {
 		| 'device-failed'
 		| 'retained'
 		| 'stale'
+		| 'missing-record'
 		| 'busy'
 	> => {
 		const release = tryBeginLinkOperation(node.path);

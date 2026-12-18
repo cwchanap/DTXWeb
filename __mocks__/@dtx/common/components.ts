@@ -4,12 +4,10 @@ import { vi } from 'vitest';
 export { default as Button } from '../../../packages/common/src/lib/components/Button.svelte';
 export { default as Modal } from '../../../packages/common/src/lib/components/Modal.svelte';
 
-export const UploadedAssetFiles = vi.fn().mockImplementation(function (this: unknown) {
-	// ponytail: vitest 4+ constructable-mock rule — mocked as `new`-ed Svelte component
-	Object.assign(this, {
-		uploadSelectedFiles: vi.fn().mockResolvedValue(undefined)
-	});
-});
+// Svelte 5 invokes components as functions; the mock returns the imperative API.
+export const UploadedAssetFiles = vi.fn().mockImplementation(() => ({
+	uploadSelectedFiles: vi.fn().mockResolvedValue(undefined)
+}));
 
 export const ChartDetail = vi.fn();
 export const MainTab = vi.fn();

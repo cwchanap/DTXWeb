@@ -3,15 +3,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::sync::Arc;
 use std::sync::Barrier;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use tempfile::TempDir;
 
 /// Singleton mutex serializing tests that mutate the process-global `HOME`
 /// env var. Without this, parallel test runs race: one test's `set_var` is
 /// visible to another test's `dirs::home_dir()` call, producing flaky failures.
 fn home_env_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
+    crate::home_env_lock()
 }
 
 /// RAII guard that restores the `HOME` environment variable on drop,

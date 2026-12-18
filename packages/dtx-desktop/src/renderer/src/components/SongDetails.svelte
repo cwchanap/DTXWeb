@@ -28,6 +28,7 @@
 		UpdateSimfileRecordInput
 	} from '$lib/lib/generated/native-api-contracts';
 	import {
+		isCatalogRecordMissingError,
 		isDefinitiveCatalogOwnershipError,
 		linkingService,
 		parseDriveFolderIdOrUrl,
@@ -355,6 +356,9 @@
 	// source (`null`). A failed lookup leaves this null: it must never be
 	// mistaken for confirmed-null and bypass the server unlink.
 	let driveBackupNullKey = $state<string | null>(null);
+	// Set only when the definitive NOT_FOUND proof belongs to the current
+	// backup scope; retention is impossible for a deleted catalog record.
+	let driveBackupMissingKey = $state<string | null>(null);
 	let driveBackupError = $state<string | null>(null);
 	// Rejected user-action error (manual link/unlink), independent of the
 	// status-fetch error above: a recovery lookup succeeding must not
@@ -650,6 +654,7 @@
 			driveBackup = null;
 			driveBackupKey = null;
 			driveBackupNullKey = null;
+			driveBackupMissingKey = null;
 			driveBackupError = null;
 			backupActionError = null;
 			linkedModelErrorKey = null;
@@ -684,6 +689,7 @@
 		if (!sameKeyRefetch) {
 			driveBackupError = null;
 			backupActionError = null;
+			driveBackupMissingKey = null;
 		}
 		// Initiating scope: every commit below is discarded when the
 		// owner/workspace changed while the request was in flight.
@@ -694,7 +700,7 @@
 			currentOwnerId === requestOwnerId &&
 			currentWorkspacePath === requestWorkspacePath &&
 			song.path === path &&
-			String(song.linkedSimFileId) === simfileId;
+			currentLinkedSimfileIdForPath(path) === simfileId;
 		void (async () => {
 			try {
 				const info = await desktopHost.simfileDriveBackup(simfileId);
@@ -704,6 +710,7 @@
 				driveBackupKey = key;
 				driveBackupNullKey = info === null ? key : null;
 				confirmedNullSeq = info === null ? requestSeq : -1;
+				driveBackupMissingKey = null;
 				driveBackupError = null;
 			} catch (error) {
 				if (!stillScoped()) return;
@@ -715,6 +722,7 @@
 					driveBackupKey = key;
 					driveBackupNullKey = key;
 					confirmedNullSeq = requestSeq;
+					driveBackupMissingKey = isCatalogRecordMissingError(error) ? key : null;
 					driveBackupError = null;
 					return;
 				}
@@ -724,6 +732,7 @@
 				driveBackupKey = key;
 				driveBackupNullKey = null;
 				confirmedNullSeq = -1;
+				driveBackupMissingKey = null;
 				driveBackupError =
 					'Could not verify Drive backup status. Unlinking will be verified with the server.';
 			}
@@ -736,6 +745,18 @@
 					const result = await desktopHost.fetchCloudSong(simfileId);
 					if (!stillScoped()) return;
 					if (result.success && result.cloudSongData) {
+						// A fresher model for this same link can arrive while the
+						// fallback fetch is in flight; never overwrite it with
+						// this older response.
+						if (song.linkedSimFile) return;
+						const liveNode = liveLinkedNodeForPath(path);
+						if (
+							!liveNode ||
+							String(liveNode.linkedSimFileId ?? '') !== simfileId ||
+							liveNode.linkedSimFile
+						) {
+							return;
+						}
 						const model = result.cloudSongData as SimfileModel;
 						song = { ...song, linkedSimFile: model };
 						workspaceStore.setLinkedSimFileModel(path, simfileId, model);
@@ -791,7 +812,13 @@
 		try {
 			const outcome = await linkingService.unlinkDriveFolder(
 				{ path: targetPath, linkedSimFileId: simfileId },
-				{ retainLocal: retainLocalOnUnlink, localOnly }
+				{
+					retainLocal: retainLocalOnUnlink,
+					localOnly,
+					catalogRecordMissing:
+						backupFetchCurrentKey !== null &&
+						driveBackupMissingKey === backupFetchCurrentKey
+				}
 			);
 			// Scope or selection switched while the unlink was in flight:
 			// apply nothing (no error banner, no status/selection change)
@@ -802,6 +829,11 @@
 				currentWorkspacePath !== workspaceAtStart ||
 				!selectionStillCurrent()
 			) {
+				return;
+			}
+			if (outcome === 'missing-record') {
+				backupActionError =
+					'The cloud catalog record no longer exists, so its catalog link cannot be retained. Turn off the R2-only retention option and unlink again to remove this device’s link.';
 				return;
 			}
 			if (outcome === 'busy') {
@@ -822,6 +854,7 @@
 					: 'The Drive backup was removed, but this device’s link could not be updated.';
 				return;
 			}
+			driveBackupMissingKey = null;
 			driveBackup = null;
 			// Clear the selected song ONLY for removed/absent outcomes, and
 			// only when it still points at the unlinked id: 'changed' (new
@@ -1186,7 +1219,9 @@
 		) {
 			return;
 		}
-		if (result === 'changed') {
+		if (result === 'resolved') {
+			backupActionError = null;
+		} else if (result === 'changed') {
 			backupActionError =
 				'This song’s link changed while resolving the conflict. The newer link was kept; check the current state and try again.';
 		} else if (result === 'failed') {
@@ -1552,10 +1587,11 @@
 	};
 
 	const populateNextDisplayId = async (currentPath: string) => {
-		if (shouldSkipAutoPopulate(autoPopulateInFlightPaths, currentPath)) {
+		const ownerAtStart = currentOwnerId;
+		const requestKey = `${ownerAtStart}${String.fromCharCode(0)}${currentPath}`;
+		if (shouldSkipAutoPopulate(autoPopulateInFlightPaths, requestKey)) {
 			return;
 		}
-		const ownerAtStart = currentOwnerId;
 
 		// Restore cached value on revisit without re-fetching
 		const cachedId = getCachedDisplayId(autoPopulatedForPaths, currentPath);
@@ -1568,7 +1604,7 @@
 		}
 
 		// Mark path synchronously before async call to prevent duplicate IPC invocations
-		autoPopulateInFlightPaths.add(currentPath);
+		autoPopulateInFlightPaths.add(requestKey);
 
 		try {
 			const next = await simFileService.getNextDisplayId();
@@ -1597,7 +1633,7 @@
 			displayIdAutoPopulateError =
 				'Could not fetch the next display ID. You can enter it manually or retry.';
 		} finally {
-			autoPopulateInFlightPaths.delete(currentPath);
+			autoPopulateInFlightPaths.delete(requestKey);
 		}
 	};
 
@@ -2111,23 +2147,24 @@
 	// A restore/discovery landing while parsing is in flight still attaches the
 	// initiating path to an existing catalog record. Re-read the latest store
 	// state immediately before any create so we never duplicate that record.
-	const currentLinkedSimfileIdForPath = (path: string): string | null => {
-		if (!path) return null;
+	const liveLinkedNodeForPath = (path: string): TreeNode | null => {
+		if (!path) return song.path === path ? song : null;
 		const state = get(workspaceStore);
-		if (state.selectedSong?.path === path && state.selectedSong.linkedSimFileId) {
-			return String(state.selectedSong.linkedSimFileId);
-		}
-		const findInTree = (nodes: TreeNode[]): string | null => {
+		if (state.selectedSong?.path === path) return state.selectedSong;
+		const findInTree = (nodes: TreeNode[]): TreeNode | null => {
 			for (const node of nodes) {
-				if (node.path === path && node.linkedSimFileId) return String(node.linkedSimFileId);
+				if (node.path === path) return node;
 				const nested = findInTree(node.children);
 				if (nested) return nested;
 			}
 			return null;
 		};
-		const treeId = findInTree(state.treeStructure);
-		if (treeId) return treeId;
-		return song.path === path && song.linkedSimFileId ? String(song.linkedSimFileId) : null;
+		return findInTree(state.treeStructure) ?? (song.path === path ? song : null);
+	};
+
+	const currentLinkedSimfileIdForPath = (path: string): string | null => {
+		const linkedId = liveLinkedNodeForPath(path)?.linkedSimFileId;
+		return linkedId ? String(linkedId) : null;
 	};
 
 	// DetailPane reuses this component across selections, so parsed state is
@@ -2853,6 +2890,7 @@
 					</p>
 				{/if}
 			</div>
+			{@render localFilesSection()}
 		{:else}
 			<ChartDetail
 				folder_upload={folderInfo}

@@ -1120,6 +1120,44 @@ describe('linkingService discovery', () => {
 		expect(workspaceStore.removeDriveCandidate).toHaveBeenCalledWith('/ws/SongA');
 	});
 
+	it('retainLocal stops before the device write when the server record is missing', async () => {
+		mockHost.unlinkBackupFolder.mockRejectedValue(new Error('NOT_FOUND: Simfile not found'));
+		const ok = await linkingService.unlinkDriveFolder(
+			{ path: '/ws/SongA', linkedSimFileId: 'sim-deleted' },
+			{ retainLocal: true }
+		);
+		expect(ok).toBe('missing-record');
+		expect(mockHost.setWorkspaceSongLinkIfCurrent).not.toHaveBeenCalled();
+		expect(mockHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
+		expect(workspaceStore.unlinkSimFileFromFolder).not.toHaveBeenCalled();
+	});
+
+	it('retainLocal still applies for a non-owned but existing server record', async () => {
+		mockHost.unlinkBackupFolder.mockRejectedValue(new Error('FORBIDDEN: Forbidden'));
+		const ok = await linkingService.unlinkDriveFolder(
+			{ path: '/ws/SongA', linkedSimFileId: 'sim-foreign' },
+			{ retainLocal: true }
+		);
+		expect(ok).toBe('retained');
+		expect(mockHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
+			'/ws/SongA',
+			'sim-foreign',
+			'user-1',
+			'/ws'
+		);
+	});
+
+	it('localOnly retainLocal honors confirmed missing-record evidence before writing', async () => {
+		const ok = await linkingService.unlinkDriveFolder(
+			{ path: '/ws/SongA', linkedSimFileId: 'sim-deleted' },
+			{ retainLocal: true, localOnly: true, catalogRecordMissing: true }
+		);
+		expect(ok).toBe('missing-record');
+		expect(mockHost.unlinkBackupFolder).not.toHaveBeenCalled();
+		expect(mockHost.setWorkspaceSongLinkIfCurrent).not.toHaveBeenCalled();
+		expect(mockHost.removeWorkspaceSongLink).not.toHaveBeenCalled();
+	});
+
 	it('retainLocal preserves a newer association reported changed', async () => {
 		mockHost.unlinkBackupFolder.mockResolvedValue(true);
 		mockHost.setWorkspaceSongLinkIfCurrent.mockResolvedValue('changed');

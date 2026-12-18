@@ -45,11 +45,14 @@ describe('simFileStore', () => {
 			expect(state.error).toBeNull();
 		});
 
-		it('should set isLoading to false', () => {
+		it('should set isLoading to false without clearing a concurrent error', () => {
 			simFileStore.setLoading(true);
+			simFileStore.setError('current error');
 			simFileStore.setLoading(false);
 
-			expect(get(simFileStore).isLoading).toBe(false);
+			const state = get(simFileStore);
+			expect(state.isLoading).toBe(false);
+			expect(state.error).toBe('current error');
 		});
 	});
 

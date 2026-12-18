@@ -23,7 +23,8 @@ export type AuthConfig = {
 	 * Allow new-account sign-up (env BETTER_AUTH_ALLOW_SIGN_UP).
 	 * Pre-prod live-gate only: lets a fresh Google sign-in register.
 	 * Defaults off — production keeps sign-up disabled and accounts are
-	 * created out-of-band. Does NOT relax implicit linking to existing
+	 * created out-of-band. Email/password sign-up stays disabled even
+	 * when this is on. Does NOT relax implicit linking to existing
 	 * accounts (disableImplicitLinking always stays on).
 	 */
 	allowSignUp?: boolean;
@@ -38,7 +39,10 @@ export const createAuthOptions = (config: AuthConfig): BetterAuthOptions => {
 		trustedOrigins: [trustedWebOrigin],
 		emailAndPassword: {
 			enabled: true,
-			disableSignUp: !config.allowSignUp
+			// The pre-prod gate only opens first-time Google sign-up;
+			// email/password registration has no email verification and
+			// would let anyone squat an address.
+			disableSignUp: true
 		},
 		// Token-returning routes stay disabled, and so does /account-info:
 		// Better Auth 1.7.29 shares the same unconditional refresh writer

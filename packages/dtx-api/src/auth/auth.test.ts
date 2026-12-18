@@ -92,7 +92,7 @@ describe('createAuth', () => {
 		expect(auth.handler).toBeDefined();
 	});
 
-	it('disables sign-up by default and enables it only when the env gate is on', () => {
+	it('disables Google sign-up by default and keeps email/password sign-up disabled even when the env gate is on', () => {
 		createAuth(makeEnv());
 
 		expect(authMocks.betterAuth).toHaveBeenCalledWith(
@@ -112,7 +112,7 @@ describe('createAuth', () => {
 
 		expect(authMocks.betterAuth).toHaveBeenCalledWith(
 			expect.objectContaining({
-				emailAndPassword: expect.objectContaining({ disableSignUp: false }),
+				emailAndPassword: expect.objectContaining({ disableSignUp: true }),
 				socialProviders: {
 					google: expect.objectContaining({
 						disableSignUp: false,

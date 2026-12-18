@@ -9,6 +9,7 @@ import {
 } from './sessionStorage';
 import { workspaceStore } from '../stores/workspaceStore';
 import { desktopHost } from './desktopHost';
+import { simFileService } from './simFileService';
 
 vi.mock('./desktopHost', () => ({
 	desktopHost: {
@@ -62,7 +63,7 @@ vi.mock('./linkageCacheService', () => ({
 }));
 
 vi.mock('./simFileService', () => ({
-	simFileService: { clearCache: vi.fn() }
+	simFileService: { clearCache: vi.fn(), invalidateInFlightFetches: vi.fn() }
 }));
 
 const mockGoogleDriveStore = vi.hoisted(() => ({ reset: vi.fn() }));
@@ -470,6 +471,8 @@ describe('authService', () => {
 			expect(host.logoutSession).toHaveBeenCalledOnce();
 			expect(clearStoredSessionData).toHaveBeenCalledOnce();
 			expect(mockGoogleDriveStore.reset).toHaveBeenCalledOnce();
+			expect(simFileService.invalidateInFlightFetches).toHaveBeenCalledOnce();
+			expect(simFileService.clearCache).toHaveBeenCalledOnce();
 		});
 
 		it('clears renderer state even when native logout fails', async () => {

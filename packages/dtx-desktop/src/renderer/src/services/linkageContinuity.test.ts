@@ -29,7 +29,11 @@ vi.mock('./sessionStorage', () => ({
 }));
 
 vi.mock('./simFileService', () => ({
-	simFileService: { clearCache: vi.fn(), fetchUserSimFiles: vi.fn() }
+	simFileService: {
+		clearCache: vi.fn(),
+		invalidateInFlightFetches: vi.fn(),
+		fetchUserSimFiles: vi.fn()
+	}
 }));
 
 vi.mock('./googleDriveService', () => ({

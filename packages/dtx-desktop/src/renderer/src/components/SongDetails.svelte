@@ -1181,8 +1181,12 @@
 		if (!manualFolderId) return;
 		switch (manualLinkPlan.kind) {
 			case 'relink':
+				// Explicit relink always grants replace intent;
+				// handleBackupLinkToFolder still gates replacement on a
+				// completed non-null current-key lookup (driveBackup set,
+				// key matches backupFetchCurrentKey, no pending fetch).
 				handleBackupLinkToFolder(manualFolderId, {
-					replaceIntent: isVerifiedStaleBackup
+					replaceIntent: true
 				});
 				return;
 			case 'linkUnique':

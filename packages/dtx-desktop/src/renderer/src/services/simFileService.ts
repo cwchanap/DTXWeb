@@ -30,6 +30,15 @@ export interface SimFileServiceResult {
 	 * surface the error, or trigger Drive-link refresh for a stale result.
 	 */
 	stale?: boolean;
+	/**
+	 * Caller-usable currency predicate captured at fetch start. The stale
+	 * check inside the service runs before the result resolves, but a
+	 * caller commits after an await boundary — a scope invalidation can
+	 * land in that microtask gap. Invoke this immediately before
+	 * committing data/errors or triggering Drive-link refresh; false
+	 * means the result belongs to a superseded scope.
+	 */
+	isCurrent?: () => boolean;
 }
 
 class SimFileService {
@@ -42,6 +51,7 @@ class SimFileService {
 		const generation = fetchGeneration;
 		const isStale = (): boolean =>
 			generation !== fetchGeneration || this.currentOwnerId() !== ownerId;
+		const isCurrent = (): boolean => !isStale();
 		try {
 			// Check cache first. Entries are bound to the owner that wrote
 			// them; without an authenticated owner there is no safe scope to
@@ -50,7 +60,8 @@ class SimFileService {
 			if (cachedResult) {
 				return {
 					data: cachedResult,
-					fromCache: true
+					fromCache: true,
+					isCurrent
 				};
 			}
 
@@ -67,14 +78,15 @@ class SimFileService {
 			// the previous scope: never cache it and never let callers commit
 			// it (or treat its failure as the new owner's error).
 			if (isStale()) {
-				return { data: [], fromCache: false, stale: true };
+				return { data: [], fromCache: false, stale: true, isCurrent };
 			}
 
 			if (result.success === false) {
 				return {
 					data: result.data,
 					fromCache: result.fromCache,
-					error: result.error
+					error: result.error,
+					isCurrent
 				};
 			}
 
@@ -85,17 +97,19 @@ class SimFileService {
 
 			return {
 				data: result.data,
-				fromCache: result.fromCache
+				fromCache: result.fromCache,
+				isCurrent
 			};
 		} catch (error) {
 			if (isStale()) {
-				return { data: [], fromCache: false, stale: true };
+				return { data: [], fromCache: false, stale: true, isCurrent };
 			}
 			console.error('Error fetching simFiles:', error);
 			return {
 				data: [],
 				fromCache: false,
-				error: error instanceof Error ? error.message : 'Unknown error occurred'
+				error: error instanceof Error ? error.message : 'Unknown error occurred',
+				isCurrent
 			};
 		}
 	}

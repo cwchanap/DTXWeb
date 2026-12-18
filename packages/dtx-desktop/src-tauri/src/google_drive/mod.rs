@@ -360,6 +360,17 @@ impl GoogleDriveState {
         self.access_token_for_user_locked(user_id).await
     }
 
+    /// Quarantine flag: set when a disconnect's credential cleanup failed
+    /// (a possibly-live refresh token remains while revocation is pending
+    /// or failed) or when Google reported the grant dead. Cleared by a
+    /// successful reconnect or a later successful cleanup.
+    async fn user_requires_reconnect(&self, user_id: &str) -> bool {
+        self.requires_reconnect_by_user
+            .lock()
+            .await
+            .contains(user_id)
+    }
+
     pub(crate) async fn refresh_access_token_after_expiry(
         &self,
         user_id: &str,
@@ -367,6 +378,12 @@ impl GoogleDriveState {
     ) -> std::result::Result<Zeroizing<String>, GoogleDriveOAuthError> {
         let lifecycle = self.lifecycle_lock_for_user(user_id);
         let _guard = lifecycle.lock().await;
+        // Same quarantine as access_token_for_user_locked: the early
+        // cached-token return below must not hand out a token while a
+        // failed-cleanup disconnect's revocation is still pending.
+        if self.user_requires_reconnect(user_id).await {
+            return Err(GoogleDriveOAuthError::ReconnectRequired);
+        }
         {
             let mut cache = self.access_tokens_by_user.lock().await;
             if let Some(cached) = cache.get(user_id) {
@@ -385,6 +402,15 @@ impl GoogleDriveState {
         &self,
         user_id: &str,
     ) -> std::result::Result<Zeroizing<String>, GoogleDriveOAuthError> {
+        // Quarantine: a disconnect whose credential cleanup failed left a
+        // possibly-live refresh token behind while its revocation is still
+        // pending or failed. Neither a cached access token nor a refresh
+        // may proceed until a later cleanup succeeds or the user
+        // reconnects (both clear the flag). The check runs before the
+        // cache read so even a still-valid cached token is refused.
+        if self.user_requires_reconnect(user_id).await {
+            return Err(GoogleDriveOAuthError::ReconnectRequired);
+        }
         {
             let cache = self.access_tokens_by_user.lock().await;
             if let Some(cached) = cache.get(user_id) {
@@ -469,11 +495,7 @@ impl GoogleDriveState {
         let credential_store_unavailable = credential.is_err();
         let has_credential = credential.ok().flatten().is_some();
         let folder = self.settings.folder_for_user(user_id);
-        let requires_reconnect = self
-            .requires_reconnect_by_user
-            .lock()
-            .await
-            .contains(user_id);
+        let requires_reconnect = self.user_requires_reconnect(user_id).await;
         let permission_status = self
             .folder_validation_cache_by_user
             .lock()
@@ -603,8 +625,9 @@ impl GoogleDriveState {
         // cancel in-flight operations and the active OAuth picker, and remove
         // all local credentials and folder state. This ensures no new upload
         // can obtain an access token or find a folder after the lock is
-        // released.
-        let refresh_token = {
+        // released. Returns the captured refresh token plus any local
+        // cleanup error (reported only after phase-2 revocation).
+        let (refresh_token, local_error) = {
             let lifecycle = self.lifecycle_lock_for_user(user_id);
             let _guard = lifecycle.lock().await;
             self.invalidate_user_lifecycle(user_id);
@@ -632,10 +655,29 @@ impl GoogleDriveState {
             let delete_result = self.credentials.delete_refresh_token(user_id).await;
             let settings_result = self.settings.clear_folder_for_user(user_id);
             self.clear_user_memory_locked(user_id).await;
-            self.set_requires_reconnect(user_id, false).await;
-            delete_result.map_err(|_| GoogleDriveOAuthError::CredentialStore)?;
-            settings_result.map_err(|_| GoogleDriveOAuthError::LocalState)?;
-            token
+            // Quarantine: when the refresh-token delete failed, the stored
+            // credential may still be usable while revocation is pending
+            // or failed — token use must be refused until a later cleanup
+            // or reconnect succeeds. A successful delete leaves nothing
+            // usable, so the flag stays clear; a settings-only failure
+            // does not quarantine because the token is already gone.
+            self.set_requires_reconnect(user_id, delete_result.is_err())
+                .await;
+            // Local cleanup failures are CAPTURED, not returned early: the
+            // captured refresh token must still reach phase-2 revocation
+            // below, or a cleanup error would leave the Google-side grant
+            // live with no disconnect record. The first failure wins,
+            // preserving the previous credential-store-over-settings
+            // precedence.
+            let local_error = delete_result
+                .err()
+                .map(|_| GoogleDriveOAuthError::CredentialStore)
+                .or_else(|| {
+                    settings_result
+                        .err()
+                        .map(|_| GoogleDriveOAuthError::LocalState)
+                });
+            (token, local_error)
             // The lifecycle guard is dropped here, but the revocation barrier
             // remains held. Reconnect/recheck can proceed in parallel with
             // revocation, but the picker's exchange/validate/persist steps
@@ -647,10 +689,18 @@ impl GoogleDriveState {
         // best-effort network call with a 30-second timeout. Holding the
         // lifecycle lock across it would block reconnect/recheck for up to
         // 30 seconds; releasing it here lets the user reconnect immediately
-        // while revocation proceeds in the background. The token is already
-        // deleted locally, so no new upload can use it regardless of the
-        // revocation outcome.
+        // while revocation proceeds in the background. The captured token
+        // can no longer be used locally either way: a successful delete
+        // removed it, and a failed delete left requires_reconnect set so
+        // token use is refused until a later cleanup or reconnect —
+        // regardless of the revocation outcome.
         let mut revocation_unconfirmed = false;
+        // `revocation_confirmed` is true ONLY on positive evidence: a
+        // captured token was submitted to Google and revocation
+        // succeeded. No token, a failed token read, or a failed revoke
+        // all leave it false so the renderer can tell "nothing left to
+        // revoke" apart from "revocation still unconfirmed" on retries.
+        let mut revocation_confirmed = false;
         match refresh_token.as_ref() {
             Ok(Some(token)) => {
                 if self
@@ -660,15 +710,24 @@ impl GoogleDriveState {
                     .is_err()
                 {
                     revocation_unconfirmed = true;
+                } else {
+                    revocation_confirmed = true;
                 }
             }
             Ok(None) => {}
             Err(_) => revocation_unconfirmed = true,
         }
 
+        // Both partial outcomes ride the result: a local cleanup failure
+        // is reported as a stable code on the Ok result — returning Err
+        // here would hide `revocation_unconfirmed` from the renderer and
+        // skip the connection-state update. Revocation failure semantics
+        // are unchanged — the flag still rides the success result.
         Ok(GoogleDriveDisconnectResult {
             connection: self.connection_state_for_user(user_id).await,
             revocation_unconfirmed,
+            revocation_confirmed,
+            local_error_code: local_error.map(GoogleDriveOAuthError::code),
         })
     }
 

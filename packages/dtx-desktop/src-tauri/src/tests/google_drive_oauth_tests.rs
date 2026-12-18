@@ -2,7 +2,8 @@ use super::*;
 use crate::auth::AuthState;
 use crate::error::{DesktopError, Result as DesktopResult};
 use crate::google_drive::credential_store::{
-    GoogleDriveCredentialAccess, GoogleDriveCredentialStore, InMemoryGoogleDriveCredentialStore,
+    CredentialStoreError, GoogleDriveCredentialAccess, GoogleDriveCredentialStore,
+    InMemoryGoogleDriveCredentialStore,
 };
 use crate::google_drive::settings::{GoogleDriveFolderSetting, GoogleDriveSettingsAccess};
 use crate::google_drive::{GoogleDriveState, UnavailableDriveMetadataClient};
@@ -276,6 +277,7 @@ async fn callback_read_uses_the_attempt_deadline_not_a_fresh_timeout_per_byte() 
 struct FakeSettings {
     folder: Mutex<Option<GoogleDriveFolderSetting>>,
     fail_next_set: AtomicBool,
+    fail_next_clear: AtomicBool,
 }
 
 impl FakeSettings {
@@ -286,6 +288,7 @@ impl FakeSettings {
                 name: name.to_string(),
             })),
             fail_next_set: AtomicBool::new(false),
+            fail_next_clear: AtomicBool::new(false),
         }
     }
 }
@@ -316,6 +319,11 @@ impl GoogleDriveSettingsAccess for FakeSettings {
     }
 
     fn clear_folder_for_user(&self, _user_id: &str) -> DesktopResult<()> {
+        if self.fail_next_clear.swap(false, Ordering::SeqCst) {
+            return Err(DesktopError::Message(
+                "injected settings clear failure".to_string(),
+            ));
+        }
         *self
             .folder
             .lock()
@@ -1228,6 +1236,8 @@ async fn disconnect_deletes_local_state_even_when_revocation_fails() {
         .expect("local disconnect succeeds");
 
     assert!(result.revocation_unconfirmed);
+    // Revocation failed: nothing was confirmed on Google's side.
+    assert!(!result.revocation_confirmed);
     assert_eq!(provider.revoke_calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         credential_store
@@ -1237,6 +1247,337 @@ async fn disconnect_deletes_local_state_even_when_revocation_fails() {
     );
     assert_eq!(settings.folder_for_user("user-42"), None);
     assert_eq!(state.cached_access_token("user-42").await, None);
+}
+
+/// Credential store whose delete fails while `fail_delete` is set and
+/// otherwise delegates to the in-memory store. Exercises disconnect_user's
+/// captured local-cleanup error for the credential-store variant, and the
+/// quarantine's "later successful cleanup clears it" path.
+struct FailingDeleteCredentialStore {
+    inner: InMemoryGoogleDriveCredentialStore,
+    fail_delete: AtomicBool,
+}
+
+impl GoogleDriveCredentialStore for FailingDeleteCredentialStore {
+    fn get_refresh_token(
+        &self,
+        user_id: &str,
+    ) -> std::result::Result<Option<String>, CredentialStoreError> {
+        self.inner.get_refresh_token(user_id)
+    }
+
+    fn set_refresh_token(
+        &self,
+        user_id: &str,
+        token: &str,
+    ) -> std::result::Result<(), CredentialStoreError> {
+        self.inner.set_refresh_token(user_id, token)
+    }
+
+    fn delete_refresh_token(&self, user_id: &str) -> std::result::Result<(), CredentialStoreError> {
+        if self.fail_delete.load(Ordering::SeqCst) {
+            return Err(CredentialStoreError::CredentialStore);
+        }
+        self.inner.delete_refresh_token(user_id)
+    }
+}
+
+#[tokio::test]
+async fn disconnect_still_revokes_when_settings_cleanup_fails() {
+    let credential_store = Arc::new(InMemoryGoogleDriveCredentialStore::default());
+    credential_store
+        .set_refresh_token("user-42", "refresh-token")
+        .expect("seed credential");
+    let settings = Arc::new(FakeSettings::with_folder("folder-42", "Uploads"));
+    settings.fail_next_clear.store(true, Ordering::SeqCst);
+    let provider = Arc::new(FakeOAuthProvider::with_refreshes(vec![]));
+    let state = oauth_state(
+        credential_store.clone(),
+        settings.clone(),
+        provider.clone(),
+        Arc::new(CallbackBrowser::new("unused")),
+    );
+
+    // The settings-clear failure is reported as a partial result, but
+    // only AFTER the captured refresh token reached Google's revocation
+    // endpoint — an early Err/return would leave the grant live with no
+    // disconnect record and would hide revocation_unconfirmed.
+    let result = state
+        .disconnect_user("user-42")
+        .await
+        .expect("disconnect returns a partial result");
+    assert_eq!(result.local_error_code, Some("LOCAL_STATE"));
+    assert!(!result.revocation_unconfirmed);
+    // The captured token reached Google and revocation succeeded.
+    assert!(result.revocation_confirmed);
+    // A settings-only failure does not quarantine: the refresh token was
+    // deleted, so no usable credential remains.
+    assert!(!result.connection.requires_reconnect);
+    assert_eq!(provider.revoke_calls.load(Ordering::SeqCst), 1);
+    // Credential deletion ran before the settings failure and is
+    // preserved: the refresh token is gone locally either way.
+    assert_eq!(
+        credential_store
+            .get_refresh_token("user-42")
+            .expect("read credential"),
+        None
+    );
+    // The injected settings failure was real: the folder entry survives.
+    assert_eq!(
+        settings.folder_for_user("user-42"),
+        Some(folder("folder-42", "Uploads"))
+    );
+}
+
+#[tokio::test]
+async fn disconnect_still_revokes_when_credential_delete_fails() {
+    let credential_store = Arc::new(FailingDeleteCredentialStore {
+        inner: InMemoryGoogleDriveCredentialStore::default(),
+        fail_delete: AtomicBool::new(true),
+    });
+    credential_store
+        .set_refresh_token("user-42", "refresh-token")
+        .expect("seed credential");
+    let settings = Arc::new(FakeSettings::with_folder("folder-42", "Uploads"));
+    let provider = Arc::new(FakeOAuthProvider::with_refreshes(vec![]));
+    let state = oauth_state(
+        credential_store.clone(),
+        settings.clone(),
+        provider.clone(),
+        Arc::new(CallbackBrowser::new("unused")),
+    );
+
+    let result = state
+        .disconnect_user("user-42")
+        .await
+        .expect("disconnect returns a partial result");
+    assert_eq!(result.local_error_code, Some("CREDENTIAL_STORE"));
+    assert!(!result.revocation_unconfirmed);
+    assert!(result.revocation_confirmed);
+    // The failed delete left a possibly-live credential behind: the user
+    // is quarantined until a later cleanup or reconnect succeeds.
+    assert!(result.connection.requires_reconnect);
+    assert_eq!(provider.revoke_calls.load(Ordering::SeqCst), 1);
+    // The failed delete left the token in place — reported honestly.
+    assert_eq!(
+        credential_store
+            .get_refresh_token("user-42")
+            .expect("read credential")
+            .as_deref(),
+        Some("refresh-token")
+    );
+    assert_eq!(settings.folder_for_user("user-42"), None);
+}
+
+/// OAuth provider whose revocation parks on a `Semaphore` until released,
+/// so a test can observe disconnect's in-flight revocation window. Refresh
+/// calls are counted but always fail fast — the quarantine must prevent
+/// them from being attempted at all.
+struct BlockingRevokeProvider {
+    revoke_started: Notify,
+    release_revoke: Semaphore,
+    revoke_calls: AtomicUsize,
+    refresh_calls: AtomicUsize,
+}
+
+impl BlockingRevokeProvider {
+    fn new() -> Self {
+        Self {
+            revoke_started: Notify::new(),
+            release_revoke: Semaphore::new(0),
+            revoke_calls: AtomicUsize::new(0),
+            refresh_calls: AtomicUsize::new(0),
+        }
+    }
+
+    async fn wait_until_revoke_started(&self) {
+        if self.revoke_calls.load(Ordering::SeqCst) == 0 {
+            self.revoke_started.notified().await;
+        }
+    }
+}
+
+#[async_trait]
+impl GoogleOAuthProvider for BlockingRevokeProvider {
+    async fn exchange_code(
+        &self,
+        _request: TokenExchangeRequest,
+    ) -> Result<OAuthTokenResponse, OAuthProviderError> {
+        Err(OAuthProviderError::InvalidResponse)
+    }
+
+    async fn refresh_access_token(
+        &self,
+        _refresh_token: &str,
+    ) -> Result<OAuthTokenResponse, OAuthProviderError> {
+        self.refresh_calls.fetch_add(1, Ordering::SeqCst);
+        Err(OAuthProviderError::InvalidResponse)
+    }
+
+    async fn revoke_refresh_token(&self, _refresh_token: &str) -> Result<(), OAuthProviderError> {
+        self.revoke_calls.fetch_add(1, Ordering::SeqCst);
+        // notify_one (not notify_waiters): it stores a permit when no
+        // waiter is registered yet, so a wakeup fired between the caller's
+        // revoke_calls check and its notified() poll is not lost.
+        self.revoke_started.notify_one();
+        let permit = self.release_revoke.acquire().await.expect("revoke release");
+        permit.forget();
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn failed_credential_delete_quarantines_token_use_while_revocation_pending() {
+    let credential_store = Arc::new(FailingDeleteCredentialStore {
+        inner: InMemoryGoogleDriveCredentialStore::default(),
+        fail_delete: AtomicBool::new(true),
+    });
+    credential_store
+        .set_refresh_token("user-42", "refresh-token")
+        .expect("seed credential");
+    let settings = Arc::new(FakeSettings::with_folder("folder-42", "Uploads"));
+    let provider = Arc::new(BlockingRevokeProvider::new());
+    let state = Arc::new(oauth_state(
+        credential_store.clone(),
+        settings.clone(),
+        provider.clone(),
+        Arc::new(CallbackBrowser::new("unused")),
+    ));
+
+    let disconnect_state = state.clone();
+    let disconnect = tokio::spawn(async move { disconnect_state.disconnect_user("user-42").await });
+    provider.wait_until_revoke_started().await;
+
+    // Revocation is still in flight and the credential delete failed: the
+    // surviving refresh token must be quarantined — neither a cached
+    // access token nor a refresh attempt may proceed.
+    state
+        .cache_access_token("user-42", "still-valid-access-token")
+        .await;
+    assert_eq!(
+        state.access_token_for_user("user-42").await,
+        Err(GoogleDriveOAuthError::ReconnectRequired)
+    );
+    assert_eq!(
+        state
+            .refresh_access_token_after_expiry("user-42", "expired-access-token")
+            .await,
+        Err(GoogleDriveOAuthError::ReconnectRequired)
+    );
+    assert_eq!(provider.refresh_calls.load(Ordering::SeqCst), 0);
+
+    provider.release_revoke.add_permits(1);
+    let result = disconnect
+        .await
+        .expect("disconnect task")
+        .expect("disconnect returns a partial result");
+    assert_eq!(result.local_error_code, Some("CREDENTIAL_STORE"));
+    assert!(!result.revocation_unconfirmed);
+    assert!(result.revocation_confirmed);
+    assert!(result.connection.requires_reconnect);
+
+    // The quarantine survives the completed disconnect: token use stays
+    // refused even for a freshly cached access token.
+    state
+        .cache_access_token("user-42", "post-disconnect-access-token")
+        .await;
+    assert_eq!(
+        state.access_token_for_user("user-42").await,
+        Err(GoogleDriveOAuthError::ReconnectRequired)
+    );
+    assert_eq!(provider.refresh_calls.load(Ordering::SeqCst), 0);
+
+    // A later successful cleanup clears the quarantine. The retry runs a
+    // second revocation, so it needs its own semaphore permit — the first
+    // disconnect's permit was consumed (forget) by its in-flight revoke.
+    credential_store.fail_delete.store(false, Ordering::SeqCst);
+    provider.release_revoke.add_permits(1);
+    let retry = state
+        .disconnect_user("user-42")
+        .await
+        .expect("retry disconnect succeeds");
+    assert_eq!(retry.local_error_code, None);
+    assert!(!retry.connection.requires_reconnect);
+    // The retry really submitted the surviving token to Google: this is
+    // the positive evidence the renderer needs to clear an earlier
+    // unconfirmed-revocation warning.
+    assert!(retry.revocation_confirmed);
+    assert!(!retry.revocation_unconfirmed);
+    assert_eq!(provider.revoke_calls.load(Ordering::SeqCst), 2);
+    // With the token finally deleted there is nothing left to use.
+    assert_eq!(
+        state.access_token_for_user("user-42").await,
+        Err(GoogleDriveOAuthError::NotConnected)
+    );
+}
+
+#[tokio::test]
+async fn disconnect_reports_local_error_and_unconfirmed_revocation_together() {
+    let credential_store = Arc::new(InMemoryGoogleDriveCredentialStore::default());
+    credential_store
+        .set_refresh_token("user-42", "refresh-token")
+        .expect("seed credential");
+    let settings = Arc::new(FakeSettings::with_folder("folder-42", "Uploads"));
+    settings.fail_next_clear.store(true, Ordering::SeqCst);
+    let provider = Arc::new(FakeOAuthProvider::with_refreshes(vec![]));
+    *provider
+        .revoke_result
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Err(OAuthProviderError::Network);
+    let state = oauth_state(
+        credential_store.clone(),
+        settings.clone(),
+        provider.clone(),
+        Arc::new(CallbackBrowser::new("unused")),
+    );
+
+    // Both partial outcomes must be visible on the same result: the
+    // settings cleanup failure as a stable code AND the unconfirmed
+    // revocation — neither may hide the other.
+    let result = state
+        .disconnect_user("user-42")
+        .await
+        .expect("disconnect returns a partial result");
+    assert_eq!(result.local_error_code, Some("LOCAL_STATE"));
+    assert!(result.revocation_unconfirmed);
+    assert!(!result.revocation_confirmed);
+    assert_eq!(provider.revoke_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        credential_store
+            .get_refresh_token("user-42")
+            .expect("read credential"),
+        None
+    );
+    assert_eq!(
+        settings.folder_for_user("user-42"),
+        Some(folder("folder-42", "Uploads"))
+    );
+}
+
+#[tokio::test]
+async fn disconnect_without_a_stored_token_reports_no_revocation_evidence() {
+    // No refresh token exists: nothing was submitted to Google, so the
+    // result must carry NEITHER unconfirmed NOR confirmed — the renderer
+    // relies on that pair to preserve an earlier unconfirmed warning on
+    // a cleanup retry that finds nothing left to revoke.
+    let credential_store = Arc::new(InMemoryGoogleDriveCredentialStore::default());
+    let settings = Arc::new(FakeSettings::default());
+    let provider = Arc::new(FakeOAuthProvider::with_refreshes(vec![]));
+    let state = oauth_state(
+        credential_store,
+        settings,
+        provider.clone(),
+        Arc::new(CallbackBrowser::new("unused")),
+    );
+
+    let result = state
+        .disconnect_user("user-42")
+        .await
+        .expect("disconnect succeeds");
+    assert!(!result.revocation_unconfirmed);
+    assert!(!result.revocation_confirmed);
+    assert_eq!(provider.revoke_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(result.local_error_code, None);
 }
 
 #[test]

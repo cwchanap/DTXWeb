@@ -15,6 +15,7 @@ vi.mock('./desktopHost', () => ({ desktopHost: mockHost }));
 
 import { googleDriveService } from './googleDriveService';
 import { get } from 'svelte/store';
+import { authStore } from '../stores/authStore';
 import {
 	getActiveGoogleDriveOperationForSimfile,
 	googleDriveStore
@@ -27,6 +28,7 @@ describe('googleDriveService', () => {
 			randomUUID: vi.fn(() => 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8')
 		});
 		googleDriveStore.reset();
+		authStore.reset();
 		mockHost.onGoogleDriveUploadProgress.mockResolvedValue(vi.fn());
 		mockHost.uploadSongZipToGoogleDrive.mockResolvedValue({ success: true });
 	});
@@ -48,7 +50,8 @@ describe('googleDriveService', () => {
 		expect(mockHost.uploadSongZipToGoogleDrive).toHaveBeenCalledWith({
 			operationId: 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8',
 			simfileId: 'simfile-42',
-			songRelativePath: 'songs/alpha'
+			songRelativePath: 'songs/alpha',
+			workspacePath: '/Users/test/DTX'
 		});
 		expect(mockHost.onGoogleDriveUploadProgress.mock.invocationCallOrder[0]).toBeLessThan(
 			mockHost.uploadSongZipToGoogleDrive.mock.invocationCallOrder[0]
@@ -174,6 +177,7 @@ describe('googleDriveService', () => {
 		let resolve!: (result: {
 			connection: { connected: boolean };
 			revocationUnconfirmed: boolean;
+			revocationConfirmed: boolean;
 		}) => void;
 		mockHost.disconnectGoogleDrive.mockReturnValue(
 			new Promise((promiseResolve) => {
@@ -183,7 +187,11 @@ describe('googleDriveService', () => {
 
 		const pending = googleDriveService.disconnect();
 		googleDriveStore.reset();
-		resolve({ connection: { connected: false }, revocationUnconfirmed: true });
+		resolve({
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false
+		});
 		await pending;
 
 		expect(get(googleDriveStore).revocationUnconfirmed).toBe(false);
@@ -273,7 +281,8 @@ describe('googleDriveService', () => {
 		expect(mockHost.uploadSongZipToGoogleDrive).toHaveBeenCalledWith({
 			operationId: 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8',
 			simfileId: 'created-73',
-			songRelativePath: 'songs/alpha'
+			songRelativePath: 'songs/alpha',
+			workspacePath: '/Users/test/DTX'
 		});
 	});
 
@@ -300,7 +309,8 @@ describe('googleDriveService', () => {
 		expect(mockHost.uploadSongZipToGoogleDrive).toHaveBeenCalledWith({
 			operationId: 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8',
 			simfileId: 'existing-42',
-			songRelativePath: 'songs/unsaved-renderer-title'
+			songRelativePath: 'songs/unsaved-renderer-title',
+			workspacePath: '/Users/test/DTX'
 		});
 	});
 
@@ -316,6 +326,7 @@ describe('googleDriveService', () => {
 			operationId: 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8',
 			simfileId: 'simfile-42',
 			songRelativePath: 'songs/alpha',
+			workspacePath: '/Users/test/DTX',
 			forceCreateReplacement: true
 		});
 	});
@@ -349,5 +360,996 @@ describe('googleDriveService', () => {
 			simfileSave: { success: true },
 			driveUpload: { status: 'failed', errorCode: 'CANCELED' }
 		});
+	});
+
+	it('skips the native upload when the scope goes stale during listener setup', async () => {
+		let current = true;
+		mockHost.onGoogleDriveUploadProgress.mockImplementation(async () => {
+			// The account/workspace switched while the progress listener was
+			// being registered — the only suspension point before the invoke.
+			current = false;
+			return vi.fn();
+		});
+
+		const outcome = await googleDriveService.uploadSongZip({
+			simfileId: 'simfile-42',
+			workspacePath: '/Users/test/DTX',
+			songPath: '/Users/test/DTX/songs/alpha',
+			isCurrent: () => current
+		});
+
+		expect(outcome).toEqual({
+			simfileSave: { success: true },
+			driveUpload: { status: 'skipped' }
+		});
+		expect(mockHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
+		// The skip is renderer-local — the native upload never ran — so NO
+		// operation may exist at all: a stale skip must not render as a
+		// failed upload.
+		expect(get(googleDriveStore).operations).toEqual({});
+		expect(
+			getActiveGoogleDriveOperationForSimfile(get(googleDriveStore), 'simfile-42')
+		).toBeUndefined();
+	});
+
+	it('still uploads when the scope predicate stays current through listener setup', async () => {
+		await googleDriveService.uploadSongZip({
+			simfileId: 'simfile-42',
+			workspacePath: '/Users/test/DTX',
+			songPath: '/Users/test/DTX/songs/alpha',
+			isCurrent: () => true
+		});
+
+		expect(mockHost.uploadSongZipToGoogleDrive).toHaveBeenCalledOnce();
+	});
+
+	it('saveAndUpload skips Drive when the scope goes stale after a successful save', async () => {
+		googleDriveStore.setConnection({
+			connected: true,
+			folder: { id: 'folder-id', name: 'Exports' }
+		});
+		let current = true;
+
+		const outcome = await googleDriveService.saveAndUpload({
+			save: async () => {
+				current = false;
+				return { success: true, simfileId: 'created-73' };
+			},
+			workspacePath: '/Users/test/DTX',
+			songPath: '/Users/test/DTX/songs/alpha',
+			isCurrent: () => current
+		});
+
+		expect(outcome).toEqual({
+			simfileSave: { success: true },
+			driveUpload: { status: 'skipped' }
+		});
+		expect(mockHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
+		// The pre-upload skip happens before uploadSongZip: no operation
+		// may be visible for it either.
+		expect(get(googleDriveStore).operations).toEqual({});
+	});
+
+	it('retains a partial disconnect error across refreshes until a clean disconnect or connect', async () => {
+		mockHost.disconnectGoogleDrive.mockResolvedValue({
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true,
+			localErrorCode: 'CREDENTIAL_STORE'
+		});
+		mockHost.getGoogleDriveConnectionState.mockResolvedValue({ connected: false });
+
+		await googleDriveService.disconnect();
+		expect(get(googleDriveStore).partialDisconnectError).toBe('CREDENTIAL_STORE');
+		expect(get(googleDriveStore).error).toBe('CREDENTIAL_STORE');
+
+		// A refresh applies a fresh connection summary and clears `error`,
+		// but the partial-cleanup warning must survive for the retry button.
+		await googleDriveService.refreshConnection();
+		expect(get(googleDriveStore).error).toBeNull();
+		expect(get(googleDriveStore).partialDisconnectError).toBe('CREDENTIAL_STORE');
+
+		// A fully clean disconnect clears it.
+		mockHost.disconnectGoogleDrive.mockResolvedValue({
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true
+		});
+		await googleDriveService.disconnect();
+		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
+	});
+
+	it('clears a partial disconnect error after a successful connect', async () => {
+		googleDriveStore.setDisconnectIfCurrent(googleDriveStore.beginConnectionRequest(), {
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		expect(get(googleDriveStore).partialDisconnectError).toBe('LOCAL_STATE');
+
+		mockHost.connectGoogleDriveAndChooseFolder.mockResolvedValue({
+			connected: true,
+			folder: { id: 'folder-id', name: 'Exports' }
+		});
+		await googleDriveService.connectAndChooseFolder();
+
+		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
+	});
+
+	it('treats refresh as a read: inert while a same-owner disconnect is pending, and the disconnect outcome survives', async () => {
+		// disconnect → refresh: the refresh must NOT claim a generation,
+		// queue behind the mutation, or hit the native read — the pending
+		// mutation owns state/error reporting. The disconnect's own
+		// result then applies in full.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		let resolveDisconnect!: (result: {
+			connection: { connected: boolean };
+			revocationUnconfirmed: boolean;
+			revocationConfirmed: boolean;
+			localErrorCode?: string;
+		}) => void;
+		mockHost.disconnectGoogleDrive.mockReturnValue(
+			new Promise((resolve) => {
+				resolveDisconnect = resolve;
+			})
+		);
+		mockHost.getGoogleDriveConnectionState.mockResolvedValue({ connected: false });
+
+		const disconnecting = googleDriveService.disconnect();
+		const refreshing = googleDriveService.refreshConnection();
+
+		await expect(refreshing).resolves.toBeNull();
+		expect(mockHost.getGoogleDriveConnectionState).not.toHaveBeenCalled();
+
+		resolveDisconnect({
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		await disconnecting;
+
+		// The disconnect outcome — including its partial-cleanup warning —
+		// is what the store holds; nothing was discarded or superseded.
+		expect(get(googleDriveStore).connection).toEqual({ connected: false });
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(true);
+		expect(get(googleDriveStore).partialDisconnectError).toBe('LOCAL_STATE');
+
+		// Once no mutation is pending, refresh reads normally again.
+		await expect(googleDriveService.refreshConnection()).resolves.toEqual({
+			connected: false
+		});
+		expect(mockHost.getGoogleDriveConnectionState).toHaveBeenCalledOnce();
+	});
+
+	it('lets a successful reconnect own the result over a pending disconnect and an inert refresh', async () => {
+		// disconnect → reconnect → refresh: the refresh is inert while
+		// mutations are pending, the reconnect's newer generation wins the
+		// connection state, and the late disconnect result is discarded —
+		// including its warning evidence (a successful connect postdates
+		// it).
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		let resolveDisconnect!: (result: {
+			connection: { connected: boolean };
+			revocationUnconfirmed: boolean;
+			revocationConfirmed: boolean;
+			localErrorCode?: string;
+		}) => void;
+		mockHost.disconnectGoogleDrive.mockReturnValue(
+			new Promise((resolve) => {
+				resolveDisconnect = resolve;
+			})
+		);
+		const connected = {
+			connected: true,
+			folder: { id: 'folder-1', name: 'Exports' }
+		};
+		mockHost.connectGoogleDriveAndChooseFolder.mockResolvedValue(connected);
+		mockHost.getGoogleDriveConnectionState.mockResolvedValue({ connected: false });
+
+		const disconnecting = googleDriveService.disconnect();
+		const connecting = googleDriveService.connectAndChooseFolder();
+		const refreshing = googleDriveService.refreshConnection();
+
+		await expect(refreshing).resolves.toBeNull();
+		expect(mockHost.getGoogleDriveConnectionState).not.toHaveBeenCalled();
+		await connecting;
+
+		// The disconnect resolves AFTER the reconnect applied: stale
+		// generation AND suppressed evidence — the reconnect owns state.
+		resolveDisconnect({
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		await disconnecting;
+
+		expect(get(googleDriveStore).connection).toEqual(connected);
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(false);
+		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
+	});
+
+	it('preserves unresolved revocation evidence across a failed reconnect and a tokenless disconnect retry', async () => {
+		// disconnect → FAILED reconnect → disconnect: the first
+		// disconnect's generation loses to the reconnect, but no
+		// successful reconnect postdates it — so its unresolved revocation
+		// and partial-cleanup warnings are recorded as evidence anyway.
+		// The later tokenless retry finds nothing to revoke and must not
+		// erase that evidence. And because the NEWEST mutation (the
+		// reconnect) failed natively, draining the scope schedules one
+		// guarded reconciliation read that converges the store on native
+		// truth — the discarded disconnect's disconnected state is
+		// recovered.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		const resolvers: Array<
+			(result: {
+				connection: { connected: boolean };
+				revocationUnconfirmed: boolean;
+				revocationConfirmed: boolean;
+				localErrorCode?: string;
+			}) => void
+		> = [];
+		mockHost.disconnectGoogleDrive.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					resolvers.push(resolve);
+				})
+		);
+		mockHost.connectGoogleDriveAndChooseFolder.mockRejectedValue('CANCELED');
+		mockHost.getGoogleDriveConnectionState.mockResolvedValue({ connected: false });
+
+		const first = googleDriveService.disconnect();
+		const reconnecting = googleDriveService.connectAndChooseFolder();
+		await reconnecting;
+
+		// The first disconnect resolves stale (the failed reconnect owns
+		// the newer generation) — evidence is the only path its warnings
+		// can take.
+		resolvers[0]({
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		await first;
+
+		// Both mutations have now settled and the scope drained with the
+		// newest one FAILED: exactly one guarded reconciliation refresh
+		// runs, reads native truth, and applies it — connection reflects
+		// the real disconnected state and the stale CANCELED error is
+		// replaced by the fresh read. Warning evidence survives the read.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(mockHost.getGoogleDriveConnectionState).toHaveBeenCalledOnce();
+		expect(get(googleDriveStore).connection).toEqual({ connected: false });
+		expect(get(googleDriveStore).error).toBeNull();
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(true);
+		expect(get(googleDriveStore).partialDisconnectError).toBe('LOCAL_STATE');
+
+		// The retry finds no token and reports a clean local result.
+		const retry = googleDriveService.disconnect();
+		resolvers[1]({
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: false
+		});
+		await retry;
+
+		// Revocation evidence survives — there is still no proof Google
+		// revoked the token. The clean retry's own winning result clears
+		// the local-error slot honestly (local cleanup did succeed).
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(true);
+		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
+	});
+
+	it('does not resurrect disconnect warnings after a successful reconnect', async () => {
+		// Seed an existing unresolved warning, then run
+		// disconnect → successful reconnect → late disconnect result:
+		// the reconnect clears the warning and the stale disconnect must
+		// not put it back — neither via generation nor via evidence.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		googleDriveStore.setDisconnectIfCurrent(googleDriveStore.beginConnectionRequest(), {
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'OLD_STATE'
+		});
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(true);
+
+		let resolveDisconnect!: (result: {
+			connection: { connected: boolean };
+			revocationUnconfirmed: boolean;
+			revocationConfirmed: boolean;
+			localErrorCode?: string;
+		}) => void;
+		mockHost.disconnectGoogleDrive.mockReturnValue(
+			new Promise((resolve) => {
+				resolveDisconnect = resolve;
+			})
+		);
+		const connected = {
+			connected: true,
+			folder: { id: 'folder-1', name: 'Exports' }
+		};
+		mockHost.connectGoogleDriveAndChooseFolder.mockResolvedValue(connected);
+
+		const disconnecting = googleDriveService.disconnect();
+		const connecting = googleDriveService.connectAndChooseFolder();
+		await connecting;
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(false);
+		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
+
+		resolveDisconnect({
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		await disconnecting;
+
+		expect(get(googleDriveStore).connection).toEqual(connected);
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(false);
+		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
+	});
+
+	it('does not record disconnect evidence after a store reset', async () => {
+		// disconnect → reset → late result: the reset epoch changed, so
+		// the stale disconnect contributes neither connection state nor
+		// warning evidence to the fresh session.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		let resolveDisconnect!: (result: {
+			connection: { connected: boolean };
+			revocationUnconfirmed: boolean;
+			revocationConfirmed: boolean;
+			localErrorCode?: string;
+		}) => void;
+		mockHost.disconnectGoogleDrive.mockReturnValue(
+			new Promise((resolve) => {
+				resolveDisconnect = resolve;
+			})
+		);
+
+		const disconnecting = googleDriveService.disconnect();
+		googleDriveStore.reset();
+		resolveDisconnect({
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		await disconnecting;
+
+		expect(get(googleDriveStore).connection).toBeNull();
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(false);
+		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
+	});
+
+	it('does not record disconnect evidence after an owner change', async () => {
+		// disconnect under user-1 → account switches to user-2 → late
+		// result: the epoch is deliberately left unchanged (a bare
+		// generation bump, no reset) so ONLY the owner guard can block the
+		// evidence — proving the owner condition independently.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		let resolveDisconnect!: (result: {
+			connection: { connected: boolean };
+			revocationUnconfirmed: boolean;
+			revocationConfirmed: boolean;
+			localErrorCode?: string;
+		}) => void;
+		mockHost.disconnectGoogleDrive.mockReturnValue(
+			new Promise((resolve) => {
+				resolveDisconnect = resolve;
+			})
+		);
+
+		const disconnecting = googleDriveService.disconnect();
+		authStore.setUser({ id: 'user-2', email: 'u2@example.com' });
+		googleDriveStore.beginConnectionRequest();
+		resolveDisconnect({
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		await disconnecting;
+
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(false);
+		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
+	});
+
+	it('keeps cross-owner disconnects and refreshes independent under the per-owner model', async () => {
+		// A user-1 disconnect in flight does not block a user-2 refresh
+		// (pending mutations are per owner), and a cross-owner second
+		// disconnect is not coalesced — it claims its own generation and
+		// applies its own partial result.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		const deferred = () => {
+			let resolve!: (result: {
+				connection: { connected: boolean };
+				revocationUnconfirmed: boolean;
+				revocationConfirmed: boolean;
+				localErrorCode?: string;
+			}) => void;
+			const promise = new Promise<{
+				connection: { connected: boolean };
+				revocationUnconfirmed: boolean;
+				revocationConfirmed: boolean;
+				localErrorCode?: string;
+			}>((promiseResolve) => {
+				resolve = promiseResolve;
+			});
+			return { promise, resolve };
+		};
+		const first = deferred();
+		const second = deferred();
+		mockHost.disconnectGoogleDrive
+			.mockReturnValueOnce(first.promise)
+			.mockReturnValueOnce(second.promise);
+		mockHost.getGoogleDriveConnectionState.mockResolvedValue({ connected: false });
+
+		const disconnecting1 = googleDriveService.disconnect();
+		const refreshing = googleDriveService.refreshConnection();
+		// The cleanup retry begins while the refresh is inert — under a
+		// different owner so it is not coalesced onto the first disconnect.
+		authStore.setUser({ id: 'user-2', email: 'u2@example.com' });
+		const disconnecting2 = googleDriveService.disconnect();
+
+		first.resolve({
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true
+		});
+		await disconnecting1;
+		second.resolve({
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		await disconnecting2;
+
+		await expect(refreshing).resolves.toBeNull();
+		expect(mockHost.getGoogleDriveConnectionState).not.toHaveBeenCalled();
+		// The SECOND disconnect's partial result is what the store holds.
+		expect(get(googleDriveStore).partialDisconnectError).toBe('LOCAL_STATE');
+	});
+
+	it('does not block a different owner’s refresh behind a pending disconnect', async () => {
+		// Pending mutations are tracked per owner: a user-2 refresh is a
+		// read unimpeded by user-1's in-flight disconnect.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		let resolveDisconnect!: (result: {
+			connection: { connected: boolean };
+			revocationUnconfirmed: boolean;
+			revocationConfirmed: boolean;
+		}) => void;
+		mockHost.disconnectGoogleDrive.mockReturnValue(
+			new Promise((resolve) => {
+				resolveDisconnect = resolve;
+			})
+		);
+		mockHost.getGoogleDriveConnectionState.mockResolvedValue({ connected: false });
+
+		const disconnecting = googleDriveService.disconnect();
+		authStore.setUser({ id: 'user-2', email: 'u2@example.com' });
+		const refreshing = googleDriveService.refreshConnection();
+
+		expect(mockHost.getGoogleDriveConnectionState).toHaveBeenCalledOnce();
+		await expect(refreshing).resolves.toEqual({ connected: false });
+
+		resolveDisconnect({
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true
+		});
+		await disconnecting;
+	});
+
+	it('does not let mutations orphaned by reset block the next session’s refresh', async () => {
+		// Pending mutations are scoped by owner AND reset epoch. Mutations
+		// left pending under epoch E must not block the SAME owner's read
+		// after reset() advances the epoch — and when the orphaned scope
+		// finally drains, its reconciliation candidate is voided by the
+		// epoch guard.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		let resolveConnect!: (connection: {
+			connected: boolean;
+			folder: { id: string; name: string };
+		}) => void;
+		let rejectFolder!: (error: unknown) => void;
+		mockHost.connectGoogleDriveAndChooseFolder.mockReturnValue(
+			new Promise((resolve) => {
+				resolveConnect = resolve;
+			})
+		);
+		mockHost.changeGoogleDriveFolder.mockReturnValue(
+			new Promise((_, reject) => {
+				rejectFolder = reject;
+			})
+		);
+		mockHost.getGoogleDriveConnectionState.mockResolvedValue({ connected: false });
+
+		// Two overlapping mutations under the pre-reset epoch: one will
+		// succeed, the higher-generation one will fail — the combination
+		// that schedules a reconciliation in a live session.
+		const orphanedConnect = googleDriveService.connectAndChooseFolder();
+		const orphanedFolder = googleDriveService.changeFolder();
+		googleDriveStore.reset();
+
+		// Same owner, new epoch: the read proceeds — the orphans' scope
+		// is keyed to the old epoch and cannot block it.
+		await expect(googleDriveService.refreshConnection()).resolves.toEqual({
+			connected: false
+		});
+		expect(mockHost.getGoogleDriveConnectionState).toHaveBeenCalledOnce();
+
+		// The orphaned scope now drains: the connect succeeds and the
+		// change-folder (newest generation) fails — which WOULD schedule a
+		// reconciliation — but the epoch guard sees the reset and makes it
+		// a no-op, so no second native read ever happens.
+		resolveConnect({ connected: true, folder: { id: 'f', name: 'F' } });
+		rejectFolder('CANCELED');
+		await orphanedConnect;
+		await orphanedFolder;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(mockHost.getGoogleDriveConnectionState).toHaveBeenCalledOnce();
+		expect(get(googleDriveStore).connection).toEqual({ connected: false });
+		expect(get(googleDriveStore).error).toBeNull();
+	});
+
+	it('applies only the newest concurrent refresh — data and error', async () => {
+		// Read sequencing, independent of mutation generations, decides
+		// which concurrent read applies. An older read resolving last —
+		// with data OR an error — must be completely inert.
+		const deferred = <T>() => {
+			let resolve!: (value: T) => void;
+			let reject!: (error?: unknown) => void;
+			const promise = new Promise<T>((res, rej) => {
+				resolve = res;
+				reject = rej;
+			});
+			return { promise, resolve, reject };
+		};
+		const first = deferred<{ connected: boolean }>();
+		const second = deferred<{ connected: boolean }>();
+		mockHost.getGoogleDriveConnectionState
+			.mockReturnValueOnce(first.promise)
+			.mockReturnValueOnce(second.promise);
+
+		const older = googleDriveService.refreshConnection();
+		const newer = googleDriveService.refreshConnection();
+
+		// The newer read resolves first and applies.
+		second.resolve({ connected: true, folder: { id: 'f', name: 'F' } });
+		await newer;
+		expect(get(googleDriveStore).connection).toEqual({
+			connected: true,
+			folder: { id: 'f', name: 'F' }
+		});
+
+		// The older read resolves later — inert: it cannot overwrite the
+		// newer read's data.
+		first.resolve({ connected: false });
+		await older;
+		expect(get(googleDriveStore).connection).toEqual({
+			connected: true,
+			folder: { id: 'f', name: 'F' }
+		});
+
+		// Errors order identically: an older read's failure cannot write
+		// over the newer read's applied result.
+		const third = deferred<{ connected: boolean }>();
+		const fourth = deferred<{ connected: boolean }>();
+		mockHost.getGoogleDriveConnectionState
+			.mockReturnValueOnce(third.promise)
+			.mockReturnValueOnce(fourth.promise);
+		const olderError = googleDriveService.refreshConnection();
+		const newerOk = googleDriveService.refreshConnection();
+		fourth.resolve({ connected: false });
+		await newerOk;
+		expect(get(googleDriveStore).connection).toEqual({ connected: false });
+		third.reject('NETWORK');
+		await olderError;
+		expect(get(googleDriveStore).error).toBeNull();
+		expect(get(googleDriveStore).connection).toEqual({ connected: false });
+	});
+
+	it('ignores disconnect evidence from an older operation after a newer confirmed cleanup', async () => {
+		// Two disconnect GENERATIONS in flight (the second is not
+		// coalesced because a generation bump superseded the first): the
+		// newer resolves first with a confirmed cleanup; the older resolves
+		// late carrying warnings — generation-ordered evidence must not
+		// resurrect them.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		googleDriveStore.setDisconnectIfCurrent(googleDriveStore.beginConnectionRequest(), {
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'OLD_STATE'
+		});
+		const resolvers: Array<
+			(result: {
+				connection: { connected: boolean };
+				revocationUnconfirmed: boolean;
+				revocationConfirmed: boolean;
+				localErrorCode?: string;
+			}) => void
+		> = [];
+		mockHost.disconnectGoogleDrive.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					resolvers.push(resolve);
+				})
+		);
+
+		const first = googleDriveService.disconnect();
+		googleDriveStore.beginConnectionRequest();
+		const second = googleDriveService.disconnect();
+		expect(mockHost.disconnectGoogleDrive).toHaveBeenCalledTimes(2);
+
+		// The NEWER disconnect resolves first — a confirmed cleanup that
+		// clears the seeded warnings.
+		resolvers[1]({
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true
+		});
+		await second;
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(false);
+		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
+
+		// The OLDER disconnect resolves late with warnings: its evidence is
+		// ignored by generation ordering and its connection result is
+		// discarded as stale — nothing is resurrected.
+		resolvers[0]({
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		await first;
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(false);
+		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
+		expect(get(googleDriveStore).connection).toEqual({ connected: false });
+		// Both disconnects natively succeeded — no reconciliation read.
+		expect(mockHost.getGoogleDriveConnectionState).not.toHaveBeenCalled();
+	});
+
+	it('treats a successful change-folder as the reconnect: clears warnings and suppresses older disconnect evidence', async () => {
+		// change_google_drive_folder runs the identical OAuth+picker flow
+		// as connect — a successful applied result resolves disconnect
+		// warnings and suppresses evidence from an older disconnect
+		// exactly like a connect would.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		googleDriveStore.setDisconnectIfCurrent(googleDriveStore.beginConnectionRequest(), {
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'OLD_STATE'
+		});
+		let resolveDisconnect!: (result: {
+			connection: { connected: boolean };
+			revocationUnconfirmed: boolean;
+			revocationConfirmed: boolean;
+			localErrorCode?: string;
+		}) => void;
+		mockHost.disconnectGoogleDrive.mockReturnValue(
+			new Promise((resolve) => {
+				resolveDisconnect = resolve;
+			})
+		);
+		const folder = { connected: true, folder: { id: 'folder-2', name: 'Exports' } };
+		mockHost.changeGoogleDriveFolder.mockResolvedValue(folder);
+
+		const disconnecting = googleDriveService.disconnect();
+		const changing = googleDriveService.changeFolder();
+		await changing;
+
+		// The applied change-folder already cleared the seeded warnings —
+		// it IS the session reconnect.
+		expect(get(googleDriveStore).connection).toEqual(folder);
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(false);
+		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
+		expect(get(googleDriveStore).publicDownloadVerified).toBe(true);
+
+		resolveDisconnect({
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		await disconnecting;
+
+		// The late disconnect is stale by generation AND its evidence is
+		// suppressed — a successful reconnect postdates it.
+		expect(get(googleDriveStore).connection).toEqual(folder);
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(false);
+		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
+	});
+
+	it('does not reconcile after a scope whose newest mutation succeeded — the applied result is authoritative', async () => {
+		// A lower-generation mutation fails while a newer one succeeds:
+		// draining the scope must NOT schedule a refresh — the successful
+		// result already is the latest user intent, and a read would only
+		// wipe renderer-only facts like publicDownloadVerified.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		let rejectConnect!: (error: unknown) => void;
+		let resolveFolder!: (connection: {
+			connected: boolean;
+			folder: { id: string; name: string };
+		}) => void;
+		mockHost.connectGoogleDriveAndChooseFolder.mockReturnValue(
+			new Promise((_, reject) => {
+				rejectConnect = reject;
+			})
+		);
+		mockHost.changeGoogleDriveFolder.mockReturnValue(
+			new Promise((resolve) => {
+				resolveFolder = resolve;
+			})
+		);
+		mockHost.getGoogleDriveConnectionState.mockResolvedValue({ connected: true });
+
+		const connecting = googleDriveService.connectAndChooseFolder();
+		const changing = googleDriveService.changeFolder();
+
+		// The older connect fails first — its error is stale and its
+		// settle only records the outcome; the scope stays open.
+		rejectConnect('CANCELED');
+		await connecting;
+
+		// The newer change-folder succeeds and applies — verified public
+		// download included.
+		const folder = { connected: true, folder: { id: 'f', name: 'F' } };
+		resolveFolder(folder);
+		await changing;
+
+		// Scope drained with the HIGHEST-generation mutation succeeded:
+		// no reconciliation read is scheduled, so nothing can wipe the
+		// verified flag the mutation just established.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(mockHost.getGoogleDriveConnectionState).not.toHaveBeenCalled();
+		expect(get(googleDriveStore).connection).toEqual(folder);
+		expect(get(googleDriveStore).publicDownloadVerified).toBe(true);
+		expect(get(googleDriveStore).error).toBeNull();
+	});
+
+	it('does not reconcile when every overlapping mutation fails — error and verification remain', async () => {
+		// Starting from a verified connection, an ALL-FAILURE group drains:
+		// change-folder and recheck-sharing both reject. No mutation in the
+		// scope succeeded natively, so no reconciliation read may fire — a
+		// refresh would only clear the visible error and public
+		// verification the user is looking at.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		googleDriveStore.setConnection(
+			{ connected: true, folder: { id: 'f', name: 'F' } },
+			'connect'
+		);
+		expect(get(googleDriveStore).publicDownloadVerified).toBe(true);
+		mockHost.changeGoogleDriveFolder.mockRejectedValue('CANCELED');
+		mockHost.recheckGoogleDriveSharing.mockRejectedValue('NETWORK');
+
+		const changing = googleDriveService.changeFolder();
+		const rechecking = googleDriveService.recheckSharing();
+		await changing;
+		await rechecking;
+		// Drain any queued reconciliation work — there must be none.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		// The NEWEST mutation's error is what the store holds; the older
+		// failure's error lost by generation. Verification and connection
+		// are untouched, and no native read was ever issued.
+		expect(get(googleDriveStore).error).toBe('NETWORK');
+		expect(get(googleDriveStore).publicDownloadVerified).toBe(true);
+		expect(get(googleDriveStore).connection).toEqual({
+			connected: true,
+			folder: { id: 'f', name: 'F' }
+		});
+		expect(mockHost.getGoogleDriveConnectionState).not.toHaveBeenCalled();
+	});
+
+	it('coalesces a same-owner disconnect onto the in-flight one and applies its result', async () => {
+		// Reviewer interleaving: two disconnect calls for the same owner
+		// while the first native disconnect is still in flight. The second
+		// must NOT claim another generation or invoke native disconnect —
+		// doing so would discard the first run's partial/revocation
+		// outcome. Exactly one invoke; both callers settle; the first
+		// result is what the store holds.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		const resolvers: Array<
+			(result: {
+				connection: { connected: boolean };
+				revocationUnconfirmed: boolean;
+				revocationConfirmed: boolean;
+				localErrorCode?: string;
+			}) => void
+		> = [];
+		mockHost.disconnectGoogleDrive.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					resolvers.push(resolve);
+				})
+		);
+
+		const first = googleDriveService.disconnect();
+		const second = googleDriveService.disconnect();
+
+		// Only ONE native invoke despite two disconnect calls.
+		expect(mockHost.disconnectGoogleDrive).toHaveBeenCalledTimes(1);
+		expect(resolvers).toHaveLength(1);
+
+		resolvers[0]({
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		await first;
+		await second;
+
+		// The in-flight run's partial outcome is applied — not discarded
+		// by a second generation.
+		expect(get(googleDriveStore).connection).toEqual({ connected: false });
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(true);
+		expect(get(googleDriveStore).partialDisconnectError).toBe('LOCAL_STATE');
+		expect(get(googleDriveStore).error).toBe('LOCAL_STATE');
+
+		// After it settles, a later retry starts a FRESH native disconnect.
+		const retry = googleDriveService.disconnect();
+		expect(mockHost.disconnectGoogleDrive).toHaveBeenCalledTimes(2);
+		expect(resolvers).toHaveLength(2);
+		resolvers[1]({
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true
+		});
+		await retry;
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(false);
+		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
+		expect(get(googleDriveStore).error).toBeNull();
+	});
+
+	it('does not coalesce a disconnect onto one superseded by a reconnect', async () => {
+		// disconnect → reconnect → disconnect: the reconnect claimed a
+		// newer generation, so the pending disconnect's result would be
+		// discarded anyway. The second disconnect must issue a FRESH
+		// native invoke — joining the stale run would silently drop the
+		// user's disconnect intent.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		const resolvers: Array<
+			(result: {
+				connection: { connected: boolean };
+				revocationUnconfirmed: boolean;
+				revocationConfirmed: boolean;
+				localErrorCode?: string;
+			}) => void
+		> = [];
+		mockHost.disconnectGoogleDrive.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					resolvers.push(resolve);
+				})
+		);
+		mockHost.connectGoogleDriveAndChooseFolder.mockResolvedValue({
+			connected: true,
+			folder: { id: 'folder-1', name: 'Exports' }
+		});
+
+		const first = googleDriveService.disconnect();
+		const connecting = googleDriveService.connectAndChooseFolder();
+		const second = googleDriveService.disconnect();
+
+		// The reconnect superseded the first disconnect's generation, so
+		// the second disconnect started fresh: two native invokes total.
+		expect(mockHost.disconnectGoogleDrive).toHaveBeenCalledTimes(2);
+		expect(resolvers).toHaveLength(2);
+
+		resolvers[0]({
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true
+		});
+		resolvers[1]({
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		await first;
+		await second;
+		await connecting;
+
+		// The SECOND disconnect's result is what the store holds — the
+		// stale first disconnect and the superseded connect were both
+		// discarded by generation.
+		expect(get(googleDriveStore).connection).toEqual({ connected: false });
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(true);
+		expect(get(googleDriveStore).partialDisconnectError).toBe('LOCAL_STATE');
+	});
+
+	it('does not coalesce a disconnect onto one invalidated by a store reset', async () => {
+		// disconnect → reset → disconnect: reset bumps the store
+		// generation, so the pending run can never apply its result. The
+		// second disconnect must start fresh.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		const resolvers: Array<
+			(result: {
+				connection: { connected: boolean };
+				revocationUnconfirmed: boolean;
+				revocationConfirmed: boolean;
+				localErrorCode?: string;
+			}) => void
+		> = [];
+		mockHost.disconnectGoogleDrive.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					resolvers.push(resolve);
+				})
+		);
+
+		const first = googleDriveService.disconnect();
+		googleDriveStore.reset();
+		const second = googleDriveService.disconnect();
+
+		expect(mockHost.disconnectGoogleDrive).toHaveBeenCalledTimes(2);
+		expect(resolvers).toHaveLength(2);
+
+		resolvers[0]({
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true
+		});
+		resolvers[1]({
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		await first;
+		await second;
+
+		expect(get(googleDriveStore).partialDisconnectError).toBe('LOCAL_STATE');
+	});
+
+	it('does not coalesce a disconnect onto a different owner’s in-flight disconnect', async () => {
+		// Same interleaving across an account switch: user-2's disconnect
+		// must run its own native invoke rather than queue behind
+		// user-1's.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		const resolvers: Array<
+			(result: {
+				connection: { connected: boolean };
+				revocationUnconfirmed: boolean;
+				revocationConfirmed: boolean;
+			}) => void
+		> = [];
+		mockHost.disconnectGoogleDrive.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					resolvers.push(resolve);
+				})
+		);
+
+		const first = googleDriveService.disconnect();
+		authStore.setUser({ id: 'user-2', email: 'u2@example.com' });
+		const second = googleDriveService.disconnect();
+
+		// Different owner → NOT coalesced: a second native invoke runs.
+		expect(mockHost.disconnectGoogleDrive).toHaveBeenCalledTimes(2);
+		expect(resolvers).toHaveLength(2);
+
+		resolvers[0]({
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true
+		});
+		resolvers[1]({
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true
+		});
+		await first;
+		await second;
 	});
 });

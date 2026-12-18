@@ -74,7 +74,16 @@ export const linkageCacheService = {
 	getCache: (): LinkageCache => {
 		try {
 			const cacheData = localStorage.getItem(LINKAGE_CACHE_KEY);
-			return cacheData ? JSON.parse(cacheData) : {};
+			if (!cacheData) return {};
+			const parsed: unknown = JSON.parse(cacheData);
+			// localStorage is untrusted: a corrupted or hand-edited entry can
+			// deserialize to null, a primitive, or an array. Only a plain
+			// record is a usable cache — anything else reads as empty so
+			// callers never hit Object.values/keys(null) or index a primitive.
+			if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+				return {};
+			}
+			return parsed as LinkageCache;
 		} catch (error) {
 			console.warn('Failed to parse linkage cache from localStorage:', error);
 			return {};

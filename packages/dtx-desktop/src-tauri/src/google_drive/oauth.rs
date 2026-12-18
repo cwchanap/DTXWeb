@@ -999,6 +999,20 @@ pub(crate) struct GoogleDriveConnectionState {
 pub(crate) struct GoogleDriveDisconnectResult {
     pub(crate) connection: GoogleDriveConnectionState,
     pub(crate) revocation_unconfirmed: bool,
+    /// True only when a captured refresh token was actually submitted to
+    /// Google and revocation succeeded. False when no token existed, the
+    /// token read failed, or revocation failed. The renderer pairs this
+    /// with `revocation_unconfirmed` so a cleanup retry that finds nothing
+    /// left to revoke does not erase an earlier unconfirmed-revocation
+    /// warning, while a retry that really revokes a still-present token
+    /// does clear it.
+    pub(crate) revocation_confirmed: bool,
+    /// Stable renderer-safe code for a local cleanup failure that did not
+    /// prevent the disconnect result from being returned (credential-store
+    /// or local-state). Absent when local cleanup succeeded; carries only
+    /// the existing stable error-code strings — never secrets or detail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) local_error_code: Option<&'static str>,
 }
 
 pub(crate) fn access_token_is_reusable(expires_at: Instant, now: Instant) -> bool {

@@ -39,7 +39,8 @@ describe('googleDriveStore', () => {
 					stage: 'upload-complete'
 				}
 			},
-			error: null
+			error: null,
+			partialDisconnectError: null
 		});
 	});
 
@@ -54,7 +55,8 @@ describe('googleDriveStore', () => {
 			publicDownloadVerified: false,
 			revocationUnconfirmed: false,
 			operations: {},
-			error: null
+			error: null,
+			partialDisconnectError: null
 		});
 	});
 
@@ -140,7 +142,8 @@ describe('googleDriveStore', () => {
 		expect(get(store).publicDownloadVerified).toBe(true);
 		store.setDisconnectIfCurrent(generation, {
 			connection: { connected: false },
-			revocationUnconfirmed: true
+			revocationUnconfirmed: true,
+			revocationConfirmed: false
 		});
 		expect(get(store).publicDownloadVerified).toBe(false);
 
@@ -148,6 +151,86 @@ describe('googleDriveStore', () => {
 		expect(get(store).revocationUnconfirmed).toBe(true);
 
 		store.setConnectionIfCurrent(generation, { connected: true }, 'connect');
+		expect(get(store).revocationUnconfirmed).toBe(false);
+	});
+
+	it('surfaces a partial disconnect cleanup failure as the store error alongside revocation uncertainty', () => {
+		const store = createGoogleDriveStore();
+		const generation = store.captureGeneration();
+		store.setDisconnectIfCurrent(generation, {
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'CREDENTIAL_STORE'
+		});
+		expect(get(store).error).toBe('CREDENTIAL_STORE');
+		expect(get(store).partialDisconnectError).toBe('CREDENTIAL_STORE');
+		expect(get(store).revocationUnconfirmed).toBe(true);
+	});
+
+	it('retains the partial disconnect code across refreshes and clears it on clean disconnect or connect', () => {
+		const store = createGoogleDriveStore();
+		const generation = store.captureGeneration();
+		store.setDisconnectIfCurrent(generation, {
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true,
+			localErrorCode: 'LOCAL_STATE'
+		});
+
+		// A refresh clears the generic error slot but must not drop the
+		// retryable partial-cleanup warning.
+		store.setConnectionIfCurrent(generation, { connected: false }, 'refresh');
+		expect(get(store).error).toBeNull();
+		expect(get(store).partialDisconnectError).toBe('LOCAL_STATE');
+
+		// A clean disconnect clears it.
+		store.setDisconnectIfCurrent(generation, {
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true
+		});
+		expect(get(store).partialDisconnectError).toBeNull();
+
+		store.setDisconnectIfCurrent(generation, {
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true,
+			localErrorCode: 'CREDENTIAL_STORE'
+		});
+		// A fresh successful connect resolves the cleanup warning too.
+		store.setConnectionIfCurrent(generation, { connected: true }, 'connect');
+		expect(get(store).partialDisconnectError).toBeNull();
+	});
+
+	it('preserves revocation uncertainty on a tokenless retry and clears it only on confirmed revocation', () => {
+		const store = createGoogleDriveStore();
+		const generation = store.captureGeneration();
+		// First disconnect: revocation was attempted and failed.
+		store.setDisconnectIfCurrent(generation, {
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false
+		});
+		expect(get(store).revocationUnconfirmed).toBe(true);
+
+		// Cleanup retry finds NO token left to revoke: unconfirmed=false
+		// but confirmed=false too — the earlier warning must survive
+		// because there is no positive revocation evidence.
+		store.setDisconnectIfCurrent(generation, {
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: false
+		});
+		expect(get(store).revocationUnconfirmed).toBe(true);
+
+		// A retry that actually submits a still-present token and gets a
+		// successful revocation clears the warning.
+		store.setDisconnectIfCurrent(generation, {
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true
+		});
 		expect(get(store).revocationUnconfirmed).toBe(false);
 	});
 
@@ -191,5 +274,199 @@ describe('googleDriveStore', () => {
 			folder: { id: 'folder-id', name: 'Exports' }
 		});
 		expect(get(store).connection).toBeNull();
+	});
+
+	it('recordDisconnectEvidence updates warnings only and never erases them without positive evidence', (): void => {
+		const store = createGoogleDriveStore();
+		store.setConnection({ connected: true, folder: { id: 'f', name: 'F' } });
+		store.setErrorIfCurrent(store.captureGeneration(), 'EXISTING');
+		const first = store.beginConnectionRequest();
+		const second = store.beginConnectionRequest();
+		const third = store.beginConnectionRequest();
+		const fourth = store.beginConnectionRequest();
+
+		// A clean-looking result (no local error, no revocation flags)
+		// must not touch connection, publicDownloadVerified, or error —
+		// and must not erase warnings it does not own.
+		store.recordDisconnectEvidence(first, {
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: false
+		});
+		expect(get(store).connection).toEqual({
+			connected: true,
+			folder: { id: 'f', name: 'F' }
+		});
+		expect(get(store).error).toBe('EXISTING');
+
+		store.recordDisconnectEvidence(second, {
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		expect(get(store).revocationUnconfirmed).toBe(true);
+		expect(get(store).partialDisconnectError).toBe('LOCAL_STATE');
+		// Still no connection/error writes.
+		expect(get(store).connection?.connected).toBe(true);
+		expect(get(store).error).toBe('EXISTING');
+
+		// A tokenless retry preserves both warnings.
+		store.recordDisconnectEvidence(third, {
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: false
+		});
+		expect(get(store).revocationUnconfirmed).toBe(true);
+		expect(get(store).partialDisconnectError).toBe('LOCAL_STATE');
+
+		// Confirmed revocation clears revocationUnconfirmed; a clean
+		// local result does NOT clear partialDisconnectError via evidence.
+		store.recordDisconnectEvidence(fourth, {
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true
+		});
+		expect(get(store).revocationUnconfirmed).toBe(false);
+		expect(get(store).partialDisconnectError).toBe('LOCAL_STATE');
+	});
+
+	it('ignores disconnect evidence from a strictly older operation generation', (): void => {
+		const store = createGoogleDriveStore();
+		const older = store.beginConnectionRequest();
+		const newer = store.beginConnectionRequest();
+
+		// The newer disconnect resolves first with a confirmed cleanup.
+		store.recordDisconnectEvidence(newer, {
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true,
+			localErrorCode: 'NEW_STATE'
+		});
+		store.setDisconnectIfCurrent(newer, {
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true
+		});
+
+		// The older disconnect resolves LATE with warnings: its evidence
+		// must be ignored entirely — it cannot resurrect what the newer
+		// cleanup resolved.
+		store.recordDisconnectEvidence(older, {
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		expect(get(store).revocationUnconfirmed).toBe(false);
+		expect(get(store).partialDisconnectError).toBeNull();
+	});
+
+	it('hasSuccessfulReconnectAfter counts applied successful connects and change-folders only', (): void => {
+		const store = createGoogleDriveStore();
+		const first = store.beginConnectionRequest();
+		const second = store.beginConnectionRequest();
+
+		expect(store.hasSuccessfulReconnectAfter(first)).toBe(false);
+
+		// A stale connect result never applies — it must not count.
+		store.setConnectionIfCurrent(first, { connected: true }, 'connect');
+		expect(store.hasSuccessfulReconnectAfter(first)).toBe(false);
+
+		// An applied successful connect at `second` is newer than `first`.
+		store.setConnectionIfCurrent(second, { connected: true }, 'connect');
+		expect(store.hasSuccessfulReconnectAfter(first)).toBe(true);
+		expect(store.hasSuccessfulReconnectAfter(second)).toBe(false);
+
+		// A change-folder result is the same OAuth+picker reconnect: it
+		// counts too. Recheck-sharing and a disconnected result do not.
+		const third = store.beginConnectionRequest();
+		store.setConnectionIfCurrent(third, { connected: true }, 'recheck-sharing');
+		expect(store.hasSuccessfulReconnectAfter(second)).toBe(false);
+		const fourth = store.beginConnectionRequest();
+		store.setConnectionIfCurrent(fourth, { connected: false }, 'connect');
+		expect(store.hasSuccessfulReconnectAfter(second)).toBe(false);
+		const fifth = store.beginConnectionRequest();
+		store.setConnectionIfCurrent(fifth, { connected: true }, 'change-folder');
+		expect(store.hasSuccessfulReconnectAfter(second)).toBe(true);
+		expect(store.hasSuccessfulReconnectAfter(fourth)).toBe(true);
+		expect(store.hasSuccessfulReconnectAfter(fifth)).toBe(false);
+	});
+
+	it('treats an applied change-folder like connect for warning resolution but not recheck', (): void => {
+		const store = createGoogleDriveStore();
+		const seed = store.beginConnectionRequest();
+		store.setDisconnectIfCurrent(seed, {
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		expect(get(store).revocationUnconfirmed).toBe(true);
+		expect(get(store).partialDisconnectError).toBe('LOCAL_STATE');
+
+		// Recheck-sharing validates sharing only — it must NOT clear the
+		// disconnect warnings.
+		const recheck = store.beginConnectionRequest();
+		store.setConnectionIfCurrent(
+			recheck,
+			{ connected: true, folder: { id: 'f', name: 'F' } },
+			'recheck-sharing'
+		);
+		expect(get(store).revocationUnconfirmed).toBe(true);
+		expect(get(store).partialDisconnectError).toBe('LOCAL_STATE');
+
+		// A successful change-folder runs the same OAuth+picker flow as
+		// connect — it resolves both warnings.
+		const folder = store.beginConnectionRequest();
+		store.setConnectionIfCurrent(
+			folder,
+			{ connected: true, folder: { id: 'f2', name: 'F2' } },
+			'change-folder'
+		);
+		expect(get(store).revocationUnconfirmed).toBe(false);
+		expect(get(store).partialDisconnectError).toBeNull();
+	});
+
+	it('applies only the newest connection read and invalidates reads on mutation or reset', (): void => {
+		const store = createGoogleDriveStore();
+		const older = store.beginConnectionRead();
+		const newer = store.beginConnectionRead();
+
+		// The newer read applies; the older read resolving later is inert —
+		// it can neither overwrite the newer data nor write an error.
+		store.setConnectionIfReadCurrent(newer, {
+			connected: true,
+			folder: { id: 'f', name: 'F' }
+		});
+		expect(get(store).connection?.connected).toBe(true);
+		store.setConnectionIfReadCurrent(older, { connected: false });
+		expect(get(store).connection?.connected).toBe(true);
+		store.setErrorIfReadCurrent(older, 'NETWORK');
+		expect(get(store).error).toBeNull();
+
+		// A read begun before a mutation is inert once the mutation claims
+		// a generation — even when it is still the newest read.
+		const stale = store.beginConnectionRead();
+		store.beginConnectionRequest();
+		store.setConnectionIfReadCurrent(stale, { connected: false });
+		expect(get(store).connection?.connected).toBe(true);
+		store.setErrorIfReadCurrent(stale, 'NETWORK');
+		expect(get(store).error).toBeNull();
+
+		// A read begun before a reset is inert for the same reason.
+		const preReset = store.beginConnectionRead();
+		store.reset();
+		store.setConnectionIfReadCurrent(preReset, { connected: true });
+		expect(get(store).connection).toBeNull();
+	});
+
+	it('captureResetEpoch increments only on reset', (): void => {
+		const store = createGoogleDriveStore();
+		const epoch = store.captureResetEpoch();
+		store.beginConnectionRequest();
+		expect(store.captureResetEpoch()).toBe(epoch);
+		store.reset();
+		expect(store.captureResetEpoch()).toBe(epoch + 1);
 	});
 });

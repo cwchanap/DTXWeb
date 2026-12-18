@@ -137,8 +137,13 @@
 		{/if}
 
 		<div aria-live="polite" class="space-y-1">
-			{#if $googleDriveStore.error}
+			{#if $googleDriveStore.error && $googleDriveStore.error !== $googleDriveStore.partialDisconnectError}
 				<p class="text-yellow text-sm">{$_(errorMessageKey($googleDriveStore.error))}</p>
+			{/if}
+			{#if $googleDriveStore.partialDisconnectError}
+				<p class="text-yellow text-sm">
+					{$_(errorMessageKey($googleDriveStore.partialDisconnectError))}
+				</p>
 			{/if}
 			{#if $googleDriveStore.connection?.requiresReconnect}
 				<p class="text-yellow text-sm">{$_('googleDrive.warning.reconnect')}</p>
@@ -219,6 +224,18 @@
 				>
 					{$_('googleDrive.recheckSharing')}
 				</button>
+				<button
+					class="text-dim rounded-lg px-3 py-2 text-sm disabled:opacity-50"
+					onclick={() => run(googleDriveService.disconnect)}
+					disabled={busy}
+				>
+					{$_('googleDrive.disconnect')}
+				</button>
+			{/if}
+			{#if $googleDriveStore.partialDisconnectError && (!$googleDriveStore.connection?.connected || $googleDriveStore.connection?.requiresReconnect)}
+				<!-- A partial local-cleanup failure keeps a retryable warning:
+				     the Disconnect action retries the native cleanup even
+				     though the connection summary already reads disconnected. -->
 				<button
 					class="text-dim rounded-lg px-3 py-2 text-sm disabled:opacity-50"
 					onclick={() => run(googleDriveService.disconnect)}

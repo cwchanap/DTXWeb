@@ -39,12 +39,26 @@ export type GoogleDriveConnectionState = {
 export type GoogleDriveDisconnectResult = {
 	connection: GoogleDriveConnectionState;
 	revocationUnconfirmed: boolean;
+	// True only when a captured refresh token was actually submitted to
+	// Google and revocation succeeded. Paired with revocationUnconfirmed so
+	// a cleanup retry that finds nothing left to revoke preserves an
+	// earlier warning instead of erasing it without evidence.
+	revocationConfirmed: boolean;
+	// Stable error code for a partial local-cleanup failure that did not
+	// prevent the disconnect result (credential-store/local-state). Absent
+	// on full success; surfaced through the same connectionError.* copy.
+	localErrorCode?: string;
 };
 
 export type GoogleDriveUploadInput = {
 	operationId: string;
 	simfileId: string;
 	songRelativePath: string;
+	// The workspace root that initiated the upload. Native captures the
+	// trusted root once at command entry and refuses the upload when it no
+	// longer matches, so a stale invocation cannot read files under a
+	// switched workspace.
+	workspacePath: string;
 	forceCreateReplacement?: boolean;
 };
 

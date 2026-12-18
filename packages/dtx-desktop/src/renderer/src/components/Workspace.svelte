@@ -10,9 +10,9 @@
 	import { linkingService } from '../services/linkingService';
 	import { authStore } from '../stores/authStore';
 	import { simFileStore } from '../stores/simFileStore';
-	import { catalogRecordLabel } from '../lib/catalogRecord';
+	import { catalogModelsWithLinkageCache, catalogRecordLabel } from '../lib/catalogRecord';
+	import { linkageCacheService } from '../services/linkageCacheService';
 	import type { DriveLinkCandidate, DriveRestoreCandidate } from '../stores/workspaceStore';
-	import type { SimfileModel } from '@dtx/common';
 	import { _ } from 'svelte-i18n';
 
 	const workspacePath = $derived($workspaceStore.path);
@@ -33,13 +33,16 @@
 	);
 	// Catalog models already loaded for this owner — confirmation previews
 	// label each write target with its catalog id (plus title/artist when
-	// the record is local) without triggering any new fetch.
+	// the record is local) without triggering any new fetch. The v2
+	// linkage cache's cloudSongData fills ids the loaded list misses.
+	// Reading the offer stores keeps labels fresh as links change.
 	const catalogModelsById = $derived.by(() => {
-		const map = new Map<string, SimfileModel>();
-		for (const file of $simFileStore.userSimFiles) {
-			map.set(String(file.id), file);
-		}
-		return map;
+		void $workspaceStore.driveCandidates;
+		void $workspaceStore.driveRestoreCandidates;
+		return catalogModelsWithLinkageCache(
+			$simFileStore.userSimFiles,
+			linkageCacheService.getCache()
+		);
 	});
 	let showBatchPreview = $state(false);
 	let showRestorePreview = $state(false);

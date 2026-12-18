@@ -199,7 +199,7 @@ const linkOperationKey = (path: string): string => {
 	return `${scope.ownerId}${String.fromCharCode(0)}${scope.workspacePath}${String.fromCharCode(0)}${path}`;
 };
 /** Registers an operation for path; null when one is already in flight. */
-const beginLinkOperation = (path: string): (() => void) | null => {
+export const tryBeginLinkOperation = (path: string): (() => void) | null => {
 	const key = linkOperationKey(path);
 	if (linkOperationByPath.has(key)) return null;
 	const token = Symbol(path);
@@ -223,32 +223,96 @@ type OwnedSimfileInfo = Awaited<ReturnType<typeof desktopHost.simfileDriveBackup
  * (folder id/name); link writes always go through the server contract.
  */
 // Owner-validation fanout (discovery candidates + restore offers) is
-// bounded: hundreds of v2-cached songs must not fire hundreds of
-// simultaneous simfileDriveBackup IPC/GraphQL calls at once.
+// bounded GLOBALLY: the per-call-site mapWithConcurrency limits alone
+// would still let two concurrent batches exceed the cap, so every
+// in-flight simfileDriveBackup read shares one semaphore across all
+// active batches. A small internal semaphore keeps this dependency-free.
 const OWNERSHIP_VALIDATION_CONCURRENCY = 6;
+let ownershipValidationInFlight = 0;
+const ownershipValidationWaiters: Array<() => void> = [];
+const acquireOwnershipValidationSlot = (): Promise<void> => {
+	if (ownershipValidationInFlight < OWNERSHIP_VALIDATION_CONCURRENCY) {
+		ownershipValidationInFlight += 1;
+		return Promise.resolve();
+	}
+	return new Promise((resolve) => {
+		ownershipValidationWaiters.push(() => {
+			ownershipValidationInFlight += 1;
+			resolve();
+		});
+	});
+};
+const releaseOwnershipValidationSlot = (): void => {
+	ownershipValidationInFlight -= 1;
+	ownershipValidationWaiters.shift()?.();
+};
 
-const ownerValidationCache = new Map<
-	string,
-	Promise<{ owned: true; info: OwnedSimfileInfo } | { owned: false }>
->();
+interface OwnerValidationEntry {
+	// Relevance predicates of callers still awaiting this validation.
+	// Every registered waiter is by definition still blocked on the
+	// shared promise, so its predicate answers "does my request still
+	// need this read": a queued validation issues its IPC only while at
+	// least one waiter is still relevant — a fully superseded/stale
+	// batch never triggers the call.
+	waiters: Array<() => boolean>;
+	promise: Promise<{ owned: true; info: OwnedSimfileInfo } | { owned: false }>;
+	done: boolean;
+}
+const ownerValidationCache = new Map<string, OwnerValidationEntry>();
 const validateSimfileOwned = (
 	ownerId: string,
-	simfileId: string
+	simfileId: string,
+	isRelevant: () => boolean = () => true
 ): Promise<{ owned: true; info: OwnedSimfileInfo } | { owned: false }> => {
 	const key = `${ownerId}${String.fromCharCode(0)}${simfileId}`;
-	const cached = ownerValidationCache.get(key);
-	if (cached) return cached;
-	const pending = (async () => {
-		try {
-			const info = await desktopHost.simfileDriveBackup(simfileId);
-			return { owned: true as const, info };
-		} catch {
-			return { owned: false as const };
-		}
-	})();
-	ownerValidationCache.set(key, pending);
-	void pending.then((result) => {
-		if (ownerValidationCache.get(key) !== pending) return;
+	const existing = ownerValidationCache.get(key);
+	if (existing) {
+		// Deduplication: a still-pending validation accepts another
+		// waiter; a settled (cached-success) entry just hands back the
+		// resolved result — no IPC either way.
+		if (!existing.done) existing.waiters.push(isRelevant);
+		return existing.promise;
+	}
+	const waiters: Array<() => boolean> = [isRelevant];
+	const entry: OwnerValidationEntry = {
+		waiters,
+		done: false,
+		promise: (async () => {
+			await acquireOwnershipValidationSlot();
+			try {
+				// After any semaphore wait, issue the read only while at
+				// least one waiter still needs it AND the captured owner
+				// is still the current scope: a validation queued under
+				// account A must never run under account B, and a request
+				// superseded while queued (A→B→A included — the predicates
+				// carry scope/request generations) must not issue IPC.
+				const anyRelevant = waiters.some((waiter) => {
+					try {
+						return waiter();
+					} catch {
+						return false;
+					}
+				});
+				if (!anyRelevant || currentExpectedScope().ownerId !== ownerId) {
+					return { owned: false as const };
+				}
+				const info = await desktopHost.simfileDriveBackup(simfileId);
+				return { owned: true as const, info };
+			} catch {
+				return { owned: false as const };
+			} finally {
+				releaseOwnershipValidationSlot();
+			}
+		})()
+	};
+	ownerValidationCache.set(key, entry);
+	void entry.promise.then((result) => {
+		entry.done = true;
+		// Settled entries are served from the resolved promise and never
+		// consult waiters again: drop the relevance closures so a cached
+		// success does not retain them for the cache's lifetime.
+		entry.waiters.length = 0;
+		if (ownerValidationCache.get(key) !== entry) return;
 		// Failures are never cached. Neither is a success that resolved
 		// after an account switch: the read ran under whatever session
 		// was current at call time, so it must not be retained under the
@@ -257,7 +321,32 @@ const validateSimfileOwned = (
 			ownerValidationCache.delete(key);
 		}
 	});
-	return pending;
+	return entry.promise;
+};
+
+/**
+ * Uncached ownership validation for the restore-confirmation recheck:
+ * a cached discovery/collection result must never stand in for the
+ * pre-write ownership proof. The read still shares the global
+ * ownership-validation semaphore and re-verifies scope/currency after
+ * admission, so a queued confirmation cannot issue IPC under a stale
+ * scope or push total in-flight validations past the cap.
+ */
+const validateSimfileOwnedFresh = async (
+	simfileId: string,
+	ownerId: string,
+	isCurrent: () => boolean
+): Promise<boolean> => {
+	await acquireOwnershipValidationSlot();
+	try {
+		if (currentExpectedScope().ownerId !== ownerId || !isCurrent()) return false;
+		await desktopHost.simfileDriveBackup(simfileId);
+		return true;
+	} catch {
+		return false;
+	} finally {
+		releaseOwnershipValidationSlot();
+	}
 };
 
 /** Drops one owner's cached validation for a simfile (link/unlink mutations). */
@@ -758,7 +847,18 @@ export const linkingService = {
 			OWNERSHIP_VALIDATION_CONCURRENCY,
 			async (candidate) => {
 				if (!candidate.candidateSimfileId) return;
-				const validated = await validateSimfileOwned(ownerId, candidate.candidateSimfileId);
+				// Stop scheduling validation work once this request is
+				// stale: the result is discarded below either way, so
+				// queued candidates must not keep issuing IPC reads. The
+				// same predicate rides the shared validation so a read
+				// queued behind the semaphore is skipped when no waiter
+				// still needs it.
+				if (stale()) return;
+				const validated = await validateSimfileOwned(
+					ownerId,
+					candidate.candidateSimfileId,
+					() => !stale()
+				);
 				if (!validated.owned) candidate.candidateSimfileId = null;
 			}
 		);
@@ -793,7 +893,7 @@ export const linkingService = {
 			expectedDeviceSimfileId?: string | null;
 		} = {}
 	): Promise<boolean> => {
-		const release = beginLinkOperation(candidate.path);
+		const release = tryBeginLinkOperation(candidate.path);
 		if (!release) return false;
 		try {
 			return await confirmCandidateImpl(candidate, folderId, options);
@@ -913,7 +1013,7 @@ export const linkingService = {
 		candidate: DriveLinkCandidate,
 		useServerLink: boolean
 	): Promise<'resolved' | 'changed' | 'failed' | 'busy' | 'stale'> => {
-		const release = beginLinkOperation(candidate.path);
+		const release = tryBeginLinkOperation(candidate.path);
 		if (!release) return 'busy';
 		try {
 			return await resolveConflictImpl(candidate, useServerLink);
@@ -953,26 +1053,34 @@ export const linkingService = {
 			if (!simfileId) continue;
 			targets.push({ node, simfileId });
 		}
+		// A newer collection, an invalidation, or a scope/view switch
+		// discards this one without committing a new offer set. The same
+		// predicate gates validation scheduling inside the fanout below.
+		const collectionStale = () =>
+			!isCurrent() ||
+			!isScopeGenerationCurrent(scopeToken) ||
+			!isRestoreCollectionCurrent(collectionToken) ||
+			offerGenerationAtStart !== restoreOfferGeneration;
 		// Validate with a bounded fanout; successful owner validations are
 		// cached per owner, so re-collection on later loads/expansions does
 		// not re-issue a call per candidate. Unowned ids are never offered.
+		// Once stale, queued targets stop scheduling validation IPC — the
+		// result is discarded below either way.
 		const validated = await mapWithConcurrency(
 			targets,
 			OWNERSHIP_VALIDATION_CONCURRENCY,
 			async (target) => ({
 				...target,
-				result: await validateSimfileOwned(expected.ownerId, target.simfileId)
+				result: collectionStale()
+					? { owned: false as const }
+					: await validateSimfileOwned(
+							expected.ownerId,
+							target.simfileId,
+							() => !collectionStale()
+						)
 			})
 		);
-		// A newer collection, an invalidation, or a scope/view switch
-		// discards this one without committing a new offer set.
-		if (
-			!isCurrent() ||
-			!isScopeGenerationCurrent(scopeToken) ||
-			!isRestoreCollectionCurrent(collectionToken) ||
-			offerGenerationAtStart !== restoreOfferGeneration
-		)
-			return null;
+		if (collectionStale()) return null;
 		// Commit: the collected set becomes the current offer identity.
 		const offerGeneration = bumpRestoreOfferGeneration();
 		return validated
@@ -1042,12 +1150,20 @@ export const linkingService = {
 				failed.push(candidate.path);
 				continue;
 			}
-			try {
-				// Owner-scoped server read: throws FORBIDDEN/NOT_FOUND when
-				// the id is no longer owned (null still proves ownership).
-				await desktopHost.simfileDriveBackup(candidate.simfileId);
+			// Fresh (never cached) ownership proof through the shared
+			// semaphore: a queued read re-verifies scope/currency after
+			// admission, so confirmation overlapping a saturated
+			// discovery/collection fanout neither exceeds the global cap
+			// nor issues IPC under a stale scope. Throws are failures.
+			if (
+				await validateSimfileOwnedFresh(
+					candidate.simfileId,
+					expected.ownerId,
+					() => isCurrent() && scopeStillCurrent()
+				)
+			) {
 				validated.push(candidate);
-			} catch {
+			} else {
 				failed.push(candidate.path);
 			}
 			if (!isCurrent() || !scopeStillCurrent()) {
@@ -1070,44 +1186,67 @@ export const linkingService = {
 				stopped = true;
 				break;
 			}
-			// Write ticket captured at invoke: the native write itself cannot
-			// be recalled once in flight, but its STATE update is applied only
-			// while this exact scope+offer generation is still current.
-			// The write is conditional: a manual link created during
-			// validation (different id, same scope) is preserved natively
-			// and reported 'changed' instead of being overwritten.
-			const writeTicket = { scopeGeneration: generation, offerGeneration };
-			let writeStatus: string;
-			try {
-				writeStatus = await desktopHost.setWorkspaceSongLinkIfCurrent(
-					candidate.path,
-					candidate.simfileId,
-					expected.ownerId,
-					expected.workspacePath
-				);
-			} catch (error) {
-				console.warn('Failed to restore device song link:', error);
+			// The native write AND the store commit run under the shared
+			// per-path link-operation guard, same as confirm/unlink and
+			// the manual cloud link: a competing same-path operation must
+			// not interleave between them. Busy counts as failed (visible
+			// in the batch result) and keeps the offer for retry — the
+			// competing operation's write is never overwritten.
+			const release = tryBeginLinkOperation(candidate.path);
+			if (!release) {
 				failed.push(candidate.path);
 				continue;
 			}
-			if (
-				!isCurrent() ||
-				!scopeStillCurrent() ||
-				!isScopeGenerationCurrent(writeTicket.scopeGeneration) ||
-				!isRestoreOfferGenerationCurrent(writeTicket.offerGeneration)
-			) {
-				stopped = true;
-				break;
+			try {
+				// Write ticket captured at invoke: the native write itself
+				// cannot be recalled once in flight, but its STATE update
+				// is applied only while this exact scope+offer generation
+				// is still current. The write is conditional: a manual
+				// link created during validation (different id, same
+				// scope) is preserved natively and reported 'changed'
+				// instead of being overwritten.
+				const writeTicket = { scopeGeneration: generation, offerGeneration };
+				let writeStatus: string;
+				try {
+					writeStatus = await desktopHost.setWorkspaceSongLinkIfCurrent(
+						candidate.path,
+						candidate.simfileId,
+						expected.ownerId,
+						expected.workspacePath
+					);
+				} catch (error) {
+					console.warn('Failed to restore device song link:', error);
+					failed.push(candidate.path);
+					continue;
+				}
+				if (
+					!isCurrent() ||
+					!scopeStillCurrent() ||
+					!isScopeGenerationCurrent(writeTicket.scopeGeneration) ||
+					!isRestoreOfferGenerationCurrent(writeTicket.offerGeneration)
+				) {
+					stopped = true;
+					break;
+				}
+				if (writeStatus === 'changed') {
+					superseded.push(candidate.path);
+					continue;
+				}
+				if (writeStatus !== 'set') {
+					// Only an explicit 'set' confirms the write: any other
+					// status is an unconfirmed persist, so the offer stays
+					// for retry instead of being marked linked.
+					failed.push(candidate.path);
+					continue;
+				}
+				workspaceStore.applySongLinkIds(
+					{ [candidate.path]: candidate.simfileId },
+					modelsById()
+				);
+				linked.push(candidate.path);
+			} finally {
+				release();
 			}
-			if (writeStatus === 'changed') {
-				superseded.push(candidate.path);
-				continue;
-			}
-			workspaceStore.applySongLinkIds(
-				{ [candidate.path]: candidate.simfileId },
-				modelsById()
-			);
-			linked.push(candidate.path);
 		}
 		if (!isCurrent() || !scopeStillCurrent()) {
 			// The final store update is conditional too: a stale batch must
@@ -1159,7 +1298,7 @@ export const linkingService = {
 		| 'stale'
 		| 'busy'
 	> => {
-		const release = beginLinkOperation(node.path);
+		const release = tryBeginLinkOperation(node.path);
 		if (!release) return 'busy';
 		try {
 			return await unlinkDriveFolderImpl(node, options);

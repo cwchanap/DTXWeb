@@ -121,7 +121,8 @@ describe('GoogleDriveSettings', () => {
 		const generation = googleDriveStore.captureGeneration();
 		googleDriveStore.setDisconnectIfCurrent(generation, {
 			connection: { connected: false },
-			revocationUnconfirmed: true
+			revocationUnconfirmed: true,
+			revocationConfirmed: false
 		});
 		googleDriveStore.setConnection({ connected: false }, 'refresh');
 		render(GoogleDriveSettings);
@@ -201,6 +202,51 @@ describe('GoogleDriveSettings', () => {
 		expect(
 			screen.queryByRole('button', { name: 'Connect Google Drive' })
 		).not.toBeInTheDocument();
+	});
+
+	it('keeps a retryable disconnect warning after a partial cleanup failure survives refresh', async () => {
+		const generation = googleDriveStore.captureGeneration();
+		googleDriveStore.setDisconnectIfCurrent(generation, {
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true,
+			localErrorCode: 'CREDENTIAL_STORE'
+		});
+		// A refresh applies a fresh summary and clears the generic error
+		// slot, but the partial-cleanup warning must remain retryable.
+		googleDriveStore.setConnection({ connected: false }, 'refresh');
+		render(GoogleDriveSettings);
+
+		// error and partialDisconnectError held the same code: it renders
+		// exactly once, through the dedicated warning slot.
+		const warnings = screen.getAllByText(
+			resolve('googleDrive.connectionError.CREDENTIAL_STORE')
+		);
+		expect(warnings).toHaveLength(1);
+		const disconnectButtons = screen.getAllByRole('button', {
+			name: 'Disconnect Google Drive'
+		});
+		expect(disconnectButtons).toHaveLength(1);
+		await fireEvent.click(disconnectButtons[0]);
+		expect(mockService.disconnect).toHaveBeenCalledOnce();
+	});
+
+	it('does not duplicate the disconnect action while a connection is still active', () => {
+		const generation = googleDriveStore.captureGeneration();
+		googleDriveStore.setDisconnectIfCurrent(generation, {
+			connection: { connected: true, folder: { id: 'f', name: 'Exports' } },
+			revocationUnconfirmed: false,
+			revocationConfirmed: true,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		render(GoogleDriveSettings);
+
+		// The connected branch already offers Disconnect; the partial
+		// warning must not add a second one.
+		expect(screen.getAllByRole('button', { name: 'Disconnect Google Drive' })).toHaveLength(1);
+		expect(
+			screen.getByText(resolve('googleDrive.connectionError.LOCAL_STATE'))
+		).toBeInTheDocument();
 	});
 });
 

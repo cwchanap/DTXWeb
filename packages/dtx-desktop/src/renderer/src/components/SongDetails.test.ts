@@ -179,6 +179,7 @@ import CloudSongAutocomplete from './CloudSongAutocomplete.svelte';
 import { workspaceStore } from '../stores/workspaceStore';
 import { pendingDeviceLinkStore } from '../stores/pendingDeviceLinkStore';
 import { editorMappingStore } from '../stores/editorMappingStore';
+import { tryBeginLinkOperation, captureScopeGeneration } from '../services/linkingService';
 import { ChartDetail, UploadedAssetFiles } from '@dtx/common/components';
 import { googleDriveStore } from '../stores/googleDriveStore';
 
@@ -1381,6 +1382,495 @@ describe('SongDetails', () => {
 				});
 			});
 		});
+
+		it('aborts the update when the native prior names a different record', async () => {
+			authState = {
+				isAuthenticated: true,
+				isLoading: false,
+				user: { id: 'user-1' } as never,
+				error: null
+			};
+			// The device association names a DIFFERENT simfile than the one
+			// being updated: a conflict resolution or manual link moved it.
+			// The update must abort before any server mutation and preserve
+			// that link — writing conditioned on the foreign prior would
+			// overwrite it, and conditioning on the simfile id would
+			// falsely report 'changed'.
+			mockDesktopHost.readWorkspaceSongLinks.mockResolvedValue({
+				'/test/TestSong': 'sim-device'
+			});
+			mockHostInvoke.mockImplementation(async (channel: string) => {
+				if (channel === 'list-files') return { files: [] };
+				if (channel === 'update-simfile-record') {
+					return { success: true, data: { title: 'Updated Song' } };
+				}
+				return { files: [] };
+			});
+			const song = makeNode('TestSong', '/test/TestSong', {
+				linkedSimFile: makeLinkedSimFile(),
+				linkedSimFileId: '42',
+				containsDtxFiles: true
+			});
+			render(SongDetails, { props: { song } });
+			await waitFor(() => {
+				expect(vi.mocked(ChartDetail).mock.calls.length).toBeGreaterThan(0);
+			});
+
+			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+			const updateCallsBefore = mockHostInvoke.mock.calls.filter(
+				([channel]) => channel === 'update-simfile-record'
+			).length;
+			const persistCallsBefore =
+				mockDesktopHost.setWorkspaceSongLinkIfValue.mock.calls.length;
+			await props?.$$events?.onSave?.({
+				detail: {
+					displayId: 5,
+					publishDate: '2024-06-15',
+					isPublished: false,
+					downloadUrl: '',
+					videoPreviewUrl: ''
+				}
+			});
+
+			// onSave does not return the async handler's promise: the abort
+			// error renders through the desktop_info snippet once the
+			// prior read and scope checks settle.
+			const statusProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+			const { container: statusContainer, unmount } = render(SnippetHost, {
+				props: { content: statusProps?.desktop_info as never }
+			});
+			await waitFor(() => {
+				expect(statusContainer.textContent).toContain('changed to a different record');
+			});
+			unmount();
+			expect(
+				mockHostInvoke.mock.calls.filter(([channel]) => channel === 'update-simfile-record')
+			).toHaveLength(updateCallsBefore);
+			expect(mockDesktopHost.setWorkspaceSongLinkIfValue.mock.calls.length).toBe(
+				persistCallsBefore
+			);
+		});
+
+		it('re-persists conditioned on the same native prior when it matches the updated id', async () => {
+			authState = {
+				isAuthenticated: true,
+				isLoading: false,
+				user: { id: 'user-1' } as never,
+				error: null
+			};
+			// The device association IS the record being updated: not
+			// foreign, so the update proceeds and the conditional write
+			// expects exactly that prior.
+			mockDesktopHost.readWorkspaceSongLinks.mockResolvedValue({
+				'/test/TestSong': '42'
+			});
+			mockHostInvoke.mockImplementation(async (channel: string) => {
+				if (channel === 'list-files') return { files: [] };
+				if (channel === 'update-simfile-record') {
+					return { success: true, data: { title: 'Updated Song' } };
+				}
+				return { files: [] };
+			});
+			const song = makeNode('TestSong', '/test/TestSong', {
+				linkedSimFile: makeLinkedSimFile(),
+				linkedSimFileId: '42',
+				containsDtxFiles: true
+			});
+			render(SongDetails, { props: { song } });
+			await waitFor(() => {
+				expect(vi.mocked(ChartDetail).mock.calls.length).toBeGreaterThan(0);
+			});
+
+			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+			await props?.$$events?.onSave?.({
+				detail: {
+					displayId: 5,
+					publishDate: '2024-06-15',
+					isPublished: false,
+					downloadUrl: '',
+					videoPreviewUrl: ''
+				}
+			});
+
+			await waitFor(() => {
+				expect(mockDesktopHost.setWorkspaceSongLinkIfValue).toHaveBeenCalledWith(
+					'/test/TestSong',
+					'42',
+					'42',
+					'user-1',
+					''
+				);
+			});
+		});
+
+		it('passes a null expected prior for a server-restored link with no native entry', async () => {
+			authState = {
+				isAuthenticated: true,
+				isLoading: false,
+				user: { id: 'user-1' } as never,
+				error: null
+			};
+			// readWorkspaceSongLinks returns {} (default): the device has no
+			// entry for this path. Passing the simfile id as the expected
+			// prior here would falsely report 'changed' on a normal update.
+			mockHostInvoke.mockImplementation(async (channel: string) => {
+				if (channel === 'list-files') return { files: [] };
+				if (channel === 'update-simfile-record') {
+					return { success: true, data: { title: 'Updated Song' } };
+				}
+				return { files: [] };
+			});
+			const song = makeNode('TestSong', '/test/TestSong', {
+				linkedSimFile: makeLinkedSimFile(),
+				linkedSimFileId: '42',
+				containsDtxFiles: true
+			});
+			render(SongDetails, { props: { song } });
+			await waitFor(() => {
+				expect(vi.mocked(ChartDetail).mock.calls.length).toBeGreaterThan(0);
+			});
+
+			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+			await props?.$$events?.onSave?.({
+				detail: {
+					displayId: 5,
+					publishDate: '2024-06-15',
+					isPublished: false,
+					downloadUrl: '',
+					videoPreviewUrl: ''
+				}
+			});
+
+			await waitFor(() => {
+				expect(mockDesktopHost.setWorkspaceSongLinkIfValue).toHaveBeenCalledWith(
+					'/test/TestSong',
+					'42',
+					null,
+					'user-1',
+					''
+				);
+			});
+		});
+
+		it('aborts before the server update while another link operation holds the path', async () => {
+			authState = {
+				isAuthenticated: true,
+				isLoading: false,
+				user: { id: 'user-1' } as never,
+				error: null
+			};
+			mockHostInvoke.mockImplementation(async (channel: string) => {
+				if (channel === 'list-files') return { files: [] };
+				if (channel === 'update-simfile-record') {
+					return { success: true, data: { title: 'Updated Song' } };
+				}
+				return { files: [] };
+			});
+			const song = makeNode('TestSong', '/test/TestSong', {
+				linkedSimFile: makeLinkedSimFile(),
+				linkedSimFileId: '42',
+				containsDtxFiles: true
+			});
+			render(SongDetails, { props: { song } });
+			await waitFor(() => {
+				expect(vi.mocked(ChartDetail).mock.calls.length).toBeGreaterThan(0);
+			});
+
+			// A competing same-path link operation (e.g. a batch confirmation
+			// in Workspace) holds the shared guard: the update must abort
+			// before any server mutation.
+			const release = tryBeginLinkOperation('/test/TestSong');
+			expect(release).not.toBeNull();
+			try {
+				const updateCallsBefore = mockHostInvoke.mock.calls.filter(
+					([channel]) => channel === 'update-simfile-record'
+				).length;
+				const persistCallsBefore =
+					mockDesktopHost.setWorkspaceSongLinkIfValue.mock.calls.length;
+				const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+				await props?.$$events?.onSave?.({
+					detail: {
+						displayId: 5,
+						publishDate: '2024-06-15',
+						isPublished: false,
+						downloadUrl: '',
+						videoPreviewUrl: ''
+					}
+				});
+				await tick();
+
+				expect(
+					mockHostInvoke.mock.calls.filter(
+						([channel]) => channel === 'update-simfile-record'
+					)
+				).toHaveLength(updateCallsBefore);
+				expect(mockDesktopHost.setWorkspaceSongLinkIfValue.mock.calls.length).toBe(
+					persistCallsBefore
+				);
+			} finally {
+				release?.();
+			}
+		});
+
+		it('a workspace switch while reading the device prior aborts before the server update', async () => {
+			authState = {
+				isAuthenticated: true,
+				isLoading: false,
+				user: { id: 'user-1' } as never,
+				error: null
+			};
+			workspaceState = { ...workspaceState, path: '/ws-1' };
+			const priorPending = deferred<Record<string, string>>();
+			mockDesktopHost.readWorkspaceSongLinks.mockReturnValue(priorPending.promise);
+			mockHostInvoke.mockImplementation(async (channel: string) => {
+				if (channel === 'list-files') return { files: [] };
+				if (channel === 'update-simfile-record') {
+					return { success: true, data: { title: 'Updated Song' } };
+				}
+				return { files: [] };
+			});
+			const song = makeNode('TestSong', '/test/TestSong', {
+				linkedSimFile: makeLinkedSimFile(),
+				linkedSimFileId: '42',
+				containsDtxFiles: true
+			});
+			render(SongDetails, { props: { song } });
+			await waitFor(() => {
+				expect(vi.mocked(ChartDetail).mock.calls.length).toBeGreaterThan(0);
+			});
+
+			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+			await props?.$$events?.onSave?.({
+				detail: {
+					displayId: 5,
+					publishDate: '2024-06-15',
+					isPublished: false,
+					downloadUrl: '',
+					videoPreviewUrl: ''
+				}
+			});
+			await waitFor(() => {
+				expect(mockDesktopHost.readWorkspaceSongLinks).toHaveBeenCalled();
+			});
+
+			// The workspace moves while the native prior read is in flight:
+			// the post-read scope recheck must abort before any server
+			// mutation or device write.
+			workspaceState = { ...workspaceState, path: '/ws-2' };
+			workspaceListeners.forEach((cb) => cb(workspaceState));
+			await tick();
+			priorPending.resolve({});
+			// Let the awaited continuation run while the scope is still
+			// '/ws-2': a macrotask drains every queued microtask hop, so the
+			// post-read scope recheck observes the foreign workspace and
+			// aborts before the switch back below restores '/ws-1'.
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			// The abort outcome is scoped to the initiating workspace: it
+			// surfaces once the view returns to '/ws-1'. onSave does not
+			// return the async handler's promise, so settle on the rendered
+			// error through the desktop_info snippet.
+			workspaceState = { ...workspaceState, path: '/ws-1' };
+			workspaceListeners.forEach((cb) => cb(workspaceState));
+			await tick();
+			const statusProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+			const { container: statusContainer, unmount } = render(SnippetHost, {
+				props: { content: statusProps?.desktop_info as never }
+			});
+			await waitFor(() => {
+				expect(statusContainer.textContent).toContain(
+					'Account or workspace changed while preparing'
+				);
+			});
+			unmount();
+
+			expect(
+				mockHostInvoke.mock.calls.filter(([channel]) => channel === 'update-simfile-record')
+			).toHaveLength(0);
+			expect(mockDesktopHost.setWorkspaceSongLinkIfValue).not.toHaveBeenCalled();
+			expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalledWith(
+				'/test/TestSong',
+				expect.anything()
+			);
+		});
+
+		it('an A→B→A workspace switch during the server update blocks the commit and upload', async () => {
+			authState = {
+				isAuthenticated: true,
+				isLoading: false,
+				user: { id: 'user-1' } as never,
+				error: null
+			};
+			workspaceState = { ...workspaceState, path: '/ws-1' };
+			const updatePending = deferred<{ success: boolean; data: Record<string, unknown> }>();
+			mockHostInvoke.mockImplementation(async (channel: string) => {
+				if (channel === 'list-files') return { files: [] };
+				if (channel === 'update-simfile-record') return updatePending.promise;
+				return { files: [] };
+			});
+			const song = makeNode('TestSong', '/test/TestSong', {
+				linkedSimFile: makeLinkedSimFile(),
+				linkedSimFileId: '42',
+				containsDtxFiles: true
+			});
+			render(SongDetails, { props: { song } });
+			await waitFor(() => {
+				expect(vi.mocked(ChartDetail).mock.calls.length).toBeGreaterThan(0);
+			});
+
+			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+			await props?.$$events?.onSave?.({
+				detail: {
+					displayId: 5,
+					publishDate: '2024-06-15',
+					isPublished: false,
+					downloadUrl: '',
+					videoPreviewUrl: ''
+				}
+			});
+			await waitFor(() => {
+				expect(mockHostInvoke).toHaveBeenCalledWith(
+					'update-simfile-record',
+					expect.objectContaining({ simfileId: '42' })
+				);
+			});
+
+			// Leave and return to the same workspace while the server update
+			// is in flight: every value comparison passes again at the
+			// rechecks, so only the scope generation can catch the switch.
+			// (The store subscriptions that observe emits in production are
+			// cleared between tests; capturing the generation performs the
+			// same scope observation synchronously.)
+			workspaceState = { ...workspaceState, path: '/ws-2' };
+			workspaceListeners.forEach((cb) => cb(workspaceState));
+			captureScopeGeneration();
+			workspaceState = { ...workspaceState, path: '/ws-1' };
+			workspaceListeners.forEach((cb) => cb(workspaceState));
+			captureScopeGeneration();
+			await tick();
+
+			updatePending.resolve({ success: true, data: { title: 'Updated Song' } });
+
+			// The server update landed, but the pre-persist scope recheck
+			// must stop the flow BEFORE the conditional native write: a
+			// stale scope cannot write the device link, commit the
+			// workspace model, or start an upload. The honest scope-change
+			// error surfaces through the desktop_info snippet (onSave
+			// returns no handler promise).
+			const statusProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+			const { container: statusContainer, unmount } = render(SnippetHost, {
+				props: { content: statusProps?.desktop_info as never }
+			});
+			await waitFor(() => {
+				expect(statusContainer.textContent).toContain('account or workspace changed');
+			});
+			unmount();
+			expect(
+				mockHostInvoke.mock.calls.filter(([channel]) => channel === 'update-simfile-record')
+			).toHaveLength(1);
+			expect(mockDesktopHost.setWorkspaceSongLinkIfValue).not.toHaveBeenCalled();
+			expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalledWith(
+				'/test/TestSong',
+				expect.anything()
+			);
+			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
+		});
+
+		it('freezes update data before the device-prior await so a switched song parse cannot leak in', async () => {
+			authState = {
+				isAuthenticated: true,
+				isLoading: false,
+				user: { id: 'user-1' } as never,
+				error: null
+			};
+			workspaceState = { ...workspaceState, path: '/test' };
+			type Parsed = {
+				bpm: number;
+				artist: string;
+				levels: Array<{ label: string; level: number; fileName: string }>;
+			};
+			const parseA = deferred<Parsed>();
+			const parseB = deferred<Parsed>();
+			const priorPending = deferred<Record<string, string>>();
+			mockDesktopHost.readWorkspaceSongLinks.mockReturnValue(priorPending.promise);
+			mockHostInvoke.mockImplementation(async (channel: string, argument?: unknown) => {
+				if (channel === 'parse-dtx-files') {
+					return argument === '/test/A' ? parseA.promise : parseB.promise;
+				}
+				if (channel === 'update-simfile-record') {
+					return { success: true, data: { title: 'Updated Song' } };
+				}
+				return { files: [] };
+			});
+			// bpm/artist missing on the linked record so the parse effect
+			// actually runs for each song.
+			const sparseMeta = {
+				...makeLinkedSimFile(),
+				bpm: null as unknown as number,
+				artist: ''
+			};
+			const songA = makeNode('SongA', '/test/A', {
+				linkedSimFile: sparseMeta,
+				linkedSimFileId: '42',
+				containsDtxFiles: true
+			});
+			const songB = makeNode('SongB', '/test/B', {
+				linkedSimFile: sparseMeta,
+				linkedSimFileId: '43',
+				containsDtxFiles: true
+			});
+			const { rerender } = render(SongDetails, { props: { song: songA } });
+			await waitFor(() => {
+				expect(mockHostInvoke).toHaveBeenCalledWith('parse-dtx-files', '/test/A');
+			});
+			// A's parse lands BEFORE the save so its bpm/artist legitimately
+			// belong in the frozen update payload.
+			parseA.resolve({ bpm: 120, artist: 'Artist A', levels: [] });
+			await tick();
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+			await props?.$$events?.onSave?.({
+				detail: {
+					displayId: 5,
+					publishDate: '2024-06-15',
+					isPublished: false,
+					downloadUrl: '',
+					videoPreviewUrl: ''
+				}
+			});
+			await waitFor(() => {
+				expect(mockDesktopHost.readWorkspaceSongLinks).toHaveBeenCalled();
+			});
+
+			// While the native prior read is in flight the selection moves
+			// to B and B's parse lands: parsedLocalData/parsedPath and the
+			// live `song` prop now describe B. A's update payload was
+			// already frozen, so none of B's values may leak into it.
+			await rerender({ props: { song: songB } });
+			await waitFor(() => {
+				expect(mockHostInvoke).toHaveBeenCalledWith('parse-dtx-files', '/test/B');
+			});
+			parseB.resolve({ bpm: 200, artist: 'Artist B', levels: [] });
+			await tick();
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			priorPending.resolve({ '/test/A': '42' });
+			await waitFor(() => {
+				expect(mockHostInvoke).toHaveBeenCalledWith(
+					'update-simfile-record',
+					expect.objectContaining({ simfileId: '42' })
+				);
+			});
+			const updateCall = mockHostInvoke.mock.calls.find(
+				([channel]) => channel === 'update-simfile-record'
+			);
+			const updateData = (updateCall?.[1] as { updateData: Record<string, unknown> })
+				.updateData;
+			expect(updateData).toMatchObject({ bpm: 120, artist: 'Artist A', title: 'SongA' });
+			expect(updateData.bpm).not.toBe(200);
+			expect(updateData.artist).not.toBe('Artist B');
+			expect(updateData.title).not.toBe('SongB');
+		});
 	});
 
 	describe('Google Drive save orchestration', () => {
@@ -1478,7 +1968,8 @@ describe('SongDetails', () => {
 			expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenCalledWith({
 				operationId: 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8',
 				simfileId: '73',
-				songRelativePath: 'TestSong'
+				songRelativePath: 'TestSong',
+				workspacePath: '/test'
 			});
 			expect(song.linkedSimFile).toMatchObject({
 				title: 'Saved server title',
@@ -1538,6 +2029,16 @@ describe('SongDetails', () => {
 				}
 			});
 
+			// onSave does not return the async handler's promise: wait for
+			// the server update to actually be issued before ordering it
+			// against the Drive upload.
+			await waitFor(() => {
+				expect(
+					mockHostInvoke.mock.calls.some(
+						([channel]) => channel === 'update-simfile-record'
+					)
+				).toBe(true);
+			});
 			const updateCallIndex = mockHostInvoke.mock.calls.findIndex(
 				([channel]) => channel === 'update-simfile-record'
 			);
@@ -1551,7 +2052,8 @@ describe('SongDetails', () => {
 			expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenCalledWith({
 				operationId: 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8',
 				simfileId: '42',
-				songRelativePath: 'TestSong'
+				songRelativePath: 'TestSong',
+				workspacePath: '/test'
 			});
 			expect(song.linkedSimFile).toMatchObject({
 				title: 'Fresh server title',
@@ -1607,7 +2109,11 @@ describe('SongDetails', () => {
 			await first;
 
 			await props?.$$events?.onSave?.(event);
-			expect(mockDesktopHost.updateSimfileRecord).toHaveBeenCalledTimes(2);
+			// onSave does not return the async handler's promise: the
+			// retried update lands a few microtasks later.
+			await waitFor(() => {
+				expect(mockDesktopHost.updateSimfileRecord).toHaveBeenCalledTimes(2);
+			});
 			expect(song.linkedSimFile?.title).toBe('Saved title');
 		});
 
@@ -2135,12 +2641,14 @@ describe('SongDetails', () => {
 			expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenNthCalledWith(1, {
 				operationId: '11111111-1111-4111-8111-111111111111',
 				simfileId: '42',
-				songRelativePath: 'TestSong'
+				songRelativePath: 'TestSong',
+				workspacePath: '/test'
 			});
 			expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenNthCalledWith(2, {
 				operationId: '22222222-2222-4222-8222-222222222222',
 				simfileId: '42',
 				songRelativePath: 'TestSong',
+				workspacePath: '/test',
 				forceCreateReplacement: true
 			});
 			expect(mockDesktopHost.createSimfileRecord).not.toHaveBeenCalled();
@@ -4953,6 +5461,62 @@ describe('SongDetails – Drive backup panel', () => {
 		);
 	});
 
+	it('manual cloud link aborts without fetching while another link operation holds the path', async () => {
+		mockHostInvoke.mockImplementation(async (channel: string) => {
+			if (channel === 'fetch-cloud-song') {
+				return {
+					success: true,
+					cloudSongData: { ...makeLinkedSimFile(), id: 77, title: 'Linked Song' }
+				};
+			}
+			return { files: [] };
+		});
+		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
+		render(SongDetails, { props: { song } });
+		await waitFor(() => {
+			expect(vi.mocked(CloudSongAutocomplete).mock.calls.length).toBeGreaterThan(0);
+		});
+
+		// A competing same-path link operation holds the shared guard:
+		// the manual pick must not even fetch the cloud record.
+		const release = tryBeginLinkOperation('/test/TestSong');
+		expect(release).not.toBeNull();
+		try {
+			const calls = vi.mocked(CloudSongAutocomplete).mock.calls;
+			const props = (calls[calls.length - 1]?.[1] ?? calls[calls.length - 1]?.[0]) as {
+				onselect?: (song: {
+					id: string;
+					title: string;
+					artist: string;
+					isPublished: boolean;
+				}) => void;
+			};
+			props?.onselect?.({
+				id: '77',
+				title: 'Linked Song',
+				artist: 'Cloud Artist',
+				isPublished: false
+			});
+			await tick();
+
+			expect(mockHostInvoke).not.toHaveBeenCalledWith('fetch-cloud-song', '77');
+			expect(mockDesktopHost.setWorkspaceSongLinkIfValue).not.toHaveBeenCalled();
+			expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalled();
+			// Busy surfaces a visible linking error while the scope is
+			// current (rendered through the desktop_info snippet).
+			const statusProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+			const { container, unmount } = render(SnippetHost, {
+				props: { content: statusProps?.desktop_info as never }
+			});
+			await waitFor(() => {
+				expect(container.textContent).toContain('Another link operation is in progress');
+			});
+			unmount();
+		} finally {
+			release?.();
+		}
+	});
+
 	it('upload-create persist failure displays the error AND preview warnings, and does not mark linked', async () => {
 		mockDesktopHost.setWorkspaceSongLinkIfCurrent.mockRejectedValue(new Error('disk full'));
 		mockHostInvoke.mockImplementation(async (channel: string) => {
@@ -5024,10 +5588,13 @@ describe('SongDetails – Drive backup panel', () => {
 				videoPreviewUrl: ''
 			}
 		});
-		expect(mockHostInvoke).toHaveBeenCalledWith(
-			'update-simfile-record',
-			expect.objectContaining({ simfileId: '42' })
-		);
+		// onSave does not return the async handler's promise.
+		await waitFor(() => {
+			expect(mockHostInvoke).toHaveBeenCalledWith(
+				'update-simfile-record',
+				expect.objectContaining({ simfileId: '42' })
+			);
+		});
 		expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalled();
 		// The persist failure is displayed to the user, not only logged.
 		const statusProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
@@ -5411,7 +5978,7 @@ describe('SongDetails – Drive backup panel', () => {
 		).length;
 		const persistCallsBefore = mockDesktopHost.setWorkspaceSongLinkIfCurrent.mock.calls.length;
 		// Start the save; it parks on the deferred parse.
-		void saveViaChartDetail();
+		const savePromise = saveViaChartDetail();
 		await waitFor(() => {
 			expect(mockDesktopHost.parseDtxFiles).toHaveBeenCalled();
 		});
@@ -5424,14 +5991,30 @@ describe('SongDetails – Drive backup panel', () => {
 		};
 		notifyAuthListeners();
 		parseDeferred.resolve({ bpm: 120, artist: 'Artist', levels: [] });
-		// The scope-changed guard surfaces through the save error banner
-		// (the desktop_info snippet); poll until the settled error renders.
-		// subtree:false limits mutation triggers to the document's own
-		// childList (never touched by renders): this callback itself
-		// renders/unmounts SnippetHost into document.body, so full
-		// observation would re-fire the callback on its own writes forever
-		// (a self-sustaining microtask loop) whenever the text never
-		// appears — interval polling still retries and times out normally.
+		await savePromise;
+		await tick();
+
+		// The scope-abort outcome stays bound to the INITIATING account's
+		// key: under the newly signed-in account's panel the transition
+		// notice must not render (no cross-account outcome leak).
+		{
+			const statusProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+			const { container, unmount } = render(SnippetHost, {
+				props: { content: statusProps?.desktop_info as never }
+			});
+			expect(container.textContent).not.toContain('Account or workspace changed');
+			unmount();
+		}
+
+		// Switching back to the initiating account surfaces the scoped
+		// outcome there — it was recorded under its own key, not dropped.
+		authState = {
+			isAuthenticated: true,
+			isLoading: false,
+			user: { id: 'user-1' } as never,
+			error: null
+		};
+		notifyAuthListeners();
 		await waitFor(
 			() => {
 				const statusProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));

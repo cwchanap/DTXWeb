@@ -456,7 +456,8 @@ describe('desktopHost', () => {
 			})
 			.mockResolvedValueOnce({
 				connection: { connected: false },
-				revocationUnconfirmed: false
+				revocationUnconfirmed: false,
+				revocationConfirmed: true
 			});
 
 		await desktopHost.getGoogleDriveConnectionState();
@@ -481,6 +482,7 @@ describe('desktopHost', () => {
 			operationId: 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8',
 			simfileId: 'simfile-42',
 			songRelativePath: 'songs/alpha',
+			workspacePath: '/Users/test/DTX',
 			forceCreateReplacement: true
 		});
 		await desktopHost.cancelGoogleDriveUpload('f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8');
@@ -490,6 +492,7 @@ describe('desktopHost', () => {
 				operationId: 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8',
 				simfileId: 'simfile-42',
 				songRelativePath: 'songs/alpha',
+				workspacePath: '/Users/test/DTX',
 				forceCreateReplacement: true
 			}
 		});

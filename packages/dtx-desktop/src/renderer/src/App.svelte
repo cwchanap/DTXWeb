@@ -121,9 +121,11 @@
 
 			// A response superseded by logout/refresh/owner switch belongs to
 			// the previous scope: never commit it and never run Drive
-			// discovery for it. Only release the loading state when no newer
-			// fetch still owns it.
-			if (result.stale) {
+			// discovery for it. The service's stale flag covers invalidation
+			// before resolution; isCurrent() revalidates in the microtask gap
+			// between resolution and this commit. Only release the loading
+			// state when no newer fetch still owns it.
+			if (result.stale || result.isCurrent?.() === false) {
 				if (!simFileService.hasPendingFetch()) {
 					simFileStore.setLoading(false);
 				}

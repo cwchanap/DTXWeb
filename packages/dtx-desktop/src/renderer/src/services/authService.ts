@@ -266,6 +266,7 @@ export const authService = {
 			// delayed native revoke must not leave credentials or cloud-owned
 			// linkages visible while logout is in flight.
 			clearStoredSessionData();
+			simFileService.invalidateInFlightFetches();
 			simFileService.clearCache();
 			simFileStore.reset();
 			clearCloudLinkages();

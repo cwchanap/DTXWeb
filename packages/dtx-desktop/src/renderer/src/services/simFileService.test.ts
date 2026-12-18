@@ -303,7 +303,7 @@ describe('SimFileService', () => {
 			expect(result.error).toBe('IPC failure');
 		});
 
-		it('marks a deferred response stale after clearCache: no cache write, stale flag set', async () => {
+		it('keeps an in-flight fetch current across a cache-only clear so fresh data still lands', async () => {
 			let resolveFetch!: (value: {
 				success: boolean;
 				data: unknown[];
@@ -318,8 +318,39 @@ describe('SimFileService', () => {
 			const pending = simFileService.fetchUserSimFiles();
 			expect(simFileService.hasPendingFetch()).toBe(true);
 
-			// Logout/refresh/manual clear while the fetch is in flight.
+			// Toolbar/command-palette Clear Cache removes the cached copy but
+			// must not orphan the server response already on its way.
 			simFileService.clearCache();
+			resolveFetch({ success: true, data: [sharedSimfileFixture], fromCache: false });
+
+			const result = await pending;
+
+			expect(result.stale).toBeUndefined();
+			expect(result.data).toEqual([sharedSimfileFixture]);
+			expect(simFileService.hasPendingFetch()).toBe(false);
+			expect(localStorageMock.setItem).toHaveBeenCalledWith(
+				'simfiles_cache_v2',
+				expect.stringContaining('user-1')
+			);
+		});
+
+		it('marks a deferred response stale after invalidateInFlightFetches: no cache write, stale flag set', async () => {
+			let resolveFetch!: (value: {
+				success: boolean;
+				data: unknown[];
+				fromCache: boolean;
+			}) => void;
+			host.fetchUserSimfiles.mockReturnValue(
+				new Promise((resolve) => {
+					resolveFetch = resolve;
+				})
+			);
+
+			const pending = simFileService.fetchUserSimFiles();
+			expect(simFileService.hasPendingFetch()).toBe(true);
+
+			// Logout/refresh while the fetch is in flight.
+			simFileService.invalidateInFlightFetches();
 			resolveFetch({ success: true, data: [sharedSimfileFixture], fromCache: false });
 
 			const result = await pending;
@@ -334,7 +365,34 @@ describe('SimFileService', () => {
 			);
 		});
 
-		it('marks a deferred error stale after clearCache instead of surfacing it', async () => {
+		it('refreshUserSimFiles supersedes an older in-flight fetch', async () => {
+			let resolveFirst!: (value: {
+				success: boolean;
+				data: unknown[];
+				fromCache: boolean;
+			}) => void;
+			host.fetchUserSimfiles
+				.mockReturnValueOnce(
+					new Promise((resolve) => {
+						resolveFirst = resolve;
+					})
+				)
+				.mockResolvedValueOnce({
+					success: true,
+					data: [sharedSimfileFixture],
+					fromCache: false
+				});
+
+			const pending = simFileService.fetchUserSimFiles();
+			const refreshed = await simFileService.refreshUserSimFiles();
+			resolveFirst({ success: true, data: [], fromCache: false });
+
+			expect(refreshed.stale).toBeUndefined();
+			expect(refreshed.data).toEqual([sharedSimfileFixture]);
+			expect((await pending).stale).toBe(true);
+		});
+
+		it('marks a deferred error stale after invalidateInFlightFetches instead of surfacing it', async () => {
 			let rejectFetch!: (error: Error) => void;
 			host.fetchUserSimfiles.mockReturnValue(
 				new Promise((_resolve, reject) => {
@@ -343,7 +401,7 @@ describe('SimFileService', () => {
 			);
 
 			const pending = simFileService.fetchUserSimFiles();
-			simFileService.clearCache();
+			simFileService.invalidateInFlightFetches();
 			rejectFetch(new Error('IPC failure'));
 
 			const result = await pending;
@@ -407,7 +465,7 @@ describe('SimFileService', () => {
 		it('isCurrent() flips false when a scope invalidation lands after resolution', async () => {
 			// The service's stale check runs before the result resolves; a
 			// caller commits after an await boundary. The predicate must
-			// still report the result superseded when clearCache lands in
+			// still report the result superseded when invalidation lands in
 			// that microtask gap.
 			host.fetchUserSimfiles.mockResolvedValue({
 				success: true,
@@ -420,7 +478,7 @@ describe('SimFileService', () => {
 			expect(result.stale).toBeUndefined();
 			expect(result.isCurrent?.()).toBe(true);
 
-			simFileService.clearCache();
+			simFileService.invalidateInFlightFetches();
 
 			expect(result.isCurrent?.()).toBe(false);
 		});

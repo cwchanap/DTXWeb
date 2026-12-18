@@ -14,9 +14,10 @@ const CACHE_KEY = 'simfiles_cache_v2';
 const CACHE_TIMESTAMP_KEY = 'simfiles_cache_timestamp_v2';
 const CACHE_DURATION = 5 * 60 * 1000; // 5 minutes in milliseconds
 
-// Bumped by clearCache() (logout, manual refresh, explicit cache clears) so
-// an in-flight fetch started before the clear is superseded: its response
-// must never reach localStorage or a caller's commit.
+// Bumped by invalidateInFlightFetches() (logout, manual refresh) so an
+// in-flight fetch started before the invalidation is superseded: its
+// response must never reach localStorage or a caller's commit. A cache-only
+// clear leaves an in-flight fetch current so fresh server data still lands.
 let fetchGeneration = 0;
 let inFlightFetches = 0;
 
@@ -25,9 +26,9 @@ export interface SimFileServiceResult {
 	fromCache: boolean;
 	error?: string;
 	/**
-	 * True when the fetch was superseded (cache cleared, refresh, or owner
-	 * switch) before its response landed. Callers must not commit the data,
-	 * surface the error, or trigger Drive-link refresh for a stale result.
+	 * True when the fetch was superseded (logout, refresh, or owner switch)
+	 * before its response landed. Callers must not commit the data, surface
+	 * the error, or trigger Drive-link refresh for a stale result.
 	 */
 	stale?: boolean;
 	/**
@@ -188,10 +189,10 @@ class SimFileService {
 	}
 
 	/**
-	 * Clears cached simFiles data and supersedes any in-flight fetch
+	 * Clears cached simFiles data without superseding an in-flight fetch:
+	 * fresh server data already on its way still commits and repopulates.
 	 */
 	clearCache(): void {
-		fetchGeneration += 1;
 		localStorage.removeItem(CACHE_KEY);
 		localStorage.removeItem(CACHE_TIMESTAMP_KEY);
 		// Cached Drive owner validations are display data from before the
@@ -200,9 +201,18 @@ class SimFileService {
 	}
 
 	/**
-	 * Forces a refresh by clearing cache and fetching new data
+	 * Supersedes any in-flight catalog fetch (logout, manual refresh).
+	 */
+	invalidateInFlightFetches(): void {
+		fetchGeneration += 1;
+	}
+
+	/**
+	 * Forces a refresh by superseding older fetches, clearing cache, and
+	 * fetching new data
 	 */
 	async refreshUserSimFiles(): Promise<SimFileServiceResult> {
+		this.invalidateInFlightFetches();
 		this.clearCache();
 		return this.fetchUserSimFiles();
 	}

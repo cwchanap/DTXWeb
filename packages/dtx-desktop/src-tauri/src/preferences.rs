@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{DesktopError, Result};
 use crate::native_persistence::{
-    app_data_file, lock_unpoisoned, read_json_or_default, read_json_or_default_strict,
+    app_data_file, lock_unpoisoned, read_json_or_default, read_json_or_default_for_write,
     resolve_dirs, write_json_atomic,
 };
 
@@ -230,14 +230,14 @@ fn read_preferences_from(path: &Path) -> Preferences {
     prefs
 }
 
-/// Fallible counterpart of `read_preferences_from` for durable
-/// read-modify-write paths: a missing file still means defaults (first
-/// run), but a present-but-corrupt or unreadable file is an error so the
-/// mutation fails instead of persisting defaults over the existing file
-/// and silently dropping score_links/song_links. Read-only commands keep
-/// the tolerant `read_preferences_from_dirs` behavior.
+/// Counterpart of `read_preferences_from` for durable read-modify-write
+/// paths: a missing file still means defaults (first run), a malformed
+/// file is quarantined aside as `*.corrupt-<ts>` so mutations continue
+/// with defaults, and an unreadable file is an error so the mutation fails
+/// instead of persisting defaults over state it could not see. Read-only
+/// commands keep the tolerant `read_preferences_from_dirs` behavior.
 fn read_preferences_for_write_from(path: &Path) -> Result<Preferences> {
-    let mut prefs: Preferences = read_json_or_default_strict(path, "preferences")?;
+    let mut prefs: Preferences = read_json_or_default_for_write(path, "preferences")?;
     prefs.detail_pane_width = clamp_width(prefs.detail_pane_width);
     Ok(prefs)
 }

@@ -36,7 +36,7 @@ fn malformed_settings_json_loads_as_an_empty_folder_map() {
 }
 
 #[test]
-fn malformed_settings_json_fails_mutations_without_rewriting_the_file() {
+fn malformed_settings_json_is_quarantined_and_mutations_continue_with_defaults() {
     let data_dir = tempdir().expect("data dir");
     let path = google_drive_settings_path(data_dir.path());
     fs::create_dir_all(path.parent().expect("parent")).expect("create parent");
@@ -45,15 +45,32 @@ fn malformed_settings_json_fails_mutations_without_rewriting_the_file() {
 
     store
         .set_folder_for_user("user-a", folder("folder-a", "A uploads"))
-        .expect_err("corrupt settings must fail set");
-    store
-        .clear_folder_for_user("user-a")
-        .expect_err("corrupt settings must fail clear");
-
+        .expect("save user a folder after quarantining corrupt settings");
     assert_eq!(
-        fs::read_to_string(&path).expect("read corrupt settings"),
+        store.folder_for_user("user-a"),
+        Some(folder("folder-a", "A uploads"))
+    );
+    let quarantined: Vec<_> = fs::read_dir(path.parent().expect("parent"))
+        .expect("read settings dir")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|candidate| {
+            candidate.file_name().is_some_and(|name| {
+                name.to_string_lossy()
+                    .starts_with("google-drive-settings.json.corrupt-")
+            })
+        })
+        .collect();
+    assert_eq!(quarantined.len(), 1, "corrupt settings moved aside once");
+    assert_eq!(
+        fs::read_to_string(&quarantined[0]).expect("read quarantined settings"),
         "not-json"
     );
+
+    fs::write(&path, "not-json-again").expect("write corrupt settings again");
+    store
+        .clear_folder_for_user("user-a")
+        .expect("clear user a folder after quarantining corrupt settings");
+    assert_eq!(store.folder_for_user("user-a"), None);
 }
 
 #[test]

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 use crate::native_persistence::{
-    app_data_file, lock_unpoisoned, read_json_or_default, read_json_or_default_strict,
+    app_data_file, lock_unpoisoned, read_json_or_default, read_json_or_default_for_write,
     write_json_atomic,
 };
 
@@ -82,12 +82,13 @@ impl GoogleDriveSettingsStore {
         )
     }
 
-    /// Fallible read for durable read-modify-write paths: a missing file
-    /// still means first-run defaults, but malformed/unreadable existing
-    /// state must fail the mutation instead of being rewritten as an empty
-    /// folder map for every user. Read-only lookup keeps the tolerant path.
+    /// Read for durable read-modify-write paths: a missing file still
+    /// means first-run defaults, and malformed state is quarantined aside
+    /// (`*.corrupt-<ts>`) so mutations continue with defaults. Unreadable
+    /// state fails the mutation instead of being rewritten as an empty
+    /// folder map. Read-only lookup keeps the tolerant path.
     fn read_for_write(&self) -> Result<GoogleDriveSettings> {
-        read_json_or_default_strict(
+        read_json_or_default_for_write(
             &google_drive_settings_path(&self.data_dir),
             "google-drive-settings",
         )

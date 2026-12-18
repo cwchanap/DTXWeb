@@ -54,22 +54,58 @@ where
     }
 }
 
-/// Strict counterpart of `read_json_or_default` for durable
-/// read-modify-write paths: a MISSING file still yields `T::default()`
-/// (first run), but a present file that cannot be read or parsed is an
-/// error. Callers must fail the mutation rather than persist the defaults
-/// over the existing file and silently drop its state.
-pub(crate) fn read_json_or_default_strict<T>(path: &Path, label: &str) -> Result<T>
+/// Moves a corrupt state file aside to a unique sibling so the user keeps
+/// the bytes for recovery while the app can self-heal with defaults.
+fn quarantine_corrupt_file(path: &Path) -> Result<PathBuf> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let base = path
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    let candidate = |suffix: Option<u32>| {
+        let mut name = base.clone();
+        match suffix {
+            Some(index) => name.push(format!(".corrupt-{stamp}-{index}")),
+            None => name.push(format!(".corrupt-{stamp}")),
+        }
+        path.with_file_name(name)
+    };
+    let mut quarantine = candidate(None);
+    let mut suffix = 1u32;
+    while quarantine.exists() {
+        quarantine = candidate(Some(suffix));
+        suffix += 1;
+    }
+    fs::rename(path, &quarantine)?;
+    Ok(quarantine)
+}
+
+/// Counterpart of `read_json_or_default` for durable read-modify-write
+/// paths: a MISSING file still yields `T::default()` (first run), a
+/// malformed file is moved aside as `*.corrupt-<ts>` so mutations continue
+/// with defaults instead of being blocked forever, and a present file that
+/// cannot be read is an error so the mutation fails rather than overwriting
+/// state it could not see.
+pub(crate) fn read_json_or_default_for_write<T>(path: &Path, label: &str) -> Result<T>
 where
     T: DeserializeOwned + Default,
 {
     match fs::read_to_string(path) {
-        Ok(contents) => serde_json::from_str(&contents).map_err(|error| {
-            DesktopError::Message(format!(
-                "[{label}] failed to parse {}: {error}",
-                path.display()
-            ))
-        }),
+        Ok(contents) => match serde_json::from_str(&contents) {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                let quarantine = quarantine_corrupt_file(path)?;
+                eprintln!(
+                    "[{label}] failed to parse {}: {error} — moved aside to {}",
+                    path.display(),
+                    quarantine.display()
+                );
+                Ok(T::default())
+            }
+        },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(error) => Err(DesktopError::Message(format!(
             "[{label}] failed to read {}: {error}",

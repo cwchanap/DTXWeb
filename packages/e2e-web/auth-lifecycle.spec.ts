@@ -19,30 +19,52 @@ test.describe('authenticated chart lifecycle (dual-path)', () => {
 	//
 	// NOTE: the Actions menu uses Skeleton's <Popover>, which renders its content in a body
 	// portal. Content exists only while open, plus a brief close transition. All seeded
-	// charts are owned by the test user, so /app/chart shows four cards. That is why the
+	// charts are owned by the test user, so /app/chart shows five cards. That is why the
 	// Edit/Delete menu items are selected page-level (NOT scoped to the card): scoping to
 	// the card would miss the portaled content. The test opens one popover at a time, so the
 	// page-level selectors stay unambiguous.
 
-	test('downloads an owner-only unpublished chart only while authenticated', async ({
+	test('reads an owner-only unpublished chart only while authenticated', async ({
 		page,
 		browser
 	}) => {
-		const downloadUrl = `http://localhost:${DTX_API_LOCAL_PORT}/downloads/${CHART_C_ID}`;
-		const authenticatedDownload = await page.request.get(downloadUrl, {
-			headers: { 'x-forwarded-for': '127.0.0.1' }
+		const graphqlUrl = `http://localhost:${DTX_API_LOCAL_PORT}/graphql`;
+		const query = `{ simfile(id: "${CHART_C_ID}") { id title } }`;
+		const headers = {
+			'content-type': 'application/json',
+			Origin: 'http://localhost:5173'
+		};
+
+		const authenticatedResponse = await page.request.post(graphqlUrl, {
+			headers,
+			data: { query }
 		});
-		expect(authenticatedDownload.ok()).toBe(true);
-		expect(authenticatedDownload.headers()['content-disposition']).toMatch(/\.zip/);
+		expect(authenticatedResponse.ok()).toBe(true);
+		const authenticatedBody = (await authenticatedResponse.json()) as {
+			data?: { simfile?: { id: string; title: string } | null };
+			errors?: { message: string }[];
+		};
+		expect(authenticatedBody.errors ?? []).toEqual([]);
+		expect(authenticatedBody.data?.simfile?.id).toBe('1003');
 
 		const anonymousContext = await browser.newContext({
 			storageState: { cookies: [], origins: [] }
 		});
 		try {
-			const anonymousDownload = await anonymousContext.request.get(downloadUrl, {
-				headers: { 'x-forwarded-for': '127.0.0.1' }
+			const anonymousResponse = await anonymousContext.request.post(graphqlUrl, {
+				headers,
+				data: { query }
 			});
-			expect(anonymousDownload.status()).toBe(401);
+			const anonymousBody = (await anonymousResponse.json()) as {
+				data?: { simfile: { id: string; title: string } | null };
+				errors?: {
+					extensions?: { code?: string };
+					path?: (string | number)[];
+				}[];
+			};
+			expect(anonymousBody.data?.simfile).toBeNull();
+			expect(anonymousBody.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
+			expect(anonymousBody.errors?.[0]?.path).toEqual(['simfile']);
 		} finally {
 			await anonymousContext.close();
 		}

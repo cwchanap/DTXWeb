@@ -25,11 +25,18 @@ export const isAuthConfigured = !PLACEHOLDER(TEST_USER_EMAIL) && !PLACEHOLDER(TE
 
 /** Fixed seed chart ids (see plan's test-data table). */
 export const CHART_A_ID: number = 1001; // owned by test user, unpublished — lifecycle journey
-export const CHART_B_ID: number = 1002; // published, has R2 file — download journey
-export const CHART_C_ID: number = 1003; // owned by test user, unpublished — auth download proof
+export const CHART_B_ID: number = 1002; // published, has R2 file + Drive URL — external download journey
+export const CHART_C_ID: number = 1003; // owned by test user, unpublished — owner-only read proof
 export const CHART_D_ID: number = 1004; // published — exact persisted keys: duplicate labels, nested key, missing inventory row
+export const CHART_E_ID: number = 1005; // published — Drive URL only, no R2 files or inventory rows
 export const CHART_A_TITLE: string = 'E2E Lifecycle Chart';
 export const CHART_B_TITLE: string = 'E2E Download Chart';
+export const CHART_D_TITLE: string = 'E2E SET.def Chart';
+export const CHART_E_TITLE: string = 'E2E Drive Only Chart';
+export const CHART_B_DOWNLOAD_URL: string =
+	'https://drive.google.com/uc?export=download&id=e2e-both';
+export const CHART_E_DOWNLOAD_URL: string =
+	'https://drive.google.com/uc?export=download&id=e2e-drive-only';
 
 /** dtx-api local port for the flag-ON leg. */
 export const DTX_API_LOCAL_PORT: number = 8787;

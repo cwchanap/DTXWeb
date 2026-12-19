@@ -4,6 +4,7 @@ node_modules
 /package
 packages/dtx-api/dist/*
 !packages/dtx-api/dist/schema.graphql
+packages/ui-components/dist/
 .env
 .env.*
 !.env.example

@@ -1,14 +1,12 @@
 <script lang="ts">
 	import ChartList from '$lib/components/ChartList.svelte';
 	import { locale, locales, _ } from 'svelte-i18n';
-	import { env } from '$env/dynamic/public';
 
 	const localeMap: Record<string, string> = {
 		en: 'English',
 		jp: '日本語'
 	};
 
-	const enableBlogDownload = env.PUBLIC_ENABLE_BLOG_DOWNLOAD === 'true';
 	let languageDropdownOpen = $state(false);
 
 	const handleClickOutside = (event: Event) => {
@@ -100,7 +98,7 @@
 			>
 				{$_('blog.latest_simfiles')}
 			</h2>
-			<ChartList isBlog={true} enableDownload={enableBlogDownload} />
+			<ChartList isBlog={true} />
 		</section>
 	</main>
 </div>

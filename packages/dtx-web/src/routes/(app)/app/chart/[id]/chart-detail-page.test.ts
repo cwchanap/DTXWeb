@@ -85,12 +85,6 @@ vi.mock('$lib/api', () => ({
 	updateSimfile: mockUpdateSimfile
 }));
 
-vi.mock('$lib/api/download', () => ({
-	downloadSimfile: vi.fn(),
-	bulkDownloadBaseUrl: vi.fn(),
-	bulkDownloadHeaders: vi.fn()
-}));
-
 import ChartDetailPage from './+page.svelte';
 import { ChartDetail, UploadedAssetFiles } from '@dtx/common/components';
 import toastStore from '$lib/toaster';

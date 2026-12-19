@@ -49,11 +49,6 @@ vi.mock('@dtx/common/components', async () => {
 vi.mock('@lucide/svelte/icons');
 vi.mock('$lib/toaster', () => ({ default: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
-vi.mock('$lib/api', () => ({
-	downloadSimfile: vi.fn().mockResolvedValue(undefined),
-	bulkDownloadBaseUrl: vi.fn(() => '/downloads/bulk'),
-	bulkDownloadHeaders: vi.fn().mockResolvedValue({ 'Content-Type': 'application/json' })
-}));
 
 vi.mock('$lib/components/ImageAudio.svelte', async () => {
 	const { default: ImageAudioStub } = await import('../../tests/stubs/ImageAudioStub.svelte');
@@ -94,32 +89,6 @@ const mockItem = {
 	videoPreviewUrl: null,
 	label: 'Test Label 1',
 	value: 'test-value-1',
-	bg_video_url: null,
-	bg_video_start_time: 0,
-	bg_video_end_time: 0,
-	dtx_bar: [],
-	dtx_data: {},
-	play_count: 0,
-	play_log: []
-};
-
-const mockItemNoPreview = {
-	id: 2,
-	title: 'Test Song 2',
-	artist: 'Test Artist 2',
-	bpm: 140,
-	downloadUrl: null,
-	hasUploadedFiles: false,
-	isPublished: false,
-	displayId: 2,
-	dtxFiles: [{ level: 4, label: 'ADV' }],
-	createdAt: '2023-02-01',
-	updatedAt: '2023-02-02',
-	publishDate: '2023-02-03',
-	userId: 'user-1',
-	videoPreviewUrl: null,
-	label: 'Test Label 2',
-	value: 'test-value-2',
 	bg_video_url: null,
 	bg_video_start_time: 0,
 	bg_video_end_time: 0,
@@ -179,46 +148,38 @@ describe('ChartListItem Component Logic', () => {
 	describe('Blog Mode Download Logic', () => {
 		const baseProps = {
 			isBlog: true,
-			enableDownload: true,
 			togglePublishChart: vi.fn(),
 			simfileBucketUrl: 'https://cdn.example.com',
 			onFileDelete: vi.fn()
 		};
 
-		it('renders the uploaded chart download link when uploaded files are available in blog mode', () => {
+		it('renders the external download link as a new-tab anchor in blog mode', () => {
 			render(ChartListItem, { props: { ...baseProps, item: mockItem } });
 
-			expect(
-				screen.getByRole('button', { name: 'chart_actions.download' })
-			).toBeInTheDocument();
-			expect(
-				screen.getByRole('link', { name: /chart_list.external_download_link/i })
-			).toBeInTheDocument();
+			const link = screen.getByRole('link', { name: /blog\.download/i });
+			expect(link).toHaveAttribute('href', mockItem.downloadUrl);
+			expect(link).toHaveAttribute('target', '_blank');
+			expect(link).toHaveAttribute('rel', 'noopener noreferrer');
 		});
 
-		it('omits the uploaded chart download link when no external URL exists and uploads are unavailable', () => {
-			render(ChartListItem, { props: { ...baseProps, item: mockItemNoPreview } });
-
-			expect(
-				screen.queryByRole('button', { name: 'chart_actions.download' })
-			).not.toBeInTheDocument();
-			expect(screen.getByTitle('chart_list.no_external_link')).toBeInTheDocument();
-		});
-
-		it('omits the uploaded chart download link when only the external URL is available', () => {
+		it('shows the download unavailable state when no external URL exists', () => {
 			render(ChartListItem, {
-				props: {
-					...baseProps,
-					item: { ...mockItem, hasUploadedFiles: false }
-				}
+				props: { ...baseProps, item: { ...mockItem, downloadUrl: null } }
 			});
 
-			expect(
-				screen.queryByRole('button', { name: 'chart_actions.download' })
-			).not.toBeInTheDocument();
-			expect(
-				screen.getByRole('link', { name: /chart_list.external_download_link/i })
-			).toHaveAttribute('href', mockItem.downloadUrl);
+			expect(screen.queryByRole('link', { name: /blog\.download/i })).not.toBeInTheDocument();
+			expect(screen.getByText('chart_list.download_not_available')).toBeInTheDocument();
+		});
+
+		it('still renders the external download link when uploaded files are unavailable', () => {
+			render(ChartListItem, {
+				props: { ...baseProps, item: { ...mockItem, hasUploadedFiles: false } }
+			});
+
+			const link = screen.getByRole('link', { name: /blog\.download/i });
+			expect(link).toHaveAttribute('href', mockItem.downloadUrl);
+			expect(link).toHaveAttribute('target', '_blank');
+			expect(link).toHaveAttribute('rel', 'noopener noreferrer');
 		});
 	});
 
@@ -368,124 +329,6 @@ describe('ChartListItem Component Logic', () => {
 				}
 			});
 			expect(screen.getAllByText('3')).toHaveLength(2);
-		});
-
-		it('shows R2 download link in blog mode', () => {
-			render(ChartListItem, {
-				props: {
-					...renderProps,
-					isBlog: true,
-					enableDownload: true,
-					item: { ...renderProps.item, downloadUrl: 'https://example.com/download1' }
-				}
-			});
-			const downloadButton = screen.getByRole('button', { name: 'chart_actions.download' });
-			expect(downloadButton).toBeInTheDocument();
-		});
-
-		it('hides R2 download link in blog mode when upload availability is omitted', () => {
-			render(ChartListItem, {
-				props: {
-					...renderProps,
-					isBlog: true,
-					enableDownload: true,
-					item: (() => {
-						const item = { ...mockItem };
-						delete (item as { hasUploadedFiles?: boolean }).hasUploadedFiles;
-						return item;
-					})()
-				}
-			});
-			expect(
-				screen.queryByRole('button', { name: 'chart_actions.download' })
-			).not.toBeInTheDocument();
-			expect(
-				screen.getByRole('link', { name: /chart_list.external_download_link/i })
-			).toBeInTheDocument();
-		});
-
-		it('hides R2 download link in blog mode when uploaded files are unavailable', () => {
-			render(ChartListItem, {
-				props: {
-					...renderProps,
-					isBlog: true,
-					enableDownload: true,
-					item: { ...mockItem, hasUploadedFiles: false }
-				}
-			});
-			expect(
-				screen.queryByRole('button', { name: 'chart_actions.download' })
-			).not.toBeInTheDocument();
-		});
-
-		it('shows external link in blog mode when downloadUrl is set and downloads are disabled', () => {
-			render(ChartListItem, { props: { ...renderProps, isBlog: true } });
-			const externalLink = screen.getByRole('link', { name: /blog\.download/i });
-			expect(externalLink).toBeInTheDocument();
-			expect(externalLink).toHaveAttribute('href', renderProps.item.downloadUrl);
-		});
-
-		it('shows download unavailable state in blog mode when downloadUrl is null and downloads are disabled', () => {
-			render(ChartListItem, {
-				props: {
-					...renderProps,
-					isBlog: true,
-					item: { ...mockItem, downloadUrl: null }
-				}
-			});
-			expect(
-				screen.queryByRole('link', { name: /chart_list.external_download_link/i })
-			).not.toBeInTheDocument();
-			expect(screen.getByText('chart_list.download_not_available')).toBeInTheDocument();
-		});
-
-		it('shows R2 download link in blog mode when downloadUrl is null', () => {
-			render(ChartListItem, {
-				props: {
-					...renderProps,
-					isBlog: true,
-					enableDownload: true,
-					item: { ...mockItem, downloadUrl: null }
-				}
-			});
-			const downloadLink = screen.getByRole('button', { name: 'chart_actions.download' });
-			expect(downloadLink).toBeInTheDocument();
-		});
-
-		it('hides R2 download link in blog mode when downloadUrl is null and uploads are unavailable', () => {
-			render(ChartListItem, {
-				props: {
-					...renderProps,
-					isBlog: true,
-					enableDownload: true,
-					item: { ...mockItemNoPreview, downloadUrl: null, hasUploadedFiles: false }
-				}
-			});
-			expect(
-				screen.queryByRole('button', { name: 'chart_actions.download' })
-			).not.toBeInTheDocument();
-			expect(screen.getByTitle('chart_list.no_external_link')).toBeInTheDocument();
-		});
-
-		it('does not render the download dropdown when the simfile id is missing', () => {
-			render(ChartListItem, {
-				props: {
-					...renderProps,
-					isBlog: true,
-					enableDownload: true,
-					item: {
-						...mockItem,
-						id: undefined,
-						downloadUrl: 'https://example.com/download1'
-					}
-				}
-			});
-			expect(
-				screen.queryByRole('button', { name: 'chart_actions.download' })
-			).not.toBeInTheDocument();
-			expect(
-				screen.queryByRole('link', { name: /chart_list.external_download_link/i })
-			).not.toBeInTheDocument();
 		});
 
 		it('links the blog card title to the preview route', () => {

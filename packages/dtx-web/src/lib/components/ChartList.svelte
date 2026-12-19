@@ -13,18 +13,10 @@
 	} from '$lib/api';
 	import { Switch, Pagination } from '@skeletonlabs/skeleton-svelte';
 	import {
-		MAX_BULK_DOWNLOAD_CHARTS,
-		bulkDownloadErrorKey,
-		canBulkSelect,
 		changePage as getChangedPage,
 		chartTitleHref,
-		handlePageSizeChange as getChangedPageSize,
-		isAbortError,
-		resetBulkSelection as createEmptySelection,
-		startBulkDownload,
-		supportsBulkDownloadStreaming as checkBulkDownloadStreaming
+		handlePageSizeChange as getChangedPageSize
 	} from '$lib/components/ChartList.helpers';
-	import type { SaveFilePickerWindow } from '$lib/components/ChartList.helpers';
 	import ChartListItem from './ChartListItem.svelte';
 	import ChartListTableItem from './ChartListTableItem.svelte';
 	import IconX from '@lucide/svelte/icons/x';
@@ -43,14 +35,13 @@
 	interface Props {
 		pageSize?: number;
 		isBlog?: boolean;
-		enableDownload?: boolean;
 	}
 
 	import type { SimfileModel } from '@dtx/common';
 
 	type ListedChart = SimfileModel;
 
-	let { pageSize = 12, isBlog = false, enableDownload = false }: Props = $props();
+	let { pageSize = 12, isBlog = false }: Props = $props();
 
 	let items: ListedChart[] = $state([]);
 	let currentPage = $state(1);
@@ -64,10 +55,6 @@
 		hideUnpublished ? items.filter((item) => item.isPublished) : items
 	);
 	let viewMode = $state<'card' | 'table'>('card');
-	let selectMode = $state(false);
-	let selectedIds = $state(new Set<number>());
-	let bulkDownloading = $state(false);
-	let supportsBulkDownloadStreaming = $state(false);
 
 	const togglePublishChart = async (id: number, published: boolean) => {
 		try {
@@ -114,7 +101,6 @@
 		const nextPage = getChangedPage(newPage, totalPages);
 		if (!nextPage) return;
 
-		selectedIds = nextPage.selectedIds;
 		currentPage = nextPage.currentPage;
 		loadItems();
 	};
@@ -127,7 +113,6 @@
 	// Handle page size changes from Skeleton UI Pagination
 	function handlePageSizeChange(event: { pageSize: number }) {
 		const nextPageSize = getChangedPageSize(event.pageSize);
-		selectedIds = nextPageSize.selectedIds;
 		pageSize = nextPageSize.pageSize;
 		currentPage = nextPageSize.currentPage;
 		loadItems();
@@ -136,7 +121,6 @@
 	function handleSearchInput() {
 		clearTimeout(searchTimeout);
 		searchTimeout = setTimeout(() => {
-			selectedIds = createEmptySelection();
 			currentPage = 1;
 			loadItems();
 		}, 500);
@@ -171,78 +155,11 @@
 		}
 	};
 
-	const handleToggleSelect = (id: number) => {
-		const next = new Set(selectedIds);
-		if (next.has(id)) {
-			next.delete(id);
-		} else {
-			if (next.size >= MAX_BULK_DOWNLOAD_CHARTS) {
-				toastStore.error({
-					title: $_('chart_list.bulk_download_limit', {
-						values: { max: MAX_BULK_DOWNLOAD_CHARTS }
-					}),
-					duration: 3000
-				});
-				return;
-			}
-			next.add(id);
-		}
-		selectedIds = next;
-	};
-
-	const clearBulkSelection = () => {
-		selectMode = false;
-		selectedIds = createEmptySelection();
-	};
-
-	const handleBulkDownload = async () => {
-		if (selectedIds.size === 0) return;
-		if (!supportsBulkDownloadStreaming) {
-			toastStore.error({
-				title: $_('chart_list.bulk_download_unsupported'),
-				duration: 4000
-			});
-			clearBulkSelection();
-			return;
-		}
-		if (selectedIds.size > MAX_BULK_DOWNLOAD_CHARTS) {
-			toastStore.error({
-				title: $_('chart_list.bulk_download_limit', {
-					values: { max: MAX_BULK_DOWNLOAD_CHARTS }
-				}),
-				duration: 3000
-			});
-			return;
-		}
-		bulkDownloading = true;
-		try {
-			await startBulkDownload({
-				ids: [...selectedIds],
-				fetchFn: fetch,
-				saveFilePickerWindow: window as SaveFilePickerWindow
-			});
-		} catch (error) {
-			if (isAbortError(error)) {
-				return;
-			}
-
-			console.error('Failed to start bulk download:', error);
-			toastStore.error({
-				title: $_(bulkDownloadErrorKey(error)),
-				duration: 3000
-			});
-			clearBulkSelection();
-		} finally {
-			bulkDownloading = false;
-		}
-	};
-
 	onDestroy(() => {
 		clearTimeout(searchTimeout);
 	});
 
 	onMount(() => {
-		supportsBulkDownloadStreaming = checkBulkDownloadStreaming(window as SaveFilePickerWindow);
 		loadItems();
 	});
 </script>
@@ -298,36 +215,6 @@
 						<option value={48}>48</option>
 					</select>
 				</div>
-
-				{#if isBlog && enableDownload && supportsBulkDownloadStreaming}
-					<!-- Multi-select controls -->
-					<button
-						class="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition-all duration-200 {selectMode
-							? 'border-purple-500 bg-purple-600/20 text-purple-300'
-							: 'border-purple-500/30 bg-slate-800/50 text-slate-300 hover:bg-purple-600/20 hover:text-purple-300'}"
-						onclick={() => {
-							selectMode = !selectMode;
-							selectedIds = createEmptySelection();
-						}}
-						aria-pressed={selectMode}
-					>
-						{selectMode ? $_('chart_list.cancel') : $_('chart_list.select')}
-					</button>
-					{#if selectMode && selectedIds.size > 0}
-						<button
-							class="inline-flex items-center gap-2 rounded-lg bg-linear-to-r from-purple-600 to-cyan-600 px-3 py-2 text-sm font-medium text-white shadow-lg transition-all duration-200 hover:shadow-xl disabled:opacity-50"
-							onclick={handleBulkDownload}
-							disabled={bulkDownloading ||
-								selectedIds.size > MAX_BULK_DOWNLOAD_CHARTS}
-						>
-							{bulkDownloading
-								? $_('chart_actions.downloading')
-								: $_('chart_list.download_count', {
-										values: { count: selectedIds.size }
-									})}
-						</button>
-					{/if}
-				{/if}
 
 				<!-- View Mode Selector -->
 				<div class="flex items-center gap-2">
@@ -439,23 +326,9 @@
 						{/if}
 					</div>
 					<div class="ml-4 flex items-center gap-2">
-						{#if selectMode && isBlog && enableDownload && canBulkSelect(item)}
-							<label>
-								<input
-									type="checkbox"
-									checked={selectedIds.has(item.id)}
-									onchange={() => handleToggleSelect(item.id)}
-									aria-label={$_('chart_list.select_chart', {
-										values: { title: item.title }
-									})}
-									class="h-4 w-4 cursor-pointer rounded border-slate-500 bg-slate-700 text-purple-600 focus:ring-purple-500"
-								/>
-							</label>
-						{/if}
 						<ChartListTableItem
 							{item}
 							{isBlog}
-							{enableDownload}
 							{togglePublishChart}
 							onFileDelete={handleFileDelete}
 						/>
@@ -470,23 +343,9 @@
 			<div
 				class="relative z-0 transition-all duration-300 focus-within:z-30 hover:z-30 hover:scale-105"
 			>
-				{#if selectMode && isBlog && enableDownload && canBulkSelect(item)}
-					<label class="absolute top-3 left-3 z-10 cursor-pointer">
-						<input
-							type="checkbox"
-							checked={selectedIds.has(item.id)}
-							onchange={() => handleToggleSelect(item.id)}
-							aria-label={$_('chart_list.select_chart', {
-								values: { title: item.title }
-							})}
-							class="h-4 w-4 rounded border-slate-500 bg-slate-700 text-purple-600 focus:ring-purple-500"
-						/>
-					</label>
-				{/if}
 				<ChartListItem
 					{item}
 					{isBlog}
-					{enableDownload}
 					{togglePublishChart}
 					onFileDelete={handleFileDelete}
 					simfileBucketUrl={PUBLIC_SIMFILE_BUCKET_URL}

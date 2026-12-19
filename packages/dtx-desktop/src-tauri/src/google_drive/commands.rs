@@ -216,11 +216,13 @@ pub(crate) async fn upload_song_zip_to_google_drive<R: Runtime>(
     };
     // Bind the upload to the workspace that initiated it: capture the
     // trusted root ONCE here — before the operation lease and before the
-    // resource-slot wait inside the transaction — and require it to equal
-    // the renderer-supplied initiating path exactly. A workspace switch
-    // between initiation and this invoke is rejected outright, and the
-    // captured root is what the whole transaction reads files under, so
-    // old/new roots can never mix mid-upload.
+    // resource-slot wait inside the transaction — and require it to match
+    // the renderer-supplied initiating path after canonicalization (same
+    // normalization as the preferences scope check, so symlinked or
+    // unnormalized spellings of the active root are accepted). A workspace
+    // switch between initiation and this invoke is rejected outright, and
+    // the captured root is what the whole transaction reads files under,
+    // so old/new roots can never mix mid-upload.
     let workspace_root = match app.state::<WorkspaceRootState>().current() {
         Ok(root) => root,
         Err(_) => {
@@ -229,7 +231,16 @@ pub(crate) async fn upload_song_zip_to_google_drive<R: Runtime>(
             ))
         }
     };
-    if workspace_root.to_string_lossy() != input.workspace_path {
+    let expected_root =
+        match crate::filesystem::canonicalize_path_sync(Path::new(&input.workspace_path)) {
+            Ok(root) => root,
+            Err(_) => {
+                return Ok(GoogleDriveUploadResult::failed(
+                    GoogleDriveErrorCode::WorkspaceRequired,
+                ))
+            }
+        };
+    if expected_root != workspace_root {
         return Ok(GoogleDriveUploadResult::failed(
             GoogleDriveErrorCode::WorkspaceRequired,
         ));

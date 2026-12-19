@@ -33,7 +33,7 @@ struct CommandFixture {
     app: AppHandle<tauri::test::MockRuntime>,
     fake: Arc<E2eGoogleDriveFake>,
     // Canonical form of the managed workspace root — the upload command
-    // compares it exactly against the input's workspacePath.
+    // canonicalizes the input's workspacePath before comparing it.
     workspace_path: String,
 }
 
@@ -735,6 +735,25 @@ async fn upload_command_rejects_an_input_workspace_path_that_differs_from_the_ma
     let snapshot = fixture.fake.snapshot().await.expect("Drive snapshot");
     assert_eq!(snapshot.create_count, 0);
     assert_eq!(snapshot.update_count, 0);
+}
+
+#[tokio::test]
+async fn upload_command_accepts_a_non_canonical_spelling_of_the_managed_root() {
+    let fixture = CommandFixture::new(None, E2eExistingFileFailure::None).await;
+
+    // The renderer may echo an unnormalized spelling of the active root;
+    // comparison canonicalizes the input like preferences.rs does.
+    let non_canonical = format!("{}/.", fixture.workspace_path);
+    let result = upload_song_zip_to_google_drive(
+        fixture.app.clone(),
+        CommandFixture::input(&non_canonical, false),
+    )
+    .await
+    .expect("upload result");
+
+    assert!(result.success);
+    let snapshot = fixture.fake.snapshot().await.expect("Drive snapshot");
+    assert_eq!(snapshot.create_count, 1);
 }
 
 // --- replacement_is_explicitly_allowed ------------------------------------

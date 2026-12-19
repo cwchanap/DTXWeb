@@ -93,8 +93,11 @@ test.describe('anonymous blog external downloads', () => {
 
 			// Bulk selection/download UI is gone in both views.
 			await expect(page.getByRole('button', { name: 'Select', exact: true })).toHaveCount(0);
-			await expect(page.getByRole('button', { name: /download \(\d+\)/ })).toHaveCount(0);
+			await expect(page.getByRole('button', { name: /download \(\d+\)/i })).toHaveCount(0);
 
+			// Move the pointer away from the clicked 1005 Download card so the
+			// screenshot captures its settled (non-hover) state.
+			await page.mouse.move(0, 0);
 			mkdirSync(SCREENSHOT_DIR, { recursive: true });
 			await page.screenshot({
 				path: path.join(SCREENSHOT_DIR, `${view}.png`),

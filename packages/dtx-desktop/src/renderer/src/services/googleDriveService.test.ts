@@ -1486,6 +1486,77 @@ describe('googleDriveService', () => {
 		expect(get(googleDriveStore).error).toBeNull();
 	});
 
+	it('replays a refresh skipped behind a pending mutation when that mutation fails', async () => {
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		googleDriveStore.setConnection(
+			{ connected: true, folder: { id: 'folder-1', name: 'Exports' } },
+			'recheck-sharing'
+		);
+		expect(get(googleDriveStore).publicDownloadVerified).toBe(true);
+		let rejectRecheck!: (error: unknown) => void;
+		mockHost.recheckGoogleDriveSharing.mockReturnValue(
+			new Promise((_, reject) => {
+				rejectRecheck = reject;
+			})
+		);
+		mockHost.getGoogleDriveConnectionState.mockResolvedValue({
+			connected: false,
+			requiresReconnect: true
+		});
+
+		const rechecking = googleDriveService.recheckSharing();
+		await expect(googleDriveService.refreshConnection()).resolves.toBeNull();
+		expect(mockHost.getGoogleDriveConnectionState).not.toHaveBeenCalled();
+
+		rejectRecheck('RECONNECT_REQUIRED');
+		await rechecking;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(mockHost.getGoogleDriveConnectionState).toHaveBeenCalledOnce();
+		expect(get(googleDriveStore).connection).toEqual({
+			connected: false,
+			requiresReconnect: true
+		});
+		expect(get(googleDriveStore).publicDownloadVerified).toBe(false);
+	});
+
+	it('clears a partial disconnect warning when a superseded cleanup retry succeeds', async () => {
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		googleDriveStore.setDisconnectIfCurrent(googleDriveStore.beginConnectionRequest(), {
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		let resolveRetry!: (result: {
+			connection: { connected: boolean };
+			revocationUnconfirmed: boolean;
+			revocationConfirmed: boolean;
+		}) => void;
+		mockHost.disconnectGoogleDrive.mockReturnValue(
+			new Promise((resolve) => {
+				resolveRetry = resolve;
+			})
+		);
+		mockHost.connectGoogleDriveAndChooseFolder.mockRejectedValue('CANCELED');
+		mockHost.getGoogleDriveConnectionState.mockResolvedValue({ connected: false });
+
+		const retrying = googleDriveService.disconnect();
+		const reconnecting = googleDriveService.connectAndChooseFolder();
+		await reconnecting;
+		resolveRetry({
+			connection: { connected: false },
+			revocationUnconfirmed: false,
+			revocationConfirmed: false
+		});
+		await retrying;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(get(googleDriveStore).connection).toEqual({ connected: false });
+		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(true);
+	});
+
 	it('does not coalesce a disconnect onto one superseded by a reconnect', async () => {
 		// disconnect → reconnect → disconnect: the reconnect claimed a
 		// newer generation, so the pending disconnect's result would be

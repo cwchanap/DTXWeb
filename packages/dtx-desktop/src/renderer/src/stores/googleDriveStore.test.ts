@@ -276,7 +276,7 @@ describe('googleDriveStore', () => {
 		expect(get(store).connection).toBeNull();
 	});
 
-	it('recordDisconnectEvidence updates warnings only and never erases them without positive evidence', (): void => {
+	it('recordDisconnectEvidence clears a succeeded local cleanup but keeps revocation uncertainty without positive evidence', (): void => {
 		const store = createGoogleDriveStore();
 		store.setConnection({ connected: true, folder: { id: 'f', name: 'F' } });
 		store.setErrorIfCurrent(store.captureGeneration(), 'EXISTING');
@@ -311,24 +311,25 @@ describe('googleDriveStore', () => {
 		expect(get(store).connection?.connected).toBe(true);
 		expect(get(store).error).toBe('EXISTING');
 
-		// A tokenless retry preserves both warnings.
+		// A tokenless retry with no local error proves local cleanup
+		// succeeded, so the partial-cleanup warning clears; revocation
+		// stays unconfirmed without positive revocation evidence.
 		store.recordDisconnectEvidence(third, {
 			connection: { connected: false },
 			revocationUnconfirmed: false,
 			revocationConfirmed: false
 		});
 		expect(get(store).revocationUnconfirmed).toBe(true);
-		expect(get(store).partialDisconnectError).toBe('LOCAL_STATE');
+		expect(get(store).partialDisconnectError).toBeNull();
 
-		// Confirmed revocation clears revocationUnconfirmed; a clean
-		// local result does NOT clear partialDisconnectError via evidence.
+		// Confirmed revocation clears revocationUnconfirmed.
 		store.recordDisconnectEvidence(fourth, {
 			connection: { connected: false },
 			revocationUnconfirmed: false,
 			revocationConfirmed: true
 		});
 		expect(get(store).revocationUnconfirmed).toBe(false);
-		expect(get(store).partialDisconnectError).toBe('LOCAL_STATE');
+		expect(get(store).partialDisconnectError).toBeNull();
 	});
 
 	it('ignores disconnect evidence from a strictly older operation generation', (): void => {

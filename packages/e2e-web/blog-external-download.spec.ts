@@ -95,13 +95,16 @@ test.describe('anonymous blog external downloads', () => {
 			await expect(page.getByRole('button', { name: 'Select', exact: true })).toHaveCount(0);
 			await expect(page.getByRole('button', { name: /download \(\d+\)/i })).toHaveCount(0);
 
-			// Move the pointer away from the clicked 1005 Download card so the
-			// screenshot captures its settled (non-hover) state.
+			// Move the pointer away from the clicked 1005 Download card, then let
+			// the 0.3s un-hover transition settle so the screenshot captures the
+			// settled state (animations disabled fast-forwards any remaining ones).
 			await page.mouse.move(0, 0);
+			await page.waitForTimeout(500);
 			mkdirSync(SCREENSHOT_DIR, { recursive: true });
 			await page.screenshot({
 				path: path.join(SCREENSHOT_DIR, `${view}.png`),
-				fullPage: true
+				fullPage: true,
+				animations: 'disabled'
 			});
 		});
 	}

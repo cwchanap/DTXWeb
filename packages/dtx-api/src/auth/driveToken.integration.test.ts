@@ -285,7 +285,6 @@ beforeAll(async () => {
 		RATE_LIMIT_ENV: 'local',
 		GRAPHIQL: 'true',
 		CORS_ALLOWED_ORIGINS: 'http://localhost:5173',
-		PUBLIC_ENABLE_BLOG_DOWNLOAD: 'false',
 		PUBLIC_SIMFILE_BUCKET_URL: ''
 	};
 	auth = makeTestAuth();

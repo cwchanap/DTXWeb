@@ -50,25 +50,6 @@ vi.mock('./lib/workerLogger', () => ({
 	}
 }));
 
-vi.mock('./lib/zipBuilder', () => ({
-	createZipSources: vi.fn(() => [{ key: '123/a.dtx', size: 1, prefix: '', name: 'a.dtx' }]),
-	validateZipSources: vi.fn(async () => {}),
-	buildZipStream: vi.fn(() => new ReadableStream())
-}));
-
-vi.mock('./lib/r2Files', async () => {
-	const actual = await vi.importActual<typeof import('./lib/r2Files')>('./lib/r2Files');
-	return {
-		...actual,
-		listAllR2Objects: vi.fn(async () => [])
-	};
-});
-
-vi.mock('./lib/rateLimiter', () => ({
-	getClientIp: vi.fn(() => null),
-	tryConsumeRateLimit: vi.fn(async () => ({ allowed: true }))
-}));
-
 vi.mock('./db/queries', () => ({
 	getSimfileOwner: vi.fn(async () => ({ userId: 'u1', isPublished: 1 as const })),
 	createSimfile: vi.fn(),
@@ -126,7 +107,6 @@ const makeEnv = (overrides: Partial<Env> = {}): Env => ({
 	RATE_LIMIT_ENV: 'local',
 	GRAPHIQL: 'true',
 	CORS_ALLOWED_ORIGINS: 'https://pre-prod.dtx.hapadona.com,http://localhost:5173',
-	PUBLIC_ENABLE_BLOG_DOWNLOAD: 'false',
 	PUBLIC_SIMFILE_BUCKET_URL: '',
 	...overrides
 });
@@ -487,46 +467,6 @@ describe('worker fetch router', () => {
 });
 
 describe('Phase 2 routes', () => {
-	it('GET /downloads/123 dispatches to downloadSimfile route', async () => {
-		const { getClientIp } = await import('./lib/rateLimiter');
-		(getClientIp as ReturnType<typeof vi.fn>).mockReturnValueOnce('1.2.3.4');
-		const env = makeEnv({ PUBLIC_ENABLE_BLOG_DOWNLOAD: 'true' });
-		const response = await worker.fetch(
-			new Request('http://api/downloads/123', { method: 'GET' }),
-			env,
-			makeExecutionCtx()
-		);
-		expect(response.status).toBe(200);
-		expect(response.headers.get('content-type')).toBe('application/zip');
-	});
-
-	it('GET /downloads/123 returns 400 when client IP is unavailable', async () => {
-		// getClientIp is mocked to return null by default
-		const env = makeEnv({ PUBLIC_ENABLE_BLOG_DOWNLOAD: 'true' });
-		const response = await worker.fetch(
-			new Request('http://api/downloads/123', { method: 'GET' }),
-			env,
-			makeExecutionCtx()
-		);
-		expect(response.status).toBe(400);
-		const body = (await response.json()) as { error: string };
-		expect(body.error).toBe('Unable to determine client IP for rate limiting.');
-	});
-
-	it('POST /downloads/bulk dispatches to downloadBulk route', async () => {
-		const env = makeEnv({ PUBLIC_ENABLE_BLOG_DOWNLOAD: 'true' });
-		const response = await worker.fetch(
-			new Request('http://api/downloads/bulk', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ ids: [] })
-			}),
-			env,
-			makeExecutionCtx()
-		);
-		expect(response.status).toBe(400);
-	});
-
 	it('POST /upload dispatches to upload route', async () => {
 		const env = makeEnv();
 		const response = await worker.fetch(
@@ -535,38 +475,6 @@ describe('Phase 2 routes', () => {
 			makeExecutionCtx()
 		);
 		expect(response.status).toBe(401);
-	});
-
-	it('405 on non-GET /downloads/:id', async () => {
-		const env = makeEnv();
-		const response = await worker.fetch(
-			new Request('http://api/downloads/123', { method: 'POST' }),
-			env,
-			makeExecutionCtx()
-		);
-		expect(response.status).toBe(405);
-	});
-
-	it('400 on malformed /downloads/:id (non-numeric)', async () => {
-		const env = makeEnv({ PUBLIC_ENABLE_BLOG_DOWNLOAD: 'true' });
-		const response = await worker.fetch(
-			new Request('http://api/downloads/abc', { method: 'GET' }),
-			env,
-			makeExecutionCtx()
-		);
-		expect(response.status).toBe(400);
-		const body = (await response.json()) as { error: string };
-		expect(body.error).toBe('Invalid SimFile ID');
-	});
-
-	it('405 on GET /downloads/bulk', async () => {
-		const env = makeEnv();
-		const response = await worker.fetch(
-			new Request('http://api/downloads/bulk', { method: 'GET' }),
-			env,
-			makeExecutionCtx()
-		);
-		expect(response.status).toBe(405);
 	});
 
 	it('CORS-wraps the /upload route response', async () => {
@@ -584,39 +492,6 @@ describe('Phase 2 routes', () => {
 		expect(response.headers.get('Access-Control-Allow-Origin')).toBe(
 			'https://pre-prod.dtx.hapadona.com'
 		);
-	});
-
-	it('CORS-wraps 500 when a route handler throws', async () => {
-		const { getSimfileOwner } = await import('./db/queries');
-		(getSimfileOwner as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
-			new Error('R2 listing failed')
-		);
-
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		const env = makeEnv({
-			PUBLIC_ENABLE_BLOG_DOWNLOAD: 'true',
-			CORS_ALLOWED_ORIGINS: 'http://localhost:5173'
-		});
-		const response = await worker.fetch(
-			new Request('http://api/downloads/bulk', {
-				method: 'POST',
-				headers: {
-					'content-type': 'application/json',
-					Origin: 'http://localhost:5173'
-				},
-				body: JSON.stringify({ ids: [1] })
-			}),
-			env,
-			makeExecutionCtx()
-		);
-
-		expect(response.status).toBe(500);
-		expect(response.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173');
-		const body = (await response.json()) as { error: string };
-		expect(body.error).toBe('Internal Server Error');
-		expect(errorSpy).toHaveBeenCalledTimes(1);
-		expect(errorSpy.mock.calls[0][1]).toBeInstanceOf(Error);
-		errorSpy.mockRestore();
 	});
 
 	it('GET /simfiles/:id/set.def dispatches to setDef route', async () => {
@@ -746,31 +621,6 @@ describe('Phase 2 routes', () => {
 			);
 			expect(response.status).toBe(404);
 		}
-	});
-
-	it('CORS-wraps 500 when downloadSimfile handler throws', async () => {
-		const { getSimfileOwner } = await import('./db/queries');
-		(getSimfileOwner as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('R2 error'));
-
-		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		const env = makeEnv({
-			PUBLIC_ENABLE_BLOG_DOWNLOAD: 'true',
-			CORS_ALLOWED_ORIGINS: 'http://localhost:5173'
-		});
-		const { getClientIp } = await import('./lib/rateLimiter');
-		(getClientIp as ReturnType<typeof vi.fn>).mockReturnValueOnce('1.2.3.4');
-		const response = await worker.fetch(
-			new Request('http://api/downloads/123', {
-				method: 'GET',
-				headers: { Origin: 'http://localhost:5173' }
-			}),
-			env,
-			makeExecutionCtx()
-		);
-
-		expect(response.status).toBe(500);
-		expect(response.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173');
-		errorSpy.mockRestore();
 	});
 
 	it('CORS-wraps 500 when upload handler throws unexpectedly', async () => {

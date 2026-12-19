@@ -17,7 +17,6 @@ const makeEnv = (get: ReturnType<typeof vi.fn>): Env =>
 		RATE_LIMIT_ENV: 'prod',
 		GRAPHIQL: 'false',
 		CORS_ALLOWED_ORIGINS: '',
-		PUBLIC_ENABLE_BLOG_DOWNLOAD: 'false',
 		PUBLIC_SIMFILE_BUCKET_URL: ''
 	}) as Env;
 

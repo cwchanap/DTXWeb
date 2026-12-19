@@ -49,12 +49,7 @@ export const selectTopLevelFullTrackObject = <T extends { key: string }>(
 			return aExtension - bExtension || a.key.localeCompare(b.key);
 		})[0];
 
-const PREVIEW_FILENAMES = new Set(['preview.jpg', 'preview.mp3']);
-
 export const isPreviewMp3Key = (key: string): boolean => hasR2FileName(key, 'preview.mp3');
-
-export const isPreviewKey = (key: string): boolean =>
-	PREVIEW_FILENAMES.has(r2FileName(key).toLowerCase());
 
 export interface R2ObjectMeta {
 	key: string;

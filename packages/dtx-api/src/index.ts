@@ -1,7 +1,5 @@
 import { yoga } from './schema';
 import { healthz } from './rest/healthz';
-import { routeDownloadSimfile } from './rest/downloadSimfile';
-import { routeDownloadBulk } from './rest/downloadBulk';
 import { routeUpload } from './rest/upload';
 import { routeSetDef } from './rest/setDef';
 import { routeLocalR2 } from './rest/localR2';
@@ -12,7 +10,6 @@ import type { Env } from './env';
 export { BgmTranscoderContainer } from './containers/bgmTranscoder';
 export { GenerateBgmM4aWorkflow } from './workflows/generateBgmM4a';
 
-const downloadSimfilePattern = /^\/downloads\/([^/]+)$/;
 const setDefPattern = /^\/simfiles\/([^/]+)\/set\.def$/;
 // Local-only R2 passthrough. `toPublicR2Url` encodes each path segment, so the
 // key is recovered by decoding each segment and rejoining with `/`.
@@ -146,28 +143,6 @@ export default {
 		if (url.pathname === '/graphql') {
 			const response = await yoga.fetch(request, { env, ctx });
 			return withCors(response, request, env);
-		}
-
-		if (url.pathname === '/downloads/bulk') {
-			if (request.method !== 'POST') return withCors(methodNotAllowed('POST'), request, env);
-			return withCors(
-				await safeRoute(() => routeDownloadBulk(request, env), url.pathname),
-				request,
-				env
-			);
-		}
-
-		const downloadMatch = downloadSimfilePattern.exec(url.pathname);
-		if (downloadMatch) {
-			if (request.method !== 'GET') return withCors(methodNotAllowed('GET'), request, env);
-			return withCors(
-				await safeRoute(
-					() => routeDownloadSimfile(request, env, ctx, downloadMatch[1]),
-					url.pathname
-				),
-				request,
-				env
-			);
 		}
 
 		if (url.pathname === '/upload') {

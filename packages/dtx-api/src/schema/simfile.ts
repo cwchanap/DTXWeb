@@ -248,9 +248,7 @@ export const SimfileRef = builder.objectRef<SimfileWithDtxFiles>('Simfile').impl
 			// Only return the user-set DB download_url when it is a genuine
 			// external download link (e.g. Google Drive). See filterDownloadUrl
 			// for why R2 bucket URLs are stripped (polluted by old resolver).
-			// No R2 discovery fallback: the R2 download path is handled
-			// separately via hasUploadedFiles + downloadSimfile(), gated by
-			// the blog download feature flag.
+			// No R2 fallback: only external links are returned.
 			resolve: (s, _args, ctx) =>
 				filterDownloadUrl(s.downloadUrl, ctx.env.PUBLIC_SIMFILE_BUCKET_URL)
 		}),

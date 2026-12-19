@@ -262,6 +262,10 @@ type PendingScope = {
 type ReconciliationObligation = {
 	reconnectEvidence: boolean;
 	readInFlight: boolean;
+	// A retry requested while a read was in flight; replayed when that
+	// read finishes inert so a missed settlement does not strand the
+	// obligation.
+	retryRequested: boolean;
 };
 
 const pendingScopes = new Map<string, PendingScope>();
@@ -313,7 +317,11 @@ const upsertReconciliationObligation = (
 	if (existing) {
 		existing.reconnectEvidence = reconnectEvidence;
 	} else {
-		reconciliationObligations.set(key, { reconnectEvidence, readInFlight: false });
+		reconciliationObligations.set(key, {
+			reconnectEvidence,
+			readInFlight: false,
+			retryRequested: false
+		});
 	}
 };
 
@@ -330,7 +338,15 @@ const queueReconciliationAttempt = (ownerId: string, epoch: number): void => {
 const attemptReconciliation = async (ownerId: string, epoch: number): Promise<void> => {
 	const key = pendingScopeKey(ownerId, epoch);
 	const obligation = reconciliationObligations.get(key);
-	if (!obligation || obligation.readInFlight) return;
+	if (!obligation) return;
+	// A retry queued while a read is in flight must not be dropped: that
+	// read may resolve inert (e.g. a mutation settled meanwhile), and its
+	// settlement's only retry would otherwise be lost. Replay it once the
+	// in-flight read finishes; the flag is event-driven, not a poll loop.
+	if (obligation.readInFlight) {
+		obligation.retryRequested = true;
+		return;
+	}
 	if (currentAuthOwnerId() !== ownerId || googleDriveStore.captureResetEpoch() !== epoch) {
 		reconciliationObligations.delete(key);
 		return;
@@ -340,9 +356,11 @@ const attemptReconciliation = async (ownerId: string, epoch: number): Promise<vo
 	if (hasPendingMutation(ownerId, epoch)) return;
 
 	obligation.readInFlight = true;
+	obligation.retryRequested = false;
 	const reconnectEvidence = obligation.reconnectEvidence;
+	let applied = false;
 	try {
-		const { applied } = await refreshConnectionImpl({ reconnectEvidence });
+		({ applied } = await refreshConnectionImpl({ reconnectEvidence }));
 		if (
 			applied &&
 			currentAuthOwnerId() === ownerId &&
@@ -355,6 +373,13 @@ const attemptReconciliation = async (ownerId: string, epoch: number): Promise<vo
 		obligation.readInFlight = false;
 		if (currentAuthOwnerId() !== ownerId || googleDriveStore.captureResetEpoch() !== epoch) {
 			reconciliationObligations.delete(key);
+		} else if (
+			!applied &&
+			obligation.retryRequested &&
+			reconciliationObligations.get(key) === obligation
+		) {
+			obligation.retryRequested = false;
+			if (!hasPendingMutation(ownerId, epoch)) queueReconciliationAttempt(ownerId, epoch);
 		}
 	}
 };
@@ -440,7 +465,16 @@ export const googleDriveService = {
 	refreshConnection: async (): Promise<GoogleDriveConnectionState | null> => {
 		const ownerId = currentAuthOwnerId();
 		const epoch = googleDriveStore.captureResetEpoch();
-		const result = await refreshConnectionImpl();
+		// A concurrent normal refresh that wins the read race over a scheduled
+		// reconciliation must still carry the obligation's reconnect evidence:
+		// applying it as a plain refresh would clear the obligation while
+		// leaving disconnect warnings and dropping public-download verification.
+		// A mutation starting mid-read makes the read inert, so evidence read
+		// here can only apply while no later native change superseded it.
+		const reconnectEvidence =
+			reconciliationObligations.get(pendingScopeKey(ownerId, epoch))?.reconnectEvidence ??
+			false;
+		const result = await refreshConnectionImpl({ reconnectEvidence });
 		// Any current read — not only the scheduler's own attempt — satisfies
 		// the reconciliation obligation for this owner/session.
 		if (result.applied) clearReconciliationObligation(ownerId, epoch);

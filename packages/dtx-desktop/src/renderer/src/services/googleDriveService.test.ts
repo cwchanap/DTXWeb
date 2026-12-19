@@ -1162,6 +1162,136 @@ describe('googleDriveService', () => {
 		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
 	});
 
+	it('replays a reconciliation retry queued while the in-flight read is still pending', async () => {
+		// A reconciliation read is in flight when a new mutation starts and
+		// fails before the read returns. The read is inert, and the failed
+		// mutation's queued retry hits readInFlight — it must replay after the
+		// read finishes rather than strand the obligation.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		googleDriveStore.setDisconnectIfCurrent(googleDriveStore.beginConnectionRequest(), {
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		const deferred = <T>() => {
+			let resolve!: (value: T) => void;
+			let reject!: (error?: unknown) => void;
+			const promise = new Promise<T>((res, rej) => {
+				resolve = res;
+				reject = rej;
+			});
+			return { promise, resolve, reject };
+		};
+		const connect = deferred<{ connected: boolean; folder: { id: string; name: string } }>();
+		const change = deferred<{ connected: boolean }>();
+		const disconnect = deferred<{
+			connection: { connected: boolean };
+			revocationUnconfirmed: boolean;
+			revocationConfirmed: boolean;
+		}>();
+		const reads: Array<ReturnType<typeof deferred<{ connected: boolean }>>> = [];
+		mockHost.connectGoogleDriveAndChooseFolder.mockReturnValue(connect.promise);
+		mockHost.changeGoogleDriveFolder.mockReturnValue(change.promise);
+		mockHost.disconnectGoogleDrive.mockReturnValue(disconnect.promise);
+		mockHost.getGoogleDriveConnectionState.mockImplementation(() => {
+			const read = deferred<{ connected: boolean }>();
+			reads.push(read);
+			return read.promise;
+		});
+		const connected = { connected: true, folder: { id: 'reconnected', name: 'Exports' } };
+
+		const connecting = googleDriveService.connectAndChooseFolder();
+		const changing = googleDriveService.changeFolder();
+		change.reject('CANCELED');
+		connect.resolve(connected);
+		await changing;
+		await connecting;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(reads).toHaveLength(1);
+
+		// The read is in flight when a disconnect starts; the disconnect fails
+		// before the read returns, so its queued retry hits readInFlight.
+		const disconnecting = googleDriveService.disconnect();
+		disconnect.reject('CANCELED');
+		await disconnecting;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(reads).toHaveLength(1);
+
+		// The first read resolves inert (the mutation bumped the generation);
+		// the missed retry must run now.
+		reads[0].resolve({ connected: true });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(reads).toHaveLength(2);
+
+		reads[1].resolve({ connected: true });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(get(googleDriveStore).connection).toEqual({ connected: true });
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(false);
+		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
+		expect(get(googleDriveStore).publicDownloadVerified).toBe(true);
+		expect(reads).toHaveLength(2);
+	});
+
+	it('keeps reconnect evidence when a concurrent normal refresh wins the read race', async () => {
+		// The scheduled reconciliation read carries reconnect evidence, but a
+		// normal refresh started after it wins the read sequence. The winning
+		// read must still apply the reconnect evidence instead of clearing the
+		// obligation as a plain refresh and leaving stale warnings behind.
+		authStore.setUser({ id: 'user-1', email: 'u1@example.com' });
+		googleDriveStore.setDisconnectIfCurrent(googleDriveStore.beginConnectionRequest(), {
+			connection: { connected: false },
+			revocationUnconfirmed: true,
+			revocationConfirmed: false,
+			localErrorCode: 'LOCAL_STATE'
+		});
+		const deferred = <T>() => {
+			let resolve!: (value: T) => void;
+			let reject!: (error?: unknown) => void;
+			const promise = new Promise<T>((res, rej) => {
+				resolve = res;
+				reject = rej;
+			});
+			return { promise, resolve, reject };
+		};
+		const connect = deferred<{ connected: boolean; folder: { id: string; name: string } }>();
+		const change = deferred<{ connected: boolean }>();
+		const reads: Array<ReturnType<typeof deferred<{ connected: boolean }>>> = [];
+		mockHost.connectGoogleDriveAndChooseFolder.mockReturnValue(connect.promise);
+		mockHost.changeGoogleDriveFolder.mockReturnValue(change.promise);
+		mockHost.getGoogleDriveConnectionState.mockImplementation(() => {
+			const read = deferred<{ connected: boolean }>();
+			reads.push(read);
+			return read.promise;
+		});
+		const connected = { connected: true, folder: { id: 'reconnected', name: 'Exports' } };
+
+		const connecting = googleDriveService.connectAndChooseFolder();
+		const changing = googleDriveService.changeFolder();
+		change.reject('CANCELED');
+		connect.resolve(connected);
+		await changing;
+		await connecting;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(reads).toHaveLength(1);
+
+		// A normal refresh starts after the reconciliation read and claims the
+		// newer read token, making the reconciliation read stale.
+		const refreshing = googleDriveService.refreshConnection();
+		expect(reads).toHaveLength(2);
+		reads[0].resolve({ connected: true });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		reads[1].resolve({ connected: true });
+		await refreshing;
+
+		expect(get(googleDriveStore).connection).toEqual({ connected: true });
+		expect(get(googleDriveStore).revocationUnconfirmed).toBe(false);
+		expect(get(googleDriveStore).partialDisconnectError).toBeNull();
+		expect(get(googleDriveStore).publicDownloadVerified).toBe(true);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(reads).toHaveLength(2);
+	});
+
 	it('treats a successful change-folder as the reconnect: clears warnings and suppresses older disconnect evidence', async () => {
 		// change_google_drive_folder runs the identical OAuth+picker flow
 		// as connect — a successful applied result resolves disconnect

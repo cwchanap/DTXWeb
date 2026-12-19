@@ -759,11 +759,22 @@ builder.mutationField('updateSimfile', (t) =>
 			// a cached downloadUrl do not corrupt the pair.  An intentional
 			// switch to a manually managed URL must go through an explicit
 			// operation that atomically clears google_drive_file_id.
-			if (input.downloadUrl !== undefined && !existing.googleDriveFileId)
+			if (input.downloadUrl !== undefined && !existing.googleDriveFileId) {
+				const downloadUrl = nonBlank(input.downloadUrl);
+				if (downloadUrl != null) {
+					try {
+						new URL(downloadUrl);
+					} catch {
+						throw new GraphQLError('Invalid downloadUrl', {
+							extensions: { code: 'BAD_USER_INPUT' }
+						});
+					}
+				}
 				updateData.downloadUrl = filterDownloadUrl(
 					input.downloadUrl,
 					ctx.env.PUBLIC_SIMFILE_BUCKET_URL
 				);
+			}
 			if (input.previewUrl !== undefined) updateData.previewUrl = input.previewUrl;
 			if (input.videoPreviewUrl !== undefined)
 				updateData.videoPreviewUrl = input.videoPreviewUrl;

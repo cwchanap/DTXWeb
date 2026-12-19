@@ -1431,6 +1431,21 @@ describe('Mutation.updateSimfile', () => {
 		});
 	});
 
+	it('clears the existing downloadUrl for an explicit blank input', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedUpdate.mockResolvedValue({} as Awaited<ReturnType<typeof updateSimfile>>);
+		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, downloadUrl: null });
+
+		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
+			query: 'mutation { updateSimfile(id: "42", input: { downloadUrl: "" }) { id downloadUrl } }'
+		});
+
+		expect(result.errors).toBeUndefined();
+		expect(mockedUpdate).toHaveBeenCalledWith(expect.anything(), 42, {
+			downloadUrl: null
+		});
+	});
+
 	it('rejects invalid publishDate with BAD_USER_INPUT', async () => {
 		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);

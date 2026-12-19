@@ -1097,7 +1097,7 @@ export const listSimfileObjects = async (
 	return result;
 };
 
-/** Mirrors r2Files.isPreviewKey for either preview basename, case-insensitively. */
+/** Matches either preview basename (preview.jpg/preview.mp3), case-insensitively. */
 const previewAssetPredicate = (): SQL => sql`(
 	lower(substr(${simfileObjects.key}, -11)) IN ('preview.jpg', 'preview.mp3')
 	AND (length(${simfileObjects.key}) = 11 OR substr(${simfileObjects.key}, -12, 1) = '/')

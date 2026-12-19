@@ -16,7 +16,6 @@ export type Env = {
 	RATE_LIMIT_ENV: 'local' | 'prod' | 'pre-prod';
 	GRAPHIQL: 'true' | 'false';
 	CORS_ALLOWED_ORIGINS: string;
-	PUBLIC_ENABLE_BLOG_DOWNLOAD: 'true' | 'false';
 	// HPA-1191 server-side Drive-consent gate. Default off (absent = off) in
 	// every environment; enabled only for the authorized isolated env after
 	// encrypted writers deploy and the credential reset is verified.

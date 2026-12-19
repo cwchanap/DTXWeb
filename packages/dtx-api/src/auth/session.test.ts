@@ -23,7 +23,6 @@ const makeEnv = (overrides: Partial<Env> = {}): Env => ({
 	RATE_LIMIT_ENV: 'pre-prod',
 	GRAPHIQL: 'false',
 	CORS_ALLOWED_ORIGINS: 'https://web.example.com',
-	PUBLIC_ENABLE_BLOG_DOWNLOAD: 'false',
 	PUBLIC_SIMFILE_BUCKET_URL: '',
 	...overrides
 });

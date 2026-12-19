@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { R2Bucket } from '@cloudflare/workers-types';
 import {
 	FULL_TRACK_AUDIO_EXTENSIONS,
-	isPreviewKey,
 	isPreviewMp3Key,
 	isTopLevelNamedR2Key,
 	isTopLevelR2Key,
@@ -99,48 +98,10 @@ describe('selectTopLevelFullTrackObject', () => {
 	});
 });
 
-describe('isPreviewKey', () => {
-	it('returns true for preview.jpg', () => {
-		expect(isPreviewKey('preview.jpg')).toBe(true);
-	});
-
-	it('returns true for preview.mp3', () => {
-		expect(isPreviewKey('preview.mp3')).toBe(true);
-	});
-
-	it('returns true for preview.jpg in a subdirectory', () => {
-		expect(isPreviewKey('123/preview.jpg')).toBe(true);
-	});
-
-	it('returns true for preview.mp3 in a nested subdirectory', () => {
-		expect(isPreviewKey('charts/42/preview.mp3')).toBe(true);
-	});
-
-	it('matches preview filenames case-insensitively', () => {
-		expect(isPreviewKey('123/Preview.MP3')).toBe(true);
-		expect(isPreviewKey('PREVIEW.JPG')).toBe(true);
+describe('isPreviewMp3Key', () => {
+	it('matches preview.mp3 case-insensitively', () => {
 		expect(isPreviewMp3Key('42/PREVIEW.MP3')).toBe(true);
 		expect(isPreviewMp3Key('42/preview.jpg')).toBe(false);
-	});
-
-	it('returns false for other filenames', () => {
-		expect(isPreviewKey('song.dtx')).toBe(false);
-		expect(isPreviewKey('cover.png')).toBe(false);
-		expect(isPreviewKey('audio.ogg')).toBe(false);
-	});
-
-	it('returns false for files named similarly but not matching', () => {
-		expect(isPreviewKey('preview.png')).toBe(false);
-		expect(isPreviewKey('preview.wav')).toBe(false);
-		expect(isPreviewKey('previewx.jpg')).toBe(false);
-	});
-
-	it('returns false for empty string', () => {
-		expect(isPreviewKey('')).toBe(false);
-	});
-
-	it('returns false for just a directory path with no filename', () => {
-		expect(isPreviewKey('123/')).toBe(false);
 	});
 });
 

@@ -2,7 +2,6 @@
 	import type { SimfileModel } from '@dtx/common';
 	import { Popover } from '@skeletonlabs/skeleton-svelte';
 	import { EllipsisVertical, ExternalLink, Eye, EighthNotes } from '@lucide/svelte/icons';
-	import DownloadDropdown from '$lib/components/DownloadDropdown.svelte';
 	import { Button, Modal } from '@dtx/common/components';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -17,18 +16,11 @@
 	type Props = {
 		item: ChartListTableItemData;
 		isBlog: boolean;
-		enableDownload?: boolean;
 		togglePublishChart: (id: number, published: boolean) => Promise<void>;
 		onFileDelete: (id: number) => void;
 	};
 
-	let {
-		item,
-		isBlog,
-		enableDownload = false,
-		togglePublishChart,
-		onFileDelete
-	}: Props = $props();
+	let { item, isBlog, togglePublishChart, onFileDelete }: Props = $props();
 
 	let popoverOpen = $state(false);
 	let modalOpen = $state(false);
@@ -137,14 +129,7 @@
 				<Eye size="16" />
 			</a>
 		{/if}
-		{#if enableDownload}
-			<DownloadDropdown
-				simfileId={item.id}
-				externalUrl={item.downloadUrl ?? null}
-				hasUploadedFiles={item.hasUploadedFiles}
-				compact={true}
-			/>
-		{:else if item.downloadUrl}
+		{#if item.downloadUrl}
 			<!-- eslint-disable svelte/no-navigation-without-resolve -->
 			<a
 				href={item.downloadUrl}

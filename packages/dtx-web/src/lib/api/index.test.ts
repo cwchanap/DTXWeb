@@ -9,13 +9,6 @@ vi.mock('./transport', () => ({
 }));
 
 describe('api barrel re-exports', () => {
-	it('exports download functions from ./download', async () => {
-		const mod = await import('./index');
-		expect(mod.downloadSimfile).toBeDefined();
-		expect(mod.bulkDownloadBaseUrl).toBeDefined();
-		expect(mod.bulkDownloadHeaders).toBeDefined();
-	});
-
 	it('exports chart functions from ./chart', async () => {
 		const mod = await import('./index');
 		expect(mod.listSimfiles).toBeDefined();

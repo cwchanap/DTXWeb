@@ -16,7 +16,6 @@
 		User
 	} from '@lucide/svelte/icons';
 	import { Modal, Button } from '@dtx/common/components';
-	import DownloadDropdown from '$lib/components/DownloadDropdown.svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import toastStore from '$lib/toaster';
@@ -28,20 +27,12 @@
 	type Props = {
 		item: ChartListItemData;
 		isBlog: boolean;
-		enableDownload?: boolean;
 		togglePublishChart: (id: number, published: boolean) => Promise<void>;
 		simfileBucketUrl: string;
 		onFileDelete: (id: number) => void;
 	};
 
-	let {
-		item,
-		isBlog,
-		enableDownload = false,
-		togglePublishChart,
-		simfileBucketUrl,
-		onFileDelete
-	}: Props = $props();
+	let { item, isBlog, togglePublishChart, simfileBucketUrl, onFileDelete }: Props = $props();
 
 	let popoverOpen = $state(false);
 	let modalOpen = $state(false);
@@ -235,13 +226,7 @@
 
 		{#if isBlog && item.id !== undefined}
 			<div class="mt-4 flex flex-wrap items-center gap-3">
-				{#if enableDownload}
-					<DownloadDropdown
-						simfileId={item.id}
-						externalUrl={item.downloadUrl ?? null}
-						hasUploadedFiles={item.hasUploadedFiles}
-					/>
-				{:else if item.downloadUrl}
+				{#if item.downloadUrl}
 					<!-- eslint-disable svelte/no-navigation-without-resolve -->
 					<a
 						href={item.downloadUrl}

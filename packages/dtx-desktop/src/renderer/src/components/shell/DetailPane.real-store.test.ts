@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import { workspaceStore, type TreeNode } from '../../stores/workspaceStore';
 import { authStore } from '../../stores/authStore';
@@ -565,6 +566,91 @@ describe('DetailPane with real workspace store', () => {
 		expect(await screen.findByText(/simfile 73/)).toBeInTheDocument();
 	});
 
+	it('reconciles read-only discovery that lands during the created link device write', async () => {
+		const writePending = deferred<'set'>();
+		const links = new Map<string, string>();
+		mockDesktopHost.readWorkspaceSongLinks.mockImplementation(async (paths: string[]) => {
+			const result: Record<string, string> = {};
+			for (const path of paths) {
+				const simfileId = links.get(path);
+				if (simfileId) result[path] = simfileId;
+			}
+			return result;
+		});
+		mockDesktopHost.setWorkspaceSongLinkIfCurrent.mockImplementation(
+			async (path: string, simfileId: string) => {
+				const outcome = await writePending.promise;
+				const current = links.get(path);
+				if (current && current !== simfileId) return 'changed';
+				links.set(path, simfileId);
+				return outcome;
+			}
+		);
+		mockDesktopHost.createSimfileRecord.mockResolvedValue({
+			success: true,
+			simfileId: '73',
+			data: { ...makeLinkedSimFile(73), id: 73 }
+		});
+		mockDesktopHost.fetchCloudSong.mockReturnValue(new Promise(() => {}));
+		mockDesktopHost.discoverBackupFolders.mockResolvedValue([
+			{
+				path: '/test/TestSong',
+				status: 'UNIQUE',
+				folderId: 'folder-9',
+				folderName: 'TestSong',
+				linkedSimfileId: '9',
+				candidates: []
+			}
+		]);
+		const song = makeNode('TestSong', '/test/TestSong');
+		workspaceStore.setPath('/ws-1');
+		workspaceStore.setTreeStructure([song]);
+		workspaceStore.selectSong(song);
+		render(DetailPane);
+
+		await waitFor(() => {
+			expect(getLastChartDetailProps()?.$$events?.onSave).toBeDefined();
+		});
+		const save = getLastChartDetailProps()?.$$events?.onSave?.({
+			detail: {
+				displayId: 42,
+				publishDate: '2024-01-01',
+				isPublished: false,
+				downloadUrl: '',
+				videoPreviewUrl: ''
+			}
+		});
+		await waitFor(() => {
+			expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
+				'/test/TestSong',
+				'73',
+				'user-1',
+				'/ws-1'
+			);
+		});
+
+		workspaceService.refreshDriveLinks();
+		await waitFor(() => {
+			expect(get(workspaceStore).selectedSong?.linkedSimFileId).toBe('9');
+		});
+		writePending.resolve('set');
+		await save;
+		await waitFor(() => {
+			expect(get(workspaceStore).selectedSong?.linkedSimFileId).toBe('73');
+		});
+		expect(links.get('/test/TestSong')).toBe('73');
+		expect(get(workspaceStore).treeStructure[0].linkedSimFileId).toBe('73');
+		expect(screen.queryByText(/different link/)).not.toBeInTheDocument();
+
+		workspaceService.refreshDriveLinks();
+		await waitFor(() => {
+			expect(mockDesktopHost.discoverBackupFolders).toHaveBeenCalledTimes(2);
+		});
+		await tick();
+		expect(get(workspaceStore).selectedSong?.linkedSimFileId).toBe('73');
+		expect(links.get('/test/TestSong')).toBe('73');
+	});
+
 	it('finishes a same-scope draft link commit after details closes', async () => {
 		const persistPending = deferred<'set'>();
 		mockDesktopHost.setWorkspaceSongLinkIfCurrent.mockReturnValue(persistPending.promise);
@@ -657,5 +743,82 @@ describe('DetailPane with real workspace store', () => {
 		expect(get(workspaceStore).treeStructure).toEqual([]);
 		expect(get(workspaceStore).selectedSong).toBeNull();
 		expect(linkageCacheService.getLinkage('/test/TestSong')).toBeNull();
+	});
+
+	it('skips the draft upload when details unmounts and the user logs out during listener setup', async () => {
+		const listenerPending = deferred<() => void>();
+		const unlisten = vi.fn();
+		mockDesktopHost.onGoogleDriveUploadProgress.mockReturnValue(listenerPending.promise);
+		mockDesktopHost.createSimfileRecord.mockResolvedValue({
+			success: true,
+			simfileId: '73',
+			data: { ...makeLinkedSimFile(73), id: 73 }
+		});
+		mockDesktopHost.fetchCloudSong.mockReturnValue(new Promise(() => {}));
+		googleDriveStore.setConnection({ connected: true });
+		const song = makeNode('TestSong', '/test/TestSong');
+		workspaceStore.setPath('/test');
+		workspaceStore.setTreeStructure([song]);
+		workspaceStore.selectSong(song);
+		render(DetailPane);
+
+		await waitFor(() => {
+			expect(getLastChartDetailProps()?.$$events?.onSave).toBeDefined();
+		});
+		const save = getLastChartDetailProps()?.$$events?.onSave?.({
+			detail: {
+				displayId: 42,
+				publishDate: '2024-01-01',
+				isPublished: false,
+				downloadUrl: '',
+				videoPreviewUrl: ''
+			}
+		});
+		await waitFor(() => {
+			expect(mockDesktopHost.onGoogleDriveUploadProgress).toHaveBeenCalledOnce();
+		});
+
+		workspaceStore.closeSongDetails();
+		await tick();
+		authStore.logout();
+		googleDriveStore.reset();
+		listenerPending.resolve(unlisten);
+		await save;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
+		expect(get(googleDriveStore).operations).toEqual({});
+	});
+
+	it('skips a manual upload when details unmounts and the user logs out during listener setup', async () => {
+		const listenerPending = deferred<() => void>();
+		const unlisten = vi.fn();
+		mockDesktopHost.onGoogleDriveUploadProgress.mockReturnValue(listenerPending.promise);
+		mockDesktopHost.fetchCloudSong.mockReturnValue(new Promise(() => {}));
+		googleDriveStore.setConnection({ connected: true });
+		const song = makeNode('TestSong', '/test/TestSong', {
+			linkedSimFile: makeLinkedSimFile(),
+			linkedSimFileId: '42',
+			containsDtxFiles: true
+		});
+		workspaceStore.setPath('/test');
+		workspaceStore.setTreeStructure([song]);
+		workspaceStore.selectSong(song);
+		render(DetailPane);
+
+		await fireEvent.click(await screen.findByRole('button', { name: 'Upload ZIP to Drive' }));
+		await waitFor(() => {
+			expect(mockDesktopHost.onGoogleDriveUploadProgress).toHaveBeenCalledOnce();
+		});
+
+		workspaceStore.closeSongDetails();
+		await tick();
+		authStore.logout();
+		googleDriveStore.reset();
+		listenerPending.resolve(unlisten);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
+		expect(get(googleDriveStore).operations).toEqual({});
 	});
 });

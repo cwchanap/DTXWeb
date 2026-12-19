@@ -19,8 +19,9 @@ vi.mock('$app/stores', () => ({
 	}
 }));
 
+const replaceStateMock = vi.hoisted(() => vi.fn());
 vi.mock('$app/navigation', () => ({
-	replaceState: vi.fn()
+	replaceState: replaceStateMock
 }));
 
 const webEnvMock = vi.hoisted(() => ({
@@ -273,6 +274,30 @@ describe('/app/account page', () => {
 			expect(screen.getByText('Drive backup access is enabled')).toBeInTheDocument();
 		});
 		expect(statusMock.get).toHaveBeenCalled();
+	});
+
+	it('replaces the URL after mount to strip callback parameters', async () => {
+		pageMock.url = new URL(
+			'http://localhost/app/account?linked=google&driveAccountId=google-row-1'
+		);
+		render(AccountPage, { props: makeData() });
+
+		await vi.waitFor(() => expect(replaceStateMock).toHaveBeenCalledOnce());
+		const [cleanUrl, options] = replaceStateMock.mock.calls[0];
+		expect(options).toEqual({});
+		expect((cleanUrl as URL).searchParams.has('linked')).toBe(false);
+		expect((cleanUrl as URL).searchParams.has('driveAccountId')).toBe(false);
+	});
+
+	it('does not replace the URL when unmounted before the deferred tick', async () => {
+		pageMock.url = new URL(
+			'http://localhost/app/account?linked=google&driveAccountId=google-row-1'
+		);
+		const { unmount } = render(AccountPage, { props: makeData() });
+		unmount();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(replaceStateMock).not.toHaveBeenCalled();
 	});
 
 	it('keeps the user in reconnect state after callback when the Drive scope is missing', async () => {

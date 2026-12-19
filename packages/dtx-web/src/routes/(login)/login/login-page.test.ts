@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
-const { envMock, pageMock, authClientMock, assignMock } = vi.hoisted(() => ({
+const { envMock, pageMock, authClientMock, assignMock, replaceStateMock } = vi.hoisted(() => ({
 	envMock: { browser: false },
 	pageMock: { url: new URL('http://localhost/login') },
 	authClientMock: {
@@ -10,7 +10,8 @@ const { envMock, pageMock, authClientMock, assignMock } = vi.hoisted(() => ({
 			social: vi.fn()
 		}
 	},
-	assignMock: vi.fn()
+	assignMock: vi.fn(),
+	replaceStateMock: vi.fn()
 }));
 
 vi.mock('$app/environment', () => envMock);
@@ -23,7 +24,7 @@ vi.mock('$app/stores', () => ({
 	}
 }));
 vi.mock('$app/navigation', () => ({
-	replaceState: vi.fn()
+	replaceState: replaceStateMock
 }));
 vi.mock('$lib/auth/client', () => ({ authClient: authClientMock }));
 
@@ -251,5 +252,26 @@ describe('Login Page', () => {
 			).not.toHaveLength(0);
 		});
 		expect(screen.queryByText('signup disabled')).not.toBeInTheDocument();
+	});
+
+	it('replaces the URL after mount to strip callback error parameters', async () => {
+		envMock.browser = true;
+		pageMock.url = new URL('http://localhost/login?error=access_denied');
+		render(LoginPage);
+
+		await waitFor(() => expect(replaceStateMock).toHaveBeenCalledOnce());
+		const [cleanUrl, options] = replaceStateMock.mock.calls[0];
+		expect(options).toEqual({});
+		expect((cleanUrl as URL).searchParams.has('error')).toBe(false);
+	});
+
+	it('does not replace the URL when unmounted before the deferred tick', async () => {
+		envMock.browser = true;
+		pageMock.url = new URL('http://localhost/login?error=access_denied');
+		const { unmount } = render(LoginPage);
+		unmount();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(replaceStateMock).not.toHaveBeenCalled();
 	});
 });

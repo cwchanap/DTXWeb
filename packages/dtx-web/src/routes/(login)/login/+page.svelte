@@ -77,6 +77,7 @@
 
 	onMount(() => {
 		if (!browser) return;
+		let active = true;
 
 		const params = $page.url.searchParams;
 		const rawError = params.get('error_description') ?? params.get('error');
@@ -91,14 +92,19 @@
 			// hydration flush: calling replaceState synchronously in
 			// onMount rerenders mid-mount and crashes ($set on
 			// undefined), leaving the page stuck on the spinner.
-			// eslint-disable-next-line svelte/no-navigation-without-resolve
-			void tick().then(() => replaceState(cleanUrl, {}));
+			void tick().then(() => {
+				// eslint-disable-next-line svelte/no-navigation-without-resolve
+				if (active) replaceState(cleanUrl, {});
+			});
 		}
 
 		const rawNext = params.get('next');
 		nextPath = rawNext ? safeAppRedirectPath(rawNext) : '';
 
 		isCheckingAuthState = false;
+		return () => {
+			active = false;
+		};
 	});
 </script>
 

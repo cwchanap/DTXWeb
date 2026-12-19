@@ -192,13 +192,13 @@ export const createGoogleDriveStore = () => {
 		// Disconnect warning evidence, recorded independently of whether
 		// the disconnect's generation still wins the connection state.
 		// Warning fields only — never connection, publicDownloadVerified,
-		// or the generic error slot. Evidence is additive: a result with
-		// no local error must not erase a warning owned by a newer
-		// in-flight or current action, and only positive revocation
-		// evidence (revocationConfirmed) clears revocationUnconfirmed.
-		// Ordered by disconnect-operation generation: evidence from a
-		// strictly older disconnect is ignored so a late failure cannot
-		// resurrect warnings a newer cleanup already resolved.
+		// or the generic error slot. The latest eligible result owns both
+		// warnings: a clean local cleanup clears partialDisconnectError,
+		// while only positive revocation evidence (revocationConfirmed)
+		// clears revocationUnconfirmed. Ordered by disconnect-operation
+		// generation: evidence from a strictly older disconnect is ignored
+		// so a late failure cannot resurrect warnings a newer cleanup
+		// already resolved.
 		recordDisconnectEvidence: (candidate: number, result: GoogleDriveDisconnectResult) => {
 			if (lastEvidenceGeneration !== null && candidate < lastEvidenceGeneration) return;
 			lastEvidenceGeneration = candidate;
@@ -207,7 +207,7 @@ export const createGoogleDriveStore = () => {
 				revocationUnconfirmed:
 					result.revocationUnconfirmed ||
 					(state.revocationUnconfirmed && !result.revocationConfirmed),
-				partialDisconnectError: result.localErrorCode ?? state.partialDisconnectError
+				partialDisconnectError: result.localErrorCode ?? null
 			}));
 		},
 		setDisconnectIfCurrent: (

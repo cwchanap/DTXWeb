@@ -257,6 +257,10 @@ type PendingScope = {
 	// settlement) order. Recheck-sharing validates but does not change the
 	// connection, so it never supersedes reconnect evidence.
 	lastSuccessfulStateChange: StateChangingMutationOutcome | null;
+	// A settings refresh arrived while this scope was pending and was
+	// skipped; replay one read when a failed scope drains so native truth
+	// (e.g. a now-unusable grant) still reaches the store.
+	refreshSkipped: boolean;
 };
 
 type ReconciliationObligation = {
@@ -286,7 +290,8 @@ const beginPendingMutation = (ownerId: string, epoch: number): void => {
 			settledSucceeded: true,
 			succeededAfterNewestGeneration: false,
 			hadSuccessfulMutation: false,
-			lastSuccessfulStateChange: null
+			lastSuccessfulStateChange: null,
+			refreshSkipped: false
 		});
 	}
 };
@@ -418,7 +423,7 @@ const settlePendingMutation = (
 	pendingScopes.delete(key);
 	const shouldReconcile =
 		scope.succeededAfterNewestGeneration ||
-		(!scope.settledSucceeded && scope.hadSuccessfulMutation);
+		(!scope.settledSucceeded && (scope.hadSuccessfulMutation || scope.refreshSkipped));
 	if (shouldReconcile) {
 		upsertReconciliationObligation(ownerId, epoch, scope.lastSuccessfulStateChange);
 	}
@@ -439,9 +444,13 @@ const refreshConnectionImpl = async (
 	const ownerId = currentAuthOwnerId();
 	const epoch = googleDriveStore.captureResetEpoch();
 	// A same-scope mutation in flight owns state and error reporting —
-	// a read must not queue behind it or race its result. The mutation
-	// itself reports the outcome; returning null is the honest answer.
-	if (hasPendingMutation(ownerId, epoch)) return { connection: null, applied: false };
+	// a read must not queue behind it or race its result. Remember that a
+	// refresh was skipped so a failed scope can replay it on drain.
+	if (hasPendingMutation(ownerId, epoch)) {
+		const scope = pendingScopes.get(pendingScopeKey(ownerId, epoch));
+		if (scope) scope.refreshSkipped = true;
+		return { connection: null, applied: false };
+	}
 	// Reads take a token pinning the read sequence and the CURRENT
 	// mutation generation — never claiming one. Any mutation or reset
 	// that begins while this read is in flight bumps the generation and

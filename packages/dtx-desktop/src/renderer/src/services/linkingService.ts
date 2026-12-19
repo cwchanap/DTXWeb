@@ -277,50 +277,58 @@ const validateSimfileOwned = (
 	const entry: OwnerValidationEntry = {
 		waiters,
 		done: false,
-		promise: (async () => {
-			await acquireOwnershipValidationSlot();
-			try {
-				// After any semaphore wait, issue the read only while at
-				// least one waiter still needs it AND the captured owner
-				// is still the current scope: a validation queued under
-				// account A must never run under account B, and a request
-				// superseded while queued (A→B→A included — the predicates
-				// carry scope/request generations) must not issue IPC.
-				const anyRelevant = waiters.some((waiter) => {
-					try {
-						return waiter();
-					} catch {
-						return false;
-					}
-				});
-				if (!anyRelevant || currentExpectedScope().ownerId !== ownerId) {
-					return { owned: false as const };
-				}
-				const info = await desktopHost.simfileDriveBackup(simfileId);
-				return { owned: true as const, info };
-			} catch {
-				return { owned: false as const };
-			} finally {
-				releaseOwnershipValidationSlot();
-			}
-		})()
+		promise: Promise.resolve({ owned: false as const })
 	};
-	ownerValidationCache.set(key, entry);
-	void entry.promise.then((result) => {
-		entry.done = true;
-		// Settled entries are served from the resolved promise and never
-		// consult waiters again: drop the relevance closures so a cached
-		// success does not retain them for the cache's lifetime.
-		entry.waiters.length = 0;
-		if (ownerValidationCache.get(key) !== entry) return;
-		// Failures are never cached. Neither is a success that resolved
-		// after an account switch: the read ran under whatever session
-		// was current at call time, so it must not be retained under the
-		// captured owner's key.
-		if (!result.owned || currentExpectedScope().ownerId !== ownerId) {
-			ownerValidationCache.delete(key);
+	entry.promise = (async () => {
+		await acquireOwnershipValidationSlot();
+		let result: { owned: true; info: OwnedSimfileInfo } | { owned: false } = {
+			owned: false as const
+		};
+		try {
+			// After any semaphore wait, issue the read only while at
+			// least one waiter still needs it AND the captured owner
+			// is still the current scope: a validation queued under
+			// account A must never run under account B, and a request
+			// superseded while queued (A→B→A included — the predicates
+			// carry scope/request generations) must not issue IPC.
+			const anyRelevant = waiters.some((waiter) => {
+				try {
+					return waiter();
+				} catch {
+					return false;
+				}
+			});
+			if (!anyRelevant || currentExpectedScope().ownerId !== ownerId) {
+				return result;
+			}
+			const info = await desktopHost.simfileDriveBackup(simfileId);
+			result = { owned: true as const, info };
+			return result;
+		} catch {
+			return result;
+		} finally {
+			// Settle and evict BEFORE releasing the slot: release wakes
+			// queued waiters synchronously, and a fresh caller resuming
+			// in that microtask gap must not observe a settled failure
+			// still cached as pending.
+			entry.done = true;
+			// Settled entries are served from the resolved promise and never
+			// consult waiters again: drop the relevance closures so a cached
+			// success does not retain them for the cache's lifetime.
+			entry.waiters.length = 0;
+			if (ownerValidationCache.get(key) === entry) {
+				// Failures are never cached. Neither is a success that resolved
+				// after an account switch: the read ran under whatever session
+				// was current at call time, so it must not be retained under the
+				// captured owner's key.
+				if (!result.owned || currentExpectedScope().ownerId !== ownerId) {
+					ownerValidationCache.delete(key);
+				}
+			}
+			releaseOwnershipValidationSlot();
 		}
-	});
+	})();
+	ownerValidationCache.set(key, entry);
 	return entry.promise;
 };
 

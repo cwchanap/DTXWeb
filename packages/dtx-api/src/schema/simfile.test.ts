@@ -1440,6 +1440,23 @@ describe('Mutation.updateSimfile', () => {
 		expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
 	});
 
+	it('rejects a malformed nonblank downloadUrl without overwriting the existing link', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue(publishedSimfile);
+
+		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
+			query: `mutation {
+				updateSimfile(
+					id: "42",
+					input: { downloadUrl: "drive.google.com/file/d/abc/view" }
+				) { id downloadUrl }
+			}`
+		});
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+		expect(mockedUpdate).not.toHaveBeenCalled();
+	});
+
 	it('strips R2 bucket URLs from downloadUrl input (write-time filter)', async () => {
 		// Defense-in-depth: even if a client sends an R2 bucket URL (e.g.
 		// a cached bass.ogg value from the old resolver), the mutation must

@@ -184,27 +184,6 @@ for (const chartId of [CHART_A_ID, CHART_B_ID, CHART_C_ID]) {
 	]);
 }
 
-// Chart B also needs a SET.def so the editor (vite dev) can load chart 1002
-// client-side from R2. Chart E (1005) deliberately gets no R2 objects.
-const tmpChartBDir = mkdtempSync(join(tmpdir(), 'e2e-chart-b-'));
-try {
-	const setDefPath = join(tmpChartBDir, 'set.def');
-	writeFileSync(setDefPath, '#TITLE E2E Download Chart\n#L1LABEL BASIC\n#L1FILE song.dtx\n');
-	wrangler('put R2 object (set.def)', [
-		'r2',
-		'object',
-		'put',
-		`simfile-dtx/${CHART_B_ID}/set.def`,
-		'--local',
-		'--persist-to',
-		persist,
-		'--file',
-		setDefPath
-	]);
-} finally {
-	rmSync(tmpChartBDir, { recursive: true, force: true });
-}
-
 // Chart D: distinct exact keys for duplicate labels, including a nested chart
 // key and one declared key (1004/missing.dtx in seed.sql) that is never
 // uploaded. The catalog spec asserts those persisted keys and the null
@@ -258,6 +237,30 @@ try {
 	);
 } catch (err) {
 	throw new Error(`[prepare-stack] seed R2 inventory failed: ${err}`);
+}
+
+// Chart B also needs a SET.def so the editor (vite dev) can load chart 1002
+// client-side from R2. Keep this upload AFTER inventory seeding: seed-inventory
+// lists every object under 1002/ and would otherwise record set.def in
+// simfile_objects, changing chart 1002's inventory/catalog. Chart E (1005)
+// deliberately gets no R2 objects.
+const tmpChartBDir = mkdtempSync(join(tmpdir(), 'e2e-chart-b-'));
+try {
+	const setDefPath = join(tmpChartBDir, 'set.def');
+	writeFileSync(setDefPath, '#TITLE E2E Download Chart\n#L1LABEL BASIC\n#L1FILE song.dtx\n');
+	wrangler('put R2 object (set.def)', [
+		'r2',
+		'object',
+		'put',
+		`simfile-dtx/${CHART_B_ID}/set.def`,
+		'--local',
+		'--persist-to',
+		persist,
+		'--file',
+		setDefPath
+	]);
+} finally {
+	rmSync(tmpChartBDir, { recursive: true, force: true });
 }
 
 console.log(

@@ -3,7 +3,10 @@ import { PAGES } from './constants';
 import { CHART_B_ID, DTX_API_LOCAL_PORT } from './test-config';
 
 const API_URL = `http://localhost:${DTX_API_LOCAL_PORT}`;
-const WEB_ORIGIN = new URL(PAGES.EDITOR).origin;
+// Mirror playwright.config.ts's web-server env: the editor fetches SET.def and
+// DTX files from PUBLIC_SIMFILE_BUCKET_URL, defaulting to the base URL.
+const BASE_URL = process.env.PLAYWRIGHT_BASE_URL ?? 'http://localhost:5173';
+const SIMFILE_BUCKET_URL = process.env.PUBLIC_SIMFILE_BUCKET_URL ?? BASE_URL;
 
 const waitForXaDecoder = async (page: Page) => {
 	await page.waitForFunction(
@@ -45,9 +48,9 @@ test.describe('Editor page', () => {
 
 		test('loads editor page with specific simfile', async ({ page }) => {
 			// Under vite dev the editor fetches SET.def and the DTX chart from
-			// PUBLIC_SIMFILE_BUCKET_URL (the web origin). Serve both from local R2
-			// through the Worker so the bytes prove a real remote load.
-			await page.route(`${WEB_ORIGIN}/${CHART_B_ID}/*`, async (route: Route) => {
+			// PUBLIC_SIMFILE_BUCKET_URL. Serve both from local R2 through the
+			// Worker so the bytes prove a real remote load.
+			await page.route(`${SIMFILE_BUCKET_URL}/${CHART_B_ID}/*`, async (route: Route) => {
 				const file = new URL(route.request().url()).pathname.split('/').pop() ?? '';
 				const response = await route.fetch({
 					url: `${API_URL}/local-r2/${CHART_B_ID}/${file}`

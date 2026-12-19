@@ -248,6 +248,12 @@
 	// scoped by it so a delayed account-A outcome can never surface under
 	// account B on the same workspace path or simfile id.
 	const currentOwnerId = $derived($authStore.user?.id ? String($authStore.user.id) : '');
+	// Async commit boundaries read the live stores directly: `$derived`
+	// values go inert on unmount and may retain a stale owner/workspace.
+	const liveOwnerId = (): string => String(get(authStore).user?.id ?? '');
+	const liveWorkspacePath = (): string => get(workspaceStore).path || '';
+	const isScopeLive = (ownerId: string, workspacePath: string): boolean =>
+		liveOwnerId() === ownerId && liveWorkspacePath() === workspacePath;
 	const currentSimfileId = $derived(song.linkedSimFileId || undefined);
 	const currentPrimaryOutcomeKey = $derived(
 		getPrimaryOutcomeKey(song, $workspaceStore.path || '', currentOwnerId)
@@ -492,7 +498,7 @@
 			console.warn('Failed to persist device song link:', error);
 			return 'failed';
 		}
-		if (expectedOwnerId !== currentOwnerId || expectedWorkspacePath !== currentWorkspacePath) {
+		if (!isScopeLive(expectedOwnerId, expectedWorkspacePath)) {
 			return 'failed';
 		}
 		if (status === 'changed') return 'changed';
@@ -521,7 +527,17 @@
 	): Promise<CreatedLinkPersistResult> => {
 		const release = tryBeginLinkOperation(path);
 		if (!release) return 'busy';
+		const differentLiveLinkExists = (): boolean => {
+			const existing = currentLinkedSimfileIdForPath(path);
+			return !!existing && existing !== simfileId;
+		};
 		try {
+			// Read-only discovery can restore a server link in memory without
+			// writing native song_links, so the conditional native write cannot
+			// see it. Recheck the live association before persisting the created id.
+			if (isScopeLive(expectedOwnerId, expectedWorkspacePath) && differentLiveLinkExists()) {
+				return 'changed';
+			}
 			let status: string;
 			try {
 				status = await desktopHost.setWorkspaceSongLinkIfCurrent(
@@ -534,16 +550,14 @@
 				console.warn('Failed to persist created device song link:', error);
 				return 'failed';
 			}
-			if (
-				expectedOwnerId !== currentOwnerId ||
-				expectedWorkspacePath !== currentWorkspacePath
-			) {
+			if (!isScopeLive(expectedOwnerId, expectedWorkspacePath)) {
 				// A conflict belongs to the initiating scope too; keep it out of
 				// the new scope's UI and retain the created id for scoped recovery.
 				return 'failed';
 			}
 			if (status === 'changed') return 'changed';
 			if (status !== 'set') return 'failed';
+			if (differentLiveLinkExists()) return 'changed';
 			// The workspace/store/selection commit runs while the guard is
 			// still held: synchronous, so it cannot be interleaved.
 			commit?.();
@@ -1774,8 +1788,8 @@
 		const workspaceAtStart = currentWorkspacePath;
 		const linkingGeneration = linkingService.captureGeneration();
 		const isUpdateScopeCurrent = () =>
-			currentOwnerId === ownerAtStart &&
-			currentWorkspacePath === workspaceAtStart &&
+			liveOwnerId() === ownerAtStart &&
+			liveWorkspacePath() === workspaceAtStart &&
 			linkingService.isGenerationCurrent(linkingGeneration);
 		const localActionKey = getLocalSongActionKey(targetSong, workspacePath, ownerAtStart);
 		const primaryOutcomeKey = getPrimaryOutcomeKey(targetSong, workspacePath, ownerAtStart);

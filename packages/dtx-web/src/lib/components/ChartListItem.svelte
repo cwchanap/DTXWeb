@@ -19,7 +19,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import toastStore from '$lib/toaster';
-	import { isPreviewable, chartTitleHref } from '$lib/components/ChartList.helpers';
+	import { isPreviewable, chartTitleHref, isHttpsUrl } from '$lib/components/ChartList.helpers';
 	import { createAudioPreview } from '$lib/audioPreview.svelte';
 
 	type ChartListItemData = Partial<SimfileModel>;
@@ -226,7 +226,7 @@
 
 		{#if isBlog && item.id !== undefined}
 			<div class="mt-4 flex flex-wrap items-center gap-3">
-				{#if item.downloadUrl}
+				{#if item.downloadUrl && isHttpsUrl(item.downloadUrl)}
 					<!-- eslint-disable svelte/no-navigation-without-resolve -->
 					<a
 						href={item.downloadUrl}

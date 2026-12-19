@@ -60,12 +60,14 @@ const nonBlank = (value: string | null | undefined): string | null =>
  * pre-populated the edit form with that value, and saving wrote it
  * back to the DB — polluting download_url for many simfiles.
  *
- * This helper strips any value that starts with PUBLIC_SIMFILE_BUCKET_URL
- * so that:
- *   - the read resolver returns null (renders "download not available")
- *   - all write mutations refuse to persist R2 bucket URLs
+ * Non-HTTPS values (e.g. `javascript:`, `data:`) are also dropped because
+ * clients render download_url directly as an anchor href.
  *
- * Genuine external links (Google Drive, etc.) are preserved.
+ * This helper strips such values so that:
+ *   - the read resolver returns null (renders "download not available")
+ *   - all write mutations refuse to persist R2 bucket or non-HTTPS URLs
+ *
+ * Genuine external HTTPS links (Google Drive, etc.) are preserved.
  */
 const filterDownloadUrl = (
 	value: string | null | undefined,
@@ -74,6 +76,11 @@ const filterDownloadUrl = (
 	const url = nonBlank(value);
 	if (url == null) return null;
 	if (bucketUrl && url.startsWith(bucketUrl)) return null;
+	try {
+		if (new URL(url).protocol !== 'https:') return null;
+	} catch {
+		return null;
+	}
 	return url;
 };
 

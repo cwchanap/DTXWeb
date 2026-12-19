@@ -138,6 +138,20 @@ describe('Query.simfile', () => {
 		});
 	});
 
+	it('filters non-HTTPS stored downloadUrl values on read', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+		mockedGetSimfile.mockResolvedValue({
+			...publishedSimfile,
+			downloadUrl: 'javascript:alert(document.cookie)'
+		});
+
+		const result = await runQuery(makeCtx(), {
+			query: '{ simfile(id: "42") { downloadUrl } }'
+		});
+
+		expect(result.data?.simfile).toEqual({ downloadUrl: null });
+	});
+
 	it('FORBIDDEN for anonymous unpublished', async () => {
 		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		const result = await runQuery(makeCtx(), {
@@ -539,6 +553,46 @@ describe('Mutation.createSimfile', () => {
 				}`
 			}
 		);
+
+		expect(mockedCreateService).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({
+				downloadUrl: null
+			})
+		);
+	});
+
+	it('strips javascript: downloadUrl input (write-time filter)', async () => {
+		mockedCreateService.mockResolvedValue({
+			simfile: {
+				id: 1,
+				title: '',
+				artist: '',
+				bpm: 120,
+				userId: 'u1',
+				isPublished: 0 as const,
+				displayId: null,
+				downloadUrl: null,
+				googleDriveFileId: null,
+				googleDriveSourceFolderId: null,
+				previewUrl: null,
+				r2PreviewKey: null,
+				videoPreviewUrl: null,
+				publishDate: '2026-05-19T00:00:00Z',
+				createdAt: '2026-05-19T00:00:00Z',
+				updatedAt: '2026-05-19T00:00:00Z'
+			},
+			dtxFiles: []
+		});
+
+		await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
+			query: `mutation {
+				createSimfile(input: {
+					bpm: 120,
+					downloadUrl: "javascript:alert(document.cookie)"
+				}) { id }
+			}`
+		});
 
 		expect(mockedCreateService).toHaveBeenCalledWith(
 			expect.anything(),
@@ -1366,6 +1420,25 @@ describe('Mutation.updateSimfile', () => {
 				}`
 			}
 		);
+
+		expect(mockedUpdate).toHaveBeenCalledWith(expect.anything(), 42, {
+			downloadUrl: null
+		});
+	});
+
+	it('strips javascript: downloadUrl input (write-time filter)', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedUpdate.mockResolvedValue({} as Awaited<ReturnType<typeof updateSimfile>>);
+		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, downloadUrl: null });
+
+		await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
+			query: `mutation {
+				updateSimfile(
+					id: "42",
+					input: { downloadUrl: "javascript:alert(document.cookie)" }
+				) { id downloadUrl }
+			}`
+		});
 
 		expect(mockedUpdate).toHaveBeenCalledWith(expect.anything(), 42, {
 			downloadUrl: null

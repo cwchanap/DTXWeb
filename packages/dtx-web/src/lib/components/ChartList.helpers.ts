@@ -12,6 +12,15 @@ export type PreviewableChartItem = ChartNavigationItem & { id: number };
 export const isPreviewable = (item: ChartNavigationItem): item is PreviewableChartItem =>
 	item.id !== undefined && item.isPublished === true && item.hasUploadedFiles === true;
 
+export const isHttpsUrl = (value: string | null | undefined): boolean => {
+	if (!value) return false;
+	try {
+		return new URL(value).protocol === 'https:';
+	} catch {
+		return false;
+	}
+};
+
 /**
  * Resolves the primary navigation destination for a chart title.
  *

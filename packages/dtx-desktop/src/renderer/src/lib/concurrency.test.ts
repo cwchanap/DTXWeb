@@ -31,4 +31,13 @@ describe('mapWithConcurrency', () => {
 		expect(await mapWithConcurrency([], 4, async (x: number) => x)).toEqual([]);
 		expect(await mapWithConcurrency([1, 2], 10, async (x) => x * 2)).toEqual([2, 4]);
 	});
+
+	it('falls back to one worker for a non-finite limit instead of producing holes', async () => {
+		expect(await mapWithConcurrency([1, 2, 3], Number.NaN, async (x) => x * 2)).toEqual([
+			2, 4, 6
+		]);
+		expect(
+			await mapWithConcurrency([1, 2], Number.POSITIVE_INFINITY, async (x) => x * 2)
+		).toEqual([2, 4]);
+	});
 });

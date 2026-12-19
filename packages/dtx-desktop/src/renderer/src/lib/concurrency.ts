@@ -11,7 +11,10 @@ export const mapWithConcurrency = async <T, R>(
 ): Promise<R[]> => {
 	const results = new Array<R>(items.length);
 	let next = 0;
-	const workerCount = Math.min(Math.max(1, Math.floor(limit)), items.length);
+	const workerCount = Math.min(
+		Math.max(1, Number.isFinite(limit) ? Math.floor(limit) : 1),
+		items.length
+	);
 	const workers = Array.from({ length: workerCount }, async () => {
 		while (next < items.length) {
 			const index = next;

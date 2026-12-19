@@ -76,7 +76,7 @@ describe('ChartListTableItem', () => {
 		);
 	});
 
-	it('does not render a non-HTTPS external download link in blog mode', () => {
+	it('does not render an unsafe external download link in blog mode', () => {
 		render(ChartListTableItem, {
 			props: {
 				...defaultProps,
@@ -91,6 +91,19 @@ describe('ChartListTableItem', () => {
 			'aria-disabled',
 			'true'
 		);
+	});
+
+	it('renders a legacy HTTP external download link in blog mode', () => {
+		render(ChartListTableItem, {
+			props: {
+				...defaultProps,
+				isBlog: true,
+				item: { ...mockItem, downloadUrl: 'http://dl.example.com' }
+			}
+		});
+		expect(
+			screen.getByRole('link', { name: /chart_list\.external_download_link/i })
+		).toHaveAttribute('href', 'http://dl.example.com');
 	});
 
 	it('still renders the external download link when uploaded files are unavailable', () => {

@@ -6,7 +6,7 @@ const API_URL = `http://localhost:${DTX_API_LOCAL_PORT}`;
 // Mirror playwright.config.ts's web-server env: the editor fetches SET.def and
 // DTX files from PUBLIC_SIMFILE_BUCKET_URL, defaulting to the base URL.
 const BASE_URL = process.env.PLAYWRIGHT_BASE_URL ?? 'http://localhost:5173';
-const SIMFILE_BUCKET_URL = process.env.PUBLIC_SIMFILE_BUCKET_URL ?? BASE_URL;
+const SIMFILE_BUCKET_URL = (process.env.PUBLIC_SIMFILE_BUCKET_URL ?? BASE_URL).replace(/\/$/, '');
 
 const waitForXaDecoder = async (page: Page) => {
 	await page.waitForFunction(
@@ -50,13 +50,18 @@ test.describe('Editor page', () => {
 			// Under vite dev the editor fetches SET.def and the DTX chart from
 			// PUBLIC_SIMFILE_BUCKET_URL. Serve both from local R2 through the
 			// Worker so the bytes prove a real remote load.
-			await page.route(`${SIMFILE_BUCKET_URL}/${CHART_B_ID}/*`, async (route: Route) => {
+			const proxyChartFile = async (route: Route) => {
 				const file = new URL(route.request().url()).pathname.split('/').pop() ?? '';
 				const response = await route.fetch({
 					url: `${API_URL}/local-r2/${CHART_B_ID}/${file}`
 				});
 				await route.fulfill({ response });
-			});
+			};
+			// The app concatenates the raw env value; cover both normalized and
+			// double-slash request paths when that value has a trailing slash.
+			for (const routeBase of [SIMFILE_BUCKET_URL, `${SIMFILE_BUCKET_URL}/`]) {
+				await page.route(`${routeBase}/${CHART_B_ID}/*`, proxyChartFile);
+			}
 
 			await page.goto(PAGES.EDITOR_WITH_SIMFILE(String(CHART_B_ID)));
 

@@ -117,13 +117,16 @@ describe('ChartList helpers', () => {
 		expect(chartListHelpers.isPreviewable({ ...previewable, id: undefined })).toBe(false);
 	});
 
-	it('accepts only HTTPS URLs as safe download links', () => {
-		expect(chartListHelpers.isHttpsUrl('https://example.com/download')).toBe(true);
-		expect(chartListHelpers.isHttpsUrl('HTTPS://example.com/download')).toBe(true);
-		expect(chartListHelpers.isHttpsUrl('http://example.com/download')).toBe(false);
-		expect(chartListHelpers.isHttpsUrl('javascript:alert(1)')).toBe(false);
-		expect(chartListHelpers.isHttpsUrl('data:text/html,<script>alert(1)</script>')).toBe(false);
-		expect(chartListHelpers.isHttpsUrl(null)).toBe(false);
+	it('accepts only HTTP(S) URLs as safe download links', () => {
+		expect(chartListHelpers.isHttpOrHttpsUrl('https://example.com/download')).toBe(true);
+		expect(chartListHelpers.isHttpOrHttpsUrl('HTTPS://example.com/download')).toBe(true);
+		expect(chartListHelpers.isHttpOrHttpsUrl('http://example.com/download')).toBe(true);
+		expect(chartListHelpers.isHttpOrHttpsUrl('javascript:alert(1)')).toBe(false);
+		expect(chartListHelpers.isHttpOrHttpsUrl('data:text/html,<script>alert(1)</script>')).toBe(
+			false
+		);
+		expect(chartListHelpers.isHttpOrHttpsUrl('not-a-url')).toBe(false);
+		expect(chartListHelpers.isHttpOrHttpsUrl(null)).toBe(false);
 	});
 
 	it('resolves the title navigation destination by context', () => {

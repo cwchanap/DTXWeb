@@ -350,6 +350,7 @@
 	};
 
 	onMount(() => {
+		let active = true;
 		const params = $page.url.searchParams;
 		const afterCallback = params.get('linked') === 'google';
 		// Detect each error parameter independently: an empty
@@ -390,8 +391,10 @@
 			// onMount rerenders mid-mount and crashes ($set on
 			// undefined), leaving providers stuck loading. Same fix as
 			// the login page.
-			// eslint-disable-next-line svelte/no-navigation-without-resolve
-			void tick().then(() => replaceState(cleanUrl, {}));
+			void tick().then(() => {
+				// eslint-disable-next-line svelte/no-navigation-without-resolve
+				if (active) replaceState(cleanUrl, {});
+			});
 		}
 
 		// Identity-only callback while the Drive gate is off: restore the
@@ -403,6 +406,9 @@
 
 		loadAccounts();
 		void loadDriveStatus(afterCallback);
+		return () => {
+			active = false;
+		};
 	});
 </script>
 

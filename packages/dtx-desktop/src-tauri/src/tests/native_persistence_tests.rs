@@ -49,6 +49,46 @@ fn missing_or_malformed_json_returns_the_record_default() {
 }
 
 #[test]
+fn read_json_or_default_for_write_quarantines_non_utf8_corrupt_file() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("record.json");
+    let bytes = b"\xff\xfe\x00not valid utf8";
+    fs::write(&path, bytes).unwrap();
+
+    let record = read_json_or_default_for_write::<TestRecord>(&path, "test record")
+        .expect("non-UTF-8 corrupt state must be quarantined, not block writes");
+    assert_eq!(record, TestRecord::default());
+    assert!(!path.exists());
+
+    let quarantined: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|candidate| {
+            candidate
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("record.json.corrupt-")
+        })
+        .collect();
+    assert_eq!(quarantined.len(), 1);
+    assert_eq!(fs::read(&quarantined[0]).unwrap(), bytes);
+
+    write_json_atomic(
+        &path,
+        &TestRecord {
+            value: "saved".to_string(),
+            count: 1,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        read_json_or_default::<TestRecord>(&path, "test record").value,
+        "saved"
+    );
+}
+
+#[test]
 fn partial_json_uses_serde_field_defaults() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("record.json");

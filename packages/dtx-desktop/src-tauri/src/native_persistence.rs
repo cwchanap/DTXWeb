@@ -96,13 +96,9 @@ where
     match fs::read_to_string(path) {
         Ok(contents) => match serde_json::from_str(&contents) {
             Ok(value) => Ok(value),
-            Err(error) => {
-                let quarantine = quarantine_corrupt_file(path)?;
-                eprintln!(
-                    "[{label}] failed to parse {}: {error} — moved aside to {}",
-                    path.display(),
-                    quarantine.display()
-                );
+            Err(_) => {
+                quarantine_corrupt_file(path)?;
+                eprintln!("[{label}] failed to parse persisted state — quarantined corrupt copy");
                 Ok(T::default())
             }
         },

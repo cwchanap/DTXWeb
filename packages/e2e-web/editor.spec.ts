@@ -1,5 +1,9 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type Route } from '@playwright/test';
 import { PAGES } from './constants';
+import { CHART_B_ID, DTX_API_LOCAL_PORT } from './test-config';
+
+const API_URL = `http://localhost:${DTX_API_LOCAL_PORT}`;
+const WEB_ORIGIN = new URL(PAGES.EDITOR).origin;
 
 const waitForXaDecoder = async (page: Page) => {
 	await page.waitForFunction(
@@ -40,7 +44,18 @@ test.describe('Editor page', () => {
 		});
 
 		test('loads editor page with specific simfile', async ({ page }) => {
-			await page.goto(PAGES.EDITOR_WITH_SIMFILE('318'));
+			// Under vite dev the editor fetches SET.def and the DTX chart from
+			// PUBLIC_SIMFILE_BUCKET_URL (the web origin). Serve both from local R2
+			// through the Worker so the bytes prove a real remote load.
+			await page.route(`${WEB_ORIGIN}/${CHART_B_ID}/*`, async (route: Route) => {
+				const file = new URL(route.request().url()).pathname.split('/').pop() ?? '';
+				const response = await route.fetch({
+					url: `${API_URL}/local-r2/${CHART_B_ID}/${file}`
+				});
+				await route.fulfill({ response });
+			});
+
+			await page.goto(PAGES.EDITOR_WITH_SIMFILE(String(CHART_B_ID)));
 
 			// Wait for page to load
 			await page.waitForLoadState('networkidle');
@@ -49,10 +64,23 @@ test.describe('Editor page', () => {
 
 			// Check for main editor components
 			await expect(page.getByTestId('editor-root')).toBeVisible({ timeout: 15000 });
-			await expect(page.getByText('File')).toBeVisible({ timeout: 10000 });
 			await expect(page.getByRole('button', { name: 'Editor Tabs' })).toBeVisible({
 				timeout: 10000
 			});
+
+			// Only a loaded simfile shows Switch Difficulty (the unloaded editor
+			// shell renders the File/Workspace menus instead).
+			const switchDifficulty = page.getByRole('button', { name: 'Switch Difficulty' });
+			await expect(switchDifficulty).toBeVisible({ timeout: 15000 });
+			await expect(page.getByText('Failed to load chart')).toHaveCount(0);
+
+			// The loaded chart has one BASIC level and it is selected.
+			await switchDifficulty.click();
+			const basicLevel = page.getByRole('button', { name: /BASIC/ });
+			await expect(basicLevel).toBeVisible();
+			await expect(basicLevel).toBeDisabled();
+			await expect(basicLevel).toContainText('Current');
+			await expect(page.getByText('Failed to load chart')).toHaveCount(0);
 		});
 	});
 });

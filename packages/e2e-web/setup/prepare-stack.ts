@@ -147,7 +147,7 @@ if (isAuthConfigured) {
 	}
 }
 
-// 3. Seed application rows (idempotent: the seed deletes ids 1001/1002/1003/1004 first).
+// 3. Seed application rows (idempotent: the seed deletes ids 1001/1002/1003/1004/1005 first).
 const seedSql = readFileSync(seedFile, 'utf8').replaceAll('__TEST_USER_ID__', ownerId);
 const tmpSeedDir = mkdtempSync(join(tmpdir(), 'e2e-seed-'));
 const tmpSeed = join(tmpSeedDir, 'seed.sql');
@@ -169,7 +169,7 @@ try {
 }
 
 // 4. Put the R2 objects so owner-only charts A/C and public blog chart B report
-// has_uploaded_files=true and download has content.
+// has_uploaded_files=true and their chart files are served.
 for (const chartId of [CHART_A_ID, CHART_B_ID, CHART_C_ID]) {
 	wrangler('put R2 object', [
 		'r2',
@@ -182,6 +182,27 @@ for (const chartId of [CHART_A_ID, CHART_B_ID, CHART_C_ID]) {
 		'--file',
 		fixture
 	]);
+}
+
+// Chart B also needs a SET.def so the editor (vite dev) can load chart 1002
+// client-side from R2. Chart E (1005) deliberately gets no R2 objects.
+const tmpChartBDir = mkdtempSync(join(tmpdir(), 'e2e-chart-b-'));
+try {
+	const setDefPath = join(tmpChartBDir, 'set.def');
+	writeFileSync(setDefPath, '#TITLE E2E Download Chart\n#L1LABEL BASIC\n#L1FILE song.dtx\n');
+	wrangler('put R2 object (set.def)', [
+		'r2',
+		'object',
+		'put',
+		`simfile-dtx/${CHART_B_ID}/set.def`,
+		'--local',
+		'--persist-to',
+		persist,
+		'--file',
+		setDefPath
+	]);
+} finally {
+	rmSync(tmpChartBDir, { recursive: true, force: true });
 }
 
 // Chart D: distinct exact keys for duplicate labels, including a nested chart
@@ -240,5 +261,5 @@ try {
 }
 
 console.log(
-	`[prepare-stack] seeded ${pkg} local Miniflare (charts 1001/1002/1003/1004 + R2 ${CHART_A_ID}/${CHART_B_ID}/${CHART_C_ID}/song.dtx + ${CHART_D_ID} exact chart keys + inventory)`
+	`[prepare-stack] seeded ${pkg} local Miniflare (charts 1001/1002/1003/1004/1005; 1005 Drive-only with no R2/inventory + R2 ${CHART_A_ID}/${CHART_B_ID}/${CHART_C_ID}/song.dtx + ${CHART_B_ID}/set.def + ${CHART_D_ID} exact chart keys + inventory)`
 );

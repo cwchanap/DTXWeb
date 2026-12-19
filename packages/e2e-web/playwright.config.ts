@@ -58,8 +58,7 @@ const webServers = [
 			...processEnv,
 			VITE_E2E: 'true',
 			PUBLIC_DTX_API_URL: apiURL,
-			PUBLIC_SIMFILE_BUCKET_URL: process.env.PUBLIC_SIMFILE_BUCKET_URL ?? baseURL,
-			PUBLIC_ENABLE_BLOG_DOWNLOAD: 'true'
+			PUBLIC_SIMFILE_BUCKET_URL: process.env.PUBLIC_SIMFILE_BUCKET_URL ?? baseURL
 		}
 	},
 	{
@@ -77,7 +76,6 @@ const webServers = [
 			` --var GOOGLE_AUTH_CLIENT_ID:"${localAuthEnv.GOOGLE_AUTH_CLIENT_ID}"` +
 			` --var GOOGLE_AUTH_CLIENT_SECRET:"${localAuthEnv.GOOGLE_AUTH_CLIENT_SECRET}"` +
 			' --var CORS_ALLOWED_ORIGINS:"http://localhost:5173"' +
-			' --var PUBLIC_ENABLE_BLOG_DOWNLOAD:"true"' +
 			` --var PUBLIC_SIMFILE_BUCKET_URL:"${e2eSimfileBucketUrl}"` +
 			' --var BGM_M4A_GENERATION_ENABLED:false',
 		cwd: packageRoot,

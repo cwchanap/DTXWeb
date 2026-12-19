@@ -103,9 +103,8 @@ export class PreviewAudioEngine {
 	private static readonly TICK_MS = 100;
 	// Cap on parallel sample fetches during load. Bare Promise.all would fire
 	// every unique sample at once, which the preview spec forbids
-	// ("Concurrency-limited"). Matches the MAX_CONCURRENT_R2_FETCHES pattern in
-	// zipBuilder. @dtx/common gains no new dependency, so this is an inline
-	// worker pool rather than a p-limit import.
+	// ("Concurrency-limited"). @dtx/common gains no new dependency, so this is
+	// an inline worker pool rather than a p-limit import.
 	private static readonly MAX_CONCURRENT_FETCHES = 4;
 	private schedulerTimer: ReturnType<typeof setInterval> | null = null;
 	private nextEventIdx = 0;

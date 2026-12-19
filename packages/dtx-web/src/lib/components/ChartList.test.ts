@@ -117,6 +117,15 @@ describe('ChartList helpers', () => {
 		expect(chartListHelpers.isPreviewable({ ...previewable, id: undefined })).toBe(false);
 	});
 
+	it('accepts only HTTPS URLs as safe download links', () => {
+		expect(chartListHelpers.isHttpsUrl('https://example.com/download')).toBe(true);
+		expect(chartListHelpers.isHttpsUrl('HTTPS://example.com/download')).toBe(true);
+		expect(chartListHelpers.isHttpsUrl('http://example.com/download')).toBe(false);
+		expect(chartListHelpers.isHttpsUrl('javascript:alert(1)')).toBe(false);
+		expect(chartListHelpers.isHttpsUrl('data:text/html,<script>alert(1)</script>')).toBe(false);
+		expect(chartListHelpers.isHttpsUrl(null)).toBe(false);
+	});
+
 	it('resolves the title navigation destination by context', () => {
 		const previewable = { id: 1, isPublished: true, hasUploadedFiles: true };
 		const unpublished = { ...previewable, isPublished: false };

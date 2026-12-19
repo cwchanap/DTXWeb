@@ -171,6 +171,18 @@ describe('ChartListItem Component Logic', () => {
 			expect(screen.getByText('chart_list.download_not_available')).toBeInTheDocument();
 		});
 
+		it('does not render a non-HTTPS download link', () => {
+			render(ChartListItem, {
+				props: {
+					...baseProps,
+					item: { ...mockItem, downloadUrl: 'javascript:alert(document.cookie)' }
+				}
+			});
+
+			expect(screen.queryByRole('link', { name: /blog\.download/i })).not.toBeInTheDocument();
+			expect(screen.getByText('chart_list.download_not_available')).toBeInTheDocument();
+		});
+
 		it('still renders the external download link when uploaded files are unavailable', () => {
 			render(ChartListItem, {
 				props: { ...baseProps, item: { ...mockItem, hasUploadedFiles: false } }

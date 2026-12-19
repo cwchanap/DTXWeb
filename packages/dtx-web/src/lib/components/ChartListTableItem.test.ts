@@ -76,6 +76,23 @@ describe('ChartListTableItem', () => {
 		);
 	});
 
+	it('does not render a non-HTTPS external download link in blog mode', () => {
+		render(ChartListTableItem, {
+			props: {
+				...defaultProps,
+				isBlog: true,
+				item: { ...mockItem, downloadUrl: 'javascript:alert(document.cookie)' }
+			}
+		});
+		expect(
+			screen.queryByRole('link', { name: /chart_list\.external_download_link/i })
+		).not.toBeInTheDocument();
+		expect(screen.getByTitle('chart_list.no_external_link')).toHaveAttribute(
+			'aria-disabled',
+			'true'
+		);
+	});
+
 	it('still renders the external download link when uploaded files are unavailable', () => {
 		render(ChartListTableItem, {
 			props: {

@@ -526,6 +526,72 @@ describe('linkingService discovery', () => {
 		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(1);
 	});
 
+	it('evicts a settled failed validation before releasing its slot so a fresh caller retries', async () => {
+		linkingService.invalidateOwnerValidationCache();
+		const pendingBySimfile = new Map<string, (value: unknown) => void>();
+		const linkageByPath = new Map<string, { linkedSimFileId: string }>();
+		for (const name of ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'X', 'Y']) {
+			linkageByPath.set(`/ws/${name}`, {
+				linkedSimFileId:
+					name === 'X' ? 'sim-x' : name === 'Y' ? 'sim-y' : `sim-${name.toLowerCase()}`
+			});
+		}
+		vi.spyOn(linkageCacheService, 'getLinkage').mockImplementation(
+			(path) => (linkageByPath.get(path) ?? null) as never
+		);
+		const freshXNode = makeNode({ name: 'X', path: '/ws/X', linkedSimFileId: null });
+		let freshCollection: Promise<DriveRestoreCandidate[] | null> | null = null;
+		mockHost.simfileDriveBackup.mockImplementation((simfileId: string) => {
+			if (simfileId === 'sim-x') return Promise.resolve(null);
+			if (simfileId === 'sim-y') {
+				// Runs synchronously inside the slot-release microtask gap:
+				// start a fresh collection for the same simfile X before the
+				// failed X entry's cleanup would otherwise run.
+				freshCollection = linkingService.collectRestoreCandidates([freshXNode], () => true);
+				return new Promise((resolve) => pendingBySimfile.set('sim-y', resolve));
+			}
+			return new Promise((resolve) => pendingBySimfile.set(simfileId, resolve));
+		});
+		const nodesA = ['A1', 'A2', 'A3', 'A4', 'A5', 'A6'].map((name) =>
+			makeNode({ name, path: `/ws/${name}`, linkedSimFileId: null })
+		);
+		const collectingA = linkingService.collectRestoreCandidates(nodesA, () => true);
+		await vi.waitFor(() => expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(6));
+
+		// X queues behind the six in-flight validations; Y queues behind X.
+		// Starting Y's collection supersedes X's collection, making X's
+		// queued waiter stale when its slot opens.
+		const collectingX = linkingService.collectRestoreCandidates(
+			[makeNode({ name: 'X', path: '/ws/X', linkedSimFileId: null })],
+			() => true
+		);
+		const collectingY = linkingService.collectRestoreCandidates(
+			[makeNode({ name: 'Y', path: '/ws/Y', linkedSimFileId: null })],
+			() => true
+		);
+		expect(mockHost.simfileDriveBackup).toHaveBeenCalledTimes(6);
+
+		// Resolving A1 wakes X: it exits early as stale, releases the slot to
+		// Y, and Y's read launches the fresh X collection in that gap.
+		pendingBySimfile.get('sim-a1')?.(null);
+		await vi.waitFor(() => expect(freshCollection).not.toBeNull());
+		expect(mockHost.simfileDriveBackup).toHaveBeenCalledWith('sim-y');
+
+		// Free the remaining slots so the fresh X validation can issue IPC.
+		for (const id of ['sim-a2', 'sim-a3', 'sim-a4', 'sim-a5', 'sim-a6', 'sim-y']) {
+			pendingBySimfile.get(id)?.(null);
+		}
+		const offers = await freshCollection!;
+		expect(offers).toHaveLength(1);
+		expect(offers?.[0].simfileId).toBe('sim-x');
+		expect(
+			mockHost.simfileDriveBackup.mock.calls.filter(([id]) => id === 'sim-x')
+		).toHaveLength(1);
+		await collectingA;
+		await collectingX;
+		await collectingY;
+	});
+
 	it('confirmation keys the device write on the native prior, not a server-restored link', async () => {
 		mockHost.linkBackupFolder.mockResolvedValue({ success: true });
 		// Shown tree link is server-restored only; native has no entry.

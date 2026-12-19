@@ -93,8 +93,8 @@ pub(crate) fn read_json_or_default_for_write<T>(path: &Path, label: &str) -> Res
 where
     T: DeserializeOwned + Default,
 {
-    match fs::read_to_string(path) {
-        Ok(contents) => match serde_json::from_str(&contents) {
+    match fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
             Ok(value) => Ok(value),
             Err(_) => {
                 quarantine_corrupt_file(path)?;

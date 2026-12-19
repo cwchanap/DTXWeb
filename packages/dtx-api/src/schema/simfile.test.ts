@@ -1455,32 +1455,31 @@ describe('Mutation.updateSimfile', () => {
 		expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
 	});
 
-	it('rejects a malformed nonblank downloadUrl without overwriting the existing link', async () => {
+	it.each(['drive.google.com/file/d/abc/view', 'htps://drive.google.com/file/d/abc/view'])(
+		'rejects invalid nonblank downloadUrl input without overwriting the existing link: %s',
+		async (downloadUrl) => {
+			mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+			mockedGetSimfile.mockResolvedValue(publishedSimfile);
+
+			const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
+				query: `mutation {
+					updateSimfile(
+						id: "42",
+						input: { downloadUrl: "${downloadUrl}" }
+					) { id downloadUrl }
+				}`
+			});
+
+			expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+			expect(mockedUpdate).not.toHaveBeenCalled();
+		}
+	);
+
+	it('rejects R2 bucket URLs from downloadUrl input without overwriting the existing link', async () => {
 		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
 		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 
-		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
-			query: `mutation {
-				updateSimfile(
-					id: "42",
-					input: { downloadUrl: "drive.google.com/file/d/abc/view" }
-				) { id downloadUrl }
-			}`
-		});
-
-		expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
-		expect(mockedUpdate).not.toHaveBeenCalled();
-	});
-
-	it('strips R2 bucket URLs from downloadUrl input (write-time filter)', async () => {
-		// Defense-in-depth: even if a client sends an R2 bucket URL (e.g.
-		// a cached bass.ogg value from the old resolver), the mutation must
-		// store null instead of persisting the sample-chip URL.
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
-		mockedUpdate.mockResolvedValue({} as Awaited<ReturnType<typeof updateSimfile>>);
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, downloadUrl: null });
-
-		await runQuery(
+		const result = await runQuery(
 			makeCtx({
 				user: { id: 'u1' } as Ctx['user'],
 				env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://chart.hapadona.com' }
@@ -1495,17 +1494,15 @@ describe('Mutation.updateSimfile', () => {
 			}
 		);
 
-		expect(mockedUpdate).toHaveBeenCalledWith(expect.anything(), 42, {
-			downloadUrl: null
-		});
+		expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+		expect(mockedUpdate).not.toHaveBeenCalled();
 	});
 
-	it('strips javascript: downloadUrl input (write-time filter)', async () => {
+	it('rejects javascript: downloadUrl input without overwriting the existing link', async () => {
 		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
-		mockedUpdate.mockResolvedValue({} as Awaited<ReturnType<typeof updateSimfile>>);
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, downloadUrl: null });
+		mockedGetSimfile.mockResolvedValue(publishedSimfile);
 
-		await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
+		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
 			query: `mutation {
 				updateSimfile(
 					id: "42",
@@ -1514,9 +1511,8 @@ describe('Mutation.updateSimfile', () => {
 			}`
 		});
 
-		expect(mockedUpdate).toHaveBeenCalledWith(expect.anything(), 42, {
-			downloadUrl: null
-		});
+		expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+		expect(mockedUpdate).not.toHaveBeenCalled();
 	});
 
 	it.each(['https://drive.google.com/file/d/abc/view', 'http://download.com/file'])(

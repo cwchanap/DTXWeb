@@ -1,6 +1,4 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { mkdirSync } from 'node:fs';
-import path from 'node:path';
 import {
 	CHART_B_DOWNLOAD_URL,
 	CHART_B_ID,
@@ -17,8 +15,6 @@ import {
 test.use({ storageState: { cookies: [], origins: [] } });
 
 const API_URL = `http://localhost:${DTX_API_LOCAL_PORT}`;
-const SCREENSHOT_DIR = path.resolve('test-results', 'hpa-1103');
-
 const cardFor = (page: Page, title: string): Locator =>
 	page.locator('.music-card').filter({ hasText: title });
 
@@ -94,18 +90,6 @@ test.describe('anonymous blog external downloads', () => {
 			// Bulk selection/download UI is gone in both views.
 			await expect(page.getByRole('button', { name: 'Select', exact: true })).toHaveCount(0);
 			await expect(page.getByRole('button', { name: /download \(\d+\)/i })).toHaveCount(0);
-
-			// Move the pointer away from the clicked 1005 Download card, then let
-			// the 0.3s un-hover transition settle so the screenshot captures the
-			// settled state (animations disabled fast-forwards any remaining ones).
-			await page.mouse.move(0, 0);
-			await page.waitForTimeout(500);
-			mkdirSync(SCREENSHOT_DIR, { recursive: true });
-			await page.screenshot({
-				path: path.join(SCREENSHOT_DIR, `${view}.png`),
-				fullPage: true,
-				animations: 'disabled'
-			});
 		});
 	}
 

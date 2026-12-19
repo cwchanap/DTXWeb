@@ -138,7 +138,7 @@ describe('Query.simfile', () => {
 		});
 	});
 
-	it('filters non-HTTPS stored downloadUrl values on read', async () => {
+	it('filters unsafe stored downloadUrl values on read', async () => {
 		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
@@ -148,6 +148,48 @@ describe('Query.simfile', () => {
 		const result = await runQuery(makeCtx(), {
 			query: '{ simfile(id: "42") { downloadUrl } }'
 		});
+
+		expect(result.data?.simfile).toEqual({ downloadUrl: null });
+	});
+
+	it.each([
+		{ value: 'not-a-url', expected: null },
+		{ value: 'http://ext.example/a', expected: 'http://ext.example/a' }
+	])(
+		'handles stored downloadUrl value $value according to URL safety',
+		async ({ value, expected }) => {
+			mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+			mockedGetSimfile.mockResolvedValue({
+				...publishedSimfile,
+				downloadUrl: value
+			});
+
+			const result = await runQuery(makeCtx(), {
+				query: '{ simfile(id: "42") { downloadUrl } }'
+			});
+
+			expect(result.data?.simfile).toEqual({ downloadUrl: expected });
+		}
+	);
+
+	it('filters bucket URLs after URL normalization', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+		mockedGetSimfile.mockResolvedValue({
+			...publishedSimfile,
+			downloadUrl: 'HTTPS://CHART.HAPADONA.COM/local-r2/375/bass.ogg'
+		});
+
+		const result = await runQuery(
+			makeCtx({
+				env: {
+					...makeEnv(),
+					PUBLIC_SIMFILE_BUCKET_URL: 'https://chart.hapadona.com/local-r2'
+				}
+			}),
+			{
+				query: '{ simfile(id: "42") { downloadUrl } }'
+			}
+		);
 
 		expect(result.data?.simfile).toEqual({ downloadUrl: null });
 	});
@@ -1445,33 +1487,36 @@ describe('Mutation.updateSimfile', () => {
 		});
 	});
 
-	it('preserves external downloadUrl input that does not match the R2 bucket', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
-		mockedUpdate.mockResolvedValue({} as Awaited<ReturnType<typeof updateSimfile>>);
-		mockedGetSimfile.mockResolvedValue({
-			...publishedSimfile,
-			downloadUrl: 'https://drive.google.com/file/d/abc/view'
-		});
+	it.each(['https://drive.google.com/file/d/abc/view', 'http://download.com/file'])(
+		'preserves external downloadUrl input that does not match the R2 bucket: %s',
+		async (downloadUrl) => {
+			mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+			mockedUpdate.mockResolvedValue({} as Awaited<ReturnType<typeof updateSimfile>>);
+			mockedGetSimfile.mockResolvedValue({
+				...publishedSimfile,
+				downloadUrl
+			});
 
-		await runQuery(
-			makeCtx({
-				user: { id: 'u1' } as Ctx['user'],
-				env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://chart.hapadona.com' }
-			}),
-			{
-				query: `mutation {
-					updateSimfile(
-						id: "42",
-						input: { downloadUrl: "https://drive.google.com/file/d/abc/view" }
-					) { id downloadUrl }
-				}`
-			}
-		);
+			await runQuery(
+				makeCtx({
+					user: { id: 'u1' } as Ctx['user'],
+					env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://chart.hapadona.com' }
+				}),
+				{
+					query: `mutation {
+						updateSimfile(
+							id: "42",
+							input: { downloadUrl: "${downloadUrl}" }
+						) { id downloadUrl }
+					}`
+				}
+			);
 
-		expect(mockedUpdate).toHaveBeenCalledWith(expect.anything(), 42, {
-			downloadUrl: 'https://drive.google.com/file/d/abc/view'
-		});
-	});
+			expect(mockedUpdate).toHaveBeenCalledWith(expect.anything(), 42, {
+				downloadUrl
+			});
+		}
+	);
 
 	it('drops downloadUrl when the row is Drive-bound (google_drive_file_id set)', async () => {
 		// Invariant: when google_drive_file_id is set, download_url is owned by

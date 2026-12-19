@@ -6,7 +6,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import toastStore from '$lib/toaster';
-	import { isPreviewable, isHttpsUrl } from '$lib/components/ChartList.helpers';
+	import { isPreviewable, isHttpOrHttpsUrl } from '$lib/components/ChartList.helpers';
 	import { _ } from 'svelte-i18n';
 
 	type ChartListTableItemData = Pick<SimfileModel, 'id' | 'isPublished' | 'downloadUrl'> & {
@@ -129,7 +129,7 @@
 				<Eye size="16" />
 			</a>
 		{/if}
-		{#if item.downloadUrl && isHttpsUrl(item.downloadUrl)}
+		{#if item.downloadUrl && isHttpOrHttpsUrl(item.downloadUrl)}
 			<!-- eslint-disable svelte/no-navigation-without-resolve -->
 			<a
 				href={item.downloadUrl}

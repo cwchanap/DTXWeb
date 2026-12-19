@@ -171,7 +171,7 @@ describe('ChartListItem Component Logic', () => {
 			expect(screen.getByText('chart_list.download_not_available')).toBeInTheDocument();
 		});
 
-		it('does not render a non-HTTPS download link', () => {
+		it('does not render an unsafe download link', () => {
 			render(ChartListItem, {
 				props: {
 					...baseProps,
@@ -181,6 +181,20 @@ describe('ChartListItem Component Logic', () => {
 
 			expect(screen.queryByRole('link', { name: /blog\.download/i })).not.toBeInTheDocument();
 			expect(screen.getByText('chart_list.download_not_available')).toBeInTheDocument();
+		});
+
+		it('renders a legacy HTTP external download link in blog mode', () => {
+			render(ChartListItem, {
+				props: {
+					...baseProps,
+					item: { ...mockItem, downloadUrl: 'http://example.com/download1' }
+				}
+			});
+
+			expect(screen.getByRole('link', { name: /blog\.download/i })).toHaveAttribute(
+				'href',
+				'http://example.com/download1'
+			);
 		});
 
 		it('still renders the external download link when uploaded files are unavailable', () => {

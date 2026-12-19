@@ -60,14 +60,14 @@ const nonBlank = (value: string | null | undefined): string | null =>
  * pre-populated the edit form with that value, and saving wrote it
  * back to the DB — polluting download_url for many simfiles.
  *
- * Non-HTTPS values (e.g. `javascript:`, `data:`) are also dropped because
+ * Non-HTTP(S) values (e.g. `javascript:`, `data:`) are also dropped because
  * clients render download_url directly as an anchor href.
  *
  * This helper strips such values so that:
  *   - the read resolver returns null (renders "download not available")
- *   - all write mutations refuse to persist R2 bucket or non-HTTPS URLs
+ *   - all write mutations refuse to persist R2 bucket or non-HTTP(S) URLs
  *
- * Genuine external HTTPS links (Google Drive, etc.) are preserved.
+ * Genuine external HTTP(S) links (Google Drive, etc.) are preserved.
  */
 const filterDownloadUrl = (
 	value: string | null | undefined,
@@ -75,11 +75,20 @@ const filterDownloadUrl = (
 ): string | null => {
 	const url = nonBlank(value);
 	if (url == null) return null;
-	if (bucketUrl && url.startsWith(bucketUrl)) return null;
+	let parsed: URL;
 	try {
-		if (new URL(url).protocol !== 'https:') return null;
+		parsed = new URL(url);
 	} catch {
 		return null;
+	}
+	if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+	if (bucketUrl) {
+		try {
+			const bucketHref = new URL(bucketUrl).href.replace(/\/+$/, '');
+			if (parsed.href === bucketHref || parsed.href.startsWith(`${bucketHref}/`)) return null;
+		} catch {
+			// An invalid bucket URL cannot be the generated public R2 base.
+		}
 	}
 	return url;
 };

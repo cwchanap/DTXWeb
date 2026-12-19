@@ -12,10 +12,11 @@ export type PreviewableChartItem = ChartNavigationItem & { id: number };
 export const isPreviewable = (item: ChartNavigationItem): item is PreviewableChartItem =>
 	item.id !== undefined && item.isPublished === true && item.hasUploadedFiles === true;
 
-export const isHttpsUrl = (value: string | null | undefined): boolean => {
+export const isHttpOrHttpsUrl = (value: string | null | undefined): boolean => {
 	if (!value) return false;
 	try {
-		return new URL(value).protocol === 'https:';
+		const protocol = new URL(value).protocol;
+		return protocol === 'https:' || protocol === 'http:';
 	} catch {
 		return false;
 	}

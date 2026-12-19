@@ -557,7 +557,9 @@
 			}
 			if (status === 'changed') return 'changed';
 			if (status !== 'set') return 'failed';
-			if (differentLiveLinkExists()) return 'changed';
+			// Native persisted the created id: discovery that restored a
+			// different id in memory while the write was in flight is
+			// reconciled by the commit below, since the device holds this id.
 			// The workspace/store/selection commit runs while the guard is
 			// still held: synchronous, so it cannot be interleaved.
 			commit?.();
@@ -1544,8 +1546,7 @@
 				// the create (or the listener setup inside uploadSongZip) is
 				// in flight skips the Drive upload instead of pushing bytes
 				// under a stale scope.
-				isCurrent: () =>
-					currentOwnerId === ownerId && currentWorkspacePath === workspacePath
+				isCurrent: () => isScopeLive(ownerId, workspacePath)
 			});
 
 			if (!outcome.simfileSave.success) {
@@ -1554,7 +1555,7 @@
 			const savedSimfileId = targetSong.linkedSimFileId || '';
 			if (
 				savedSimfileId &&
-				currentOwnerId === ownerId &&
+				isScopeLive(ownerId, workspacePath) &&
 				isSelectionCurrent({
 					generation: selectionGeneration,
 					token: selectionToken,
@@ -1569,7 +1570,7 @@
 					source: 'automatic'
 				};
 			}
-			if (savedSimfileId && currentOwnerId === ownerId) {
+			if (savedSimfileId && isScopeLive(ownerId, workspacePath)) {
 				mergeSuccessfulDriveFields(
 					targetSong,
 					targetPath,
@@ -2093,7 +2094,7 @@
 		const targetSong = song;
 		const targetPath = song.path;
 		const simfileId = song.linkedSimFileId;
-		const workspacePath = $workspaceStore.path;
+		const workspacePath = $workspaceStore.path || '';
 		const ownerAtStart = currentOwnerId;
 		const localActionKey = getLocalSongActionKey(targetSong, workspacePath, ownerAtStart);
 		const localAction = beginLocalSongAction(localActionKey, 'drive');
@@ -2110,11 +2111,10 @@
 				// await, immediately before the native invoke: an account or
 				// workspace switch during listener setup must not push bytes
 				// for a record the user no longer owns here.
-				isCurrent: () =>
-					currentOwnerId === ownerAtStart && currentWorkspacePath === workspacePath
+				isCurrent: () => isScopeLive(ownerAtStart, workspacePath)
 			});
 			if (
-				currentOwnerId === ownerAtStart &&
+				isScopeLive(ownerAtStart, workspacePath) &&
 				isSelectionCurrent({
 					generation: selectionGeneration,
 					token: selectionToken,
@@ -2129,7 +2129,7 @@
 					source: 'manual'
 				};
 			}
-			if (currentOwnerId === ownerAtStart) {
+			if (isScopeLive(ownerAtStart, workspacePath)) {
 				mergeSuccessfulDriveFields(targetSong, targetPath, simfileId, outcome.driveUpload);
 			}
 		} finally {

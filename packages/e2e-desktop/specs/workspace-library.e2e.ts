@@ -95,6 +95,25 @@ describe('Desktop workspace library', () => {
 		await expect(
 			$('//*[contains(normalize-space(), "Could not load chart files")]')
 		).not.toExist();
+
+		// ext.dtx is the priority pick and opens first; its Shift-JIS #COMMENT
+		// round-trips through the native read → provider → DTXFile path.
+		const difficultySelect = $('select[aria-label="Difficulty"]');
+		await difficultySelect.waitForDisplayed();
+		await expect(difficultySelect).toHaveValue('ext.dtx');
+		await expect($('#level-input')).toHaveValue('70');
+		await expect($('#comment-input')).toHaveValue('テスト');
+
+		await difficultySelect.selectByAttribute('value', 'basic.dtx');
+		await expect($('#level-input')).toHaveValue('50');
+		await expect($('//*[contains(normalize-space(), "Could not load")]')).not.toExist();
+
+		const screenshotPath = fileURLToPath(
+			new URL('../test-results/hpa-1042/desktop-editor.png', import.meta.url)
+		);
+		mkdirSync(dirname(screenshotPath), { recursive: true });
+		await browser.saveScreenshot(screenshotPath);
+		expect(existsSync(screenshotPath) && statSync(screenshotPath).size > 0).toBe(true);
 	});
 
 	it('clears and reselects the fixture workspace through the real native folder picker', async function () {

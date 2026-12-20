@@ -132,14 +132,7 @@ export class Editor extends BaseGame {
 		// If preview scene doesn't exist, create it
 		if (!this.scene.isActive(Preview.key) && !this.scene.isPaused(Preview.key)) {
 			// Launch new preview
-			this.scene.launch(Preview.key, {
-				bpm: bpm,
-				bpmNotes: this.bpmNotes,
-				notes: this.notes,
-				measureCount: this.measureCount,
-				startMeasure: currentMeasure,
-				launchId: Preview.launchSeq
-			});
+			this.launchPreview(bpm, currentMeasure);
 
 			// Clear dirty state after successful preview creation
 			this.setDirty(false);
@@ -162,14 +155,7 @@ export class Editor extends BaseGame {
 				this.setDirty(false);
 			} else {
 				// Fallback to recreation if scene not found
-				this.scene.launch(Preview.key, {
-					bpm: bpm,
-					bpmNotes: this.bpmNotes,
-					notes: this.notes,
-					measureCount: this.measureCount,
-					startMeasure: currentMeasure,
-					launchId: Preview.launchSeq
-				});
+				this.launchPreview(bpm, currentMeasure);
 
 				// Clear dirty state after successful preview creation
 				this.setDirty(false);
@@ -183,7 +169,28 @@ export class Editor extends BaseGame {
 			});
 		}
 	};
+	// SceneManager.start() no-ops while a Preview boot is still in flight,
+	// so a Play during the first preload never reaches init()/create() —
+	// the pending-boot slot carries the newest intent (payload plus the
+	// transport state) to create(), which applies it or suppresses the
+	// boot. launchId stays the chart-generation token, not a per-launch id.
+	private launchPreview(bpm: number, startMeasure: number): void {
+		Preview.pendingBoot = {
+			bpm,
+			bpmNotes: this.bpmNotes,
+			notes: this.notes,
+			measureCount: this.measureCount,
+			startMeasure,
+			launchId: Preview.launchSeq,
+			cancelled: false
+		};
+		this.scene.launch(Preview.key, Preview.pendingBoot);
+	}
 	private readonly handleStopPreview = () => {
+		// A Preview boot still inside its first preload has registered no
+		// bus listeners yet, so pausePreview() cannot reach it — flag the
+		// pending launch cancelled; create() suppresses the boot on drain.
+		if (Preview.pendingBoot) Preview.pendingBoot.cancelled = true;
 		// Pause the preview scene to keep it alive for resume
 		if (this.scene.isActive(Preview.key)) {
 			this.scene.pause(Preview.key);

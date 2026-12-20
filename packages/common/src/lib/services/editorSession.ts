@@ -56,6 +56,13 @@ let loading = false;
 // after the number changed is dropped so a late caller writes nothing.
 let loadSeq = 0;
 let sessionChart: SessionChart | null = null;
+// Set once a chart commits to the stores this browser session — applyLevel
+// for a level, reset for the blank chart. Never cleared: disconnect
+// retains the session, and only a fresh module instance (a new browser
+// session) starts false again. Mount paths read it to tell a retained
+// chart apart from "never committed", where remount rehydration skips
+// while informal draft edits can still accumulate in the stores.
+let committedChart = false;
 let pendingImport: PendingImport | null = null;
 // Selected for dispatch: ready:false has been published but NOTE_IMPORT has
 // not been emitted yet. A reset/disconnect (importSeq bump) or a newer
@@ -277,6 +284,7 @@ const applyLevel = (level: ChartLevel, dtx: DTXFile) => {
 	store.currentDifficulty.set(level.label);
 	store.currentSoundChip.set(chips);
 	current = level.id;
+	committedChart = true;
 	queueImport({ notes, bpmNotes });
 };
 
@@ -375,6 +383,7 @@ const reset = (dtx?: DTXFile, difficulty?: string | null): void => {
 	// sessionChart so a remount re-applies the empty import and draft edits
 	// cannot survive into a scene that never saw them.
 	sessionChart = { levels: [], simfileId: null, simfile: null, localSamplePaths: false };
+	committedChart = true;
 	levels = [];
 	current = null;
 	loading = false;
@@ -399,6 +408,11 @@ const setSoundChips = (chips: SoundChip[]): void => {
 	store.currentSoundChip.set(chips);
 };
 
+// Whether any chart has committed to the stores this browser session —
+// the committed blank from reset() counts. False only before the first
+// commit, where remount rehydration has nothing to re-apply.
+const hasCommittedChart = (): boolean => committedChart;
+
 export const editorSession: {
 	state: Readable<EditorSessionState>;
 	connect(): () => void;
@@ -406,11 +420,13 @@ export const editorSession: {
 	switchDifficulty(id: string): Promise<void>;
 	reset(dtx?: DTXFile, difficulty?: string | null): void;
 	setSoundChips(chips: SoundChip[]): void;
+	hasCommittedChart(): boolean;
 } = {
 	state,
 	connect,
 	open,
 	switchDifficulty,
 	reset,
-	setSoundChips
+	setSoundChips,
+	hasCommittedChart
 };

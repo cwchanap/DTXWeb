@@ -150,7 +150,8 @@ export const editorSession = {
 	open: vi.fn(),
 	switchDifficulty: vi.fn(),
 	reset: vi.fn(),
-	setSoundChips: vi.fn()
+	setSoundChips: vi.fn(),
+	hasCommittedChart: vi.fn(() => true)
 };
 
 // UploadedAssetFiles component is now exported from @dtx/common/components

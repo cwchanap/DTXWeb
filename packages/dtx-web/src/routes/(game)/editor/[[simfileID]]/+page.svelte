@@ -340,6 +340,16 @@
 				// The fresh Editor instance re-applies the committed chart's
 				// notes via editorSession's EDITOR_LOADED path, so scene,
 				// stores and measure count all land on committed content.
+				// But a fresh browser session has committed nothing: without
+				// a commit, remount rehydration skips (sessionChart stays
+				// null) while draft edits still accumulate in the stores —
+				// a later remount would draw a blank scene over notes export
+				// can still see. Commit the blank now so the same
+				// committed-state semantics apply uniformly; stores are
+				// pristine at this point, so nothing is lost.
+				if (!editorSession.hasCommittedChart()) {
+					createNewFile();
+				}
 				// Note: Detailed DTX switching is now handled by DTXSwitcherModal
 				// For initialization, we'll keep a simplified version
 				return;

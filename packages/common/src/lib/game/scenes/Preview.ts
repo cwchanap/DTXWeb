@@ -77,16 +77,6 @@ export class Preview extends BaseGame {
 	static launchSeq = 0;
 	private launchId = -1;
 
-	// Latest Play intent for a boot still in flight — two fields only:
-	// the payload and whether the user's last transport action was Stop.
-	// SceneManager.start() no-ops while the scene is booting
-	// (INIT..CREATING), so a Play during the first preload never reaches
-	// init()/create(); Editor.launchPreview records the newest payload
-	// here instead, and STOP_PREVIEW marks it cancelled. create()
-	// consumes it: the newest payload wins, or the boot is suppressed
-	// entirely when the latest action was Stop. Cleared on every create().
-	static pendingBoot: (Data & { cancelled: boolean }) | null = null;
-
 	private setupSoundsSeq = 0;
 
 	private previewSoundSetup: Promise<void> | null = null;
@@ -170,23 +160,11 @@ export class Preview extends BaseGame {
 	}
 
 	async create() {
-		const pendingBoot = Preview.pendingBoot;
-		Preview.pendingBoot = null;
 		// A launch the Editor already superseded (NOTE_IMPORT bumped
 		// launchSeq) must not boot: with cached preload assets this runs
 		// synchronously inside the queued start op, ahead of the import's
 		// stop op, and would draw and start sound loads for the old chart.
 		if (this.launchId !== Preview.launchSeq) return;
-		// The user's latest transport action while this boot was pending
-		// was Stop — suppress the boot rather than start playback after a
-		// Stop the scene could not hear (its bus listeners register below).
-		if (pendingBoot?.cancelled) {
-			this.scene.stop(Preview.key);
-			return;
-		}
-		// A Play during the pending boot carried a newer payload that never
-		// reached init() — apply the latest intent before drawing.
-		if (pendingBoot) this.setChartData(pendingBoot);
 
 		// Each new game owns its animations. Only scene restarts reuse them.
 		if (this.laneConfigs.some(({ id }) => !this.anims.exists(`note-${id}-base`))) {

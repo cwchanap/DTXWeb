@@ -1,7 +1,5 @@
 <script lang="ts">
 	import { Trash } from '@lucide/svelte/icons';
-	import { get } from 'svelte/store';
-	import { editorSession } from '@dtx/common';
 	import { workspaceService, type Workspace } from '$lib/services/workspaceService';
 	import { Modal } from '@dtx/common/components';
 
@@ -54,17 +52,6 @@
 
 			// Delete the workspace
 			workspaceService.deleteWorkspace(workspaceToDelete.name);
-
-			// A retained session chart opened from the deleted workspace is
-			// now orphaned: workspace names are reusable, so a future
-			// same-named workspace with the same DTX path would pass the
-			// mount retention check for a chart it no longer contains. Drop
-			// the session chart when its recorded origin is the deleted one;
-			// charts from other workspaces or remote/import/local stay.
-			const origin = get(editorSession.state).origin;
-			if (origin?.kind === 'workspace' && origin.workspace === workspaceToDelete.name) {
-				editorSession.reset();
-			}
 
 			// Refresh workspaces list
 			refreshWorkspaces();

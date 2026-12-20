@@ -102,7 +102,7 @@ export class Editor extends BaseGame {
 			// with cached preload assets its start op reaches create()
 			// synchronously, ahead of the queued stop, and would boot the
 			// previous chart's preview. The id check in Preview.create()
-			// refuses it; a later Play issues a fresh id.
+			// refuses it; a later Play re-stamps the new generation.
 			Preview.launchSeq++;
 			this.restart({ measureCount: this.measureCount });
 		} catch (error) {
@@ -138,7 +138,7 @@ export class Editor extends BaseGame {
 				notes: this.notes,
 				measureCount: this.measureCount,
 				startMeasure: currentMeasure,
-				launchId: ++Preview.launchSeq
+				launchId: Preview.launchSeq
 			});
 
 			// Clear dirty state after successful preview creation
@@ -168,7 +168,7 @@ export class Editor extends BaseGame {
 					notes: this.notes,
 					measureCount: this.measureCount,
 					startMeasure: currentMeasure,
-					launchId: ++Preview.launchSeq
+					launchId: Preview.launchSeq
 				});
 
 				// Clear dirty state after successful preview creation

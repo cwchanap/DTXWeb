@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { get } from 'svelte/store';
-import { editorSession, type ChartLevel } from './editorSession';
+import { editorSession, type ChartLevel, type EditorSessionState } from './editorSession';
 import { DTXFile } from '../chart/dtx';
 import { SimFile } from '../chart/simFile';
 import store from '../store';
@@ -762,5 +762,128 @@ describe('editorSession', () => {
 		EventBus.emit(EventType.EDITOR_LOADED);
 		expect(state().ready).toBe(true);
 		expect(noteImports).toHaveLength(1);
+	});
+
+	it('still emits the reserved import when a replacement load started during publish fails', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		setFileProvider(
+			createProvider({
+				'null|bas.dtx': dtxFile('Base', 'bas.dtx'),
+				'null|missing.dtx': undefined
+			})
+		);
+		// Editor already up: the chart import would dispatch inside open().
+		EventBus.emit(EventType.EDITOR_LOADED);
+		let fired = false;
+		let switchPromise: Promise<void> = Promise.resolve();
+		const unsubscribe = editorSession.state.subscribe((s) => {
+			if (!fired && s.current === 'bas' && !s.ready && !s.loading) {
+				fired = true;
+				// Starting a replacement load is not a cancellation: it may
+				// fail, and the previous chart's import must still go out.
+				switchPromise = editorSession.switchDifficulty('missing');
+			}
+		});
+
+		await editorSession.open({
+			levels: [fileLevel('bas', 'bas.dtx'), fileLevel('missing', 'missing.dtx', 'MISSING')]
+		});
+		unsubscribe();
+
+		await expect(switchPromise).rejects.toThrow('Could not read missing.dtx');
+
+		// The previous chart's import was emitted, not silently dropped, and
+		// the previous chart remains fully selected.
+		expect(noteImports).toHaveLength(1);
+		expect(get(store.currentDtxFile)?.title).toBe('Base');
+		expect(state().current).toBe('bas');
+		expect(state().loading).toBe(false);
+		// The emitted import still awaits its post-restart acknowledgement.
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+		expect(noteImports).toHaveLength(1);
+	});
+
+	it('queues the replacement import behind the emitted one when the new load succeeds', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const basFile = new File([chartText('Base', ['#00011: 01000000'])], 'bas.dtx');
+		const advFile = new File([chartText('Advanced', ['#00011: 10000000'])], 'adv.dtx');
+		setFileProvider(createProvider({ 'null|bas.dtx': basFile, 'null|adv.dtx': advFile }));
+		EventBus.emit(EventType.EDITOR_LOADED);
+		const levels = [fileLevel('bas', 'bas.dtx'), fileLevel('adv', 'adv.dtx', 'ADVANCED')];
+		let fired = false;
+		let switchPromise: Promise<void> = Promise.resolve();
+		const unsubscribe = editorSession.state.subscribe((s) => {
+			if (!fired && s.current === 'bas' && !s.ready && !s.loading) {
+				fired = true;
+				switchPromise = editorSession.switchDifficulty('adv');
+			}
+		});
+
+		await editorSession.open({ levels });
+		unsubscribe();
+		await switchPromise;
+
+		// The reserved import went out first; the replacement then applied on
+		// top and its import queues behind the in-flight one.
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0][0]).toEqual(levels[0].dtx?.parseNotes());
+		expect(get(store.currentDtxFile)?.title).toBe('Advanced');
+		expect(state().current).toBe('adv');
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(noteImports).toHaveLength(2);
+		expect(noteImports[1][0]).toEqual(levels[1].dtx?.parseNotes());
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+		expect(noteImports).toHaveLength(2);
+	});
+
+	it('publishes the cleared state synchronously when a NOTE_IMPORT listener calls reset', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		let stateAtReset: EditorSessionState | undefined;
+		let dtxAtReset: DTXFile | null | undefined;
+		let fired = false;
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			if (fired) return;
+			fired = true;
+			editorSession.reset();
+			// reset() mutates public state synchronously: it must not return
+			// while editorSession.state still shows the previous chart, even
+			// though the blank import's emission stays serialized.
+			stateAtReset = state();
+			dtxAtReset = get(store.currentDtxFile);
+		});
+		EventBus.emit(EventType.EDITOR_LOADED);
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+
+		expect(stateAtReset?.levels).toEqual([]);
+		expect(stateAtReset?.current).toBeNull();
+		expect(stateAtReset?.loading).toBe(false);
+		expect(stateAtReset?.ready).toBe(false);
+		expect(dtxAtReset).toBeNull();
+
+		// No recursive NOTE_IMPORT: only the original chart import went out,
+		// and the blank import waits for the handshake like any queued work.
+		expect(noteImports).toHaveLength(1);
+		expect(state().levels).toEqual([]);
+		expect(state().current).toBeNull();
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(noteImports).toHaveLength(2);
+		expect(noteImports[1]).toEqual([[], {}, 10]);
 	});
 });

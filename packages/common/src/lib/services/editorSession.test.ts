@@ -392,11 +392,15 @@ describe('editorSession', () => {
 		disconnect();
 		disconnect = null;
 
+		// The stale completion can no longer clear loading, so disconnect must.
+		expect(state().loading).toBe(false);
+
 		resolveRead(dtxFile('Late', 'bas.dtx'));
 		await expect(openPromise).resolves.toBeUndefined();
 
 		expect(get(store.currentDtxFile)).toBeNull();
 		expect(state().current).toBeNull();
+		expect(state().loading).toBe(false);
 	});
 
 	it('switchDifficulty rejects an unknown id without touching the stores', async () => {
@@ -455,5 +459,139 @@ describe('editorSession', () => {
 		expect(state().loading).toBe(false);
 		expect(state().current).toBe('b');
 		expect(get(store.currentDtxFile)?.title).toBe('B');
+	});
+
+	it('does not let a stale load overwrite the shared level cache', async () => {
+		disconnect = editorSession.connect();
+		let resolveSlow: (file: File) => void = () => {};
+		const provider = createProvider(
+			{},
+			vi.fn((simfileId: string | null, fileName: string) => {
+				if (simfileId === 'a') {
+					return new Promise<File | undefined>((resolve) => {
+						resolveSlow = resolve as (file: File) => void;
+					});
+				}
+				return Promise.resolve(dtxFile('B-chart', fileName));
+			})
+		);
+		setFileProvider(provider);
+		// One ChartLevel object shared by two charts under different simfileIds.
+		const shared = fileLevel('bas', 'bas.dtx');
+
+		const slowOpen = editorSession.open({ levels: [shared], simfileId: 'a' });
+		const fastOpen = editorSession.open({ levels: [shared], simfileId: 'b' });
+
+		await fastOpen;
+		expect(get(store.currentDtxFile)?.title).toBe('B-chart');
+
+		resolveSlow(dtxFile('A-chart', 'bas.dtx'));
+		await expect(slowOpen).resolves.toBeUndefined();
+
+		// The stale 'a' load must not have cached its chart on the shared level.
+		expect(shared.dtx?.title).toBe('B-chart');
+
+		await editorSession.switchDifficulty('bas');
+		expect(get(store.currentDtxFile)?.title).toBe('B-chart');
+		expect(provider.getFile).toHaveBeenCalledTimes(2);
+	});
+
+	it('rejects without committing stores or STOP_PREVIEW when note parsing fails', async () => {
+		disconnect = editorSession.connect();
+		const stops: unknown[][] = [];
+		EventBus.on(EventType.STOP_PREVIEW, (...args: unknown[]) => stops.push(args));
+		const { level: good } = await parsedLevel('good', chartText('Good'));
+		const { level: bad, dtx: badDtx } = await parsedLevel('bad', chartText('Bad'));
+		await editorSession.open({ levels: [good, bad] });
+		expect(get(store.currentDtxFile)?.title).toBe('Good');
+		stops.length = 0;
+
+		vi.spyOn(badDtx, 'parseNotes').mockImplementation(() => {
+			throw new Error('note parse boom');
+		});
+
+		await expect(editorSession.switchDifficulty('bad')).rejects.toThrow('note parse boom');
+
+		expect(get(store.currentDtxFile)?.title).toBe('Good');
+		expect(get(store.currentDifficulty)).toBe('good');
+		expect(state().current).toBe('good');
+		expect(state().loading).toBe(false);
+		expect(stops).toHaveLength(0);
+	});
+
+	it('invalidates in-flight loads on every disconnect, not only the last', async () => {
+		const dc1 = editorSession.connect();
+		const dc2 = editorSession.connect();
+		disconnect = () => {
+			dc1();
+			dc2();
+		};
+		let resolveRead: (file: File) => void = () => {};
+		setFileProvider(
+			createProvider(
+				{},
+				vi.fn(
+					() =>
+						new Promise<File | undefined>((resolve) => {
+							resolveRead = resolve as (file: File) => void;
+						})
+				)
+			)
+		);
+
+		const openPromise = editorSession.open({ levels: [fileLevel('bas', 'bas.dtx')] });
+		expect(state().loading).toBe(true);
+
+		dc1(); // connections 2 -> 1: still connected, but this disconnect's work dies
+
+		expect(state().loading).toBe(false);
+		resolveRead(dtxFile('Late', 'bas.dtx'));
+		await expect(openPromise).resolves.toBeUndefined();
+
+		expect(get(store.currentDtxFile)).toBeNull();
+		expect(state().current).toBeNull();
+		expect(state().loading).toBe(false);
+	});
+
+	it('drops a pending import on a non-final disconnect', async () => {
+		const dc1 = editorSession.connect();
+		const dc2 = editorSession.connect();
+		disconnect = () => {
+			dc1();
+			dc2();
+		};
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		expect(noteImports).toHaveLength(0); // held: no EDITOR_LOADED yet
+
+		dc1();
+
+		// The surviving connection still hears EDITOR_LOADED, but the dropped
+		// import must not flush.
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(noteImports).toHaveLength(0);
+	});
+
+	it('publishes ready=false before NOTE_IMPORT reaches listeners', async () => {
+		disconnect = editorSession.connect();
+		let readyDuringEmit: boolean | undefined;
+		EventBus.on(EventType.NOTE_IMPORT, () => {
+			readyDuringEmit = state().ready;
+		});
+		// Editor already up: the next import emits synchronously inside open().
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+
+		expect(readyDuringEmit).toBe(false);
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
 	});
 });

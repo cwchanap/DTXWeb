@@ -78,9 +78,12 @@ const emitPendingImport = () => {
 	const imp = pendingImport;
 	if (!imp) return;
 	pendingImport = null;
-	// ready goes false before the emit so a synchronous VALIDATION_ERROR —
-	// a failed import never restarts the Editor — can restore it.
+	// ready goes false and is published *before* the emit so synchronous
+	// listeners observe the in-flight state, and a synchronous
+	// VALIDATION_ERROR — a failed import never restarts the Editor — can
+	// restore it.
 	importInFlight = true;
+	publish();
 	if (imp.measureCount !== undefined) {
 		EventBus.emit(EventType.NOTE_IMPORT, imp.notes, imp.bpmNotes, imp.measureCount);
 	} else {
@@ -130,20 +133,25 @@ const loadLevel = async (level: ChartLevel): Promise<DTXFile> => {
 	}
 	const dtx = new DTXFile(file, level.label);
 	await dtx.parse();
-	level.dtx = dtx;
+	// The caller caches level.dtx only after its sequence check passes, so a
+	// stale load cannot overwrite the cache with another simfile's chart.
 	return dtx;
 };
 
 const applyLevel = (level: ChartLevel, dtx: DTXFile) => {
-	EventBus.emit(EventType.STOP_PREVIEW);
-	store.isPreviewing.set(false);
+	// Everything fallible runs before any store write: a parse failure must
+	// reject with the previous chart still selected.
 	dtx.bpm ||= 120;
+	const notes = dtx.parseNotes();
+	const bpmNotes = dtx.parseBPMChanges();
 	const chips = dtx.parseSoundChips({ localPaths: sessionChart?.localSamplePaths ?? false });
 	if (level.sampleDir) {
 		for (const chip of chips) {
 			chip.path = `${level.sampleDir}/${chip.fileName}`;
 		}
 	}
+	EventBus.emit(EventType.STOP_PREVIEW);
+	store.isPreviewing.set(false);
 	// The id lands before the chips so Preview resolves them against the new
 	// simfile, as DTXSwitcherModal requires.
 	store.currentSimfileID.set(sessionChart?.simfileId ?? null);
@@ -152,7 +160,25 @@ const applyLevel = (level: ChartLevel, dtx: DTXFile) => {
 	store.currentDifficulty.set(level.label);
 	store.currentSoundChip.set(chips);
 	current = level.id;
-	queueImport({ notes: dtx.parseNotes(), bpmNotes: dtx.parseBPMChanges() });
+	queueImport({ notes, bpmNotes });
+};
+
+// Shared tail of open/switchDifficulty: a stale load resolves silently, a
+// current one caches the parse on the level and commits through applyLevel.
+const applyLoaded = async (level: ChartLevel, seq: number): Promise<void> => {
+	try {
+		const dtx = await loadLevel(level);
+		if (seq !== loadSeq) return;
+		level.dtx = dtx;
+		loading = false;
+		applyLevel(level, dtx);
+		publish();
+	} catch (error) {
+		if (seq !== loadSeq) return;
+		loading = false;
+		publish();
+		throw error;
+	}
 };
 
 const connect = (): (() => void) => {
@@ -166,14 +192,18 @@ const connect = (): (() => void) => {
 		if (disconnected) return;
 		disconnected = true;
 		connections--;
-		if (connections > 0) return;
-		EventBus.off(EventType.EDITOR_LOADED, handleEditorLoaded);
-		EventBus.off(EventType.VALIDATION_ERROR, handleValidationError);
-		// Drop in-flight work and anything still queued for the next shell.
+		// Every disconnect drops in-flight work and queued imports: a shell
+		// that went away must not have its chart applied by a late load, and
+		// loading must not stay stuck for a reconnect to inherit.
 		loadSeq++;
 		pendingImport = null;
 		importInFlight = false;
 		editorLoaded = false;
+		loading = false;
+		if (connections === 0) {
+			EventBus.off(EventType.EDITOR_LOADED, handleEditorLoaded);
+			EventBus.off(EventType.VALIDATION_ERROR, handleValidationError);
+		}
 		publish();
 	};
 };
@@ -192,19 +222,7 @@ const open = async (chart: EditorChart): Promise<void> => {
 	levels = chart.levels;
 	loading = true;
 	publish();
-	const level = chart.levels[0];
-	try {
-		const dtx = await loadLevel(level);
-		if (seq !== loadSeq) return;
-		loading = false;
-		applyLevel(level, dtx);
-		publish();
-	} catch (error) {
-		if (seq !== loadSeq) return;
-		loading = false;
-		publish();
-		throw error;
-	}
+	await applyLoaded(chart.levels[0], seq);
 };
 
 const switchDifficulty = async (id: string): Promise<void> => {
@@ -215,18 +233,7 @@ const switchDifficulty = async (id: string): Promise<void> => {
 	const seq = ++loadSeq;
 	loading = true;
 	publish();
-	try {
-		const dtx = await loadLevel(level);
-		if (seq !== loadSeq) return;
-		loading = false;
-		applyLevel(level, dtx);
-		publish();
-	} catch (error) {
-		if (seq !== loadSeq) return;
-		loading = false;
-		publish();
-		throw error;
-	}
+	await applyLoaded(level, seq);
 };
 
 const reset = (dtx?: DTXFile, difficulty?: string | null): void => {

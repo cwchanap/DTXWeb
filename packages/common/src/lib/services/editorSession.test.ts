@@ -665,4 +665,102 @@ describe('editorSession', () => {
 		EventBus.emit(EventType.EDITOR_LOADED);
 		expect(state().ready).toBe(true);
 	});
+
+	it('cancels a reserved import on non-final disconnect and keeps the handshake', async () => {
+		const dc1 = editorSession.connect();
+		const dc2 = editorSession.connect();
+		disconnect = () => {
+			dc1();
+			dc2();
+		};
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		let fired = false;
+		const unsubscribe = editorSession.state.subscribe((s) => {
+			if (!fired && s.current === 'bas' && !s.ready && !s.loading) {
+				fired = true;
+				dc1(); // non-final: the surviving shell keeps the loaded editor
+			}
+		});
+		EventBus.emit(EventType.EDITOR_LOADED);
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		unsubscribe();
+
+		// The not-yet-emitted import was cancelled at its sequence re-check.
+		expect(noteImports).toHaveLength(0);
+
+		// The surviving connection's handshake survived: the next import
+		// dispatches immediately, without another EDITOR_LOADED.
+		const { level: next } = await parsedLevel('next', chartText('Next'));
+		await editorSession.open({ levels: [next] });
+
+		expect(noteImports).toHaveLength(1);
+	});
+
+	it('keeps a post-disconnect reset import queued until a fresh EDITOR_LOADED', async () => {
+		const dc = editorSession.connect();
+		disconnect = dc;
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		let fired = false;
+		const unsubscribe = editorSession.state.subscribe((s) => {
+			if (!fired && s.current === 'bas' && !s.ready && !s.loading) {
+				fired = true;
+				dc(); // final disconnect tears the handshake down
+				editorSession.reset(); // new blank work arrives while disconnected
+			}
+		});
+		EventBus.emit(EventType.EDITOR_LOADED);
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		unsubscribe();
+
+		// Neither the cancelled chart import nor the post-disconnect blank
+		// import may be emitted while no connection remains.
+		expect(noteImports).toHaveLength(0);
+		expect(state().ready).toBe(false);
+
+		// Reconnect: the blank import is new work and waits for a fresh
+		// EDITOR_LOADED, then dispatches exactly once.
+		disconnect = editorSession.connect();
+		EventBus.emit(EventType.EDITOR_LOADED);
+
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0]).toEqual([[], {}, 10]);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(noteImports).toHaveLength(1);
+		expect(state().ready).toBe(true);
+	});
+
+	it('emits a reserved import exactly once when EDITOR_LOADED arrives mid-dispatch', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		let fired = false;
+		const unsubscribe = editorSession.state.subscribe((s) => {
+			if (!fired && s.current === 'bas' && !s.ready && !s.loading) {
+				fired = true;
+				// A fresh loaded signal during the pre-dispatch publish must
+				// neither cancel nor acknowledge the not-yet-emitted import.
+				EventBus.emit(EventType.EDITOR_LOADED);
+			}
+		});
+		EventBus.emit(EventType.EDITOR_LOADED); // initial handshake
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		unsubscribe();
+
+		expect(noteImports).toHaveLength(1);
+		// The emitted import still awaits its post-restart acknowledgement.
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+		expect(noteImports).toHaveLength(1);
+	});
 });

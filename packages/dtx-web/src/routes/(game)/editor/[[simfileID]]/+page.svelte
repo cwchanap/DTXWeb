@@ -250,16 +250,21 @@
 		return (phaserRef.game?.scene.getScene(Editor.key) ?? null) as Editor | null;
 	}
 
-	// Runs a session mutation with selfSessionWrite held for the whole
-	// await, so the loading edge it publishes is not mistaken for a foreign
-	// chart intent by the state subscription in onMount.
+	// Runs a session mutation with selfSessionWrite held only for the
+	// synchronous call: open/switchDifficulty publish loading:true in their
+	// synchronous prefix, which the state subscription must not mistake for
+	// a foreign chart intent. The flag clears before awaiting so a foreign
+	// open publishing during the await still bumps chartSeq — e.g. it can
+	// then suppress this write's own failure handling in the caller.
 	async function sessionWrite<T>(write: () => Promise<T>): Promise<T> {
 		selfSessionWrite = true;
+		let result: Promise<T>;
 		try {
-			return await write();
+			result = write();
 		} finally {
 			selfSessionWrite = false;
 		}
+		return await result;
 	}
 
 	function newFile() {

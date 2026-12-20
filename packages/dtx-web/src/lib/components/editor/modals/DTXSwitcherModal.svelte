@@ -19,6 +19,15 @@
 	// a pending parse can neither commit its audio cache nor open a chart.
 	let switchSeq = 0;
 
+	// Every close invalidates pending parses synchronously where it can:
+	// the bind:open function binding below intercepts Modal writes,
+	// switchWorkspaceDTX self-closes through here, and the $effect/onDestroy
+	// bumps remain as backstops for parent-driven closes.
+	function closeSwitcher() {
+		switchSeq++;
+		show = false;
+	}
+
 	// Refresh workspace when modal opens; closing invalidates pending parses.
 	$effect(() => {
 		if (show) {
@@ -76,15 +85,27 @@
 			// Switch workspace current DTX
 			workspaceService.switchDTXFile(currentWorkspace, dtxPath);
 
-			// Close modal
-			show = false;
+			// Close modal — a close invalidates pending parses like any other.
+			closeSwitcher();
 		} catch (error) {
 			console.error('Error switching DTX file:', error);
 		}
 	}
 </script>
 
-<Modal bind:open={show} title="Switch DTX File">
+<Modal
+	bind:open={
+		() => show,
+		(v) => {
+			// Modal-originated writes are user closes (Cancel/X/Escape/backdrop/
+			// confirm): invalidate pending parses synchronously — the $effect
+			// bump is batching-deferred and can miss a same-turn close+reopen.
+			if (v === false) closeSwitcher();
+			else show = v;
+		}
+	}
+	title="Switch DTX File"
+>
 	{#if currentWorkspace}
 		<div class="space-y-4">
 			<p class="text-gray-700">Select a DTX file from the current workspace:</p>

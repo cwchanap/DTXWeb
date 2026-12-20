@@ -718,6 +718,79 @@ describe('Editor Page – chart intent sequencing', () => {
 		expect(editorSession.reset).toHaveBeenCalledWith(expect.anything(), 'New Chart');
 		expect(editorSession.reset).toHaveBeenCalledTimes(1);
 	});
+
+	it('does not toast, reset or redirect when a foreign session open supersedes a failed preload', async () => {
+		const data = {
+			simfileID: 'sim-1',
+			metadata: { title: 'Song', levels: {} }
+		};
+		// The page's own open publishes loading:true in its synchronous prefix
+		// (masked by sessionWrite), stays in flight while a foreign workspace
+		// open publishes loading:true, and only then rejects. The foreign edge
+		// must bump chartSeq so the catch cannot toast/reset/redirect over the
+		// foreign chart.
+		vi.mocked(editorSession.open).mockImplementationOnce(() => {
+			sessionStateStore.set({ levels: [], current: null, loading: true, ready: false });
+			return new Promise((_, reject) => {
+				setTimeout(() => {
+					sessionStateStore.set({
+						levels: [{ id: 'other.dtx', label: 'other', fileName: 'other.dtx' }],
+						current: 'other.dtx',
+						loading: true,
+						ready: false
+					});
+					reject(new Error('open failed'));
+				}, 0);
+			});
+		});
+		vi.mocked(toastStore.error).mockClear();
+		vi.mocked(editorSession.reset).mockClear();
+		const { goto } = await import('$app/navigation');
+		vi.mocked(goto).mockClear();
+
+		render(EditorPage, { props: { data } });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+
+		expect(toastStore.error).not.toHaveBeenCalled();
+		expect(editorSession.reset).not.toHaveBeenCalled();
+		expect(goto).not.toHaveBeenCalled();
+	});
+
+	it('completes its own open when a foreign session open lands during the await', async () => {
+		const data = {
+			simfileID: 'sim-1',
+			metadata: { title: 'Song', levels: {} }
+		};
+		// Same interleaving as above but the page's open resolves: the foreign
+		// edge still bumps chartSeq (a newer intent did start), yet nothing
+		// after the await depends on seq, so the load completes untouched.
+		vi.mocked(editorSession.open).mockImplementationOnce(() => {
+			sessionStateStore.set({ levels: [], current: null, loading: true, ready: false });
+			return new Promise((resolve) => {
+				setTimeout(() => {
+					sessionStateStore.set({
+						levels: [{ id: 'other.dtx', label: 'other', fileName: 'other.dtx' }],
+						current: 'other.dtx',
+						loading: true,
+						ready: false
+					});
+					resolve();
+				}, 0);
+			});
+		});
+		vi.mocked(toastStore.error).mockClear();
+		vi.mocked(editorSession.reset).mockClear();
+
+		render(EditorPage, { props: { data } });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+
+		expect(editorSession.open).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(editorSession.open).mock.calls[0]?.[0]).toMatchObject({
+			simfileId: 'sim-1'
+		});
+		expect(toastStore.error).not.toHaveBeenCalled();
+		expect(editorSession.reset).not.toHaveBeenCalled();
+	});
 });
 
 // Helper: get the props passed to a mocked Svelte 5 component (anchor, props) → index 1

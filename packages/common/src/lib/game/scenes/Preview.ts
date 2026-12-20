@@ -18,6 +18,7 @@ interface Data {
 	bpm: number;
 	bpmNotes: Record<string, number>;
 	startMeasure: number;
+	launchId?: number;
 }
 
 export class Preview extends BaseGame {
@@ -62,6 +63,16 @@ export class Preview extends BaseGame {
 
 	private lifecycleGeneration = 0;
 
+	// Staleness token for queued launches. The Editor bumps launchSeq for
+	// every scene.launch() and again on NOTE_IMPORT; init() stamps the
+	// launch's id and create() refuses one the Editor has since superseded.
+	// Needed because Phaser's SceneManager drains queueOps FIFO but a
+	// preload whose assets are already cached completes synchronously
+	// inside the start op — create() would run before the import's queued
+	// stop and boot the previous chart's preview.
+	static launchSeq = 0;
+	private launchId = -1;
+
 	private setupSoundsSeq = 0;
 
 	private previewSoundSetup: Promise<void> | null = null;
@@ -104,6 +115,8 @@ export class Preview extends BaseGame {
 
 	init(data: Data) {
 		super.init(data);
+		// A launch without an id (direct init in tests) counts as current.
+		this.launchId = data.launchId ?? Preview.launchSeq;
 		this.setChartData(data);
 
 		this.unsubscribePlaySpeed?.();
@@ -143,6 +156,12 @@ export class Preview extends BaseGame {
 	}
 
 	async create() {
+		// A launch the Editor already superseded (NOTE_IMPORT bumped
+		// launchSeq) must not boot: with cached preload assets this runs
+		// synchronously inside the queued start op, ahead of the import's
+		// stop op, and would draw and start sound loads for the old chart.
+		if (this.launchId !== Preview.launchSeq) return;
+
 		// Each new game owns its animations. Only scene restarts reuse them.
 		if (this.laneConfigs.some(({ id }) => !this.anims.exists(`note-${id}-base`))) {
 			this.createNoteAnimations();

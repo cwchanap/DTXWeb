@@ -234,6 +234,21 @@ describe('MainTab', () => {
 		await waitFor(() => expect(input).toHaveValue(10));
 	});
 
+	it('accepts the boundary measure counts 1 and 499', async () => {
+		render(MainTab);
+		const input = screen.getByLabelText('Number of Measures:');
+
+		await fireEvent.input(input, { target: { value: '1' } });
+		await fireEvent.change(input);
+		await fireEvent.input(input, { target: { value: '499' } });
+		await fireEvent.change(input);
+
+		expect(mockStore.measureCount.set).toHaveBeenNthCalledWith(1, 1);
+		expect(mockStore.measureCount.set).toHaveBeenNthCalledWith(2, 499);
+		expect(mockEmit).toHaveBeenCalledWith('measure-update', 1);
+		expect(mockEmit).toHaveBeenCalledWith('measure-update', 499);
+	});
+
 	it('syncs dtxFile properties to store when dtxFile is non-null', async () => {
 		const mockDtxFile: MockDtxFile = {
 			title: 'Test Title',

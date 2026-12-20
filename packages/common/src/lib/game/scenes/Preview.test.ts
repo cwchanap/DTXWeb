@@ -1433,6 +1433,9 @@ describe('Preview Scene', () => {
 			for (const scene of [previewScene, new Preview()]) {
 				vi.spyOn(scene, 'drawPanel').mockImplementation(() => {});
 				vi.spyOn(scene, 'startPreview').mockImplementation(() => {});
+				// init() precedes create() in Phaser's lifecycle and stamps the
+				// launch id create() checks.
+				scene.init({ measureCount: 1, notes: {}, bpm: 120, bpmNotes: {}, startMeasure: 0 });
 				await scene.create();
 				expect(scene.anims.create).toHaveBeenCalledWith(
 					expect.objectContaining({ key: 'note-12-base' })
@@ -1461,6 +1464,13 @@ describe('Preview Scene', () => {
 				.spyOn(previewScene as any, 'startPreviewWithoutSoundReload')
 				.mockImplementation(() => {});
 
+			previewScene.init({
+				measureCount: 1,
+				notes: {},
+				bpm: 120,
+				bpmNotes: {},
+				startMeasure: 0
+			});
 			await previewScene.create();
 
 			expect(createNoteAnimationsSpy).toHaveBeenCalled();
@@ -1503,6 +1513,13 @@ describe('Preview Scene', () => {
 				.spyOn(previewScene as any, 'startPreviewWithoutSoundReload')
 				.mockImplementation(() => {});
 
+			previewScene.init({
+				measureCount: 1,
+				notes: {},
+				bpm: 120,
+				bpmNotes: {},
+				startMeasure: 0
+			});
 			await previewScene.create();
 
 			expect(setupSoundsSpy).toHaveBeenCalledTimes(1);
@@ -1536,6 +1553,13 @@ describe('Preview Scene', () => {
 				.spyOn(previewScene as any, 'startPreview')
 				.mockImplementation(() => {});
 
+			previewScene.init({
+				measureCount: 1,
+				notes: {},
+				bpm: 120,
+				bpmNotes: {},
+				startMeasure: 0
+			});
 			await previewScene.create();
 
 			expect(createNoteAnimationsSpy).not.toHaveBeenCalled();
@@ -3070,6 +3094,13 @@ describe('Preview Scene', () => {
 				.spyOn(previewScene as any, 'startPreview')
 				.mockImplementation(() => {});
 
+			previewScene.init({
+				measureCount: 1,
+				notes: {},
+				bpm: 120,
+				bpmNotes: {},
+				startMeasure: 0
+			});
 			await previewScene.create();
 
 			expect(previewScene['storeUnsubscribe']).toBeDefined();
@@ -3094,6 +3125,13 @@ describe('Preview Scene', () => {
 				.spyOn(previewScene as any, 'setupSoundsAsync')
 				.mockResolvedValue(undefined);
 
+			previewScene.init({
+				measureCount: 1,
+				notes: {},
+				bpm: 120,
+				bpmNotes: {},
+				startMeasure: 0
+			});
 			await previewScene.create();
 
 			// create() itself triggers setupSoundsAsync via its own direct call
@@ -3122,6 +3160,13 @@ describe('Preview Scene', () => {
 				.spyOn(previewScene as any, 'setupSoundsAsync')
 				.mockResolvedValue(undefined);
 
+			previewScene.init({
+				measureCount: 1,
+				notes: {},
+				bpm: 120,
+				bpmNotes: {},
+				startMeasure: 0
+			});
 			await previewScene.create();
 			const callsAfterCreate = setupSoundsAsyncSpy.mock.calls.length;
 

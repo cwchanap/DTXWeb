@@ -69,6 +69,21 @@ let loading = false;
 // after the number changed is dropped so a late caller writes nothing.
 let loadSeq = 0;
 let sessionChart: SessionChart | null = null;
+// Provenance of the chart whose stores are committed. sessionChart swaps
+// eagerly at open() so levels/loading publish during the load, but origin
+// must only move when the chart actually commits — otherwise a failed or
+// superseded open would report the incoming chart's origin against the
+// still-live outgoing chart's stores.
+let committedOrigin: EditorChartOrigin | null = null;
+// Set when a shell signals a chart replacement is coming (noteChartIntent
+// before its fetch/parse, or open/switchDifficulty once their own load
+// starts). While set, a fresh Editor instance must not rehydrate the
+// outgoing chart — its notes would be editable only to be overwritten by
+// the incoming load — and ready stays false because the fresh scene has
+// nothing drawn. Cleared when the replacement commits (applyLevel), fails
+// (applyLoaded), is cancelled (reset/cancelChartIntent), or a disconnect
+// drops the load that carried the intent.
+let chartIntentPending = false;
 let pendingImport: PendingImport | null = null;
 // Selected for dispatch: ready:false has been published but NOTE_IMPORT has
 // not been emitted yet. A reset/disconnect (importSeq bump) or a newer
@@ -106,11 +121,12 @@ const publish = () => {
 		current,
 		loading,
 		ready:
+			!chartIntentPending &&
 			editorLoaded &&
 			pendingImport === null &&
 			reservedImport === null &&
 			inFlightImport === null,
-		origin: sessionChart?.origin ?? null
+		origin: committedOrigin
 	});
 };
 
@@ -193,15 +209,22 @@ const queueImport = (imp: PendingImport) => {
 	dispatch();
 };
 
-// Rebuilds the committed level's import for a fresh Editor instance: the
-// same notes/bpmNotes applyLevel dispatched. measureCount stays unset so
-// the scene derives it exactly as the original import did.
+// Rebuilds the committed level's import for a fresh Editor instance from
+// the LIVE draft: store.editorNotes is the scene's note map synced on every
+// edit and store.measureCount the live count, so reparsing the file would
+// silently drop unsaved edits and the edited measure count. bpmNotes are
+// file-derived and never user-edited, so they still come from the
+// committed level's dtx.
 const requeueChartImport = () => {
 	const level = sessionChart?.levels.find((l) => l.id === current);
 	const dtx = level?.dtx ?? get(store.currentDtxFile);
 	if (!dtx) return;
 	try {
-		pendingImport = { notes: dtx.parseNotes(), bpmNotes: dtx.parseBPMChanges() };
+		pendingImport = {
+			notes: Object.values(get(store.editorNotes)).flat(),
+			bpmNotes: dtx.parseBPMChanges(),
+			measureCount: get(store.measureCount)
+		};
 	} catch (error) {
 		console.error('[editorSession] could not rebuild the chart import:', error);
 	}
@@ -225,6 +248,7 @@ const handleEditorLoaded = (scene?: object) => {
 	if (
 		freshInstance &&
 		!loading &&
+		!chartIntentPending &&
 		pendingImport === null &&
 		reservedImport === null &&
 		sessionChart !== null &&
@@ -279,6 +303,11 @@ const applyLevel = (level: ChartLevel, dtx: DTXFile) => {
 	store.currentDifficulty.set(level.label);
 	store.currentSoundChip.set(chips);
 	current = level.id;
+	// The chart's provenance commits with its stores: a load that fails or
+	// is superseded before this point leaves committedOrigin on the chart
+	// that is still live.
+	committedOrigin = sessionChart?.origin ?? null;
+	chartIntentPending = false;
 	queueImport({ notes, bpmNotes });
 };
 
@@ -295,6 +324,9 @@ const applyLoaded = async (level: ChartLevel, seq: number): Promise<void> => {
 	} catch (error) {
 		if (seq !== loadSeq) return;
 		loading = false;
+		// This load's intent evaporated with it: the outgoing chart is still
+		// committed, so rehydration/readiness may resume for it.
+		chartIntentPending = false;
 		publish();
 		throw error;
 	}
@@ -320,6 +352,9 @@ const connect = (): (() => void) => {
 		pendingImport = null;
 		reservedImport = null;
 		loading = false;
+		// The intent died with the connection that carried it: a later mount
+		// may rehydrate the retained chart again.
+		chartIntentPending = false;
 		if (connections === 0) {
 			// No shell remains: the Editor handshake is gone with the last
 			// connection — an emitted import can never be acknowledged, so it
@@ -347,6 +382,10 @@ const open = async (chart: EditorChart): Promise<void> => {
 		throw new Error('Cannot open a chart with no levels');
 	}
 	const seq = ++loadSeq;
+	// The incoming chart's own load window is intent too: until applyLevel
+	// commits, a fresh Editor instance must not rehydrate the outgoing
+	// chart's draft into edits this load will overwrite.
+	chartIntentPending = true;
 	sessionChart = {
 		levels: chart.levels,
 		simfileId: chart.simfileId ?? null,
@@ -366,6 +405,7 @@ const switchDifficulty = async (id: string): Promise<void> => {
 		throw new Error(`Unknown level id: ${id}`);
 	}
 	const seq = ++loadSeq;
+	chartIntentPending = true;
 	loading = true;
 	publish();
 	await applyLoaded(level, seq);
@@ -378,6 +418,8 @@ const reset = (dtx?: DTXFile, difficulty?: string | null): void => {
 	levels = [];
 	current = null;
 	loading = false;
+	committedOrigin = null;
+	chartIntentPending = false;
 	store.currentSimfileID.set(null);
 	store.currentSimfile.set(null);
 	store.currentDtxFile.set(dtx ?? null);
@@ -399,6 +441,28 @@ const setSoundChips = (chips: SoundChip[]): void => {
 	store.currentSoundChip.set(chips);
 };
 
+// A shell calls this before starting the async work that precedes
+// open()/reset() — the web page ahead of its remote fetch or file decode —
+// so the session knows a different chart is coming while that work runs.
+// Without it a fresh Editor instance could rehydrate the outgoing chart
+// and mark it ready, letting the user edit notes the incoming load will
+// overwrite. open/switchDifficulty raise the same flag for their own
+// load; it clears on commit, failure, reset, cancel, or disconnect.
+const noteChartIntent = (): void => {
+	if (chartIntentPending) return;
+	chartIntentPending = true;
+	publish();
+};
+
+// Cancels an intent whose replacement will never arrive — e.g. a file
+// import that failed to decode or parse before open() was reached. Must
+// not be called for a superseded intent: the newer one owns the flag.
+const cancelChartIntent = (): void => {
+	if (!chartIntentPending) return;
+	chartIntentPending = false;
+	publish();
+};
+
 export const editorSession: {
 	state: Readable<EditorSessionState>;
 	connect(): () => void;
@@ -406,11 +470,15 @@ export const editorSession: {
 	switchDifficulty(id: string): Promise<void>;
 	reset(dtx?: DTXFile, difficulty?: string | null): void;
 	setSoundChips(chips: SoundChip[]): void;
+	noteChartIntent(): void;
+	cancelChartIntent(): void;
 } = {
 	state,
 	connect,
 	open,
 	switchDifficulty,
 	reset,
-	setSoundChips
+	setSoundChips,
+	noteChartIntent,
+	cancelChartIntent
 };

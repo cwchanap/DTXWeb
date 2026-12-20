@@ -23,25 +23,25 @@
 	import EditorContextBar from './editor/EditorContextBar.svelte';
 	import EditorDock from './editor/EditorDock.svelte';
 	import TransportBar from './editor/TransportBar.svelte';
-	import { type Editor, Preloader, EventBus, EventType } from '@dtx/common/game';
+	import { Preloader, EventBus, EventType } from '@dtx/common/game';
 	import { DesktopEditorScene } from '../scenes/DesktopEditorScene';
 	import { DesktopPreview } from '../scenes/DesktopPreview';
-	import { DTXFile, type LaneMeasureNote, SimFile, setFileProvider, store } from '@dtx/common';
+	import {
+		DTXFile,
+		SimFile,
+		editorSession,
+		getFileProvider,
+		setFileProvider,
+		store
+	} from '@dtx/common';
 	import { DesktopFileProvider } from '../services/desktopFileProvider';
 	import { desktopHost } from '../services/desktopHost';
-	import { isWindowsPath, toBlobPart } from '../utils/fileUtils';
+	import { isWindowsPath } from '../utils/fileUtils';
 	import { editorMappingStore } from '../stores/editorMappingStore';
 	import { workspaceStore } from '../stores/workspaceStore';
 
-	interface ChartFile {
-		name: string;
-		path: string;
-	}
-
-	interface ChartImport {
-		notes: LaneMeasureNote[];
-		bpmNotes: Record<string, number>;
-	}
+	// Top-level alias: $-subscription needs a plain identifier, not editorSession.state.
+	const sessionState = editorSession.state;
 
 	interface Props {
 		simFileId?: string;
@@ -60,17 +60,11 @@
 	const overlayDock = $derived(windowWidth < minChartWidth + SIDEBAR_WIDTH_DEFAULT);
 	let isSidebarCollapsed = $derived(overlayDock);
 	let currentSongName = $state<string | null>(null);
-	let dtxFiles = $state<ChartFile[]>([]);
 	let selectedDtx = $state('');
-	let loadedDtx = '';
-	let loadVersion = 0;
-	let loadingChart = $state(false);
-	let readyEditor = $state.raw<Editor | null>(null);
-	let pendingImport: ChartImport | null = null;
-	// Editor instance parked while its NOTE_IMPORT restart is in flight; restored
-	// if the import fails validation (Editor reports instead of restarting).
-	let editorAwaitingReload: Editor | null = null;
-	const isEditorReady = $derived(readyEditor !== null && !loadingChart);
+	// Set in onMount, cleared in its cleanup; guards the shell's own awaits so
+	// an unmounted shell never calls open or writes chartLoadError.
+	let mounted = false;
+	const isEditorReady = $derived($sessionState.ready && !$sessionState.loading);
 
 	const SIDEBAR_WIDTH_STORAGE_KEY = 'desktop_editor_sidebar_width';
 	const storedSidebarWidth = localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
@@ -181,12 +175,6 @@
 
 	// Validation error handler
 	const handleValidationError = (message: string) => {
-		// A failed NOTE_IMPORT never restarts the Editor, so EDITOR_LOADED never
-		// fires; restore the parked editor or Play/Zoom stay disabled forever.
-		if (editorAwaitingReload) {
-			readyEditor = editorAwaitingReload;
-			editorAwaitingReload = null;
-		}
 		validationError = message;
 		// Auto-hide error after 5 seconds
 		if (validationErrorTimeout !== null) {
@@ -199,7 +187,10 @@
 	};
 
 	onMount(() => {
-		let mounted = true;
+		// Connect before any await so an unmount during the first load still
+		// bumps the session's sequence and drops the late open().
+		const disconnect = editorSession.connect();
+		mounted = true;
 		// Set up validation error event listener
 		EventBus.on(EventType.VALIDATION_ERROR, handleValidationError);
 
@@ -233,14 +224,7 @@
 				blank.comment = '';
 				blank.bpm = 120;
 				blank.level = 1;
-				store.currentSimfileID.set(null);
-				store.currentSimfile.set(null);
-				store.currentDifficulty.set(null);
-				store.currentDtxFile.set(blank);
-				store.editorNotes.set({});
-				store.currentSoundChip.set([]);
-				store.measureCount.set(10);
-				store.isPreviewing.set(false);
+				editorSession.reset(blank);
 
 				if (folderPath && folderPath !== '""') {
 					await loadChartFromPath(folderPath);
@@ -268,8 +252,6 @@
 						}
 					};
 
-					// Phaser's game-ready event precedes the Editor's NOTE_IMPORT listener.
-					EventBus.on(EventType.EDITOR_LOADED, handleEditorLoaded);
 					game = new Phaser.Game(gameConfig);
 					isGameInitialized = true;
 				} else {
@@ -290,9 +272,8 @@
 
 		// Return cleanup function
 		return () => {
+			disconnect();
 			mounted = false;
-			loadVersion++;
-			EventBus.off(EventType.EDITOR_LOADED, handleEditorLoaded);
 			store.isPreviewing.set(false);
 			EventBus.off(EventType.VALIDATION_ERROR, handleValidationError);
 			if (validationErrorTimeout !== null) {
@@ -338,135 +319,84 @@
 		};
 	});
 
-	const joinFolderPath = (folderPath: string, fileName: string): string => {
-		// Only real Windows path syntax (drive/UNC) selects '\' — a literal
-		// backslash inside a POSIX folder name must be preserved.
-		const windows = isWindowsPath(folderPath);
-		const separator = windows ? '\\' : '/';
-		const trimmed = folderPath.replace(windows ? /[/\\]+$/ : /\/+$/, '');
-		return `${trimmed}${separator}${fileName}`;
-	};
-
-	// NOTE_IMPORT restarts the Editor and temporarily removes its listeners. Consume
-	// the pending chart once and wait for the redraw before enabling playback.
-	const importWhenReady = () => {
-		if (!readyEditor || !pendingImport) return;
-		const editor = readyEditor;
-		const { notes, bpmNotes } = pendingImport;
-		pendingImport = null;
-		editorAwaitingReload = editor;
-		readyEditor = null;
-		EventBus.emit(EventType.NOTE_IMPORT, notes, bpmNotes);
-		// A paused Preview still has the previous difficulty's lanes and timing.
-		editor.setDirty(true);
-	};
-
-	const handleEditorLoaded = (editor: Editor) => {
-		editorAwaitingReload = null;
-		readyEditor = editor;
-		importWhenReady();
-	};
-
-	const readSetDef = async (folderPath: string, name: string): Promise<SimFile | null> => {
-		try {
-			const result = await desktopHost.readFile(joinFolderPath(folderPath, name));
-			if (result.error && name === 'SET.def') return readSetDef(folderPath, 'set.def');
-			if (result.error) return null;
-			const file = new File([toBlobPart(result.content)], name, { type: 'text/plain' });
-			const simfile = new SimFile([file]);
-			await simfile.parseHeader(file);
-			return simfile;
-		} catch (error) {
-			// A missing or malformed SET.def must not block a playable DTX.
-			console.warn('Error reading SET.def file:', error);
-			return null;
-		}
-	};
-
 	const loadChartFromPath = async (folderPath: string) => {
-		const version = ++loadVersion;
 		try {
 			const { files, error } = await desktopHost.listFiles<{
 				files: Array<{ fileName: string }>;
 				error?: string;
 			}>(folderPath);
-			if (version !== loadVersion) return;
+			if (!mounted) return;
 			if (error) {
 				chartLoadError = `Could not load chart files: ${error}`;
 				return;
 			}
 
+			// SET.def is read only when the listing names it (any case); a
+			// missing, unreadable or unparseable one leaves simfile null and
+			// never blocks loading the DTX files.
+			let simfile: SimFile | null = null;
 			const setDef = files.find(({ fileName }) => fileName.toLowerCase() === 'set.def');
-			const simfile = await readSetDef(folderPath, setDef?.fileName ?? 'SET.def');
-			if (version !== loadVersion) return;
-			store.currentSimfile.set(simfile);
+			if (setDef) {
+				try {
+					const file = await getFileProvider().getFile(null, setDef.fileName);
+					if (file) {
+						const parsed = new SimFile([file]);
+						await parsed.parseHeader(file);
+						simfile = parsed;
+					}
+				} catch (error) {
+					console.warn('Error reading SET.def file:', error);
+				}
+			}
+			if (!mounted) return;
 
-			dtxFiles = files
-				.filter(({ fileName }) => /\.dtx$/i.test(fileName))
-				.map(({ fileName }) => ({
-					name: fileName,
-					path: joinFolderPath(folderPath, fileName)
-				}));
-			if (!dtxFiles.length) {
+			// Order the .dtx files by the existing priority list; unlisted
+			// names keep their listing order behind the known difficulties.
+			const priority = ['real.dtx', 'mas.dtx', 'ext.dtx', 'adv.dtx', 'bas.dtx', 'nov.dtx'];
+			const rank = (fileName: string) => {
+				const index = priority.indexOf(fileName.toLowerCase());
+				return index === -1 ? priority.length : index;
+			};
+			const names = files
+				.map(({ fileName }) => fileName)
+				.filter((fileName) => /\.dtx$/i.test(fileName))
+				.sort((a, b) => rank(a) - rank(b));
+			if (!names.length) {
 				if (simFileId) chartLoadError = 'No DTX files found in the song folder.';
 				return;
 			}
 
-			// Compare case-insensitively, but keep the exact filename for both IPC and the selector.
-			const priority = ['real.dtx', 'mas.dtx', 'ext.dtx', 'adv.dtx', 'bas.dtx', 'nov.dtx'];
-			const first =
-				priority
-					.map((name) => dtxFiles.find((file) => file.name.toLowerCase() === name))
-					.find((file) => file !== undefined) ?? dtxFiles[0];
-			await loadDifficulty(first);
+			const levels = names.map((name) => ({
+				id: name,
+				label: name.replace(/\.dtx$/i, ''),
+				fileName: name
+			}));
+			// The session opens levels[0] first, which is the priority pick.
+			selectedDtx = names[0];
+			chartLoadError = null;
+			try {
+				await editorSession.open({ simfile, levels, localSamplePaths: true });
+			} catch (error) {
+				chartLoadError = `Could not load ${names[0]}: ${error}`;
+			}
 		} catch (error) {
-			if (version !== loadVersion) return;
+			if (!mounted) return;
 			console.error('Error loading chart from path:', error);
 			chartLoadError = `Could not load chart files: ${error}`;
 		}
 	};
 
-	const loadDifficulty = async (file: ChartFile) => {
-		const version = ++loadVersion;
-		loadingChart = true;
-		selectedDtx = file.name;
+	const switchChartDifficulty = async (name: string) => {
+		selectedDtx = name;
 		chartLoadError = null;
 		try {
-			const result = await desktopHost.readFile(file.path);
-			if (version !== loadVersion) return;
-			if (result.error) throw new Error(result.error);
-
-			// Native text results are already decoded, including Shift-JIS charts.
-			const text =
-				typeof result.content === 'string'
-					? result.content
-					: new TextDecoder().decode(result.content);
-			const dtx = new DTXFile(text);
-			await dtx.parse();
-			if (version !== loadVersion) return;
-			dtx.bpm ||= 120;
-			const chips = dtx.parseSoundChips({ localPaths: true });
-			pendingImport = { notes: dtx.parseNotes(), bpmNotes: dtx.parseBPMChanges() };
-			loadedDtx = file.name;
-			store.currentDifficulty.set(file.name.replace(/\.dtx$/i, ''));
-			store.currentDtxFile.set(dtx);
-			store.currentSoundChip.set(chips);
-			importWhenReady();
+			await editorSession.switchDifficulty(name);
 		} catch (error) {
-			if (version !== loadVersion) return;
-			selectedDtx = loadedDtx;
-			chartLoadError = `Could not load ${file.name}: ${error}`;
-		} finally {
-			if (version === loadVersion) loadingChart = false;
+			chartLoadError = `Could not load ${name}: ${error}`;
+			// Roll the picker back to the chart the session still has open;
+			// the value prop must change for the DOM <select> to follow.
+			selectedDtx = $sessionState.current ?? selectedDtx;
 		}
-	};
-
-	const switchChartDifficulty = async (name: string) => {
-		const file = dtxFiles.find((file) => file.name === name);
-		if (!file) return;
-		EventBus.emit(EventType.STOP_PREVIEW);
-		store.isPreviewing.set(false);
-		await loadDifficulty(file);
 	};
 </script>
 
@@ -476,7 +406,7 @@
 	<EditorContextBar
 		songName={currentSongName}
 		{simFileId}
-		difficulties={dtxFiles}
+		difficulties={$sessionState.levels.map((level) => ({ name: level.id }))}
 		currentDtx={selectedDtx}
 		onBack={handleBackToWorkspace}
 		onSwitchDifficulty={switchChartDifficulty}

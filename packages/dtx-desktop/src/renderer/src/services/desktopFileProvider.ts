@@ -76,13 +76,19 @@ export class DesktopFileProvider implements IFileProvider {
 				return undefined;
 			}
 
-			// Convert file content to File object
+			// Convert file content to File object. new File([blob], name) would
+			// drop the Blob's type; string content is decoded text, so declare
+			// UTF-8 for DTXFile's charset check.
 			const content =
 				result.content instanceof Uint8Array
 					? this.copyToArrayBuffer(result.content)
 					: result.content;
-			const blob = new Blob([content], { type: this.getFileType(fileName) });
-			const file = new File([blob], fileName);
+			const file = new File([content], fileName, {
+				type:
+					typeof content === 'string'
+						? 'text/plain;charset=utf-8'
+						: this.getFileType(fileName)
+			});
 
 			// Cache the file
 			this.fileCache.set(key, file);

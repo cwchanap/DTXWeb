@@ -166,6 +166,28 @@ describe('DesktopFileProvider', () => {
 			expect(file?.name).toBe('chart.dtx');
 		});
 
+		it('marks string content as UTF-8 text so charset detection applies', async () => {
+			provider.setWorkspaceRoot('/workspace');
+			host.readFile.mockResolvedValue({
+				error: null,
+				content: 'dtx content'
+			});
+
+			const file = await provider.getFile('sim1', 'chart.dtx');
+			expect(file?.type).toBe('text/plain;charset=utf-8');
+		});
+
+		it('keeps the extension MIME type for binary content', async () => {
+			provider.setWorkspaceRoot('/workspace');
+			host.readFile.mockResolvedValue({
+				error: null,
+				content: new Uint8Array([1, 2, 3])
+			});
+
+			const file = await provider.getFile('sim1', 'audio.wav');
+			expect(file?.type).toBe('audio/wav');
+		});
+
 		it('caches files after first fetch', async () => {
 			provider.setWorkspaceRoot('/workspace');
 			host.readFile.mockResolvedValue({

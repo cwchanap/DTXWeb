@@ -4,24 +4,78 @@
  * contributing to statement/line coverage of +page.svelte.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/svelte';
+import { render } from '@testing-library/svelte';
+import type { EditorSessionState } from '@dtx/common';
 
-const { mockHighestDtx, mockSimfile, mockSoundChipInstances } = vi.hoisted(() => {
+const {
+	mockHighestDtx,
+	mockEasyDtx,
+	mockSimfile,
+	editorSessionMock,
+	sessionStateStore,
+	mockLibState,
+	disconnectMock
+} = vi.hoisted(() => {
 	const mockHighestDtx = {
+		getFileName: () => 'mas.dtx',
+		parseNotes: () => [],
+		parseBPMChanges: () => ({}),
+		parseSoundChips: vi.fn().mockReturnValue([])
+	};
+	const mockEasyDtx = {
+		getFileName: () => 'bas.dtx',
 		parseNotes: () => [],
 		parseBPMChanges: () => ({}),
 		parseSoundChips: vi.fn().mockReturnValue([])
 	};
 	const mockSimfile = {
 		getHighestLevel: () => mockHighestDtx,
-		levels: { 25: { label: 'Basic', file: mockHighestDtx } }
+		levels: {
+			5: { label: 'Easy', file: mockEasyDtx, objectKey: 'chart-sim/easy.dtx' },
+			25: { label: 'Basic', file: mockHighestDtx, objectKey: 'chart-sim/song/mas.dtx' }
+		}
 	};
-	const mockSoundChipInstances: Array<{
-		fileName: string;
-		fetchRemote: ReturnType<typeof vi.fn>;
-		file: File | undefined;
-	}> = [];
-	return { mockHighestDtx, mockSimfile, mockSoundChipInstances };
+	const sessionStateInitial: EditorSessionState = {
+		levels: [],
+		current: null,
+		loading: false,
+		ready: false
+	};
+	const makeWritable = <T>(initial: T) => {
+		let value = initial;
+		const listeners = new Set<(v: T) => void>();
+		return {
+			subscribe(run: (v: T) => void) {
+				listeners.add(run);
+				run(value);
+				return () => listeners.delete(run);
+			},
+			set(v: T) {
+				value = v;
+				for (const listener of listeners) listener(v);
+			}
+		};
+	};
+	const sessionStateStore = makeWritable<EditorSessionState>(sessionStateInitial);
+	const disconnectMock = vi.fn();
+	const editorSessionMock = {
+		state: sessionStateStore,
+		connect: vi.fn(() => disconnectMock),
+		open: vi.fn(() => Promise.resolve()),
+		switchDifficulty: vi.fn(() => Promise.resolve()),
+		reset: vi.fn(),
+		setSoundChips: vi.fn()
+	};
+	const mockLibState: { currentSimfile: unknown } = { currentSimfile: null };
+	return {
+		mockHighestDtx,
+		mockEasyDtx,
+		mockSimfile,
+		editorSessionMock,
+		sessionStateStore,
+		mockLibState,
+		disconnectMock
+	};
 });
 
 vi.mock('@dtx/common/game', () => ({
@@ -49,25 +103,12 @@ vi.mock('@dtx/common', () => ({
 		// ponytail: vitest 4+ constructable-mock rule — `new DTXFile()`
 		Object.assign(this, {});
 	}),
-	SoundChip: vi.fn().mockImplementation(function (
-		this: { fileName: string; fetchRemote: ReturnType<typeof vi.fn>; file: File | undefined },
-		_label: string,
-		_id: number,
-		_volume: number,
-		_position: number,
-		fileName: string
-	) {
-		this.fileName = fileName;
-		this.fetchRemote = vi.fn().mockResolvedValue(undefined);
-		this.file = undefined;
-		mockSoundChipInstances.push(this);
-	}),
 	SimFile: {
 		parseFromRemoteURLWithMetadata: vi.fn().mockResolvedValue(mockSimfile),
 		parseFromRemoteURL: vi.fn().mockResolvedValue(mockSimfile)
 	},
 	decodeFileWithEncodingDetection: vi.fn(),
-	setFileProvider: vi.fn()
+	editorSession: editorSessionMock
 }));
 
 vi.mock('@dtx/common/components', () => ({
@@ -85,7 +126,13 @@ vi.mock('$lib/store', () => {
 	return {
 		default: {
 			currentDtxFile: ms(),
-			currentSimfile: ms(),
+			currentSimfile: {
+				subscribe: vi.fn((run: (v: unknown) => void) => {
+					run(mockLibState.currentSimfile);
+					return () => {};
+				}),
+				set: vi.fn()
+			},
 			editorNotes: ms(),
 			isPreviewing: ms(false),
 			measureCount: ms(),
@@ -131,12 +178,6 @@ vi.mock('$lib/services/soundLibrary', () => ({
 	}
 }));
 
-vi.mock('@dtx/common/services/fileManager', () => ({
-	generateKey: vi.fn().mockReturnValue('file-key'),
-	setFile: vi.fn(),
-	getFile: vi.fn().mockReturnValue(undefined)
-}));
-
 vi.mock('$lib/services/workspaceService', () => ({
 	workspaceService: {
 		getWorkspaces: vi.fn().mockReturnValue([]),
@@ -177,26 +218,30 @@ vi.mock('$lib/components/editor/modals/NewFileModal.svelte', () => ({
 }));
 
 import EditorPage from './+page.svelte';
-import store from '$lib/store';
 import { workspaceService } from '$lib/services/workspaceService';
 import toastStore from '$lib/toaster';
 import { get } from 'svelte/store';
 import { SoundLibrary } from '$lib/services/soundLibrary';
+import { editorSession } from '@dtx/common';
 import { EventBus, EventType } from '@dtx/common/game';
 import EditorNavigationModule from '$lib/components/editor/EditorNavigation.svelte';
+import EditorTabsModule from '$lib/components/editor/EditorTabs.svelte';
 import SoundLibraryModalModule from '$lib/components/editor/modals/SoundLibraryModal.svelte';
 import DifficultyModalModule from '$lib/components/editor/modals/DifficultyModal.svelte';
-import DTXSwitcherModalModule from '$lib/components/editor/modals/DTXSwitcherModal.svelte';
 import WorkspaceManagerModalModule from '$lib/components/editor/modals/WorkspaceManagerModal.svelte';
 import NewFileModalModule from '$lib/components/editor/modals/NewFileModal.svelte';
 import MainModule from '@dtx/common/game';
 
 const defaultData = { simfileID: null, metadata: null };
 
+const resetSessionState = () =>
+	sessionStateStore.set({ levels: [], current: null, loading: false, ready: false });
+
 describe('Editor Page render', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		mockSoundChipInstances.length = 0;
+		mockLibState.currentSimfile = null;
+		resetSessionState();
 	});
 
 	afterEach(() => {
@@ -220,11 +265,36 @@ describe('Editor Page render', () => {
 		expect(container).toBeTruthy();
 	});
 
-	it('sets simfileID from data on initialization', async () => {
-		const data = { simfileID: 'simfile-abc', metadata: { title: 'Song', levels: {} } };
+	it('connects the session and opens the remote chart with slot-keyed levels', async () => {
+		const data = {
+			simfileID: 'chart-sim',
+			metadata: { title: 'Song', levels: {} }
+		};
 		render(EditorPage, { props: { data } });
-		// Component calls store.currentSimfileID.set(data.simfileID) in onMount
-		expect(store.currentSimfileID.set).toHaveBeenCalledWith('simfile-abc');
+
+		expect(editorSession.connect).toHaveBeenCalled();
+		await vi.waitFor(() => {
+			expect(editorSession.open).toHaveBeenCalledWith({
+				simfileId: 'chart-sim',
+				simfile: mockSimfile,
+				levels: [
+					{
+						id: '25',
+						label: 'Basic',
+						fileName: 'mas.dtx',
+						dtx: mockHighestDtx,
+						sampleDir: 'song'
+					},
+					{
+						id: '5',
+						label: 'Easy',
+						fileName: 'bas.dtx',
+						dtx: mockEasyDtx,
+						sampleDir: undefined
+					}
+				]
+			});
+		});
 	});
 
 	it('does not call importFolder on initial render', () => {
@@ -248,53 +318,12 @@ describe('Editor Page render', () => {
 describe('Editor Page – EventBus callback handlers', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		mockSoundChipInstances.length = 0;
+		mockLibState.currentSimfile = null;
+		resetSessionState();
 	});
 
 	afterEach(() => {
 		vi.restoreAllMocks();
-	});
-
-	it('handleSceneReady sets isEditorReady via SCENE_READY EventBus callback', async () => {
-		const { EventBus } = await import('@dtx/common/game');
-		render(EditorPage, { props: { data: defaultData } });
-
-		// Find the SCENE_READY callback registered by onMount
-		const { EventType } = await import('@dtx/common/game');
-		const sceneReadyCall = vi
-			.mocked(EventBus.on)
-			.mock.calls.find((call) => call[0] === EventType.SCENE_READY);
-		expect(sceneReadyCall).toBeDefined();
-
-		// Invoke the callback – exercises handleSceneReady body
-		const handleSceneReady = sceneReadyCall![1] as () => void;
-		expect(() => handleSceneReady()).not.toThrow();
-	});
-
-	it('handleEditorLoaded sets isEditorReady via EDITOR_LOADED EventBus callback', async () => {
-		const { EventBus, EventType } = await import('@dtx/common/game');
-		render(EditorPage, { props: { data: defaultData } });
-
-		const editorLoadedCall = vi
-			.mocked(EventBus.on)
-			.mock.calls.find((call) => call[0] === EventType.EDITOR_LOADED);
-		expect(editorLoadedCall).toBeDefined();
-
-		const handleEditorLoaded = editorLoadedCall![1] as () => void;
-		expect(() => handleEditorLoaded()).not.toThrow();
-	});
-
-	it('handleNoteImport clears isEditorReady via NOTE_IMPORT EventBus callback', async () => {
-		const { EventBus, EventType } = await import('@dtx/common/game');
-		render(EditorPage, { props: { data: defaultData } });
-
-		const noteImportCall = vi
-			.mocked(EventBus.on)
-			.mock.calls.find((call) => call[0] === EventType.NOTE_IMPORT);
-		expect(noteImportCall).toBeDefined();
-
-		const handleNoteImport = noteImportCall![1] as () => void;
-		expect(() => handleNoteImport()).not.toThrow();
 	});
 
 	it('handleValidationError shows toast via VALIDATION_ERROR EventBus callback', async () => {
@@ -317,7 +346,8 @@ describe('Editor Page – EventBus callback handlers', () => {
 describe('Editor Page – onMount path variations', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		mockSoundChipInstances.length = 0;
+		mockLibState.currentSimfile = null;
+		resetSessionState();
 	});
 
 	afterEach(() => {
@@ -340,7 +370,8 @@ describe('Editor Page – onMount path variations', () => {
 		// Workspace lookup ran
 		expect(workspaceService.getCurrentWorkspace).toHaveBeenCalled();
 		// Early return before the new-file initialization path
-		expect(store.currentDtxFile.set).not.toHaveBeenCalled();
+		expect(editorSession.reset).not.toHaveBeenCalled();
+		expect(editorSession.open).not.toHaveBeenCalled();
 	});
 
 	it('loads simfile from remote when simfileID and metadata are provided', async () => {
@@ -365,7 +396,7 @@ describe('Editor Page – onMount path variations', () => {
 		});
 	});
 
-	it('falls back to newFile when simfile loading fails', async () => {
+	it('shows a toast and resets once when simfile loading fails', async () => {
 		const { SimFile } = await import('@dtx/common');
 		vi.mocked(SimFile.parseFromRemoteURLWithMetadata).mockRejectedValueOnce(
 			new Error('Network error')
@@ -379,8 +410,40 @@ describe('Editor Page – onMount path variations', () => {
 		render(EditorPage, { props: { data } });
 
 		await vi.waitFor(() => {
-			expect(store.currentDifficulty.set).toHaveBeenCalledWith('New Chart');
+			expect(editorSession.reset).toHaveBeenCalledWith(expect.anything(), 'New Chart');
 		});
+		expect(editorSession.reset).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(toastStore.error)).toHaveBeenCalledWith({
+			title: 'Failed to load chart',
+			duration: 3000
+		});
+		expect(editorSession.open).not.toHaveBeenCalled();
+	});
+
+	it('does not toast, reset or open when unmounted during the simfile preload', async () => {
+		const { SimFile } = await import('@dtx/common');
+		let rejectPreload!: (reason?: unknown) => void;
+		vi.mocked(SimFile.parseFromRemoteURLWithMetadata).mockReturnValueOnce(
+			new Promise<never>((_, reject) => {
+				rejectPreload = reject;
+			})
+		);
+
+		const data = {
+			simfileID: 'pending-sim',
+			metadata: { title: 'Song', levels: {} }
+		};
+		const { unmount } = render(EditorPage, { props: { data } });
+
+		unmount();
+		expect(disconnectMock).toHaveBeenCalled();
+
+		rejectPreload(new Error('preload failed after unmount'));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(vi.mocked(toastStore.error)).not.toHaveBeenCalled();
+		expect(editorSession.open).not.toHaveBeenCalled();
+		expect(editorSession.reset).not.toHaveBeenCalled();
 	});
 });
 
@@ -394,7 +457,8 @@ function getLastMockProps<T>(mockFn: ReturnType<typeof vi.fn>): T | undefined {
 describe('Editor Page – functions via EditorNavigation props', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		mockSoundChipInstances.length = 0;
+		mockLibState.currentSimfile = null;
+		resetSessionState();
 	});
 
 	afterEach(() => {
@@ -481,23 +545,25 @@ describe('Editor Page – functions via EditorNavigation props', () => {
 		});
 	});
 
-	it('onNewFile prop creates a new file when no editor scene is dirty', () => {
+	it('onNewFile prop resets through editorSession when no editor scene is dirty', () => {
 		render(EditorPage, { props: { data: defaultData } });
-		vi.mocked(store.currentDifficulty.set).mockClear();
+		// onMount already reset once for the empty workspace; scope to the click.
+		vi.mocked(editorSession.reset).mockClear();
 
 		const navProps = getLastMockProps<Record<string, () => void>>(
 			vi.mocked(EditorNavigationModule)
 		);
 		expect(navProps?.onNewFile).toBeDefined();
 		navProps!.onNewFile();
-		expect(store.currentDifficulty.set).toHaveBeenCalledWith('New Chart');
+		expect(editorSession.reset).toHaveBeenCalledWith(expect.anything(), 'New Chart');
 	});
 });
 
 describe('Editor Page – SoundLibraryModal onImportResult callback', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		mockSoundChipInstances.length = 0;
+		mockLibState.currentSimfile = null;
+		resetSessionState();
 	});
 
 	afterEach(() => {
@@ -514,54 +580,98 @@ describe('Editor Page – SoundLibraryModal onImportResult callback', () => {
 	});
 });
 
-describe('Editor Page – DifficultyModal switchToLevel', () => {
+describe('Editor Page – DifficultyModal', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		mockSoundChipInstances.length = 0;
+		mockLibState.currentSimfile = null;
+		resetSessionState();
 	});
 
 	afterEach(() => {
-		// Reset get mock to null return so other tests are not affected
-		vi.mocked(get).mockReturnValue(null as never);
 		vi.restoreAllMocks();
 	});
 
-	it('switchToLevel returns early when get(store.currentSimfile) is null', async () => {
-		// get returns null by default → early return path (lines 355-360)
+	it('onSwitchLevel switches through editorSession and closes the modal', async () => {
 		render(EditorPage, { props: { data: defaultData } });
-		const diffProps = getLastMockProps<Record<string, (level: number) => Promise<void>>>(
-			vi.mocked(DifficultyModalModule)
+		const navProps = getLastMockProps<Record<string, () => void>>(
+			vi.mocked(EditorNavigationModule)
 		);
-		expect(diffProps?.onSwitchLevel).toBeDefined();
-		await expect(diffProps!.onSwitchLevel(99)).resolves.toBeUndefined();
-	});
+		navProps!.onShowDifficultyModal();
+		await vi.waitFor(() => {
+			expect(
+				getLastMockProps<Record<string, unknown>>(vi.mocked(DifficultyModalModule))?.show
+			).toBe(true);
+		});
 
-	it('switchToLevel runs full path when simfile has the level', async () => {
-		const mockFetchRemote = vi.fn().mockResolvedValue(undefined);
-		const mockChip = { fileName: 'kick.xa', fetchRemote: mockFetchRemote, file: undefined };
-		(mockHighestDtx.parseSoundChips as ReturnType<typeof vi.fn>).mockReturnValue([mockChip]);
-
-		// Make get return mockSimfile for all calls in this test
-		vi.mocked(get).mockReturnValue(mockSimfile as never);
-
-		render(EditorPage, { props: { data: defaultData } });
-		const diffProps = getLastMockProps<Record<string, (level: number) => Promise<void>>>(
-			vi.mocked(DifficultyModalModule)
-		);
-		expect(diffProps?.onSwitchLevel).toBeDefined();
+		const diffProps = getLastMockProps<{
+			onSwitchLevel: (level: number) => Promise<void>;
+		}>(vi.mocked(DifficultyModalModule));
 		await diffProps!.onSwitchLevel(25);
 
-		// fetchRemote should have been called for the sound chip
-		expect(mockFetchRemote).toHaveBeenCalled();
-		// store.currentDifficulty should have been set with the level label
-		expect(store.currentDifficulty.set).toHaveBeenCalledWith('Basic');
+		expect(editorSession.switchDifficulty).toHaveBeenCalledWith('25');
+		await vi.waitFor(() => {
+			expect(
+				getLastMockProps<Record<string, unknown>>(vi.mocked(DifficultyModalModule))?.show
+			).toBe(false);
+		});
+	});
+
+	it('passes session levels to the modal only for a remote chart', () => {
+		mockLibState.currentSimfile = { levels: { 25: {} } };
+		sessionStateStore.set({
+			levels: [
+				{ id: '25', label: 'Basic', fileName: 'mas.dtx' },
+				{ id: '5', label: 'Easy', fileName: 'bas.dtx' }
+			],
+			current: '25',
+			loading: false,
+			ready: true
+		});
+
+		render(EditorPage, { props: { data: defaultData } });
+
+		const diffProps = getLastMockProps<{ availableLevels: unknown }>(
+			vi.mocked(DifficultyModalModule)
+		);
+		expect(diffProps?.availableLevels).toEqual([
+			{ level: 25, label: 'Basic', isActive: true },
+			{ level: 5, label: 'Easy', isActive: false }
+		]);
+	});
+
+	it('passes empty levels for a non-remote chart', () => {
+		// A workspace SimFile carries no SET.def levels.
+		mockLibState.currentSimfile = { levels: {} };
+		sessionStateStore.set({
+			levels: [{ id: 'basic.dtx', label: 'basic', fileName: 'basic.dtx' }],
+			current: 'basic.dtx',
+			loading: false,
+			ready: true
+		});
+
+		render(EditorPage, { props: { data: defaultData } });
+
+		const diffProps = getLastMockProps<{ availableLevels: unknown }>(
+			vi.mocked(DifficultyModalModule)
+		);
+		expect(diffProps?.availableLevels).toEqual([]);
+	});
+
+	it('derives isEditorReady from session ready and loading', () => {
+		sessionStateStore.set({ levels: [], current: null, loading: false, ready: true });
+
+		render(EditorPage, { props: { data: defaultData } });
+
+		const tabsProps = getLastMockProps<{ isEditorReady: boolean }>(vi.mocked(EditorTabsModule));
+		expect(tabsProps?.isEditorReady).toBe(true);
 	});
 });
 
 describe('Editor Page – refreshSoundLibraryLinks via onRefreshSoundLibraryLinks', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		mockSoundChipInstances.length = 0;
+		mockLibState.currentSimfile = null;
+		resetSessionState();
 	});
 
 	afterEach(() => {
@@ -570,16 +680,17 @@ describe('Editor Page – refreshSoundLibraryLinks via onRefreshSoundLibraryLink
 	});
 
 	it('returns early with "No sound chips" message when currentSoundChip is empty', async () => {
-		// get returns null → no sound chips → early return (lines 566-572)
+		// get returns null → no sound chips → early return
 		render(EditorPage, { props: { data: defaultData } });
 		const navProps = getLastMockProps<Record<string, () => Promise<void>>>(
 			vi.mocked(EditorNavigationModule)
 		);
 		expect(navProps?.onRefreshSoundLibraryLinks).toBeDefined();
 		await expect(navProps!.onRefreshSoundLibraryLinks()).resolves.toBeUndefined();
+		expect(editorSession.setSoundChips).not.toHaveBeenCalled();
 	});
 
-	it('matches chips found in SoundLibrary and updates the store', async () => {
+	it('matches chips found in SoundLibrary and publishes them through editorSession', async () => {
 		const mockChip = { fileName: 'kick.xa', file: undefined };
 		vi.mocked(get).mockReturnValue([mockChip] as never);
 		const mockFile = new File(['data'], 'kick.xa');
@@ -595,7 +706,7 @@ describe('Editor Page – refreshSoundLibraryLinks via onRefreshSoundLibraryLink
 		// chip.file should have been set from the library
 		expect(SoundLibrary.findByFileName).toHaveBeenCalledWith('kick.xa');
 		expect(SoundLibrary.toFile).toHaveBeenCalled();
-		expect(store.currentSoundChip.set).toHaveBeenCalled();
+		expect(editorSession.setSoundChips).toHaveBeenCalledWith([mockChip]);
 	});
 
 	it('tracks notFound chips when not in SoundLibrary', async () => {
@@ -611,7 +722,7 @@ describe('Editor Page – refreshSoundLibraryLinks via onRefreshSoundLibraryLink
 
 		// findByFileName called but nothing matched → notFound count incremented
 		expect(SoundLibrary.findByFileName).toHaveBeenCalledWith('missing.xa');
-		expect(store.currentSoundChip.set).toHaveBeenCalled();
+		expect(editorSession.setSoundChips).toHaveBeenCalledWith([mockChip]);
 	});
 
 	it('tracks notFound when SoundLibrary entry has no fileData (large in-memory file)', async () => {
@@ -630,74 +741,15 @@ describe('Editor Page – refreshSoundLibraryLinks via onRefreshSoundLibraryLink
 
 		// toFile returned null → chip not matched
 		expect(SoundLibrary.toFile).toHaveBeenCalled();
-		expect(store.currentSoundChip.set).toHaveBeenCalled();
-	});
-});
-
-describe('Editor Page – sound chip loading loop in onMount', () => {
-	beforeEach(() => {
-		vi.clearAllMocks();
-		mockSoundChipInstances.length = 0;
-	});
-
-	afterEach(() => {
-		vi.restoreAllMocks();
-	});
-
-	it('fetches remote files for each sound chip when loading simfile', async () => {
-		const mockFetchRemote = vi.fn().mockResolvedValue(undefined);
-		const mockChip = { fileName: 'snare.xa', fetchRemote: mockFetchRemote, file: undefined };
-		(mockHighestDtx.parseSoundChips as ReturnType<typeof vi.fn>).mockReturnValue([mockChip]);
-
-		const { SimFile } = await import('@dtx/common');
-		vi.mocked(SimFile.parseFromRemoteURLWithMetadata).mockResolvedValue(mockSimfile as never);
-
-		const data = {
-			simfileID: 'chip-sim-123',
-			metadata: {
-				title: 'Chip Song',
-				levels: { 25: { label: 'Basic', fileName: 'bas.dtx' } }
-			}
-		};
-
-		render(EditorPage, { props: { data } });
-
-		await vi.waitFor(() => {
-			expect(mockFetchRemote).toHaveBeenCalledWith('chip-sim-123', expect.any(String));
-		});
-	});
-
-	it('handles fetchRemote error gracefully without crashing', async () => {
-		const mockFetchRemote = vi.fn().mockRejectedValue(new Error('Remote fetch failed'));
-		const mockChip = { fileName: 'bass.xa', fetchRemote: mockFetchRemote, file: undefined };
-		(mockHighestDtx.parseSoundChips as ReturnType<typeof vi.fn>).mockReturnValue([mockChip]);
-
-		const { SimFile } = await import('@dtx/common');
-		vi.mocked(SimFile.parseFromRemoteURLWithMetadata).mockResolvedValue(mockSimfile as never);
-
-		const data = {
-			simfileID: 'chip-error-sim',
-			metadata: {
-				title: 'Error Song',
-				levels: { 25: { label: 'Basic', fileName: 'bas.dtx' } }
-			}
-		};
-
-		const { container } = render(EditorPage, { props: { data } });
-
-		// Wait for the async onMount to finish without throwing
-		await vi.waitFor(() => {
-			expect(mockFetchRemote).toHaveBeenCalled();
-		});
-
-		expect(container).toBeTruthy();
+		expect(editorSession.setSoundChips).toHaveBeenCalledWith([mockChip]);
 	});
 });
 
 describe('Editor Page – importFile and importFolder via EditorNavigation props', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		mockSoundChipInstances.length = 0;
+		mockLibState.currentSimfile = null;
+		resetSessionState();
 	});
 
 	afterEach(() => {
@@ -761,6 +813,8 @@ describe('Editor Page – importFile and importFolder via EditorNavigation props
 describe('Editor Page – switchToWorkspace via WorkspaceManagerModal prop', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mockLibState.currentSimfile = null;
+		resetSessionState();
 	});
 
 	afterEach(() => {
@@ -801,6 +855,8 @@ describe('Editor Page – switchToWorkspace via WorkspaceManagerModal prop', () 
 describe('Editor Page – currentActiveScene function via Main mock props', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mockLibState.currentSimfile = null;
+		resetSessionState();
 	});
 
 	afterEach(() => {
@@ -843,29 +899,11 @@ describe('Editor Page – currentActiveScene function via Main mock props', () =
 	});
 });
 
-describe('Editor Page – DTXSwitcherModal switchWorkspaceDTX prop', () => {
-	beforeEach(() => {
-		vi.clearAllMocks();
-	});
-
-	afterEach(() => {
-		vi.restoreAllMocks();
-	});
-
-	it('switchWorkspaceDTX resolves without error when phaserRef.scene is null', async () => {
-		render(EditorPage, { props: { data: defaultData } });
-		const dtxProps = getLastMockProps<Record<string, () => Promise<void>>>(
-			vi.mocked(DTXSwitcherModalModule)
-		);
-		expect(dtxProps?.onSwitchDTX).toBeDefined();
-		// phaserRef.scene is null → if condition is false → early return
-		await expect(dtxProps!.onSwitchDTX()).resolves.toBeUndefined();
-	});
-});
-
 describe('Editor Page – handleFolderImport callback', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mockLibState.currentSimfile = null;
+		resetSessionState();
 	});
 
 	afterEach(() => {
@@ -999,6 +1037,8 @@ describe('Editor Page – handleFolderImport callback', () => {
 describe('Editor Page – handleFileImport callback', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mockLibState.currentSimfile = null;
+		resetSessionState();
 	});
 
 	afterEach(() => {
@@ -1032,7 +1072,7 @@ describe('Editor Page – handleFileImport callback', () => {
 		expect(vi.mocked(decodeFileWithEncodingDetection)).not.toHaveBeenCalled();
 	});
 
-	it('processes imported DTX file successfully', async () => {
+	it('processes imported DTX file through editorSession.open', async () => {
 		const mockInput = {
 			type: '',
 			accept: '',
@@ -1084,12 +1124,18 @@ describe('Editor Page – handleFileImport callback', () => {
 			expect.any(Array),
 			expect.any(String)
 		);
-		expect(store.currentDifficulty.set).toHaveBeenLastCalledWith('Imported');
-		expect(vi.mocked(EventBus.emit)).toHaveBeenCalledWith(
-			EventType.NOTE_IMPORT,
-			expect.any(Array),
-			expect.any(Object)
-		);
+		await vi.waitFor(() => {
+			expect(editorSession.open).toHaveBeenCalledWith({
+				levels: [
+					expect.objectContaining({
+						id: 'test.dtx',
+						label: 'Imported',
+						fileName: 'test.dtx',
+						dtx: mockDtxInstance
+					})
+				]
+			});
+		});
 	});
 
 	it('shows import error modal when DTX file decoding fails', async () => {
@@ -1115,17 +1161,14 @@ describe('Editor Page – handleFileImport callback', () => {
 
 		const mockFile = new File(['content'], 'test.dtx');
 		const mockEvent = { target: { files: [mockFile] } } as unknown as Event;
-		// ponytail: vitest 4 keeps mock call history effects across mounted
-		// components from earlier tests — scope this assertion to the import act
-		vi.mocked(store.currentDifficulty.set).mockClear();
 		// Should not throw – error caught internally
 		await expect(
 			(mockInput.onchange as (e: Event) => Promise<void>)(mockEvent)
 		).resolves.toBeUndefined();
 
 		expect(vi.mocked(decodeFileWithEncodingDetection)).toHaveBeenCalled();
-		// error path: difficulty was never set to 'Imported'
-		expect(store.currentDifficulty.set).not.toHaveBeenLastCalledWith('Imported');
+		// error path: no chart was opened
+		expect(editorSession.open).not.toHaveBeenCalled();
 	});
 });
 
@@ -1138,6 +1181,8 @@ describe('Editor Page – newFile and createNewFile branches', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mockLibState.currentSimfile = null;
+		resetSessionState();
 	});
 
 	afterEach(() => {
@@ -1175,12 +1220,13 @@ describe('Editor Page – newFile and createNewFile branches', () => {
 	it('shows NewFileModal instead of discarding a dirty editor', async () => {
 		render(EditorPage, { props: { data: defaultData } });
 		const editorScene = attachEditorScene(true);
-		vi.mocked(store.currentDtxFile.set).mockClear();
+		// onMount already reset once for the empty workspace; scope to the click.
+		vi.mocked(editorSession.reset).mockClear();
 
 		navigationProps().onNewFile();
 
 		expect(editorScene.getDirty).toHaveBeenCalled();
-		expect(store.currentDtxFile.set).not.toHaveBeenCalled();
+		expect(editorSession.reset).not.toHaveBeenCalled();
 		await vi.waitFor(() => {
 			const newFileProps = getLastMockProps<Record<string, unknown>>(
 				vi.mocked(NewFileModalModule)
@@ -1192,18 +1238,19 @@ describe('Editor Page – newFile and createNewFile branches', () => {
 	it('creates a new file immediately when the editor is clean', () => {
 		render(EditorPage, { props: { data: defaultData } });
 		const editorScene = attachEditorScene(false);
-		vi.mocked(store.currentDtxFile.set).mockClear();
+		// onMount already reset once for the empty workspace; scope to the click.
+		vi.mocked(editorSession.reset).mockClear();
 
 		navigationProps().onNewFile();
 
 		expect(editorScene.getDirty).toHaveBeenCalled();
-		expect(store.currentDtxFile.set).toHaveBeenCalled();
-		expect(editorScene.setDirty).toHaveBeenCalledWith(false);
+		expect(editorSession.reset).toHaveBeenCalledWith(expect.anything(), 'New Chart');
 	});
 
 	it('NewFileModal onConfirm calls createNewFile', () => {
 		render(EditorPage, { props: { data: defaultData } });
-		vi.mocked(store.currentDtxFile.set).mockClear();
+		// onMount already reset once for the empty workspace; scope to the click.
+		vi.mocked(editorSession.reset).mockClear();
 
 		const newFileProps = getLastMockProps<Record<string, () => void>>(
 			vi.mocked(NewFileModalModule)
@@ -1211,7 +1258,7 @@ describe('Editor Page – newFile and createNewFile branches', () => {
 		expect(newFileProps?.onConfirm).toBeDefined();
 		newFileProps!.onConfirm();
 
-		expect(store.currentDtxFile.set).toHaveBeenCalled();
+		expect(editorSession.reset).toHaveBeenCalledWith(expect.anything(), 'New Chart');
 	});
 
 	it('NewFileModal onCancel does not create a new file', () => {
@@ -1220,11 +1267,12 @@ describe('Editor Page – newFile and createNewFile branches', () => {
 			vi.mocked(NewFileModalModule)
 		);
 		expect(newFileProps?.onCancel).toBeDefined();
-		vi.mocked(store.currentDtxFile.set).mockClear();
+		// onMount already reset once for the empty workspace; scope to the click.
+		vi.mocked(editorSession.reset).mockClear();
 
 		newFileProps!.onCancel();
 
-		expect(store.currentDtxFile.set).not.toHaveBeenCalled();
+		expect(editorSession.reset).not.toHaveBeenCalled();
 	});
 
 	it('createNewFile calls goto when simfileID is set', async () => {
@@ -1246,6 +1294,8 @@ describe('Editor Page – newFile and createNewFile branches', () => {
 describe('Editor Page – data.metadata null path (parseFromRemoteURL)', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mockLibState.currentSimfile = null;
+		resetSessionState();
 	});
 
 	afterEach(() => {
@@ -1267,36 +1317,11 @@ describe('Editor Page – data.metadata null path (parseFromRemoteURL)', () => {
 	});
 });
 
-describe('Editor Page – getAvailableLevels with non-null simfile', () => {
-	beforeEach(() => {
-		vi.clearAllMocks();
-	});
-
-	afterEach(() => {
-		vi.mocked(get).mockReturnValue(null as never);
-		vi.restoreAllMocks();
-	});
-
-	it('returns formatted level list when simfile has levels', () => {
-		vi.mocked(get).mockReturnValue(mockSimfile as never);
-
-		render(EditorPage, { props: { data: defaultData } });
-
-		// DifficultyModal receives the result of getAvailableLevels() as availableLevels prop
-		const diffProps = getLastMockProps<Record<string, unknown>>(
-			vi.mocked(DifficultyModalModule)
-		);
-		expect(diffProps?.availableLevels).toBeDefined();
-		expect(Array.isArray(diffProps?.availableLevels)).toBe(true);
-		const levels = diffProps!.availableLevels as Array<{ level: number; label: string }>;
-		expect(levels.length).toBeGreaterThan(0);
-		expect(levels[0]).toMatchObject({ level: 25, label: 'Basic' });
-	});
-});
-
 describe('Editor Page – refreshSoundLibraryLinks additional branches', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mockLibState.currentSimfile = null;
+		resetSessionState();
 	});
 
 	afterEach(() => {
@@ -1317,10 +1342,10 @@ describe('Editor Page – refreshSoundLibraryLinks additional branches', () => {
 
 		// chip.file already set → SoundLibrary.findByFileName skipped
 		expect(SoundLibrary.findByFileName).not.toHaveBeenCalled();
-		expect(store.currentSoundChip.set).toHaveBeenCalled();
+		expect(editorSession.setSoundChips).toHaveBeenCalledWith([mockChip]);
 	});
 
-	it('catches error and sets error message in refreshSoundLibraryLinks', async () => {
+	it('catches error and does not publish chips when refreshSoundLibraryLinks fails', async () => {
 		const mockChip = { fileName: 'kick.xa', file: undefined };
 		vi.mocked(get).mockReturnValue([mockChip] as never);
 		vi.mocked(SoundLibrary.findByFileName).mockImplementation(() => {
@@ -1331,10 +1356,9 @@ describe('Editor Page – refreshSoundLibraryLinks additional branches', () => {
 		const navProps = getLastMockProps<Record<string, () => Promise<void>>>(
 			vi.mocked(EditorNavigationModule)
 		);
-		vi.mocked(store.currentSoundChip.set).mockClear();
 		// Should resolve without throwing – error caught internally
 		await expect(navProps!.onRefreshSoundLibraryLinks()).resolves.toBeUndefined();
-		// error path: chip store should not have been updated by refreshSoundLibraryLinks
-		expect(store.currentSoundChip.set).not.toHaveBeenCalled();
+		// error path: chips were never published
+		expect(editorSession.setSoundChips).not.toHaveBeenCalled();
 	});
 });

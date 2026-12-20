@@ -1,6 +1,5 @@
 import { LaneMeasureNote } from './note';
 import { decodeFileWithEncodingDetection, decodeFileWithSpecificEncoding } from './encoding-utils';
-import { dedupedFetch } from '../utils/dedupedFetch';
 
 /**
  * Optional controls for {@link DTXFile.toDtxText}. Editor save omits them so
@@ -44,23 +43,6 @@ export class SoundChip {
 		if (file) {
 			this.file = file;
 		}
-	}
-
-	async fetchRemote(simfileID: string, bucketUrl: string) {
-		if (!this.fileName) {
-			throw new Error('Sound chip file name is not set');
-		}
-
-		const url = `${bucketUrl}/${simfileID}/${this.fileName}`;
-		const response = await dedupedFetch(url);
-		if (!response.ok) {
-			throw new Error(
-				`Failed to fetch sound chip: ${this.fileName} (${response.status}: ${response.statusText})`
-			);
-		}
-
-		const blob = await response.blob();
-		this.file = new File([blob], this.fileName);
 	}
 }
 

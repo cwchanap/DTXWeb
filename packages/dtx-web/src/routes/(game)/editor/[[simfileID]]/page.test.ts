@@ -66,7 +66,6 @@ vi.mock('@dtx/common', () => ({
 			position: number;
 			fileName: string;
 			file?: File;
-			fetchRemote: () => Promise<void>;
 		},
 		label: string,
 		id: number,
@@ -81,7 +80,6 @@ vi.mock('@dtx/common', () => ({
 		this.position = position;
 		this.fileName = fileName.toLowerCase();
 		if (file) this.file = file;
-		this.fetchRemote = vi.fn();
 	}),
 	LaneMeasureNote: vi.fn().mockImplementation(function (
 		this: {

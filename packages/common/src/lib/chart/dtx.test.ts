@@ -72,53 +72,6 @@ describe('SoundChip', () => {
 			expect(soundChip.file).toBe(file);
 		});
 	});
-
-	describe('fetchRemote', () => {
-		it('should throw error if fileName is empty', async () => {
-			const soundChip = new SoundChip('kick', 1, 100, 0, '');
-
-			await expect(soundChip.fetchRemote('simfile123', 'https://bucket.com')).rejects.toThrow(
-				'Sound chip file name is not set'
-			);
-		});
-
-		it('should throw error when fetch fails', async () => {
-			const mockResponse = {
-				ok: false,
-				status: 404,
-				statusText: 'Not Found',
-				clone() {
-					return this;
-				}
-			};
-			global.fetch = vi.fn().mockResolvedValue(mockResponse);
-
-			const soundChip = new SoundChip('kick', 1, 100, 0, 'kick.wav');
-
-			await expect(soundChip.fetchRemote('simfile123', 'https://bucket.com')).rejects.toThrow(
-				'Failed to fetch sound chip: kick.wav (404: Not Found)'
-			);
-		});
-
-		it('should create file from successful fetch', async () => {
-			const mockBlob = new Blob(['audio content']);
-			const mockResponse = {
-				ok: true,
-				blob: () => Promise.resolve(mockBlob),
-				clone() {
-					return this;
-				}
-			};
-			global.fetch = vi.fn().mockResolvedValue(mockResponse);
-
-			const soundChip = new SoundChip('kick', 1, 100, 0, 'kick.wav');
-			await soundChip.fetchRemote('simfile123', 'https://bucket.com');
-
-			expect(fetch).toHaveBeenCalledWith('https://bucket.com/simfile123/kick.wav', undefined);
-			expect(soundChip.file).toBeInstanceOf(File);
-			expect(soundChip.file?.name).toBe('kick.wav');
-		});
-	});
 });
 
 describe('DTXFile', () => {

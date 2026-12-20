@@ -447,6 +447,161 @@ describe('Editor Page – onMount path variations', () => {
 	});
 });
 
+describe('Editor Page – chart intent sequencing', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mockLibState.currentSimfile = null;
+		resetSessionState();
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	const deferredPreload = async () => {
+		const { SimFile } = await import('@dtx/common');
+		let resolvePreload!: (value: unknown) => void;
+		let rejectPreload!: (reason?: unknown) => void;
+		vi.mocked(SimFile.parseFromRemoteURLWithMetadata).mockReturnValueOnce(
+			new Promise<never>((resolve, reject) => {
+				resolvePreload = resolve as (value: unknown) => void;
+				rejectPreload = reject;
+			})
+		);
+		return {
+			resolve: (value: unknown) => resolvePreload(value),
+			reject: (reason?: unknown) => rejectPreload(reason)
+		};
+	};
+
+	const navigationProps = () =>
+		getLastMockProps<Record<string, () => void>>(vi.mocked(EditorNavigationModule))!;
+
+	it('drops a late remote preload after a newer new-file intent', async () => {
+		const preload = await deferredPreload();
+		const data = {
+			simfileID: 'pending-sim',
+			metadata: { title: 'Song', levels: {} }
+		};
+		render(EditorPage, { props: { data } });
+
+		// The user asks for a new file while the preload is still pending.
+		vi.mocked(editorSession.reset).mockClear();
+		navigationProps().onNewFile();
+		expect(editorSession.reset).toHaveBeenCalledWith(expect.anything(), 'New Chart');
+
+		preload.resolve(mockSimfile);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(editorSession.open).not.toHaveBeenCalled();
+	});
+
+	it('ignores a late preload failure after a newer new-file intent', async () => {
+		const preload = await deferredPreload();
+		const data = {
+			simfileID: 'pending-sim',
+			metadata: { title: 'Song', levels: {} }
+		};
+		render(EditorPage, { props: { data } });
+
+		vi.mocked(editorSession.reset).mockClear();
+		vi.mocked(toastStore.error).mockClear();
+		navigationProps().onNewFile();
+		expect(editorSession.reset).toHaveBeenCalledTimes(1);
+
+		preload.reject(new Error('preload failed after newer intent'));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(vi.mocked(toastStore.error)).not.toHaveBeenCalled();
+		expect(editorSession.reset).toHaveBeenCalledTimes(1);
+		expect(editorSession.open).not.toHaveBeenCalled();
+	});
+
+	it('drops a late remote preload after a file import opened a chart', async () => {
+		const preload = await deferredPreload();
+		const data = {
+			simfileID: 'pending-sim',
+			metadata: { title: 'Song', levels: {} }
+		};
+		const { decodeFileWithEncodingDetection, DTXFile } = await import('@dtx/common');
+		vi.mocked(decodeFileWithEncodingDetection).mockResolvedValueOnce({
+			content: '#TITLE:Imported',
+			encoding: 'utf-8'
+		} as never);
+		const mockDtxInstance = {
+			detectedEncoding: '',
+			parseFromText: vi.fn().mockResolvedValue(undefined)
+		};
+		// The remote path never constructs a DTXFile; only the import does.
+		vi.mocked(DTXFile).mockImplementationOnce(function () {
+			// ponytail: vitest 4+ constructable-mock rule - new DTXFile()
+			return mockDtxInstance as never;
+		});
+
+		render(EditorPage, { props: { data } });
+
+		const mockInput = {
+			type: '',
+			accept: '',
+			onchange: null as ((e: Event) => void) | null,
+			click: vi.fn()
+		};
+		vi.spyOn(document, 'createElement').mockReturnValueOnce(
+			mockInput as unknown as HTMLElement
+		);
+		navigationProps().onImportFile();
+		const mockFile = new File(['#TITLE:Imported'], 'imported.dtx');
+		const mockEvent = { target: { files: [mockFile] } } as unknown as Event;
+		await (mockInput.onchange as (e: Event) => Promise<void>)(mockEvent);
+
+		// The import won: open was called once with the imported chart.
+		expect(editorSession.open).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(editorSession.open).mock.calls[0]?.[0].levels[0]).toMatchObject({
+			id: 'imported.dtx',
+			label: 'Imported'
+		});
+
+		// The superseded preload resolving late must not open the remote chart.
+		preload.resolve(mockSimfile);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(editorSession.open).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not open an imported chart after unmount', async () => {
+		const mockInput = {
+			type: '',
+			accept: '',
+			onchange: null as ((e: Event) => void) | null,
+			click: vi.fn()
+		};
+		const { decodeFileWithEncodingDetection } = await import('@dtx/common');
+		let resolveDecode!: (value: unknown) => void;
+		vi.mocked(decodeFileWithEncodingDetection).mockReturnValueOnce(
+			new Promise<never>((resolve) => {
+				resolveDecode = resolve as (value: unknown) => void;
+			})
+		);
+
+		const { unmount } = render(EditorPage, { props: { data: defaultData } });
+		vi.spyOn(document, 'createElement').mockReturnValueOnce(
+			mockInput as unknown as HTMLElement
+		);
+		navigationProps().onImportFile();
+
+		const mockFile = new File(['#TITLE:T'], 'test.dtx');
+		const mockEvent = { target: { files: [mockFile] } } as unknown as Event;
+		const importPromise = (mockInput.onchange as (e: Event) => Promise<void>)(mockEvent);
+
+		unmount();
+		resolveDecode({ content: '#TITLE:T', encoding: 'utf-8' });
+		await importPromise;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(editorSession.open).not.toHaveBeenCalled();
+	});
+});
+
 // Helper: get the props passed to a mocked Svelte 5 component (anchor, props) → index 1
 function getLastMockProps<T>(mockFn: ReturnType<typeof vi.fn>): T | undefined {
 	const calls = mockFn.mock.calls;

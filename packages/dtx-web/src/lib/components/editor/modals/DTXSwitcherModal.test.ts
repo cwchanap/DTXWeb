@@ -3,11 +3,6 @@ import { render, screen, fireEvent, within } from '@testing-library/svelte';
 import ModalStub from '../../../../tests/stubs/ModalStub.svelte';
 import { makeWorkspace } from '../../../../tests/mocks/services';
 
-const mockSoundChip = (fileName: string) => ({
-	fileName,
-	file: undefined as File | undefined
-});
-
 const mockService = vi.hoisted(() => ({
 	getCurrentWorkspace: vi.fn(),
 	parseDTXFile: vi.fn().mockResolvedValue({
@@ -35,27 +30,8 @@ vi.mock('@dtx/common/game', () => ({
 	EventType: { STOP_PREVIEW: 'STOP_PREVIEW', NOTE_IMPORT: 'NOTE_IMPORT' }
 }));
 
-vi.mock('$lib/store', () => {
-	const makeStore = (value: unknown) => ({
-		subscribe: (cb: (v: unknown) => void) => {
-			cb(value);
-			return () => {};
-		},
-		set: vi.fn()
-	});
-	return {
-		default: {
-			currentDtxFile: makeStore(null),
-			currentSoundChip: makeStore([]),
-			currentSimfile: makeStore(null),
-			currentSimfileID: makeStore(null),
-			currentDifficulty: makeStore('')
-		}
-	};
-});
-
 import DTXSwitcherModal from './DTXSwitcherModal.svelte';
-import store from '$lib/store';
+import { editorSession } from '@dtx/common';
 
 describe('DTXSwitcherModal', () => {
 	const ws = makeWorkspace();
@@ -65,7 +41,7 @@ describe('DTXSwitcherModal', () => {
 		mockService.getCurrentWorkspace.mockReturnValue(ws);
 	});
 
-	const defaultProps = { show: true, onSwitchDTX: vi.fn() };
+	const defaultProps = { show: true };
 
 	it('lists DTX files from the current workspace', () => {
 		render(DTXSwitcherModal, { props: defaultProps });
@@ -83,6 +59,31 @@ describe('DTXSwitcherModal', () => {
 		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
 		await fireEvent.click(advancedBtn);
 		expect(mockService.parseDTXFile).toHaveBeenCalledWith(ws, 'advanced.dtx');
+	});
+
+	it('opens the parsed chart through editorSession and switches the workspace file', async () => {
+		const dtxFile = { name: 'parsed-dtx' };
+		const simFile = { files: [] };
+		mockService.parseDTXFile.mockResolvedValueOnce({ dtxFile, simFile });
+
+		render(DTXSwitcherModal, { props: defaultProps });
+		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
+		await fireEvent.click(advancedBtn);
+
+		await vi.waitFor(() => {
+			expect(editorSession.open).toHaveBeenCalledWith({
+				simfile: simFile,
+				levels: [
+					{
+						id: 'advanced.dtx',
+						label: 'advanced',
+						fileName: 'advanced.dtx',
+						dtx: dtxFile
+					}
+				]
+			});
+		});
+		expect(mockService.switchDTXFile).toHaveBeenCalledWith(ws, 'advanced.dtx');
 	});
 
 	it('lets two same-named DTX files be switched independently by path', async () => {
@@ -104,7 +105,47 @@ describe('DTXSwitcherModal', () => {
 
 		expect(mockService.parseDTXFile).toHaveBeenCalledWith(pack, 'Song B/mas.dtx');
 		expect(mockService.switchDTXFile).toHaveBeenCalledWith(pack, 'Song B/mas.dtx');
-		expect(vi.mocked(store.currentDifficulty.set)).toHaveBeenCalledWith('mas');
+		await vi.waitFor(() => {
+			expect(vi.mocked(editorSession.open).mock.calls[0]?.[0].levels[0]).toMatchObject({
+				id: 'Song B/mas.dtx',
+				label: 'mas'
+			});
+		});
+	});
+
+	it("opens only the second chart when the first click's parse resolves last", async () => {
+		const chartA = { dtxFile: { tag: 'A' }, simFile: { tag: 'simA' } };
+		const chartB = { dtxFile: { tag: 'B' }, simFile: { tag: 'simB' } };
+		let resolveA!: (value: unknown) => void;
+		let resolveB!: (value: unknown) => void;
+		mockService.parseDTXFile
+			.mockImplementationOnce(() => new Promise((resolve) => (resolveA = resolve)))
+			.mockImplementationOnce(() => new Promise((resolve) => (resolveB = resolve)));
+
+		render(DTXSwitcherModal, { props: defaultProps });
+		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
+		const basicBtn = screen.getAllByText('basic.dtx')[0].closest('button')!;
+
+		// First click (advanced) parses slowly; second click (basic) wins.
+		await fireEvent.click(advancedBtn);
+		await fireEvent.click(basicBtn);
+
+		resolveB(chartB);
+		await vi.waitFor(() => {
+			expect(editorSession.open).toHaveBeenCalledTimes(1);
+		});
+
+		resolveA(chartA);
+		// Let the stale continuation run; it must not open a second chart.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(editorSession.open).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(editorSession.open).mock.calls[0]?.[0].levels[0]).toMatchObject({
+			id: 'basic.dtx',
+			dtx: chartB.dtxFile
+		});
+		expect(mockService.switchDTXFile).toHaveBeenCalledTimes(1);
+		expect(mockService.switchDTXFile).toHaveBeenCalledWith(ws, 'basic.dtx');
 	});
 
 	it('marks the active chart by path for same-named DTX files', () => {
@@ -125,16 +166,6 @@ describe('DTXSwitcherModal', () => {
 		expect(within(songBBtn).queryByText('Currently active')).not.toBeNull();
 	});
 
-	it('calls onSwitchDTX with no arguments after a successful switch', async () => {
-		const onSwitchDTX = vi.fn().mockResolvedValue(undefined);
-		render(DTXSwitcherModal, { props: { show: true, onSwitchDTX } });
-		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
-		await fireEvent.click(advancedBtn);
-		await vi.waitFor(() => {
-			expect(onSwitchDTX).toHaveBeenCalledWith();
-		});
-	});
-
 	it('emits STOP_PREVIEW before switching DTX', async () => {
 		render(DTXSwitcherModal, { props: defaultProps });
 		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
@@ -142,12 +173,14 @@ describe('DTXSwitcherModal', () => {
 		expect(mockEmit).toHaveBeenCalledWith('STOP_PREVIEW');
 	});
 
-	it('handles parseDTXFile returning null gracefully without crashing', async () => {
+	it('handles parseDTXFile returning null gracefully without opening a chart', async () => {
 		mockService.parseDTXFile.mockResolvedValueOnce(null);
 		render(DTXSwitcherModal, { props: defaultProps });
 		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
 		await fireEvent.click(advancedBtn);
 		expect(mockService.parseDTXFile).toHaveBeenCalledOnce();
+		expect(editorSession.open).not.toHaveBeenCalled();
+		expect(mockService.switchDTXFile).not.toHaveBeenCalled();
 	});
 
 	it('does not render content when show is false', () => {
@@ -155,62 +188,21 @@ describe('DTXSwitcherModal', () => {
 		expect(screen.queryAllByText('basic.dtx')).toHaveLength(0);
 	});
 
-	it('stores the parsed sound chips on the sound chip store', async () => {
-		const soundChips = [mockSoundChip('kick.wav')];
-		mockService.parseDTXFile.mockResolvedValueOnce({
-			dtxFile: {
-				parseNotes: vi.fn(() => []),
-				parseBPMChanges: vi.fn(() => ({})),
-				parseSoundChips: vi.fn(() => soundChips)
-			},
-			simFile: { files: [] }
-		});
-
-		render(DTXSwitcherModal, { props: defaultProps });
-		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
-		await fireEvent.click(advancedBtn);
-
-		const store = (await import('$lib/store')).default;
-		await vi.waitFor(() => {
-			expect(store.currentSoundChip.set).toHaveBeenCalledWith(soundChips);
-		});
-	});
-
-	it('handles sound chips with no matching file in simFile', async () => {
-		mockService.parseDTXFile.mockResolvedValueOnce({
-			dtxFile: {
-				parseNotes: vi.fn(() => []),
-				parseBPMChanges: vi.fn(() => ({})),
-				parseSoundChips: vi.fn(() => [mockSoundChip('missing.wav')])
-			},
-			simFile: { files: [] }
-		});
-
-		render(DTXSwitcherModal, { props: defaultProps });
-		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
-		await fireEvent.click(advancedBtn);
-		// Should not throw even when file is not found
-		expect(mockService.parseDTXFile).toHaveBeenCalled();
-	});
-
 	it('catches and logs errors from switchWorkspaceDTX', async () => {
 		const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		mockService.parseDTXFile.mockResolvedValueOnce({
-			dtxFile: {
-				parseNotes: vi.fn(() => {
-					throw new Error('parse error');
-				}),
-				parseBPMChanges: vi.fn(() => ({})),
-				parseSoundChips: vi.fn(() => [])
-			},
-			simFile: { files: [] }
-		});
+		vi.mocked(editorSession.open).mockRejectedValueOnce(new Error('open failed'));
 
 		render(DTXSwitcherModal, { props: defaultProps });
 		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
 		try {
 			await fireEvent.click(advancedBtn);
-			expect(consoleSpy).toHaveBeenCalledWith('Error switching DTX file:', expect.any(Error));
+			await vi.waitFor(() => {
+				expect(consoleSpy).toHaveBeenCalledWith(
+					'Error switching DTX file:',
+					expect.any(Error)
+				);
+			});
+			expect(mockService.switchDTXFile).not.toHaveBeenCalled();
 		} finally {
 			consoleSpy.mockRestore();
 		}

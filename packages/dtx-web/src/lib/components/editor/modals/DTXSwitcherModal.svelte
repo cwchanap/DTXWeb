@@ -1,19 +1,21 @@
 <script lang="ts">
 	import { Modal } from '@dtx/common/components';
+	import { editorSession } from '@dtx/common';
 	import { workspaceService, type Workspace } from '$lib/services/workspaceService';
 	import { EventBus } from '@dtx/common/game';
 	import { EventType } from '@dtx/common/game';
-	import store from '$lib/store';
 
 	interface Props {
 		show: boolean;
-		onSwitchDTX?: () => Promise<void>;
 	}
 
-	let { show = $bindable(), onSwitchDTX }: Props = $props();
+	let { show = $bindable() }: Props = $props();
 
 	// Internal state management
 	let currentWorkspace = $state<Workspace | null>(workspaceService.getCurrentWorkspace());
+	// Bumped per click so a slow parse from an earlier click cannot open its
+	// chart after a newer click already did.
+	let switchSeq = 0;
 
 	// Refresh workspace when modal opens
 	$effect(() => {
@@ -24,44 +26,37 @@
 
 	async function switchWorkspaceDTX(dtxPath: string) {
 		if (!currentWorkspace) return;
+		const seq = ++switchSeq;
 
 		try {
 			// Stop any existing preview to ensure clean re-draw when switching DTX files
 			EventBus.emit(EventType.STOP_PREVIEW);
 
 			const result = await workspaceService.parseDTXFile(currentWorkspace, dtxPath);
+			if (seq !== switchSeq) return;
 			if (!result) {
 				console.error('Failed to parse DTX file:', dtxPath);
 				return;
 			}
 
 			const { dtxFile, simFile } = result;
-
-			// Parse notes and BPM changes
-			const notes = dtxFile.parseNotes();
-			const bpmNotes = dtxFile.parseBPMChanges();
-			const soundChips = dtxFile.parseSoundChips();
-
-			// Update stores. Clear the remote id before publishing the new chips so
-			// Preview does not resolve them against the previous remote simfile.
-			store.currentDtxFile.set(dtxFile);
-			store.currentSimfile.set(simFile);
-			store.currentSimfileID.set(null); // Local workspace
-			store.currentSoundChip.set(soundChips);
 			const dtxName =
 				currentWorkspace.dtxFiles.find((file) => file.path === dtxPath)?.name ?? dtxPath;
-			store.currentDifficulty.set(dtxName.replace(/\.dtx$/i, ''));
+
+			await editorSession.open({
+				simfile: simFile,
+				levels: [
+					{
+						id: dtxPath,
+						label: dtxName.replace(/\.dtx$/i, ''),
+						fileName: dtxPath,
+						dtx: dtxFile
+					}
+				]
+			});
 
 			// Switch workspace current DTX
 			workspaceService.switchDTXFile(currentWorkspace, dtxPath);
-
-			// Emit note import event
-			EventBus.emit(EventType.NOTE_IMPORT, notes, bpmNotes);
-
-			// Call parent callback if provided and wait for completion
-			if (onSwitchDTX) {
-				await onSwitchDTX();
-			}
 
 			// Close modal
 			show = false;

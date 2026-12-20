@@ -125,6 +125,11 @@ describe('Desktop workspace library', () => {
 					w.__e2eValidationErrors?.push(banners.snapshotItem(i)?.textContent ?? '');
 				}
 			};
+			// Scan once up front: a banner already visible from the initial
+			// load predates the observer — and if the switch re-raises the
+			// same error Svelte may not mutate it — so mutations alone can
+			// miss it.
+			scan();
 			new MutationObserver(scan).observe(document.body, {
 				childList: true,
 				subtree: true,

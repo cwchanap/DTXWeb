@@ -142,10 +142,14 @@
 		if (compact) updated.fileName = nextFileName;
 		// chip.path is <sampleDir>/<fileName>; rebase its directory prefix onto
 		// the current authored name so provider lookups stay chart-relative
-		// after a pick-then-remove cycle.
-		if (chip.path && chip.fileName) {
-			updated.path = chip.path.toLowerCase().endsWith(chip.fileName.toLowerCase())
-				? chip.path.slice(0, chip.path.length - chip.fileName.length) + updated.fileName
+		// after a pick-then-remove cycle. An empty fileName means path is the
+		// bare directory prefix (e.g. "song/") and is kept whole.
+		if (chip.path) {
+			const nameLength = chip.fileName.length;
+			const keepsPrefix =
+				nameLength === 0 || chip.path.toLowerCase().endsWith(chip.fileName.toLowerCase());
+			updated.path = keepsPrefix
+				? chip.path.slice(0, chip.path.length - nameLength) + updated.fileName
 				: chip.path;
 		}
 		store.currentSoundChip.set(soundChips.map((c) => (c.id === chip.id ? updated : c)));

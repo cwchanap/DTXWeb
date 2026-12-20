@@ -90,6 +90,42 @@ describe('DTXFile', () => {
 		});
 	});
 
+	describe('clone', () => {
+		it('copies chart state without sharing lines or sound chips', async () => {
+			const source = new DTXFile('source text', 'BASIC');
+			await source.parseFromText(
+				['#TITLE: Original', '#ARTIST: Tester', '#BPM: 120', '#WAV01: kick.wav'].join(
+					'\r\n'
+				)
+			);
+			source.parseSoundChips();
+			source.soundChips[0].path = 'song/kick.wav';
+			source.detectedEncoding = 'shift-jis';
+
+			const copy = source.clone();
+
+			expect(copy).not.toBe(source);
+			expect(copy.difficulty).toBe('BASIC');
+			expect(copy.title).toBe('Original');
+			expect(copy.detectedEncoding).toBe('shift-jis');
+			expect(copy.lines).toEqual(source.lines);
+			expect(copy.lines).not.toBe(source.lines);
+			expect(copy.soundChips[0]).toMatchObject({
+				fileName: 'kick.wav',
+				path: 'song/kick.wav'
+			});
+			expect(copy.soundChips[0]).not.toBe(source.soundChips[0]);
+
+			copy.title = 'Draft';
+			copy.lines.push('#WAV02: snare.wav');
+			copy.soundChips[0].path = 'other/kick.wav';
+
+			expect(source.title).toBe('Original');
+			expect(source.lines).not.toContain('#WAV02: snare.wav');
+			expect(source.soundChips[0].path).toBe('song/kick.wav');
+		});
+	});
+
 	describe('getFileName', () => {
 		it('should return filename if file is a File object', () => {
 			const file = new File(['content'], 'test.dtx');

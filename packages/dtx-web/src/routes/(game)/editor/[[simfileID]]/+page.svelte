@@ -286,13 +286,27 @@
 		toastStore.error({ title: message });
 	};
 
-	// The directory part of a remote level's objectKey after the simfile
-	// prefix, e.g. '42/song/a.dtx' → 'song'; undefined at the simfile root.
+	// The directory part of a remote level's canonical object key inside the
+	// simfile, e.g. '42/song/a.dtx' → 'song'; undefined at the simfile root.
+	// Browser URL resolution applies dot segments in the fetched chart key, so
+	// the sample directory must follow the canonical key rather than the
+	// authored candidate string. Empty segments stay significant here: R2 keys
+	// can contain them, and collapsing them would point samples at a different
+	// directory.
 	function remoteSampleDir(simfileId: string, objectKey: string | undefined): string | undefined {
-		if (!objectKey?.startsWith(`${simfileId}/`)) return undefined;
-		const relative = objectKey.slice(simfileId.length + 1);
-		const slash = relative.lastIndexOf('/');
-		return slash > 0 ? relative.slice(0, slash) : undefined;
+		if (!objectKey) return undefined;
+		const canonicalSegments: string[] = [];
+		for (const segment of objectKey.split('/')) {
+			if (segment === '.') continue;
+			if (segment === '..') {
+				canonicalSegments.pop();
+				continue;
+			}
+			canonicalSegments.push(segment);
+		}
+		if (canonicalSegments[0] !== simfileId) return undefined;
+		const directorySegments = canonicalSegments.slice(1, -1);
+		return directorySegments.length > 0 ? directorySegments.join('/') : undefined;
 	}
 
 	onMount(async () => {

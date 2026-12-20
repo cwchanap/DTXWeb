@@ -66,6 +66,37 @@ export class DTXFile {
 		public difficulty?: string
 	) {}
 
+	/** Copies the parsed chart so callers can edit one instance without mutating its source. */
+	public clone(): DTXFile {
+		const copy = new DTXFile(this.file, this.difficulty);
+		copy.level = this.level;
+		copy.artist = this.artist;
+		copy.title = this.title;
+		copy.bpm = this.bpm;
+		copy.preview = this.preview;
+		copy.soundPreview = this.soundPreview;
+		copy.pathWav = this.pathWav;
+		copy.comment = this.comment;
+		copy.lines = [...this.lines];
+		if (this.soundChips) {
+			copy.soundChips = this.soundChips.map((chip) => {
+				const chipCopy = new SoundChip(
+					chip.label,
+					chip.id,
+					chip.volume,
+					chip.position,
+					chip.fileName,
+					chip.file
+				);
+				chipCopy.fileName = chip.fileName;
+				chipCopy.path = chip.path;
+				return chipCopy;
+			});
+		}
+		copy.detectedEncoding = this.detectedEncoding;
+		return copy;
+	}
+
 	/**
 	 * Get the filename from the original file
 	 * @returns The filename if available, null otherwise

@@ -411,6 +411,9 @@
 				});
 			} catch (error) {
 				chartLoadError = `Could not load ${names[0]}: ${error}`;
+				// Nothing committed on an initial failure: leave no option selected
+				// so the failed file itself can be chosen again after the read is fixed.
+				selectedDtx = $sessionState.current ?? '';
 			}
 		} catch (error) {
 			if (!mounted) return;
@@ -427,8 +430,9 @@
 		} catch (error) {
 			chartLoadError = `Could not load ${name}: ${error}`;
 			// Roll the picker back to the chart the session still has open;
-			// the value prop must change for the DOM <select> to follow.
-			selectedDtx = $sessionState.current ?? selectedDtx;
+			// with no committed chart, leave nothing selected so the failed
+			// file itself can be chosen again after the read is fixed.
+			selectedDtx = $sessionState.current ?? '';
 		}
 	};
 </script>

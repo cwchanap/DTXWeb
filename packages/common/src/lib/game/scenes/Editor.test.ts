@@ -2761,7 +2761,7 @@ describe('Editor Scene', () => {
 			restartSpy.mockRestore();
 		});
 
-		it('emits VALIDATION_ERROR when handleNoteImport throws so the UI can surface it', () => {
+		it('emits import failure and validation events when handleNoteImport throws', () => {
 			// A throw inside the import body must not be swallowed silently —
 			// DesktopEditor listens for VALIDATION_ERROR and shows it in the UI.
 			// Only console.error would leave the user with a blank editor and no
@@ -2783,6 +2783,10 @@ describe('Editor Scene', () => {
 
 			expect(EventBus.emit).toHaveBeenCalledWith(
 				EventType.VALIDATION_ERROR,
+				expect.stringContaining('Failed to import notes')
+			);
+			expect(EventBus.emit).toHaveBeenCalledWith(
+				EventType.NOTE_IMPORT_ERROR,
 				expect.stringContaining('Failed to import notes')
 			);
 		});

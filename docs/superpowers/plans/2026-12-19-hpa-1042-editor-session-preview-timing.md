@@ -15,7 +15,7 @@
     - Delete `generateDataHash` (both the function and the method), `validateCache`, `invalidate`, both caches, `getCachedMeasureOffset`, `BPM_NOTE_ID` and the `PreviewCalculations*` interfaces that are no longer used.
 - [ ] `game/scenes/Preview.ts`:
     - The `currentSoundChip` subscriber in `create()` returns early while `this.scene.isPaused()`, so a difficulty switch does not download the new chips into a preview that `NOTE_IMPORT` is about to stop. A chip edit made while paused still reloads on the next Play, because the Editor's chip subscription marks it dirty and `updateData()` → `startPreview()` reloads sounds.
-    - `setChartData` computes `const input = editorTimingInput(get(store.currentDtxFile) ?? new DTXFile(), data)`, then sets `this.measureLength = input.measureLengths` and calls `this.calculations.update(input)`. Delete its `parseMeasureLength()` call and the conditional `buildTimingInput` block.
+    - `setChartData` computes `const input = editorTimingInput(get(store.currentDtxFile) ?? new DTXFile(), data)`, then calls `this.calculations.update(input)`. Do not copy `input.measureLengths` into `this.measureLength`: playback methods stamp `note.measureLength` from it, and export serializes positions using that stamp. Delete `setChartData`'s `parseMeasureLength()` call and the conditional `buildTimingInput` block.
     - `getTotalMeasureOffset` returns `this.calculations.getPositionOffset(measure)`.
     - Update the field initializer to the new constructor.
 - [ ] Tests:
@@ -46,7 +46,8 @@
     - `switchDifficulty` emits `STOP_PREVIEW` and sets `isPreviewing` to `false`.
     - A slower first `open` that finishes after a second `open` writes nothing and resolves without rejecting.
     - A provider that returns `undefined` rejects, and the previous chart stays in the stores and in `state.current`.
-    - `VALIDATION_ERROR` while an import is in flight restores `ready`.
+    - `NOTE_IMPORT_ERROR` while an import is in flight restores `ready`; an unrelated `VALIDATION_ERROR` does not.
+    - `level.dtx` stays an immutable reusable source: mutating the editor copy's metadata does not leak into the cache, and switching away and back or remounting a fresh Editor restores the committed metadata.
     - `reset` writes the blank state and queues `([], {}, 10)`.
     - Disconnecting drops a pending import.
 - [ ] Checks: the `check` and `test` scripts for `@dtx/common`.
@@ -85,7 +86,7 @@
 
 - [ ] `routes/(game)/editor/[[simfileID]]/+page.svelte`:
     - The first statement of `onMount`, before any `await`, is `disconnect = editorSession.connect()`. Call `disconnect()` in `onDestroy`.
-    - Remote load: build the `SimFile` as today, then call `editorSession.open({ simfileId, simfile, levels })`. The levels are `simfile.levels`, highest numeric slot first, mapped to `{ id: String(slot), label, fileName: dtx.getFileName() ?? String(slot), dtx, sampleDir }`. `sampleDir` is the directory part of `simfile.levels[slot].objectKey` after the `${simfileId}/` prefix, or `undefined` at the root. On error, show the toast and call `createNewFile()` once.
+    - Remote load: build the `SimFile` as today, then call `editorSession.open({ simfileId, simfile, levels })`. The levels are `simfile.levels`, highest numeric slot first, mapped to `{ id: String(slot), label, fileName: dtx.getFileName() ?? String(slot), dtx, sampleDir }`. `sampleDir` is the directory part of the level's canonical `objectKey` inside the simfile, or `undefined` at the root or when the canonical key escapes the simfile. On error, show the toast and call `createNewFile()` once.
     - Set `destroyed = true` in `onDestroy`. After the `SimFile` preload, and before the toast and `createNewFile()` in `catch`, return when `destroyed`.
     - `handleFileImport`: `editorSession.open({ levels: [{ id: file.name, label: 'Imported', fileName: file.name, dtx }] })`.
     - `createNewFile`: `editorSession.reset(new DTXFile(), 'New Chart')`, then the existing redirect.
@@ -109,8 +110,8 @@
     - The first statement of `onMount`, synchronously and before `initializeEditor()` reaches `await pendingPhaserTeardown`, `await tick()`, `reset` or `loadChartFromPath`, is `const disconnect = editorSession.connect()`. The cleanup function calls `disconnect()` first, so an unmount during the first load drops that load.
     - Replace the blank store writes with `editorSession.reset(blank)`.
     - Keep the `mounted` checks. Add one after `listFiles`, one after the `SET.def` read and one at the top of the `catch`, so a shell that unmounted mid-load never calls `open` or sets `chartLoadError`.
-    - `loadChartFromPath`: keep `desktopHost.listFiles`, the error strings and the priority order. Only when the listing has a `SET.def` entry (case-insensitive), read it with `getFileProvider().getFile(null, setDef.fileName)` and parse it with `new SimFile([file]).parseHeader(file)` inside a `try`. A missing entry, an `undefined` file or a parse error gives `simfile = null`. Then call `await editorSession.open({ simfile, levels, localSamplePaths: true })`, where the levels are the ordered `.dtx` names as `{ id: name, label: name.replace(/\.dtx$/i, ''), fileName: name }`. Set `selectedDtx = first` before the call. A rejection sets `chartLoadError = \`Could not load ${name}: ${error}\``. The picker still lists the folder, because `open` publishes the levels before it reads.
-    - `switchChartDifficulty(name)`: set `selectedDtx = name`, then `editorSession.switchDifficulty(name)` (desktop ids are file names). On rejection, show the same error and set `selectedDtx` back to `$sessionState.current ?? selectedDtx`. The value prop has to change for the DOM `<select>` to roll back.
+    - `loadChartFromPath`: keep `desktopHost.listFiles`, the error strings and the priority order. Only when the listing has a `SET.def` entry (case-insensitive), read it with `getFileProvider().getFile(null, setDef.fileName)` and parse it with `new SimFile([file]).parseHeader(file)` inside a `try`. A missing entry, an `undefined` file or a parse error gives `simfile = null`. Then call `await editorSession.open({ simfile, levels, localSamplePaths: true })`, where the levels are the ordered `.dtx` names as `{ id: name, label: name.replace(/\.dtx$/i, ''), fileName: name }`. Set `selectedDtx = first` before the call. A rejection sets `chartLoadError = \`Could not load ${name}: ${error}\``and`selectedDtx = $sessionState.current ?? ''`. The picker still lists the folder, because `open` publishes the levels before it reads, and the cleared selection lets the user retry the same failed file after fixing the read.
+    - `switchChartDifficulty(name)`: set `selectedDtx = name`, then `editorSession.switchDifficulty(name)` (desktop ids are file names). On rejection, show the same error and set `selectedDtx` back to `$sessionState.current ?? ''`. The value prop has to change for the DOM `<select>` to roll back; the empty fallback leaves nothing selected when no chart is committed, so that failed file remains retryable.
     - `EditorContextBar` gets `difficulties={$sessionState.levels.map(l => ({ name: l.id }))}` and `currentDtx={selectedDtx}`.
     - `isEditorReady = $sessionState.ready && !$sessionState.loading`.
     - Delete `pendingImport`, `readyEditor`, `editorAwaitingReload`, `importWhenReady`, `handleEditorLoaded`, `handleValidationError`'s editor restore (keep the message and timeout), `readSetDef`, `loadDifficulty`, `loadVersion`, `loadedDtx`, `dtxFiles`, `joinFolderPath`, the `ChartFile`/`ChartImport` types and the imports that become unused (`toBlobPart`, `DTXFile` if unused, `Editor` type).
@@ -119,7 +120,7 @@
     - Assert the chart-load error paths.
     - Assert that `connect` is called before the first `await` resolves.
     - Stale mount: mount A with `listFiles` pending, unmount A, mount B and let it load, then resolve A's `listFiles`. Expect exactly one `open` (B's levels), no `reset` after A's unmount and no `chartLoadError`. Checking only that disconnect ran would miss this.
-    - First read fails: `open` rejects, the error shows, the selector stays visible with every level, and choosing `bas.dtx` calls `switchDifficulty('bas.dtx')`.
+    - First read fails: `open` rejects, the error shows, the selector stays visible with every level and no selection, and after the read is fixed choosing the same failed file again calls `switchDifficulty` and commits it.
     - Keep the rollback assertion for a failed later switch (`DesktopEditor.test.ts:917-923`): the selector returns to `ext.dtx`.
     - Delete the handshake tests, which now live in `editorSession.test.ts`.
     - Keep the teardown, sidebar and validation-message tests.

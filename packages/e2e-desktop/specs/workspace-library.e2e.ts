@@ -104,6 +104,34 @@ describe('Desktop workspace library', () => {
 		await expect($('#level-input')).toHaveValue('70');
 		await expect($('#comment-input')).toHaveValue('テスト');
 
+		// VALIDATION_ERROR also restores session readiness over the stale
+		// chart, and its dock banner auto-hides after 5s — a not.toExist()
+		// poll passes if the banner appears and expires inside the window.
+		// Record every banner text for the whole switch window instead; the
+		// observer microtask runs before paint, so even a 1-frame banner is
+		// captured.
+		await browser.execute(() => {
+			const w = window as unknown as { __e2eValidationErrors?: string[] };
+			w.__e2eValidationErrors = [];
+			const scan = () => {
+				const banners = document.evaluate(
+					"//*[contains(normalize-space(.), 'Failed to import notes')]",
+					document,
+					null,
+					XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,
+					null
+				);
+				for (let i = 0; i < banners.snapshotLength; i += 1) {
+					w.__e2eValidationErrors?.push(banners.snapshotItem(i)?.textContent ?? '');
+				}
+			};
+			new MutationObserver(scan).observe(document.body, {
+				childList: true,
+				subtree: true,
+				characterData: true
+			});
+		});
+
 		await difficultySelect.selectByAttribute('value', 'basic.dtx');
 		await expect($('#level-input')).toHaveValue('50');
 		await expect($('//*[contains(normalize-space(), "Could not load")]')).not.toExist();
@@ -117,12 +145,13 @@ describe('Desktop workspace library', () => {
 		await $('#game-container canvas').waitForDisplayed();
 		await expect(difficultySelect).toHaveValue('basic.dtx');
 
-		// VALIDATION_ERROR also restores session readiness over the stale
-		// chart, so the gate cannot distinguish it from a successful draw.
-		// The dock renders the message in a banner that auto-hides after
-		// 5s; readiness can only have just been restored, so this check is
-		// still inside the window.
-		await expect($('//*[contains(normalize-space(), "Failed to import notes")]')).not.toExist();
+		// Any banner recorded during the switch window means the import
+		// failed validation even though readiness was restored over the
+		// stale chart.
+		const validationErrors = await browser.execute(
+			() => (window as { __e2eValidationErrors?: string[] }).__e2eValidationErrors
+		);
+		expect(validationErrors).toEqual([]);
 
 		const screenshotPath = fileURLToPath(
 			new URL('../test-results/hpa-1042/desktop-editor.png', import.meta.url)

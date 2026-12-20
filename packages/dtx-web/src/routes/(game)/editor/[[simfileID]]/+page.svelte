@@ -197,10 +197,6 @@
 		if (!file) return;
 
 		const seq = ++chartSeq;
-		// A different chart is coming: tell the session before the decode so
-		// a fresh Editor instance cannot rehydrate the retained chart into
-		// edits this import will overwrite.
-		editorSession.noteChartIntent();
 		try {
 			// DTX file validation callback
 			const validateDtxContent = (content: string): boolean => {
@@ -234,15 +230,11 @@
 				editorSession.open({
 					levels: [
 						{ id: file.name, label: 'Imported', fileName: file.name, dtx: dtxFile }
-					],
-					origin: { kind: 'import' }
+					]
 				})
 			);
 		} catch (error) {
 			if (destroyed || seq !== chartSeq) return;
-			// The import never reached open(): its intent is ours to cancel so
-			// the retained chart can rehydrate again on the next remount.
-			editorSession.cancelChartIntent();
 			console.error('Error importing DTX file:', error);
 			importErrorMessage = 'Failed to import DTX file. Please check the file format.';
 			showImportErrorModal = true;
@@ -344,23 +336,10 @@
 
 			if (currentWorkspace && currentWorkspace.currentDTX) {
 				// Disconnect retains the session chart, so a chart left open by
-				// a previous mount is still here. Keep it only when the shell
-				// recorded it as THIS workspace's currentDTX at open time —
-				// anything else (a remote simfile chart, a file import, another
-				// workspace's file, even a same-named one) would keep supplying
-				// this local editor's dock, picker and samples. The fresh
-				// Editor instance rehydrates the retained chart's notes via
-				// editorSession's EDITOR_LOADED path.
-				const retainedChart =
-					$sessionState.levels.length > 0 || $sessionState.current !== null;
-				const origin = $sessionState.origin;
-				const isWorkspaceChart =
-					origin?.kind === 'workspace' &&
-					origin.workspace === currentWorkspace.name &&
-					origin.file === currentWorkspace.currentDTX;
-				if (retainedChart && !isWorkspaceChart) {
-					editorSession.reset();
-				}
+				// a previous mount is still here — whatever its provenance.
+				// The fresh Editor instance re-applies the committed chart's
+				// notes via editorSession's EDITOR_LOADED path, so scene,
+				// stores and measure count all land on committed content.
 				// Note: Detailed DTX switching is now handled by DTXSwitcherModal
 				// For initialization, we'll keep a simplified version
 				return;
@@ -371,10 +350,6 @@
 		}
 
 		const seq = ++chartSeq;
-		// A different chart is coming: tell the session before the fetch so
-		// a fresh Editor instance cannot rehydrate the retained chart into
-		// edits this load will overwrite.
-		editorSession.noteChartIntent();
 		try {
 			// In production, we should always have server-side metadata
 			// In development, fall back to client-side fetching if needed
@@ -416,8 +391,7 @@
 				editorSession.open({
 					simfileId: simfileID,
 					simfile,
-					levels,
-					origin: { kind: 'remote' }
+					levels
 				})
 			);
 		} catch (error) {

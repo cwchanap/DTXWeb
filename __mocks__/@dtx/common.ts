@@ -144,16 +144,13 @@ export const editorSession = {
 		levels: [],
 		current: null,
 		loading: false,
-		ready: false,
-		origin: null
+		ready: false
 	}),
 	connect: vi.fn(() => vi.fn()),
 	open: vi.fn(),
 	switchDifficulty: vi.fn(),
 	reset: vi.fn(),
-	setSoundChips: vi.fn(),
-	noteChartIntent: vi.fn(),
-	cancelChartIntent: vi.fn()
+	setSoundChips: vi.fn()
 };
 
 // UploadedAssetFiles component is now exported from @dtx/common/components

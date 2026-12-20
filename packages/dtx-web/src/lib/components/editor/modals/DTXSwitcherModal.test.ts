@@ -79,8 +79,7 @@ describe('DTXSwitcherModal', () => {
 						fileName: 'advanced.dtx',
 						dtx: dtxFile
 					}
-				],
-				origin: { kind: 'workspace', workspace: ws.name, file: 'advanced.dtx' }
+				]
 			});
 		});
 		expect(mockService.switchDTXFile).toHaveBeenCalledWith(ws, 'advanced.dtx');

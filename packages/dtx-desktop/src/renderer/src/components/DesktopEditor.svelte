@@ -407,8 +407,7 @@
 				await editorSession.open({
 					simfile,
 					levels,
-					localSamplePaths: true,
-					origin: { kind: 'local' }
+					localSamplePaths: true
 				});
 			} catch (error) {
 				chartLoadError = `Could not load ${names[0]}: ${error}`;

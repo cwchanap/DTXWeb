@@ -40,8 +40,7 @@ const {
 		levels: [],
 		current: null,
 		loading: false,
-		ready: false,
-		origin: null
+		ready: false
 	};
 	const makeWritable = <T>(initial: T) => {
 		let value = initial;
@@ -69,9 +68,7 @@ const {
 		open: vi.fn(() => Promise.resolve()),
 		switchDifficulty: vi.fn(() => Promise.resolve()),
 		reset: vi.fn(),
-		setSoundChips: vi.fn(),
-		noteChartIntent: vi.fn(),
-		cancelChartIntent: vi.fn()
+		setSoundChips: vi.fn()
 	};
 	const mockLibState: { currentSimfile: unknown } = { currentSimfile: null };
 	return {
@@ -247,8 +244,7 @@ const resetSessionState = () => {
 		levels: [],
 		current: null,
 		loading: false,
-		ready: false,
-		origin: null
+		ready: false
 	});
 	simfileIDStore.set(null);
 };
@@ -308,8 +304,7 @@ describe('Editor Page render', () => {
 						dtx: mockEasyDtx,
 						sampleDir: undefined
 					}
-				],
-				origin: { kind: 'remote' }
+				]
 			});
 		});
 	});
@@ -391,45 +386,17 @@ describe('Editor Page – onMount path variations', () => {
 		expect(editorSession.open).not.toHaveBeenCalled();
 	});
 
-	it('resets a retained remote chart when mounting the local editor', () => {
-		// Disconnect retains the session chart across mounts; a remote simfile
-		// chart must not keep supplying the local editor's dock, picker and
-		// samples after the user navigates to /editor.
+	it('keeps a retained session chart when mounting the local editor', () => {
+		// Disconnect retains the session chart across mounts; whatever was
+		// committed — remote, import or workspace — stays, and the fresh
+		// Editor instance re-applies it on EDITOR_LOADED. Mounting the local
+		// editor must not reset it.
 		mockLibState.currentSimfile = { levels: { 25: {} } };
 		sessionStateStore.set({
 			levels: [{ id: '25', label: 'Basic', fileName: 'mas.dtx' }],
 			current: '25',
 			loading: false,
-			ready: true,
-			origin: { kind: 'remote' }
-		});
-		vi.mocked(workspaceService.getCurrentWorkspace).mockReturnValueOnce({
-			name: 'WS',
-			path: '/ws',
-			dtxFiles: [{ name: 'song.dtx', content: '', path: '/ws/song.dtx' }],
-			audioFiles: [],
-			currentDTX: 'song.dtx',
-			lastModified: Date.now()
-		});
-		vi.mocked(editorSession.reset).mockClear();
-
-		render(EditorPage, { props: { data: defaultData } });
-
-		expect(editorSession.reset).toHaveBeenCalled();
-		expect(editorSession.open).not.toHaveBeenCalled();
-	});
-
-	it('keeps the retained chart when it is the current workspace file', () => {
-		// A workspace SimFile carries no SET.def levels, and the session
-		// recorded this chart as THIS workspace's currentDTX at open time —
-		// the retained chart is the workspace's own and stays.
-		mockLibState.currentSimfile = { levels: {} };
-		sessionStateStore.set({
-			levels: [{ id: 'song.dtx', label: 'song', fileName: 'song.dtx' }],
-			current: 'song.dtx',
-			loading: false,
-			ready: true,
-			origin: { kind: 'workspace', workspace: 'WS', file: 'song.dtx' }
+			ready: true
 		});
 		vi.mocked(workspaceService.getCurrentWorkspace).mockReturnValueOnce({
 			name: 'WS',
@@ -444,34 +411,7 @@ describe('Editor Page – onMount path variations', () => {
 		render(EditorPage, { props: { data: defaultData } });
 
 		expect(editorSession.reset).not.toHaveBeenCalled();
-	});
-
-	it('resets a retained chart opened from a different workspace with the same file name', () => {
-		// Two workspaces can both have 'song.dtx' as currentDTX; matching on
-		// the level id alone cannot tell them apart. The recorded origin —
-		// workspace name plus file — is what makes the retained chart
-		// recognisably foreign here.
-		mockLibState.currentSimfile = { levels: {} };
-		sessionStateStore.set({
-			levels: [{ id: 'song.dtx', label: 'song', fileName: 'song.dtx' }],
-			current: 'song.dtx',
-			loading: false,
-			ready: true,
-			origin: { kind: 'workspace', workspace: 'OtherWS', file: 'song.dtx' }
-		});
-		vi.mocked(workspaceService.getCurrentWorkspace).mockReturnValueOnce({
-			name: 'WS',
-			path: '/ws',
-			dtxFiles: [{ name: 'song.dtx', content: '', path: '/ws/song.dtx' }],
-			audioFiles: [],
-			currentDTX: 'song.dtx',
-			lastModified: Date.now()
-		});
-		vi.mocked(editorSession.reset).mockClear();
-
-		render(EditorPage, { props: { data: defaultData } });
-
-		expect(editorSession.reset).toHaveBeenCalled();
+		expect(editorSession.open).not.toHaveBeenCalled();
 	});
 
 	it('loads simfile from remote when simfileID and metadata are provided', async () => {
@@ -749,8 +689,7 @@ describe('Editor Page – chart intent sequencing', () => {
 			levels: [],
 			current: null,
 			loading: true,
-			ready: false,
-			origin: null
+			ready: false
 		});
 
 		preload.resolve(mockSimfile);
@@ -773,15 +712,13 @@ describe('Editor Page – chart intent sequencing', () => {
 			levels: [],
 			current: null,
 			loading: true,
-			ready: false,
-			origin: null
+			ready: false
 		});
 		sessionStateStore.set({
 			levels: [{ id: 'basic.dtx', label: 'basic', fileName: 'basic.dtx' }],
 			current: 'basic.dtx',
 			loading: false,
-			ready: true,
-			origin: null
+			ready: true
 		});
 
 		preload.resolve(mockSimfile);
@@ -836,8 +773,7 @@ describe('Editor Page – chart intent sequencing', () => {
 			levels: [],
 			current: null,
 			loading: true,
-			ready: false,
-			origin: null
+			ready: false
 		});
 
 		resolveDecode({ content: '#TITLE:T', encoding: 'utf-8' });
@@ -859,8 +795,7 @@ describe('Editor Page – chart intent sequencing', () => {
 				levels: [],
 				current: null,
 				loading: true,
-				ready: false,
-				origin: null
+				ready: false
 			});
 			return Promise.reject(new Error('open failed'));
 		});
@@ -893,8 +828,7 @@ describe('Editor Page – chart intent sequencing', () => {
 				levels: [],
 				current: null,
 				loading: true,
-				ready: false,
-				origin: null
+				ready: false
 			});
 			return new Promise((_, reject) => {
 				setTimeout(() => {
@@ -902,8 +836,7 @@ describe('Editor Page – chart intent sequencing', () => {
 						levels: [{ id: 'other.dtx', label: 'other', fileName: 'other.dtx' }],
 						current: 'other.dtx',
 						loading: true,
-						ready: false,
-						origin: null
+						ready: false
 					});
 					reject(new Error('open failed'));
 				}, 0);
@@ -935,8 +868,7 @@ describe('Editor Page – chart intent sequencing', () => {
 				levels: [],
 				current: null,
 				loading: true,
-				ready: false,
-				origin: null
+				ready: false
 			});
 			return new Promise((resolve) => {
 				setTimeout(() => {
@@ -944,8 +876,7 @@ describe('Editor Page – chart intent sequencing', () => {
 						levels: [{ id: 'other.dtx', label: 'other', fileName: 'other.dtx' }],
 						current: 'other.dtx',
 						loading: true,
-						ready: false,
-						origin: null
+						ready: false
 					});
 					resolve();
 				}, 0);
@@ -1175,8 +1106,7 @@ describe('Editor Page – DifficultyModal', () => {
 			],
 			current: '25',
 			loading: false,
-			ready: true,
-			origin: null
+			ready: true
 		});
 
 		render(EditorPage, { props: { data: defaultData } });
@@ -1197,8 +1127,7 @@ describe('Editor Page – DifficultyModal', () => {
 			levels: [{ id: 'basic.dtx', label: 'basic', fileName: 'basic.dtx' }],
 			current: 'basic.dtx',
 			loading: false,
-			ready: true,
-			origin: null
+			ready: true
 		});
 
 		render(EditorPage, { props: { data: defaultData } });
@@ -1214,8 +1143,7 @@ describe('Editor Page – DifficultyModal', () => {
 			levels: [],
 			current: null,
 			loading: false,
-			ready: true,
-			origin: null
+			ready: true
 		});
 
 		render(EditorPage, { props: { data: defaultData } });
@@ -1644,8 +1572,7 @@ describe('Editor Page – handleFileImport callback', () => {
 						fileName: 'test.dtx',
 						dtx: mockDtxInstance
 					})
-				],
-				origin: { kind: 'import' }
+				]
 			});
 		});
 	});

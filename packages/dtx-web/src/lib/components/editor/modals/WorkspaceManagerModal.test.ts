@@ -1,9 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/svelte';
-import { get } from 'svelte/store';
 import ModalStub from '../../../../tests/stubs/ModalStub.svelte';
 import { makeWorkspace } from '../../../../tests/mocks/services';
-import { editorSession } from '@dtx/common';
 
 const mockService = vi.hoisted(() => ({
 	getWorkspaces: vi.fn(() => [
@@ -39,9 +37,6 @@ describe('WorkspaceManagerModal', () => {
 			makeWorkspace({ name: 'Workspace B' })
 		]);
 		mockService.getCurrentWorkspace.mockReturnValue(makeWorkspace({ name: 'Workspace A' }));
-		// The global svelte/store mock's get() returns undefined; the modal
-		// reads the committed chart origin through it on workspace delete.
-		vi.mocked(get).mockReturnValue({ origin: null });
 	});
 
 	describe('Rendering', () => {
@@ -195,36 +190,6 @@ describe('WorkspaceManagerModal', () => {
 			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 
 			expect(onClose).toHaveBeenCalled();
-		});
-
-		it('resets the editor session when the deleted workspace owns the retained chart', async () => {
-			vi.mocked(get).mockReturnValue({
-				origin: { kind: 'workspace', workspace: 'Workspace B', file: 'song/song.dtx' }
-			});
-
-			render(WorkspaceManagerModal, { props: defaultProps });
-
-			const deleteButtons = screen.getAllByRole('button', { name: 'Delete workspace' });
-			await fireEvent.click(deleteButtons[1]); // Workspace B
-			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-
-			expect(mockService.deleteWorkspace).toHaveBeenCalledWith('Workspace B');
-			expect(editorSession.reset).toHaveBeenCalled();
-		});
-
-		it('keeps the editor session when the deleted workspace does not own the retained chart', async () => {
-			vi.mocked(get).mockReturnValue({
-				origin: { kind: 'workspace', workspace: 'Workspace A', file: 'song/song.dtx' }
-			});
-
-			render(WorkspaceManagerModal, { props: defaultProps });
-
-			const deleteButtons = screen.getAllByRole('button', { name: 'Delete workspace' });
-			await fireEvent.click(deleteButtons[1]); // Workspace B
-			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-
-			expect(mockService.deleteWorkspace).toHaveBeenCalledWith('Workspace B');
-			expect(editorSession.reset).not.toHaveBeenCalled();
 		});
 
 		it('handles deleteWorkspace error gracefully', async () => {

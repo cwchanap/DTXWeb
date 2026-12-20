@@ -63,13 +63,17 @@ export class Preview extends BaseGame {
 
 	private lifecycleGeneration = 0;
 
-	// Staleness token for queued launches. The Editor bumps launchSeq for
-	// every scene.launch() and again on NOTE_IMPORT; init() stamps the
-	// launch's id and create() refuses one the Editor has since superseded.
-	// Needed because Phaser's SceneManager drains queueOps FIFO but a
-	// preload whose assets are already cached completes synchronously
-	// inside the start op — create() would run before the import's queued
-	// stop and boot the previous chart's preview.
+	// Staleness token for queued launches, keyed on chart generation: the
+	// Editor bumps launchSeq only on NOTE_IMPORT — the event that makes a
+	// queued launch's chart data stale — and launches stamp the current
+	// value. init() records it and create() refuses a launch the Editor
+	// has since superseded. Needed because Phaser's SceneManager drains
+	// queueOps FIFO but a preload whose assets are already cached completes
+	// synchronously inside the start op — create() would run before the
+	// import's queued stop and boot the previous chart's preview. Launches
+	// must NOT bump it: SceneManager.start() no-ops on a scene still
+	// booting, so Play→Stop→Play inside the first preload would strand the
+	// in-flight boot on a superseded id and leave the scene blank.
 	static launchSeq = 0;
 	private launchId = -1;
 

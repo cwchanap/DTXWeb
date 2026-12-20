@@ -312,10 +312,11 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 		expect(sceneStates.get(Preview.key)).toBe('stopped');
 		expect(fakeAudio.stop).toHaveBeenCalled();
 
-		// A later Play issues a fresh id and boots normally. NOTE_IMPORT's
-		// restart() ran tearDown(), which removed the bus listeners; the
-		// mock scene.restart doesn't re-run create(), so do it here to model
-		// the restarted Editor scene registering its handlers again.
+		// A later Play re-stamps the new generation and boots normally.
+		// NOTE_IMPORT's restart() ran tearDown(), which removed the bus
+		// listeners; the mock scene.restart doesn't re-run create(), so do
+		// it here to model the restarted Editor scene registering its
+		// handlers again.
 		(previewScene as any).drawPanel.mockClear();
 		(previewScene as any).drawNotes.mockClear();
 		sceneReadySpy.mockClear();
@@ -323,6 +324,72 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 		sceneStates.set(Preview.key, 'stopped');
 		EventBus.emit(EventType.START_PREVIEW, 120);
 		drainQueue();
+
+		expect((previewScene as any).drawPanel).toHaveBeenCalled();
+		expect((previewScene as any).drawNotes).toHaveBeenCalled();
+		expect(sceneReadySpy).toHaveBeenCalledWith(previewScene);
+	});
+
+	it('lets Play→Stop→Play during the first preload coalesce onto the in-flight boot', async () => {
+		// SceneManager.start() no-ops while the scene is still booting
+		// (status INIT..CREATING), so a second Play inside the first preload
+		// never reaches init/create — the first boot MUST be allowed to
+		// finish. launchSeq is a chart-generation token bumped only by
+		// NOTE_IMPORT; bumping it per launch would strand that boot on a
+		// superseded id and leave the scene blank.
+		const ops: { op: 'start' | 'stop'; key: string; data?: any }[] = [];
+		scene.launch = vi.fn((key: string, data?: unknown) => {
+			ops.push({ op: 'start', key, data });
+		});
+		scene.stop = vi.fn((key: string) => {
+			ops.push({ op: 'stop', key });
+		});
+		// drainQueue models SceneManager.processQueue + bootScene: a 'start'
+		// op on a still-booting scene is a Phaser no-op; on a stopped scene
+		// it runs init -> preload, and with async assets create() is deferred
+		// until the loader completes (finishBoot below).
+		const drainQueue = () => {
+			for (const entry of ops.splice(0)) {
+				if (entry.key !== Preview.key) continue;
+				if (entry.op === 'start') {
+					const life = sceneStates.get(Preview.key);
+					if (life === 'loading' || life === 'active' || life === 'paused') continue;
+					previewScene.init(entry.data);
+					previewScene.preload();
+					sceneStates.set(Preview.key, 'loading');
+				} else if (sceneStates.get(Preview.key) !== 'stopped') {
+					sceneStates.set(Preview.key, 'stopped');
+					previewEvents.emit(Phaser.Scenes.Events.SHUTDOWN);
+				}
+			}
+		};
+
+		(editorScene as any).panelContainer = { y: 0 };
+		(previewScene as any).drawPanel.mockClear();
+		(previewScene as any).drawNotes.mockClear();
+		// STOP_PREVIEW reaches Preview's real pausePreview(); the mock tween
+		// has no pause(), so give it one.
+		(previewScene as any).previewTween = {
+			pause: vi.fn(),
+			stop: vi.fn(),
+			destroy: vi.fn()
+		};
+		const sceneReadySpy = vi.fn();
+		EventBus.on(EventType.SCENE_READY, sceneReadySpy);
+		sceneStates.set(Preview.key, 'stopped');
+
+		// Play, Stop, Play — all before the first preload finishes.
+		EventBus.emit(EventType.START_PREVIEW, 120);
+		EventBus.emit(EventType.STOP_PREVIEW);
+		EventBus.emit(EventType.START_PREVIEW, 120);
+		expect(scene.launch).toHaveBeenCalledTimes(2);
+		drainQueue();
+
+		// The second 'start' op was a Phaser no-op (scene still booting);
+		// the first launch's create() must still boot — same chart
+		// generation, so the guard does not refuse it.
+		await previewScene.create();
+		sceneStates.set(Preview.key, 'active');
 
 		expect((previewScene as any).drawPanel).toHaveBeenCalled();
 		expect((previewScene as any).drawNotes).toHaveBeenCalled();

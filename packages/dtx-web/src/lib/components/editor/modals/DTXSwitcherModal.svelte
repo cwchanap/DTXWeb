@@ -72,10 +72,7 @@
 						fileName: dtxPath,
 						dtx: dtxFile
 					}
-				],
-				// Recorded so a remount can tell this chart belongs to THIS
-				// workspace's currentDTX — a same-named file elsewhere is foreign.
-				origin: { kind: 'workspace', workspace: currentWorkspace.name, file: dtxPath }
+				]
 			});
 			// A newer click may have superseded this one while open() was in
 			// flight, or the modal may have closed; only the newest switch on

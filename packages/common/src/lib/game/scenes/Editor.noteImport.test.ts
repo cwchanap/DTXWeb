@@ -1,34 +1,110 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import EventEmitter from 'eventemitter3';
+import Phaser from 'phaser';
 import { Editor } from './Editor';
 import { Preview } from './Preview';
 import { EventBus } from '../EventBus';
 import EventType from '../EventType';
+import { DTXFile } from '../../chart/dtx';
+import store from '../../store';
+import { setFileProvider } from '../../services/fileProvider';
 
 // Integration coverage for the NOTE_IMPORT -> Preview-stop -> Editor-restart
-// path. Unlike Editor.test.ts, nothing here mocks the EventBus, the stores or
-// the Preview module: the real bus delivers the real event into the real
-// scene listener. Only the Phaser Scene plugin is faked (vitest aliases
-// 'phaser' to __mocks__/phaser.ts); its paused/active/stopped queries are
-// backed by a small state machine so stop() has observable lifecycle effects.
+// path. Nothing here mocks the EventBus, the stores or the Preview module:
+// the real bus delivers the real event into the real Editor listener, and
+// stopping Preview drives a real Preview instance's real shutdown() through
+// its real SHUTDOWN lifecycle listener. Only the Phaser Scene plugin is
+// faked (vitest aliases 'phaser' to __mocks__/phaser.ts); its
+// paused/active/stopped queries are backed by a small state machine, and the
+// mock scene-events emitter (inert vi.fn()s) is swapped for a real
+// eventemitter3 so events.emit('shutdown') reaches BaseGame's listener.
 
 type SceneLife = 'active' | 'paused' | 'stopped';
 
+const chartText = '#TITLE: Preview Stop\n#ARTIST: Tester\n#BPM: 120\n#DLEVEL: 5\n';
+
 describe('Editor NOTE_IMPORT preview stop', () => {
 	let editorScene: Editor;
+	let previewScene: Preview;
 	let scene: any;
+	let previewEvents: EventEmitter;
 	let sceneStates: Map<string, SceneLife>;
 	let gameContainer: HTMLElement;
+	let fakeAudio: { stop: ReturnType<typeof vi.fn>; play: ReturnType<typeof vi.fn> };
+	let inflightCancel: ReturnType<typeof vi.fn>;
+	let tween: { stop: ReturnType<typeof vi.fn>; destroy: ReturnType<typeof vi.fn> };
+	let lifecycleGenerationBefore: number;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		vi.clearAllMocks();
+		setFileProvider({
+			getFile: vi.fn(async () => undefined),
+			setFile: vi.fn(async () => true),
+			removeFile: vi.fn(async () => true),
+			clearFiles: vi.fn(async () => true),
+			getFileKeys: vi.fn(async () => [])
+		});
 
 		gameContainer = document.createElement('div');
 		gameContainer.id = 'game-container';
 		document.body.appendChild(gameContainer);
 		vi.spyOn(document, 'getElementById').mockReturnValue(gameContainer);
 
+		// A real parsed chart so Preview's timing input is realistic.
+		const dtx = new DTXFile(chartText);
+		await dtx.parse();
+		store.currentDtxFile.set(dtx);
+
+		// --- Real Preview scene -------------------------------------------------
+		previewScene = new Preview();
+		// The mock's scene event emitter is inert; BaseGame.init() registers
+		// the SHUTDOWN/DESTROY listeners that drive shutdown(), so give the
+		// instance a real emitter before init().
+		previewEvents = new EventEmitter();
+		(previewScene as any).events = previewEvents;
+		// Drawing internals are unrelated to the lifecycle under test; the
+		// stubbed drawPanel still wires the panelContainer the tween needs.
+		const panelContainer = {
+			setPosition: vi.fn(),
+			setScale: vi.fn(),
+			add: vi.fn(),
+			removeAll: vi.fn(),
+			list: []
+		};
+		(previewScene as any).drawPanel = vi.fn(() => {
+			(previewScene as any).panelContainer = panelContainer;
+		});
+		(previewScene as any).drawNotes = vi.fn();
+		(previewScene as any).drawGridLines = vi.fn();
+
+		previewScene.init({
+			measureCount: 4,
+			notes: {},
+			bpm: 120,
+			bpmNotes: {},
+			startMeasure: 0
+		});
+		await previewScene.create();
+		// Let the async sound-setup chain finish so the preview tween exists.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		// Seed observable stale state: playing audio, an in-flight chip load.
+		fakeAudio = { stop: vi.fn(), play: vi.fn() };
+		(previewScene as any).playingAudio = [fakeAudio];
+		inflightCancel = vi.fn();
+		(previewScene as any).inflightLoads.set('stale-chip', {
+			file: new File(['x'], 'stale.wav'),
+			promise: Promise.resolve(),
+			cancel: inflightCancel
+		});
+		tween = (previewScene as any).previewTween;
+		expect(tween).toBeTruthy();
+		lifecycleGenerationBefore = (previewScene as any).lifecycleGeneration;
+		// schedulePreviewAudio already cleared events once; isolate shutdown's call.
+		(previewScene as any).time.removeAllEvents.mockClear();
+
+		// --- Real Editor scene --------------------------------------------------
 		editorScene = new Editor();
-		// Drawing internals are unrelated to the import path.
 		(editorScene as any).drawPanel = vi.fn();
 		(editorScene as any).drawNotes = vi.fn();
 
@@ -45,6 +121,12 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 		});
 		scene.stop = vi.fn((key: string) => {
 			sceneStates.set(key, 'stopped');
+			if (key === Preview.key) {
+				// Real Phaser SceneManager.stop() emits SHUTDOWN on the scene's
+				// own emitter; emit the same event on the real emitter so the
+				// real BaseGame listener runs the real Preview.shutdown().
+				previewEvents.emit(Phaser.Scenes.Events.SHUTDOWN);
+			}
 		});
 		// scene.restart stays the mock recorder: Editor.restart() -> tearDown()
 		// -> this.scene.restart(data) is the ordering boundary under test.
@@ -55,28 +137,39 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 	afterEach(() => {
 		// tearDown removes the real EventBus listeners create() registered.
 		editorScene?.shutdown();
+		previewScene?.shutdown();
 		document.body.removeChild(gameContainer);
 		vi.restoreAllMocks();
 	});
 
-	it('stops a paused Preview before restarting the Editor on NOTE_IMPORT', () => {
+	it('stops a paused Preview, running its real shutdown, before restarting the Editor', () => {
 		// The real listener path: create() registered handleNoteImport on the bus.
 		expect(EventBus.listenerCount(EventType.NOTE_IMPORT)).toBeGreaterThan(0);
+		// Preview registered its own bus handlers in create().
+		expect(EventBus.listenerCount(EventType.RESUME_PREVIEW)).toBeGreaterThan(0);
 
 		EventBus.emit(EventType.NOTE_IMPORT, [], {});
 
-		// The paused Preview was stopped, not left resumable with stale audio.
+		// The paused Preview was stopped through the real lifecycle.
 		expect(sceneStates.get(Preview.key)).toBe('stopped');
 		expect(scene.stop).toHaveBeenCalledWith(Preview.key);
 		expect(vi.mocked(scene.stop).mock.invocationCallOrder[0]).toBeLessThan(
 			vi.mocked(scene.restart).mock.invocationCallOrder[0]
 		);
-		// A stopped scene does not come back through resume().
-		scene.resume(Preview.key);
-		expect(sceneStates.get(Preview.key)).toBe('stopped');
-		expect(scene.isPaused(Preview.key)).toBe(false);
-		expect(scene.isActive(Preview.key)).toBe(false);
-		// The real restart ran tearDown: the scene's bus listeners are gone.
+
+		// Real Preview.shutdown() effects: stale audio stopped, tween killed,
+		// scheduled events cleared, in-flight loads cancelled, subscriptions
+		// and bus listeners removed.
+		expect(fakeAudio.stop).toHaveBeenCalled();
+		expect(tween.stop).toHaveBeenCalled();
+		expect(tween.destroy).toHaveBeenCalled();
+		expect((previewScene as any).time.removeAllEvents).toHaveBeenCalled();
+		expect(inflightCancel).toHaveBeenCalled();
+		expect((previewScene as any).lifecycleGeneration).toBe(lifecycleGenerationBefore + 1);
+		expect((previewScene as any).isInitialized).toBe(false);
+		expect((previewScene as any).storeUnsubscribe).toBeNull();
+		expect((previewScene as any).unsubscribePlaySpeed).toBeNull();
+		expect(EventBus.listenerCount(EventType.RESUME_PREVIEW)).toBe(0);
 		expect(EventBus.listenerCount(EventType.NOTE_IMPORT)).toBe(0);
 	});
 
@@ -86,7 +179,8 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 		EventBus.emit(EventType.NOTE_IMPORT, [], {});
 
 		expect(sceneStates.get(Preview.key)).toBe('stopped');
-		expect(scene.stop).toHaveBeenCalledWith(Preview.key);
+		expect(fakeAudio.stop).toHaveBeenCalled();
+		expect(tween.destroy).toHaveBeenCalled();
 		expect(vi.mocked(scene.stop).mock.invocationCallOrder[0]).toBeLessThan(
 			vi.mocked(scene.restart).mock.invocationCallOrder[0]
 		);
@@ -99,5 +193,8 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 
 		expect(scene.stop).not.toHaveBeenCalled();
 		expect(scene.restart).toHaveBeenCalled();
+		// Preview keeps running: its shutdown never ran.
+		expect(fakeAudio.stop).not.toHaveBeenCalled();
+		expect(EventBus.listenerCount(EventType.RESUME_PREVIEW)).toBeGreaterThan(0);
 	});
 });

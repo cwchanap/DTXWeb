@@ -575,6 +575,77 @@ describe('editorSession', () => {
 		expect(noteImports).toHaveLength(0);
 	});
 
+	it('preserves the editor handshake for a surviving connection', async () => {
+		const dc1 = editorSession.connect();
+		const dc2 = editorSession.connect();
+		disconnect = () => {
+			dc1();
+			dc2();
+		};
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+
+		dc1(); // non-final: the surviving shell's editor is still loaded
+
+		expect(state().ready).toBe(true);
+		const { level } = await parsedLevel('bas');
+		await editorSession.open({ levels: [level] });
+
+		// The import dispatches immediately — no second EDITOR_LOADED needed.
+		expect(noteImports).toHaveLength(1);
+	});
+
+	it('does not emit the queued import when a subscriber resets during dispatch publish', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		// Fire the reset on the publish that precedes the NOTE_IMPORT emit:
+		// the state where the chart is applied, loading is done and ready
+		// just went false for the in-flight import.
+		let fired = false;
+		const unsubscribe = editorSession.state.subscribe((s) => {
+			if (!fired && s.current === 'bas' && !s.ready && !s.loading) {
+				fired = true;
+				editorSession.reset();
+			}
+		});
+		// Editor already up: the import would emit synchronously inside open().
+		EventBus.emit(EventType.EDITOR_LOADED);
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		unsubscribe();
+
+		// Only the reset blank import went out; the old chart's notes never did.
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0]).toEqual([[], {}, 10]);
+		expect(get(store.currentDtxFile)).toBeNull();
+		expect(state().levels).toEqual([]);
+	});
+
+	it('does not emit the queued import when a subscriber disconnects during dispatch publish', async () => {
+		const dc = editorSession.connect();
+		disconnect = dc;
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		let fired = false;
+		const unsubscribe = editorSession.state.subscribe((s) => {
+			if (!fired && s.current === 'bas' && !s.ready && !s.loading) {
+				fired = true;
+				dc();
+			}
+		});
+		EventBus.emit(EventType.EDITOR_LOADED);
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		unsubscribe();
+
+		expect(noteImports).toHaveLength(0);
+	});
+
 	it('publishes ready=false before NOTE_IMPORT reaches listeners', async () => {
 		disconnect = editorSession.connect();
 		let readyDuringEmit: boolean | undefined;

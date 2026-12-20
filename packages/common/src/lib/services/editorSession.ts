@@ -75,21 +75,32 @@ const publish = () => {
 };
 
 const emitPendingImport = () => {
-	const imp = pendingImport;
-	if (!imp) return;
-	pendingImport = null;
-	// ready goes false and is published *before* the emit so synchronous
-	// listeners observe the in-flight state, and a synchronous
-	// VALIDATION_ERROR — a failed import never restarts the Editor — can
-	// restore it.
-	importInFlight = true;
-	publish();
-	if (imp.measureCount !== undefined) {
-		EventBus.emit(EventType.NOTE_IMPORT, imp.notes, imp.bpmNotes, imp.measureCount);
-	} else {
-		EventBus.emit(EventType.NOTE_IMPORT, imp.notes, imp.bpmNotes);
+	// Dispatch the newest queued import. publish() notifies subscribers
+	// synchronously; one may reset() — queueing a newer import — or
+	// disconnect() — cancelling it — so the pending work is rechecked after
+	// every publish and a superseded or cancelled import is never sent.
+	while (pendingImport !== null) {
+		const imp = pendingImport;
+		pendingImport = null;
+		// ready goes false and is published *before* the emit so synchronous
+		// listeners observe the in-flight state, and a synchronous
+		// VALIDATION_ERROR — a failed import never restarts the Editor — can
+		// restore it.
+		importInFlight = true;
+		publish();
+		if (!importInFlight || pendingImport !== null) {
+			// Cancelled by disconnect, or superseded by a newer queued import;
+			// loop around and handle whatever is pending now (if anything).
+			continue;
+		}
+		if (imp.measureCount !== undefined) {
+			EventBus.emit(EventType.NOTE_IMPORT, imp.notes, imp.bpmNotes, imp.measureCount);
+		} else {
+			EventBus.emit(EventType.NOTE_IMPORT, imp.notes, imp.bpmNotes);
+		}
+		publish();
+		return;
 	}
-	publish();
 };
 
 // A queued import goes out only once the Editor has signalled it is listening:
@@ -192,15 +203,20 @@ const connect = (): (() => void) => {
 		if (disconnected) return;
 		disconnected = true;
 		connections--;
-		// Every disconnect drops in-flight work and queued imports: a shell
-		// that went away must not have its chart applied by a late load, and
-		// loading must not stay stuck for a reconnect to inherit.
+		// Every disconnect invalidates the session work started under it: bump
+		// the sequence so late loads resolve silently, drop queued imports and
+		// clear loading so nothing stale applies or gets inherited.
 		loadSeq++;
 		pendingImport = null;
-		importInFlight = false;
-		editorLoaded = false;
 		loading = false;
 		if (connections === 0) {
+			// No shell remains: the Editor handshake is gone with the last
+			// connection, so the next connect waits for a fresh EDITOR_LOADED.
+			// While a connection survives, the Editor is still loaded — keep
+			// editorLoaded/importInFlight so its next import dispatches
+			// immediately instead of queueing forever.
+			importInFlight = false;
+			editorLoaded = false;
 			EventBus.off(EventType.EDITOR_LOADED, handleEditorLoaded);
 			EventBus.off(EventType.VALIDATION_ERROR, handleValidationError);
 		}

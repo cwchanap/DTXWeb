@@ -57,83 +57,104 @@ let loading = false;
 let loadSeq = 0;
 let sessionChart: SessionChart | null = null;
 let pendingImport: PendingImport | null = null;
-// NOTE_IMPORT emitted, Editor restart in flight (listeners detached until
-// the next EDITOR_LOADED).
-let importInFlight = false;
+// Selected for dispatch: ready:false has been published but NOTE_IMPORT has
+// not been emitted yet. A loadSeq bump (open/switchDifficulty/reset/
+// disconnect) or a newer queued import cancels it before emit; a reentrant
+// EDITOR_LOADED is only a fresh loaded signal and leaves it alone.
+let reservedImport: PendingImport | null = null;
+// Emitted through NOTE_IMPORT, awaiting acknowledgement by EDITOR_LOADED or
+// failure through VALIDATION_ERROR.
+let inFlightImport: PendingImport | null = null;
 // An EDITOR_LOADED has been heard since the last disconnect, so the Editor
 // scene is listening and can take a NOTE_IMPORT right now.
 let editorLoaded = false;
 let connections = 0;
+// Serializes dispatch: publish() notifies subscribers synchronously and one
+// may queueImport/emit EDITOR_LOADED/reset/disconnect reentrantly. Nested
+// calls only flag dispatchPending; the outer loop drains the newest work —
+// recursive emits are not allowed.
+let dispatching = false;
+let dispatchPending = false;
 
 const publish = () => {
 	state.set({
 		levels,
 		current,
 		loading,
-		ready: editorLoaded && !importInFlight && pendingImport === null
+		ready:
+			editorLoaded &&
+			pendingImport === null &&
+			reservedImport === null &&
+			inFlightImport === null
 	});
 };
 
-const emitPendingImport = () => {
-	// Dispatch the newest queued import. publish() notifies subscribers
-	// synchronously; one may reset() — queueing a newer import — or
-	// disconnect() — cancelling it — so the pending work is rechecked after
-	// every publish and a superseded or cancelled import is never sent.
-	while (pendingImport !== null) {
-		const imp = pendingImport;
-		pendingImport = null;
-		// ready goes false and is published *before* the emit so synchronous
-		// listeners observe the in-flight state, and a synchronous
-		// VALIDATION_ERROR — a failed import never restarts the Editor — can
-		// restore it.
-		importInFlight = true;
-		publish();
-		if (!importInFlight || pendingImport !== null) {
-			// Cancelled by disconnect, or superseded by a newer queued import;
-			// loop around and handle whatever is pending now (if anything).
-			continue;
-		}
-		if (imp.measureCount !== undefined) {
-			EventBus.emit(EventType.NOTE_IMPORT, imp.notes, imp.bpmNotes, imp.measureCount);
-		} else {
-			EventBus.emit(EventType.NOTE_IMPORT, imp.notes, imp.bpmNotes);
-		}
-		publish();
+// Drains queued imports to the Editor. Dispatch requires the loaded
+// handshake and no emitted import still awaiting acknowledgement; the loop
+// publishes ready:false while an import is reserved-but-unemitted, then
+// re-checks the cancellation generation before EventBus.emit so work
+// cancelled, superseded or disconnected during that publish is never sent.
+const dispatch = () => {
+	if (dispatching) {
+		dispatchPending = true;
 		return;
+	}
+	dispatching = true;
+	try {
+		do {
+			dispatchPending = false;
+			while (editorLoaded && inFlightImport === null && pendingImport !== null) {
+				const imp = pendingImport;
+				pendingImport = null;
+				reservedImport = imp;
+				const seq = loadSeq;
+				publish();
+				if (loadSeq !== seq || !editorLoaded || pendingImport !== null) {
+					// Cancelled or superseded during the pre-dispatch publish:
+					// release the reservation and let the loop take the newest
+					// pending import, if the handshake still holds.
+					reservedImport = null;
+					continue;
+				}
+				reservedImport = null;
+				inFlightImport = imp;
+				if (imp.measureCount !== undefined) {
+					EventBus.emit(EventType.NOTE_IMPORT, imp.notes, imp.bpmNotes, imp.measureCount);
+				} else {
+					EventBus.emit(EventType.NOTE_IMPORT, imp.notes, imp.bpmNotes);
+				}
+				publish();
+			}
+			publish();
+		} while (dispatchPending);
+	} finally {
+		dispatching = false;
 	}
 };
 
-// A queued import goes out only once the Editor has signalled it is listening:
-// immediately when it is already loaded and idle, otherwise on EDITOR_LOADED.
+// Newest import wins; it goes out only once the Editor handshake allows —
+// immediately when loaded and idle, otherwise on EDITOR_LOADED.
 const queueImport = (imp: PendingImport) => {
 	pendingImport = imp;
-	if (editorLoaded && !importInFlight) {
-		emitPendingImport();
-	} else {
-		publish();
-	}
+	dispatch();
 };
 
 const handleEditorLoaded = () => {
 	editorLoaded = true;
-	importInFlight = false;
-	if (pendingImport) {
-		emitPendingImport();
-	} else {
-		publish();
-	}
+	// Acks an emitted import. A reserved-but-unemitted import is not
+	// in-flight, so this can neither cancel nor acknowledge it — dispatch
+	// proceeds exactly once in the outer loop.
+	inFlightImport = null;
+	dispatch();
 };
 
 const handleValidationError = () => {
-	// The Editor reports the error and does not restart, so the chart it
-	// still shows is ready again; a later queued import can go out now.
-	if (!importInFlight) return;
-	importInFlight = false;
-	if (pendingImport) {
-		emitPendingImport();
-	} else {
-		publish();
-	}
+	// Only an emitted import can fail. The Editor reports the error and does
+	// not restart, so the chart it still shows is ready again and a later
+	// queued import can go out now.
+	if (inFlightImport === null) return;
+	inFlightImport = null;
+	dispatch();
 };
 
 const loadLevel = async (level: ChartLevel): Promise<DTXFile> => {
@@ -204,18 +225,21 @@ const connect = (): (() => void) => {
 		disconnected = true;
 		connections--;
 		// Every disconnect invalidates the session work started under it: bump
-		// the sequence so late loads resolve silently, drop queued imports and
-		// clear loading so nothing stale applies or gets inherited.
+		// the sequence so late loads resolve silently and any not-yet-emitted
+		// import is cancelled at its next re-check, drop queued and reserved
+		// imports and clear loading so nothing stale applies or gets inherited.
 		loadSeq++;
 		pendingImport = null;
+		reservedImport = null;
 		loading = false;
 		if (connections === 0) {
 			// No shell remains: the Editor handshake is gone with the last
-			// connection, so the next connect waits for a fresh EDITOR_LOADED.
-			// While a connection survives, the Editor is still loaded — keep
-			// editorLoaded/importInFlight so its next import dispatches
-			// immediately instead of queueing forever.
-			importInFlight = false;
+			// connection — an emitted import can never be acknowledged, so it
+			// is released too — and the next connect waits for a fresh
+			// EDITOR_LOADED. While a connection survives the Editor is still
+			// loaded, so editorLoaded/inFlightImport are preserved and its
+			// next import dispatches immediately instead of queueing forever.
+			inFlightImport = null;
 			editorLoaded = false;
 			EventBus.off(EventType.EDITOR_LOADED, handleEditorLoaded);
 			EventBus.off(EventType.VALIDATION_ERROR, handleValidationError);

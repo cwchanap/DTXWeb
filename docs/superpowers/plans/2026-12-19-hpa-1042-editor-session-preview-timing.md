@@ -29,6 +29,8 @@
 ## Task 2: Session and shared fixes (common)
 
 - [ ] `chart/dtx.ts` `parseWithEncodingDetection`: if `/charset=utf-8/i.test(this.file.type)`, return `await this.file.text()` and leave `detectedEncoding` unset. Test this in `dtx.test.ts`: a UTF-8 `File` with type `text/plain;charset=utf-8` and a `#TITLE:テスト` line parses to `title === 'テスト'`. The same bytes without a charset keep today's Shift-JIS-first result.
+- [ ] `chart/dtx.ts`: add `path?: string` to `SoundChip`, the provider lookup path that the session sets. `fileName` stays the authored name that export writes.
+- [ ] `chart/dtx.ts` `parseFromText`: add `this.comment = remove_prefix('#COMMENT')` next to `#TITLE`. In `dtx.test.ts`, a `#COMMENT:hello` line parses to `comment === 'hello'` and survives an export → parse round trip.
 - [ ] `game/scenes/Editor.ts` `handleNoteImport`: before `this.restart(...)`, add `if (this.scene.isActive(Preview.key) || this.scene.isPaused(Preview.key)) this.scene.stop(Preview.key);`. In `Editor.test.ts`, a `NOTE_IMPORT` while `Preview` is paused stops it.
 - [ ] Add `services/editorSession.ts` as specified in the design (state store, `connect`, `open`, `switchDifficulty`, `reset`, `setSoundChips`). Only `editorSession` and its three types are exported.
 - [ ] `index.ts`: export `editorSession`, `type ChartLevel`, `type EditorChart`, `type EditorSessionState` and `dedupedFetch` (from `./utils/dedupedFetch`). `normalizeAudioReference` is already exported.
@@ -38,9 +40,11 @@
     - `NOTE_IMPORT` is held until `EDITOR_LOADED` and then emitted exactly once with `(notes, bpmNotes)`. `ready` becomes `false` and returns to `true` on the next `EDITOR_LOADED`.
     - A level without `dtx` is read through `getFile(simfileId, fileName)` once. Switching back to it does not read it again.
     - Two levels with different `id`s and the same `fileName` both appear in `state.levels`, and `switchDifficulty(id)` opens each one and sets `state.current` to that `id`.
+    - Two levels with `sampleDir` `song` and `other`, both with `#WAV01:kick.wav`, publish chips whose `path` is `song/kick.wav` and `other/kick.wav` while `fileName` stays `kick.wav`. A level without `sampleDir` leaves `path` unset.
+    - `open` publishes `state.levels` before its first read. When that read fails, `open` rejects, the levels stay, `current` stays `null`, and a following `switchDifficulty` to a readable level writes the stores.
     - `localSamplePaths: true` prefixes `#PATH_WAV`.
     - `switchDifficulty` emits `STOP_PREVIEW` and sets `isPreviewing` to `false`.
-    - A slower first `open` that finishes after a second `open` writes nothing.
+    - A slower first `open` that finishes after a second `open` writes nothing and resolves without rejecting.
     - A provider that returns `undefined` rejects, and the previous chart stays in the stores and in `state.current`.
     - `VALIDATION_ERROR` while an import is in flight restores `ready`.
     - `reset` writes the blank state and queues `([], {}, 10)`.
@@ -48,6 +52,9 @@
 - [ ] Checks: the `check` and `test` scripts for `@dtx/common`.
 
 ## Task 3: Chip resolution through `IFileProvider`
+
+- [ ] `game/scenes/Preview.ts:326` looks up `soundChip.path ?? soundChip.fileName`. Add a `Preview.test.ts` case: a chip with `path` is requested by its `path`.
+- [ ] `chart/simFile.ts`: `fetchRemoteChartFile` returns `{ file, objectKey }`, and both callers (`:145`, `:243`) store `objectKey` on the `DtxLevel`. In `simFile.test.ts`, a chart at `42/song/master.dtx` records that key, and an ambiguous `42/...` reference records whichever candidate answered.
 
 - [ ] `dtx-web/src/lib/services/webFileProvider.ts`:
     - The constructor takes `(bucketUrl?: string)`.
@@ -63,21 +70,23 @@
         - `drums\kick.wav` (one backslash, as in a DTX `#WAV` line) fetches `…/drums/kick.wav`, and `snare#1.wav` fetches `…/snare%231.wav`;
         - `../x.wav` never fetches;
         - a bucket URL with a trailing slash builds a URL with a single slash;
-        - a non-OK response and a rejected `fetch` both return `undefined`.
+        - a non-OK response and a rejected `fetch` both return `undefined`;
+        - `song/kick.wav` and `other/kick.wav` under simfile `42` fetch `…/42/song/kick.wav` and `…/42/other/kick.wav` and are cached under different keys.
 - [ ] `common/components/editor/SoundTab.svelte`:
-    - `playAudio` resolves a string name as `chip?.file ?? (await getFileProvider().getFile(simfileID ?? null, file)) ?? simfile?.files.find(f => f.name.toLowerCase() === file.toLowerCase())`. Show the existing "Could not load sound file" toast when nothing is found.
+    - `playAudio` resolves a string name as `chip?.file ?? (await getFileProvider().getFile(simfileID ?? null, chip?.path ?? file)) ?? simfile?.files.find(f => f.name.toLowerCase() === file.toLowerCase())`. Show the existing "Could not load sound file" toast when nothing is found.
     - Remove the `bucketUrl` prop and the `FileManager` import.
     - Replace the `loadLocalFile` callback prop with `compact?: boolean`, matching `MainTab`. It gates exactly what `loadLocalFile` gates today: the dock `<ul class="sound-list">` layout instead of the web `<table>`, the `<Plus>` icon with `expandedChip = nextId`, and keeping the picked file name's case in `changeFile`. The New Sound visibility rule (`!(simfileID && hasSimfile)`) stays as it is.
-    - Update `SoundTab.test.ts`. Add one seam test: install a real `WebFileProvider('https://bucket.test/')` with `setFileProvider`, stub `fetch`, render `SoundTab` with a remote `simfileID` and a chip with no `file`, and play it. Expect one fetch of `https://bucket.test/<id>/<name>` and the audio to play. This covers the deleted prefetch path end to end without an audio Playwright spec.
+    - Update `SoundTab.test.ts`. Its unit tests stay on a fake provider (set with `setFileProvider`) and assert the `getFile(simfileID, path ?? name)` call.
+- [ ] Add one seam test in `dtx-web`, so common does not depend on its consumer: `src/lib/services/webFileProvider.seam.test.ts`. It unmocks `@dtx/common`, `svelte/store` and the FileManager mock for that file, installs a real `WebFileProvider('https://bucket.test/')`, stubs `fetch`, renders `SoundTab` from `@dtx/common/components` with a remote `simfileID` and a chip whose `path` is `song/kick.wav`, and plays it. Expect one fetch of `https://bucket.test/<id>/song/kick.wav` and the audio to play. This covers the deleted prefetch path end to end without an audio Playwright spec.
 - [ ] `dtx-web/.../EditorTabs.svelte`: drop the `bucketUrl` prop and stop passing it. The page stops passing it too. `dtx-desktop/.../EditorDock.svelte`: render `<SoundTab simfileID={simfileId} compact />`, and delete `loadLocalFile` and its `getFileProvider` import.
-- [ ] `chart/dtx.ts`: delete `SoundChip.fetchRemote` and its tests in `dtx.test.ts`.
 - [ ] Checks: the `check` and `test` scripts for `@dtx/common`, `dtx-web` and `dtx-desktop`.
 
 ## Task 4: Web shell
 
 - [ ] `routes/(game)/editor/[[simfileID]]/+page.svelte`:
     - The first statement of `onMount`, before any `await`, is `disconnect = editorSession.connect()`. Call `disconnect()` in `onDestroy`.
-    - Remote load: build the `SimFile` as today, then call `editorSession.open({ simfileId, simfile, levels })`. The levels are `simfile.levels`, highest numeric slot first, mapped to `{ id: String(slot), label, fileName: dtx.getFileName() ?? String(slot), dtx }`. On error, show the toast and call `createNewFile()` once.
+    - Remote load: build the `SimFile` as today, then call `editorSession.open({ simfileId, simfile, levels })`. The levels are `simfile.levels`, highest numeric slot first, mapped to `{ id: String(slot), label, fileName: dtx.getFileName() ?? String(slot), dtx, sampleDir }`. `sampleDir` is the directory part of `simfile.levels[slot].objectKey` after the `${simfileId}/` prefix, or `undefined` at the root. On error, show the toast and call `createNewFile()` once.
+    - Set `destroyed = true` in `onDestroy`. After the `SimFile` preload, and before the toast and `createNewFile()` in `catch`, return when `destroyed`.
     - `handleFileImport`: `editorSession.open({ levels: [{ id: file.name, label: 'Imported', fileName: file.name, dtx }] })`.
     - `createNewFile`: `editorSession.reset(new DTXFile(), 'New Chart')`, then the existing redirect.
     - `refreshSoundLibraryLinks`: `editorSession.setSoundChips(updatedSoundChips)`.
@@ -85,10 +94,12 @@
     - `isEditorReady` is derived from `editorSession.state`.
     - Delete `switchToLevel`, `getAvailableLevels`, `switchWorkspaceDTX`, both chip prefetch loops, the `FileManager` import, the `store.currentSimfileID.set` on mount, the `SCENE_READY`/`EDITOR_LOADED`/`NOTE_IMPORT` readiness handlers and every direct store write. Keep the `isPreviewing` and `currentSimfile` subscriptions, which only read.
 - [ ] `DifficultyModal.svelte` and its test do not change. The `Level {slot}` subtitle and the keyed `{#each}` on `level` stay, and slot keys are unique, so duplicate SET.def file references cannot collide.
-- [ ] `DTXSwitcherModal.svelte`: call `editorSession.open({ simfile: simFile, levels: [{ id: dtxPath, label: dtxName.replace(/\.dtx$/i, ''), fileName: dtxPath, dtx: dtxFile }] })`, then `workspaceService.switchDTXFile`, then close. Remove the `onSwitchDTX` prop and the page's binding to it.
+- [ ] `chart/dtx.ts`: delete `SoundChip.fetchRemote` and its tests in `dtx.test.ts`, now that the page's prefetch loops (its last callers) are gone.
+- [ ] `DTXSwitcherModal.svelte`: keep `switchWorkspaceDTX` as the click handler. Bump a local `switchSeq` before `workspaceService.parseDTXFile` and return when it changed after the await. Then call `editorSession.open({ simfile: simFile, levels: [{ id: dtxPath, label: dtxName.replace(/\.dtx$/i, ''), fileName: dtxPath, dtx: dtxFile }] })`, then `workspaceService.switchDTXFile`, then close. Remove the `onSwitchDTX` prop and the page's binding to it.
 - [ ] Tests:
     - Rewrite the page cases in `page.render.test.ts` and `page.test.ts` that asserted store writes, `fetchRemote` or the readiness handlers, so they assert `editorSession` calls instead (`open` arguments, `reset('New Chart')`, `switchDifficulty`, `setSoundChips`). Delete cases that tested only the removed internals.
-    - Update `DTXSwitcherModal.test.ts`.
+    - Update `DTXSwitcherModal.test.ts`. Add: two clicks whose first parse resolves last call `editorSession.open` once, with the second chart.
+    - In `page.render.test.ts`, unmount while the `SimFile` preload is pending, then reject it: no toast, no `reset` and no `open`.
 - [ ] Checks: `bun run --filter=dtx-web check`, `bun run --filter=dtx-web test` and `bun run lint`.
 
 ## Task 5: Desktop shell
@@ -97,15 +108,19 @@
 - [ ] `components/DesktopEditor.svelte`:
     - The first statement of `onMount`, synchronously and before `initializeEditor()` reaches `await pendingPhaserTeardown`, `await tick()`, `reset` or `loadChartFromPath`, is `const disconnect = editorSession.connect()`. The cleanup function calls `disconnect()` first, so an unmount during the first load drops that load.
     - Replace the blank store writes with `editorSession.reset(blank)`.
-    - `loadChartFromPath`: keep `desktopHost.listFiles`, the error strings and the priority order. Only when the listing has a `SET.def` entry (case-insensitive), read it with `getFileProvider().getFile(null, setDef.fileName)` and parse it with `new SimFile([file]).parseHeader(file)` inside a `try`. A missing entry, an `undefined` file or a parse error gives `simfile = null`. Then call `await editorSession.open({ simfile, levels, localSamplePaths: true })`, where the levels are the ordered `.dtx` names as `{ id: name, label: name.replace(/\.dtx$/i, ''), fileName: name }`. A rejection sets `chartLoadError = \`Could not load ${name}: ${error}\``.
-    - `switchChartDifficulty(name)`: `editorSession.switchDifficulty(name)` (desktop ids are file names), with the same error handling.
-    - `EditorContextBar` gets `difficulties={$sessionState.levels.map(l => ({ name: l.id }))}` and `currentDtx={$sessionState.current ?? ''}`.
+    - Keep the `mounted` checks. Add one after `listFiles`, one after the `SET.def` read and one at the top of the `catch`, so a shell that unmounted mid-load never calls `open` or sets `chartLoadError`.
+    - `loadChartFromPath`: keep `desktopHost.listFiles`, the error strings and the priority order. Only when the listing has a `SET.def` entry (case-insensitive), read it with `getFileProvider().getFile(null, setDef.fileName)` and parse it with `new SimFile([file]).parseHeader(file)` inside a `try`. A missing entry, an `undefined` file or a parse error gives `simfile = null`. Then call `await editorSession.open({ simfile, levels, localSamplePaths: true })`, where the levels are the ordered `.dtx` names as `{ id: name, label: name.replace(/\.dtx$/i, ''), fileName: name }`. Set `selectedDtx = first` before the call. A rejection sets `chartLoadError = \`Could not load ${name}: ${error}\``. The picker still lists the folder, because `open` publishes the levels before it reads.
+    - `switchChartDifficulty(name)`: set `selectedDtx = name`, then `editorSession.switchDifficulty(name)` (desktop ids are file names). On rejection, show the same error and set `selectedDtx` back to `$sessionState.current ?? selectedDtx`. The value prop has to change for the DOM `<select>` to roll back.
+    - `EditorContextBar` gets `difficulties={$sessionState.levels.map(l => ({ name: l.id }))}` and `currentDtx={selectedDtx}`.
     - `isEditorReady = $sessionState.ready && !$sessionState.loading`.
-    - Delete `pendingImport`, `readyEditor`, `editorAwaitingReload`, `importWhenReady`, `handleEditorLoaded`, `handleValidationError`'s editor restore (keep the message and timeout), `readSetDef`, `loadDifficulty`, `loadVersion`, `loadedDtx`, `selectedDtx`, `dtxFiles`, `joinFolderPath`, the `ChartFile`/`ChartImport` types and the imports that become unused (`toBlobPart`, `DTXFile` if unused, `Editor` type).
+    - Delete `pendingImport`, `readyEditor`, `editorAwaitingReload`, `importWhenReady`, `handleEditorLoaded`, `handleValidationError`'s editor restore (keep the message and timeout), `readSetDef`, `loadDifficulty`, `loadVersion`, `loadedDtx`, `dtxFiles`, `joinFolderPath`, the `ChartFile`/`ChartImport` types and the imports that become unused (`toBlobPart`, `DTXFile` if unused, `Editor` type).
 - [ ] `DesktopEditor.test.ts`:
     - Assert `editorSession.reset`, `open` (level order, `localSamplePaths: true`, a `null` simfile when `SET.def` is unlisted or unreadable, and no provider read for an unlisted `SET.def`) and `switchDifficulty`. Replace the existing `SET.def` → `set.def` fallback expectations, because that fallback is deleted.
     - Assert the chart-load error paths.
-    - Assert that `connect` is called before the first `await` resolves, and that disconnect runs on an unmount during an in-flight `listFiles`.
+    - Assert that `connect` is called before the first `await` resolves.
+    - Stale mount: mount A with `listFiles` pending, unmount A, mount B and let it load, then resolve A's `listFiles`. Expect exactly one `open` (B's levels), no `reset` after A's unmount and no `chartLoadError`. Checking only that disconnect ran would miss this.
+    - First read fails: `open` rejects, the error shows, the selector stays visible with every level, and choosing `bas.dtx` calls `switchDifficulty('bas.dtx')`.
+    - Keep the rollback assertion for a failed later switch (`DesktopEditor.test.ts:917-923`): the selector returns to `ext.dtx`.
     - Delete the handshake tests, which now live in `editorSession.test.ts`.
     - Keep the teardown, sidebar and validation-message tests.
 - [ ] Checks: `bun run --filter=dtx-desktop check` and `bun run --filter=dtx-desktop test`.
@@ -138,7 +153,13 @@
 
 An agent runs every check through its tools, with no human step. Web is the main platform. Desktop also runs, because Task 5 changes desktop-only file reading (`DesktopFileProvider` charset, `SET.def`/DTX through the provider).
 
-1. **Reference scan.** `git grep -nE "fetchRemote\(|getCachedMeasureOffset|generateDataHash|importWhenReady|editorAwaitingReload|switchWorkspaceDTX|loadLocalFile" -- packages` returns nothing. `git grep -nE "store\.(currentDtxFile|currentSimfile|currentSoundChip|currentDifficulty|currentSimfileID|editorNotes|measureCount)\.set" -- 'packages/dtx-web/src' 'packages/dtx-desktop/src/renderer/src' ':!**/*.test.ts'` returns nothing. That second scan is the ticket's "neither shell writes the editor stores".
+1. **Reference scan.** These return nothing:
+    - `git grep -nwE "fetchRemote|getCachedMeasureOffset|generateDataHash|importWhenReady|editorAwaitingReload|loadLocalFile" -- packages`. Whole-word matching keeps `fetchRemoteChartFile` and `SongDetails.svelte`'s `loadLocalFiles` out.
+    - `git grep -nw switchWorkspaceDTX -- 'packages/dtx-web/src/routes'`. The modal keeps its own handler with that name.
+    - `git grep -nw onSwitchDTX -- packages/dtx-web/src`.
+
+    The store scan `git grep -nE "store\.(currentDtxFile|currentSimfile|currentSoundChip|currentDifficulty|currentSimfileID|editorNotes|measureCount)\.set" -- 'packages/dtx-web/src' 'packages/dtx-desktop/src/renderer/src' ':!**/*.test.ts'` also returns nothing. It is the ticket's "neither shell writes the editor stores".
+
 2. **Unit and type checks.** These all pass: `bun run check`, `bun run test` and `bun run lint`. They include the timing parity test (the ticket's second "done when"), the session tests with a fake `IFileProvider` and the charset test.
 3. **Web E2E** (Playwright manages the real local Worker, D1 and R2): `bun run e2e:web -- --project=chromium editor.spec.ts preview.spec.ts dtx-file-upload.spec.ts` passes. It covers:
     - a remote load;
@@ -151,7 +172,7 @@ An agent runs every check through its tools, with no human step. Web is the main
     - the editor grid and lane footer drawn (not a blank canvas; the seeded fixtures carry no note chips);
     - the dock fields matching the asserted values;
     - in the web switched shot, the difficulty modal closed and no error toast;
-    - in the desktop shot, the context bar selector showing `basic.dtx`;
+    - in the desktop shot, the context bar selector showing `BASIC` (the option label; its value is `basic.dtx`);
     - no clipped, overlapping or missing navigation, tabs or dock controls.
 
 ## Risks

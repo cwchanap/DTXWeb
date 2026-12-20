@@ -97,14 +97,59 @@ describe('DesktopFileProvider', () => {
 
 		it('normalizes DTX backslash sample paths before reading from the local filesystem', async () => {
 			provider.setWorkspaceRoot('/workspace');
-			host.readFile.mockResolvedValue({
-				error: null,
-				content: new Uint8Array([1, 2, 3])
-			});
+			// POSIX has no literal `sound\kick.wav` file, so the literal-first
+			// probe misses and the separator-normalized path resolves.
+			host.readFile.mockImplementation(async (path: string) =>
+				path.includes('\\')
+					? { error: 'not found', content: '' }
+					: { error: null, content: new Uint8Array([1, 2, 3]) }
+			);
 
 			await provider.getFile(null, 'sound\\kick.wav');
 
+			expect(host.readFile).toHaveBeenCalledWith('/workspace/sound\\kick.wav');
 			expect(host.readFile).toHaveBeenCalledWith('/workspace/sound/kick.wav');
+		});
+
+		it('reads a literally-backslashed filename before the normalized nested path', async () => {
+			// A POSIX listing can contain a real `AC\DC.dtx`; it must open that
+			// file, never the different `AC/DC.dtx` the normalized form names.
+			provider.setWorkspaceRoot('/workspace');
+			host.readFile.mockImplementation(async (path: string) => {
+				if (path === '/workspace/AC\\DC.dtx') {
+					return { error: null, content: 'literal-charts' };
+				}
+				if (path === '/workspace/AC/DC.dtx') {
+					return { error: null, content: 'nested-charts' };
+				}
+				return { error: 'not found', content: '' };
+			});
+
+			const file = await provider.getFile(null, 'AC\\DC.dtx');
+
+			expect(file).toBeInstanceOf(File);
+			expect(file?.name).toBe('AC\\DC.dtx');
+			// 'literal-charts' is 14 bytes, 'nested-charts' 13 — the literal file won.
+			expect(file?.size).toBe(14);
+			expect(host.readFile).toHaveBeenCalledTimes(1);
+			expect(host.readFile).toHaveBeenCalledWith('/workspace/AC\\DC.dtx');
+			expect(host.readFile).not.toHaveBeenCalledWith('/workspace/AC/DC.dtx');
+		});
+
+		it('falls back to the normalized path when the literal backslash name is absent', async () => {
+			provider.setWorkspaceRoot('/workspace');
+			host.readFile.mockImplementation(async (path: string) =>
+				path === '/workspace/sound/kick.wav'
+					? { error: null, content: new Uint8Array([1, 2, 3]) }
+					: { error: 'not found', content: '' }
+			);
+
+			const file = await provider.getFile(null, 'sound\\kick.wav');
+
+			expect(file).toBeInstanceOf(File);
+			expect(file?.name).toBe('sound\\kick.wav');
+			expect(host.readFile).toHaveBeenNthCalledWith(1, '/workspace/sound\\kick.wav');
+			expect(host.readFile).toHaveBeenNthCalledWith(2, '/workspace/sound/kick.wav');
 		});
 
 		it('joins Windows backslash workspace roots with backslashes', async () => {

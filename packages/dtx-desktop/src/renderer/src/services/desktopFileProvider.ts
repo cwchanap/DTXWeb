@@ -63,37 +63,49 @@ export class DesktopFileProvider implements IFileProvider {
 			const windows = isWindowsPath(this._workspaceRoot);
 			const separator = windows ? '\\' : '/';
 			const normalizedRoot = this._workspaceRoot.replace(windows ? /[/\\]+$/ : /\/+$/, '');
-			const relativeFileName =
-				separator === '\\' ? normalizedFileName.replaceAll('/', '\\') : normalizedFileName;
-			const filePath = simfileId
-				? `${normalizedRoot}${separator}${simfileId}${separator}${relativeFileName}`
-				: `${normalizedRoot}${separator}${relativeFileName}`;
+			// A POSIX directory listing can contain a literal '\', so the name
+			// is tried exactly as given before the separator-normalized form
+			// that Windows-authored paths (#WAV## sounds\kick.wav) need. Both
+			// spellings share the normalized cache key, so authored
+			// backslash/slash variants still dedupe to one read.
+			const candidates =
+				fileName === normalizedFileName ? [fileName] : [fileName, normalizedFileName];
 
-			// Ask host process to read the local file
-			const result = await desktopHost.readFile(filePath);
+			for (const candidate of candidates) {
+				const relativeFileName =
+					separator === '\\' ? candidate.replaceAll('/', '\\') : candidate;
+				const filePath = simfileId
+					? `${normalizedRoot}${separator}${simfileId}${separator}${relativeFileName}`
+					: `${normalizedRoot}${separator}${relativeFileName}`;
 
-			if (result.error) {
-				return undefined;
+				// Ask host process to read the local file
+				const result = await desktopHost.readFile(filePath);
+
+				if (result.error) {
+					continue;
+				}
+
+				// Convert file content to File object. new File([blob], name) would
+				// drop the Blob's type; string content is decoded text, so declare
+				// UTF-8 for DTXFile's charset check.
+				const content =
+					result.content instanceof Uint8Array
+						? this.copyToArrayBuffer(result.content)
+						: result.content;
+				const file = new File([content], fileName, {
+					type:
+						typeof content === 'string'
+							? 'text/plain;charset=utf-8'
+							: this.getFileType(fileName)
+				});
+
+				// Cache the file
+				this.fileCache.set(key, file);
+
+				return file;
 			}
 
-			// Convert file content to File object. new File([blob], name) would
-			// drop the Blob's type; string content is decoded text, so declare
-			// UTF-8 for DTXFile's charset check.
-			const content =
-				result.content instanceof Uint8Array
-					? this.copyToArrayBuffer(result.content)
-					: result.content;
-			const file = new File([content], fileName, {
-				type:
-					typeof content === 'string'
-						? 'text/plain;charset=utf-8'
-						: this.getFileType(fileName)
-			});
-
-			// Cache the file
-			this.fileCache.set(key, file);
-
-			return file;
+			return undefined;
 		} catch (error) {
 			console.error('Failed to get file:', error);
 			return undefined;

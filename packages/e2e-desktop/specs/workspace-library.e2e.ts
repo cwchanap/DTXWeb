@@ -117,6 +117,13 @@ describe('Desktop workspace library', () => {
 		await $('#game-container canvas').waitForDisplayed();
 		await expect(difficultySelect).toHaveValue('basic.dtx');
 
+		// VALIDATION_ERROR also restores session readiness over the stale
+		// chart, so the gate cannot distinguish it from a successful draw.
+		// The dock renders the message in a banner that auto-hides after
+		// 5s; readiness can only have just been restored, so this check is
+		// still inside the window.
+		await expect($('//*[contains(normalize-space(), "Failed to import notes")]')).not.toExist();
+
 		const screenshotPath = fileURLToPath(
 			new URL('../test-results/hpa-1042/desktop-editor.png', import.meta.url)
 		);

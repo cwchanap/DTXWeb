@@ -28,17 +28,44 @@ const waitForXaDecoder = async (page: Page) => {
 	expect(ready).toBe(true);
 };
 
+// VALIDATION_ERROR also restores session readiness — the failed import is
+// dropped and the chart still on screen counts as ready again — so the
+// Play-button gate alone cannot prove the new chart drew. Install a
+// recorder before navigation that captures every toast title for the
+// page's lifetime; the only toasts these flows can raise are error or
+// warning ones, so any recorded title is a failure.
+const recordToastTitles = (page: Page) =>
+	page.addInitScript(() => {
+		const w = window as unknown as { __e2eToastTitles?: string[] };
+		w.__e2eToastTitles = [];
+		const observe = () => {
+			new MutationObserver(() => {
+				document
+					.querySelectorAll('[data-testid="toast-title"]')
+					.forEach((el) => w.__e2eToastTitles?.push(el.textContent ?? ''));
+			}).observe(document.body, { childList: true, subtree: true });
+		};
+		if (document.body) observe();
+		else document.addEventListener('DOMContentLoaded', observe, { once: true });
+	});
+
 // The dock fields update before the session's queued scene import is
 // acknowledged, so a screenshot taken right after them can be blank or
 // stale. PreviewTab's Play button is enabled only once the session
 // reports the chart drawn (Editor scene acknowledged the import); round-
 // trip through that tab for the readiness signal, then return to Main
-// so the capture shows the asserted dock fields.
+// so the capture shows the asserted dock fields. Finally fail on any
+// recorded toast — a validation error restores readiness over the stale
+// chart, which the gate cannot distinguish from a successful draw.
 const waitForDrawnChart = async (page: Page) => {
 	await page.getByRole('button', { name: 'Preview', exact: true }).click();
 	await expect(page.locator('#preview-button')).toBeEnabled({ timeout: 15000 });
 	await page.getByRole('button', { name: 'Main', exact: true }).click();
 	await expect(page.locator('#game-container canvas')).toBeVisible({ timeout: 15000 });
+	const toastTitles = await page.evaluate(
+		() => (window as { __e2eToastTitles?: string[] }).__e2eToastTitles ?? []
+	);
+	expect(toastTitles).toEqual([]);
 };
 
 test.describe('Editor page', () => {
@@ -108,8 +135,11 @@ test.describe('Editor page', () => {
 	test.describe('Editor session', () => {
 		// The dock only sits beside the canvas at the 2xl breakpoint
 		// (1536px); the default 1280×720 viewport stacks the 600px dock
-		// above it and crops the grid out of the capture.
-		test.use({ viewport: { width: 1920, height: 1080 } });
+		// above it and crops the grid out of the capture. The Phaser canvas
+		// is a fixed 960×1080 starting ~86px down (measured), so the
+		// viewport must also clear y≈1166 for the lane footer to be in
+		// frame — 1280 leaves margin below the canvas.
+		test.use({ viewport: { width: 1920, height: 1280 } });
 
 		test('switches difficulty on a multi-level remote chart', async ({ page }) => {
 			// Chart D's seeded R2 objects carry #DLEVEL 40 (basic.dtx) and 60
@@ -133,6 +163,7 @@ test.describe('Editor page', () => {
 				await page.route(`${routeBase}/${CHART_D_ID}/*.dtx`, proxyChartFile);
 			}
 
+			await recordToastTitles(page);
 			await page.goto(PAGES.EDITOR_WITH_SIMFILE(String(CHART_D_ID)));
 
 			await page.waitForLoadState('networkidle');
@@ -173,6 +204,7 @@ test.describe('Editor page', () => {
 		});
 
 		test('imports a local DTX file', async ({ page }) => {
+			await recordToastTitles(page);
 			await page.goto(PAGES.EDITOR);
 
 			await page.waitForLoadState('networkidle');

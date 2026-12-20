@@ -5,7 +5,12 @@
  * This implementation stores files in browser memory
  */
 
-import { dedupedFetch, normalizeAudioReference, type IFileProvider } from '@dtx/common';
+// Subpath imports keep this module free of the @dtx/common barrel (which pulls
+// in browser-only game/audio modules) so +layout.svelte can install the
+// provider synchronously before children render, including during SSR.
+import { dedupedFetch } from '@dtx/common/utils/dedupedFetch';
+import { normalizeAudioReference } from '@dtx/common/audio/reference';
+import type { IFileProvider } from '@dtx/common/services/fileProvider';
 import * as FileManager from '@dtx/common/services/fileManager';
 
 export class WebFileProvider implements IFileProvider {

@@ -480,6 +480,38 @@ describe('SoundTab component', () => {
 		await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(file));
 	});
 
+	it('keeps the chart-relative provider path after pick-then-remove', async () => {
+		// Feed store.set() back into subscribers so the component re-renders
+		// the replacement chip like a real writable would.
+		const listeners = new Set<(v: MockSoundChipInstance[]) => void>();
+		let chips: MockSoundChipInstance[] = [];
+		mockStore.currentSoundChip.subscribe.mockImplementation((cb) => {
+			listeners.add(cb);
+			cb(chips);
+			return () => listeners.delete(cb);
+		});
+		mockStore.currentSoundChip.set.mockImplementation((next: MockSoundChipInstance[]) => {
+			chips = next;
+			listeners.forEach((cb) => cb(chips));
+		});
+		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav');
+		chip.path = 'song/kick.wav';
+		chips = [chip];
+		(URL as unknown as Record<string, unknown>).createObjectURL = vi.fn(() => 'blob:mock-url');
+		mockGetFile.mockResolvedValue(new File(['audio'], 'kick.wav', { type: 'audio/wav' }));
+
+		render(SoundTab, { props: { simfileID: 'sim-1', hasSimfile: true, compact: true } });
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Sound 01 settings' }));
+		await fireEvent.change(screen.getByLabelText('Choose sound 01 file'), {
+			target: { files: [new File(['picked'], 'kick.wav', { type: 'audio/wav' })] }
+		});
+		await fireEvent.click(screen.getByText('Remove file'));
+
+		await fireEvent.click(screen.getByRole('button', { name: 'kick.wav' }));
+		await waitFor(() => expect(mockGetFile).toHaveBeenCalledWith('sim-1', 'song/kick.wav'));
+	});
+
 	it('plays XA file using XAaudioContext', async () => {
 		const file = new File(['content'], 'kick.xa', { type: 'audio/xa' });
 		file.arrayBuffer = vi.fn(() => Promise.resolve(new ArrayBuffer(0)));

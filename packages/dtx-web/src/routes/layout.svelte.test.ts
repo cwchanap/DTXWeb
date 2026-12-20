@@ -12,7 +12,7 @@ vi.mock('@/lib/toaster', () => ({
 	default: {}
 }));
 
-vi.mock('@dtx/common', () => ({
+vi.mock('@dtx/common/services/fileProvider', () => ({
 	setFileProvider: vi.fn()
 }));
 
@@ -23,9 +23,14 @@ vi.mock('$lib/services/webFileProvider', () => ({
 	})
 }));
 
+import { PUBLIC_SIMFILE_BUCKET_URL } from '$env/static/public';
+import { setFileProvider } from '@dtx/common/services/fileProvider';
+import { WebFileProvider } from '$lib/services/webFileProvider';
 import RootLayout from './+layout.svelte';
 
 const noopChildren = (() => null) as unknown as Snippet;
+const mockSetFileProvider = vi.mocked(setFileProvider);
+const MockWebFileProvider = vi.mocked(WebFileProvider);
 
 describe('+layout.svelte', () => {
 	beforeEach(() => {
@@ -46,5 +51,16 @@ describe('+layout.svelte', () => {
 		await vi.waitFor(() => {
 			expect(document.documentElement.dataset.e2eHydrated).toBe('true');
 		});
+	});
+
+	it('installs the file provider synchronously before children can use it', () => {
+		// Deliberately no await: with the previous dynamic-import init the
+		// provider was not registered yet at this point, so SoundTab's
+		// getFileProvider() could reject before the missing-file toast.
+		render(RootLayout, { props: { children: noopChildren } });
+
+		expect(MockWebFileProvider).toHaveBeenCalledWith(PUBLIC_SIMFILE_BUCKET_URL);
+		expect(mockSetFileProvider).toHaveBeenCalledTimes(1);
+		expect(mockSetFileProvider).toHaveBeenCalledWith(MockWebFileProvider.mock.instances[0]);
 	});
 });

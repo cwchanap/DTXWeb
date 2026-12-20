@@ -5,12 +5,11 @@ import { get } from 'svelte/store';
 import store from '../../store';
 import { getFileProvider } from '../../services/fileProvider';
 import type { LaneMeasureNote } from '../../chart/note';
-import type { SoundChip } from '../../chart/dtx';
+import { DTXFile, type SoundChip } from '../../chart/dtx';
 import { BaseGame } from './BaseGame';
 import { AssetName, type LaneConfig } from '../interface';
 import { getAssetPath } from '../utils';
-import { buildTimingInput } from '../../notation/quantize';
-import { PreviewCalculations } from './previewCalculations';
+import { editorTimingInput, PreviewCalculations } from './previewCalculations';
 import { getSoundCacheKey, prepareSoundChipAudioSource } from '../audio/soundChipPreparation';
 
 interface Data {
@@ -72,11 +71,6 @@ export class Preview extends BaseGame {
 	// scene's chart data at the same points it was previously updated directly
 	// (init() and updateData()).
 	private calculations: PreviewCalculations = new PreviewCalculations({
-		bpm: this.bpm,
-		notes: this.notes,
-		bpmNotes: this.bpmNotes,
-		measureCount: this.measureCount,
-		measureLength: this.measureLength,
 		cellHeight: this.cellHeight,
 		cellsPerMeasure: this.cellsPerMeasure
 	});
@@ -100,25 +94,12 @@ export class Preview extends BaseGame {
 
 		// The editor owns the live note positions. The file also carries decimal
 		// channel-02 lengths and the definitions needed for legacy channel 03.
-		this.measureLength = [];
-		this.parseMeasureLength();
-		const dtx = get(store.currentDtxFile);
-		const timing =
-			dtx && (data.notes['02'] || data.notes['03'])
-				? buildTimingInput(
-						dtx,
-						Object.values(data.notes).flat(),
-						data.notes,
-						data.measureCount
-					)
-				: null;
-		this.calculations.update({
-			bpm: data.bpm,
-			notes: timing ? { '08': timing.bpmChanges } : data.notes,
-			bpmNotes: timing ? { ...timing.bpmValueMap, ...data.bpmNotes } : data.bpmNotes,
-			measureCount: data.measureCount,
-			measureLength: timing?.measureLengths ?? this.measureLength
-		});
+		const input = editorTimingInput(get(store.currentDtxFile) ?? new DTXFile(), data);
+		// this.measureLength stays empty: it only feeds the legacy
+		// note.measureLength stamp, and parsed positions are bar fractions that
+		// serialize correctly only with measureLength = 1. Real channel-02
+		// lengths belong to the timing input alone.
+		this.calculations.update(input);
 	}
 
 	init(data: Data) {
@@ -188,6 +169,11 @@ export class Preview extends BaseGame {
 				skipInitialSoundChipReplay = false;
 				return;
 			}
+			// A paused preview is about to be stopped by NOTE_IMPORT on a
+			// difficulty switch; don't download the new chips into it. A chip
+			// edit made while paused still reloads on the next Play via
+			// updateData() → startPreview().
+			if (this.scene.isPaused()) return;
 			if (
 				!soundChips?.some((chip) => chip.fileName) &&
 				this.pendingPreviewStart === 'with-sounds'
@@ -791,9 +777,7 @@ export class Preview extends BaseGame {
 	}
 
 	override getTotalMeasureOffset(measure: number): number {
-		return this.calculations.getCachedMeasureOffset(measure, () =>
-			this.calculations.getPositionOffset(measure)
-		);
+		return this.calculations.getPositionOffset(measure);
 	}
 
 	override getMeasureHeight(measure: number): number {

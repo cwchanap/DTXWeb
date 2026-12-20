@@ -5,6 +5,7 @@ import { get, writable } from 'svelte/store';
 import { Preview } from './Preview';
 import { DTXFile } from '../../chart/dtx';
 import { LaneMeasureNote } from '../../chart/note';
+import { groupNotesByLane } from '../../notation/quantize';
 import { XAaudioContext } from '$lib/browser/audioDecoder';
 import { getFileProvider } from '../../services/fileProvider';
 
@@ -773,6 +774,23 @@ describe('Preview Scene', () => {
 			expect(sound?.play).not.toHaveBeenCalled();
 		});
 
+		it('does not fetch sound files on a chip write while the scene is paused', async () => {
+			const fixture = createPlaybackHarness();
+			const file = new File(['kick'], 'kick.wav');
+			const getFile = vi.fn().mockResolvedValue(file);
+			vi.mocked(getFileProvider).mockReturnValue({ getFile } as any);
+			await previewScene.create();
+			await flushMicrotasks();
+			const callsBeforePause = getFile.mock.calls.length;
+
+			(previewScene.scene.isPaused as MockedFn).mockReturnValue(true);
+			fixture.chipStore.set([{ fileName: 'snare.wav', id: 2, volume: 100 }]);
+			await flushMicrotasks();
+
+			expect(getFile).toHaveBeenCalledTimes(callsBeforePause);
+			previewScene.shutdown();
+		});
+
 		it('keeps time-zero events silent when a legitimate start has null chips', async () => {
 			const fixture = createPlaybackHarness();
 			fixture.chipStore.set(null);
@@ -1097,42 +1115,10 @@ describe('Preview Scene', () => {
 			expect(previewScene.getTimeElapsed(3)).toBeCloseTo(6, 5);
 		});
 
-		it('should cache results and not recompute on repeated calls', () => {
-			previewScene.init(baseData);
-			const firstCall = previewScene.getTimeElapsed(2);
-			const cache = (previewScene as any)['calculations']['timeElapsedCache'] as Map<
-				number,
-				number
-			>;
-			expect(cache.has(2)).toBe(true);
-			const cacheSizeAfterFirst = cache.size;
-			const secondCall = previewScene.getTimeElapsed(2);
-			expect(secondCall).toBe(firstCall);
-			expect(cache.size).toBe(cacheSizeAfterFirst);
-		});
-
 		it('should calculate in-measure time when noteChipPosition is provided', () => {
 			previewScene.init(baseData);
 			// Half-way through measure 0 at 120 BPM = 1 second
 			expect(previewScene.getTimeElapsed(0, 0.5)).toBeCloseTo(1, 5);
-		});
-
-		it('should not cache results when noteChipPosition is non-zero', () => {
-			previewScene.init(baseData);
-			// Prime the hash so validateCache won't call clear() during the spied call
-			previewScene.getTimeElapsed(0);
-			const cache = (previewScene as any)['calculations']['timeElapsedCache'] as Map<
-				number,
-				number
-			>;
-			const getSpy = vi.spyOn(cache, 'get');
-			const setSpy = vi.spyOn(cache, 'set');
-
-			previewScene.getTimeElapsed(0, 0.25);
-
-			// Cache must not be read from or written to for non-zero noteChipPosition
-			expect(getSpy).not.toHaveBeenCalled();
-			expect(setSpy).not.toHaveBeenCalled();
 		});
 
 		it('should handle BPM changes within a measure via bpmNotes', () => {
@@ -1158,11 +1144,11 @@ describe('Preview Scene', () => {
 			expect(elapsed).toBeCloseTo(1.8, 5);
 		});
 
-		it('should invalidate cache when data changes', () => {
+		it('should recompute timing when data changes', () => {
 			previewScene.init(baseData);
 			const originalTime = previewScene.getTimeElapsed(1);
 
-			// Re-init with double the BPM; the hash change triggers natural cache invalidation
+			// Re-init with double the BPM; update() rebuilds the timing
 			previewScene.init({ ...baseData, bpm: 240 });
 
 			const newTime = previewScene.getTimeElapsed(1);
@@ -1181,26 +1167,6 @@ describe('Preview Scene', () => {
 				startMeasure: 0
 			});
 			expect(previewScene.getTotalMeasureOffset(0)).toBe(0);
-		});
-
-		it('should cache results and not recompute on repeated calls', () => {
-			previewScene.init({
-				measureCount: 5,
-				notes: {},
-				bpm: 120,
-				bpmNotes: {},
-				startMeasure: 0
-			});
-			const first = previewScene.getTotalMeasureOffset(2);
-			const cache = (previewScene as any)['calculations']['measureOffsetCache'] as Map<
-				number,
-				number
-			>;
-			expect(cache.has(2)).toBe(true);
-			const cacheSizeAfterFirst = cache.size;
-			const second = previewScene.getTotalMeasureOffset(2);
-			expect(second).toBe(first);
-			expect(cache.size).toBe(cacheSizeAfterFirst);
 		});
 	});
 
@@ -1400,7 +1366,7 @@ describe('Preview Scene', () => {
 			previewScene['notesContainer'] = { add: vi.fn() } as any;
 			previewScene['measureLength'] = [1];
 
-			// Provide a getTotalMeasureOffset spy (Preview overrides it with caching)
+			// Provide a getTotalMeasureOffset spy (Preview overrides it)
 			vi.spyOn(previewScene, 'getTotalMeasureOffset').mockReturnValue(0);
 			vi.spyOn(previewScene, 'getCellHeight').mockReturnValue(25);
 		});
@@ -1450,64 +1416,6 @@ describe('Preview Scene', () => {
 			const result = previewScene.drawNote(0, 1, 7 / 24, '1A');
 
 			expect(result).toBe(true);
-		});
-	});
-
-	describe('cache management', () => {
-		// The cache bookkeeping (lastDataHash/validateCache/invalidateCache)
-		// now lives on the Phaser-free PreviewCalculations
-		// helper (previewScene['calculations']) rather than directly on Preview.
-		it('should validate cache and update lastDataHash', () => {
-			previewScene.init({
-				measureCount: 5,
-				notes: {},
-				bpm: 120,
-				bpmNotes: {},
-				startMeasure: 0
-			});
-			// Initially no hash stored
-			expect(previewScene['calculations']['lastDataHash']).toBe('');
-
-			// validateCache should update the hash
-			previewScene['calculations']['validateCache']();
-			expect(previewScene['calculations']['lastDataHash']).not.toBe('');
-		});
-
-		it('should invalidate cache when called', () => {
-			previewScene.init({
-				measureCount: 5,
-				notes: {},
-				bpm: 120,
-				bpmNotes: {},
-				startMeasure: 0
-			});
-
-			previewScene['calculations']['validateCache']();
-			expect(previewScene['calculations']['lastDataHash']).not.toBe('');
-
-			previewScene['calculations'].invalidate();
-			expect(previewScene['calculations']['lastDataHash']).toBe('');
-		});
-
-		it('should reinvalidate cache when data hash changes', () => {
-			previewScene.init({
-				measureCount: 5,
-				notes: {},
-				bpm: 120,
-				bpmNotes: {},
-				startMeasure: 0
-			});
-
-			previewScene['calculations']['validateCache']();
-			const firstHash = previewScene['calculations']['lastDataHash'];
-
-			// Change BPM (which changes the hash)
-			previewScene['calculations']['bpm'] = 200;
-
-			previewScene['calculations']['validateCache']();
-			const secondHash = previewScene['calculations']['lastDataHash'];
-
-			expect(firstHash).not.toBe(secondHash);
 		});
 	});
 
@@ -1794,7 +1702,7 @@ describe('Preview Scene', () => {
 			expect(previewScene.getTimeElapsed(1)).toBeCloseTo(1);
 		});
 
-		it('should update all fields, invalidate cache, and redraw', () => {
+		it('should update all fields and redraw', () => {
 			const mockContainer = { removeAll: vi.fn(), add: vi.fn() };
 			previewScene['gridContainer'] = mockContainer as any;
 			previewScene['notesContainer'] = mockContainer as any;
@@ -1808,9 +1716,6 @@ describe('Preview Scene', () => {
 				.mockImplementation(() => {});
 			const startPreviewSpy = vi
 				.spyOn(previewScene as any, 'startPreview')
-				.mockImplementation(() => {});
-			const parseMeasureLengthSpy = vi
-				.spyOn(previewScene as any, 'parseMeasureLength')
 				.mockImplementation(() => {});
 
 			previewScene.updateData({
@@ -1832,7 +1737,6 @@ describe('Preview Scene', () => {
 			drawGridLinesSpy.mockRestore();
 			drawNotesSpy.mockRestore();
 			startPreviewSpy.mockRestore();
-			parseMeasureLengthSpy.mockRestore();
 		});
 
 		it('should work when panelContainer is undefined', () => {
@@ -1850,9 +1754,6 @@ describe('Preview Scene', () => {
 			const startPreviewSpy = vi
 				.spyOn(previewScene as any, 'startPreview')
 				.mockImplementation(() => {});
-			const parseMeasureLengthSpy = vi
-				.spyOn(previewScene as any, 'parseMeasureLength')
-				.mockImplementation(() => {});
 
 			expect(() =>
 				previewScene.updateData({
@@ -1867,7 +1768,6 @@ describe('Preview Scene', () => {
 			drawGridLinesSpy.mockRestore();
 			drawNotesSpy.mockRestore();
 			startPreviewSpy.mockRestore();
-			parseMeasureLengthSpy.mockRestore();
 		});
 	});
 
@@ -3880,6 +3780,119 @@ describe('Preview Scene', () => {
 
 			// measureLength should be updated from the array
 			expect(note.measureLength).toBe(3);
+		});
+	});
+
+	describe('channel-02 measure lengths', () => {
+		it('keeps shared note.measureLength at 1 through draw and scheduling', async () => {
+			// Sticky channel-02 0.75 from measure 2; lane 11 has a late-bar hit at
+			// position 0.875 in both a 4/4 measure (0) and a 3/4 measure (2);
+			// lane 01 carries BGM, including a mid-bar hit in the 3/4 measure.
+			const dtx = new DTXFile(
+				[
+					'#BPM:120',
+					'#00202: 0.75',
+					'#00011: 0000000000000001',
+					'#00111: 0101',
+					'#00211: 0000000000000001',
+					'#00101: 01',
+					'#00201: 0001'
+				].join('\n')
+			);
+			await dtx.parse();
+
+			// The editor-side data shape: flat parseNotes grouped by lane.
+			const flat = dtx.parseNotes();
+			const notes = groupNotesByLane(flat);
+			const measureCount = flat.reduce((max, note) => Math.max(max, note.measure), 0) + 1;
+
+			// Snapshot every serialized hit before Preview can mutate the shared
+			// LaneMeasureNote objects; the export check below compares the
+			// re-parsed file against this, not against post-preview state.
+			// Channel 02 is a control channel and is not serialized as notes.
+			const hitsBeforePreview = new Map<string, { noteID: string; position: number }[]>();
+			for (const [laneID, laneNotes] of Object.entries(notes)) {
+				if (laneID === '02') continue;
+				for (const laneMeasure of laneNotes) {
+					hitsBeforePreview.set(
+						`${laneID}:${laneMeasure.measure}`,
+						laneMeasure.notes.map((note) => ({ ...note }))
+					);
+				}
+			}
+
+			// editorTimingInput reads the file from the store for channel-02 lengths.
+			mockStore.currentDtxFile.subscribe.mockImplementation(((
+				callback: (value: unknown) => void
+			) => {
+				callback(dtx);
+				return vi.fn();
+			}) as any);
+
+			previewScene.init({
+				measureCount,
+				notes,
+				bpm: dtx.bpm,
+				bpmNotes: dtx.parseBPMChanges(),
+				startMeasure: 0
+			});
+
+			// The real channel-02 lengths still reach the timing: measure 2 is
+			// 0.75 of a 4/4 bar = 1.5s at 120 BPM, so the chart ends at 5.5s.
+			expect(previewScene.getTimeElapsed(3)).toBeCloseTo(5.5, 5);
+
+			// Drawing path: the real drawNotes stamp loop, graphics stubbed.
+			vi.spyOn(previewScene, 'drawNote').mockImplementation(() => true);
+			previewScene.drawNotes();
+
+			// Scheduling path: the real schedulePreviewAudio dispatch, which
+			// routes lane 01 through scheduleBGMPlayback and playable lanes
+			// through scheduleNotePlayback.
+			(previewScene as any).schedulePreviewAudio();
+
+			// Serialize through the real DTX export path (the same toDtxText call
+			// the editor's exportFile() makes) and re-parse the text with a fresh
+			// DTXFile: hits must match the pre-preview snapshot lane-by-lane and
+			// measure-by-measure — nothing moved, merged, or dropped.
+			const exportWarnings: string[] = [];
+			const exported = dtx.toDtxText(notes, {
+				onWarning: (message) => exportWarnings.push(message)
+			});
+			const reparsed = new DTXFile(exported);
+			await reparsed.parse();
+			const reparsedNotes = groupNotesByLane(reparsed.parseNotes());
+			const hitsAfterExport = new Map<string, { noteID: string; position: number }[]>();
+			for (const [laneID, laneNotes] of Object.entries(reparsedNotes)) {
+				if (laneID === '02') continue;
+				for (const laneMeasure of laneNotes) {
+					if (laneMeasure.notes.length === 0) continue;
+					hitsAfterExport.set(
+						`${laneID}:${laneMeasure.measure}`,
+						laneMeasure.notes.map((note) => ({ ...note }))
+					);
+				}
+			}
+			expect(hitsAfterExport).toEqual(hitsBeforePreview);
+			expect(exportWarnings).toEqual([]);
+
+			// The legacy stamp path must not leak channel-02 lengths onto the
+			// shared LaneMeasureNote objects the editor also holds.
+			expect(previewScene['measureLength']).toEqual([]);
+			for (const laneNotes of Object.values(notes)) {
+				for (const laneMeasure of laneNotes) {
+					expect(laneMeasure.measureLength).toBe(1);
+				}
+			}
+
+			// Per-group serialization also round-trips in place.
+			for (const [laneID, laneNotes] of Object.entries(notes)) {
+				if (laneID === '02') continue;
+				for (const laneMeasure of laneNotes) {
+					expect(LaneMeasureNote.parseFromPattern(laneMeasure.toPattern())).toEqual(
+						laneMeasure.notes
+					);
+				}
+			}
 		});
 	});
 

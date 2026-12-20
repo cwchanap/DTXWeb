@@ -165,11 +165,13 @@ const realSessionConnect = editorSession.connect;
 
 const createDeferred = <T>() => {
 	let resolve!: (value: T) => void;
-	const promise = new Promise<T>((promiseResolve) => {
+	let reject!: (reason?: unknown) => void;
+	const promise = new Promise<T>((promiseResolve, promiseReject) => {
 		resolve = promiseResolve;
+		reject = promiseReject;
 	});
 
-	return { promise, resolve };
+	return { promise, resolve, reject };
 };
 
 const openCharts = () => vi.mocked(editorSession.open).mock.calls.map((call) => call[0]);
@@ -187,10 +189,14 @@ describe('DesktopEditor', () => {
 		__resetPendingTeardownForTests();
 		mockPhaserGame.destroy.mockImplementation(() => {
 			mockPhaserState.isDestroying = true;
+			// Capture the callback synchronously: cleanup always pairs
+			// events.once('destroy') with destroy(), and a setTimeout(0)
+			// from an earlier unmount must not steal a later mount's
+			// callback out of the shared slot when it fires late.
+			const cb = mockPhaserGame._takeDestroyCallback();
 			setTimeout(() => {
 				mockPhaserState.isDestroying = false;
 				// Simulate Phaser's DESTROY event firing after async teardown.
-				const cb = mockPhaserGame._takeDestroyCallback();
 				if (cb) cb();
 			}, 0);
 		});
@@ -285,6 +291,63 @@ describe('DesktopEditor', () => {
 		const { unmount } = render(DesktopEditor);
 		unmount();
 		expect(disconnectMock).toHaveBeenCalledTimes(1);
+	});
+
+	it('clears the previous chart before the Phaser teardown window on remount', async () => {
+		workspaceStore.setPath('/songs');
+		mockDesktopHost.listFiles.mockResolvedValue({
+			files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }],
+			error: null
+		});
+		mockDesktopHost.readFile.mockResolvedValue({
+			kind: 'text',
+			error: null,
+			content: dtxText
+		});
+
+		const first = render(DesktopEditor);
+		await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+		// current lands during open's applyLevel, before Phaser boots — wait
+		// for the game so unmount actually registers a pending teardown.
+		await waitFor(() => expect(Phaser.Game).toHaveBeenCalled());
+		expect(get(editorSession.state).levels.map((level) => level.id)).toEqual([
+			'ext.dtx',
+			'adv.dtx'
+		]);
+
+		// Park the teardown: destroy never emits 'destroy', so
+		// pendingPhaserTeardown stays pending until the test releases it —
+		// the same up-to-5s window a real remount can sit in.
+		mockPhaserGame.destroy.mockImplementation(() => {});
+		first.unmount();
+
+		const second = render(DesktopEditor);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		// onMount's synchronous reset has already run: the session holds no
+		// levels and no current chart even though the teardown await is
+		// still pending and open has not been called again. Without the
+		// early reset the previous chart's picker would stay interactive
+		// for the whole teardown window.
+		expect(get(editorSession.state).levels).toEqual([]);
+		expect(get(editorSession.state).current).toBeNull();
+		await waitFor(() => expect(screen.queryByRole('combobox')).toBeNull());
+		expect(editorSession.open).toHaveBeenCalledTimes(1);
+
+		// Still empty after macrotasks — the teardown window remains open.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(get(editorSession.state).levels).toEqual([]);
+		expect(screen.queryByRole('combobox')).toBeNull();
+		expect(editorSession.open).toHaveBeenCalledTimes(1);
+
+		// Release the destroy event: mount B's load proceeds and opens its
+		// own chart — same folder here, so this proves ordering, not content.
+		mockPhaserGame._takeDestroyCallback()?.();
+		await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+		await waitFor(() => expect(screen.getByRole('combobox')).toBeInTheDocument());
+		second.unmount();
 	});
 
 	it('starts the Editor scene directly without a menu selector', async () => {
@@ -961,6 +1024,9 @@ describe('DesktopEditor', () => {
 			render(DesktopEditor);
 			const selector = await screen.findByRole('combobox');
 			await waitFor(() => expect(selector).toHaveValue('ext.dtx'));
+			// The selector value alone does not prove the session opened ext;
+			// wait for the session's current chart before switching away.
+			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
 
 			await fireEvent.change(selector, { target: { value: 'adv.dtx' } });
 
@@ -970,9 +1036,10 @@ describe('DesktopEditor', () => {
 			});
 		});
 
-		it('drops a stale folder load that resolves after unmount', async () => {
+		it('drops a stale folder load whose listFiles rejects after unmount', async () => {
 			workspaceStore.setPath('/songs');
-			const pendingA = createDeferred<{ files: { fileName: string }[]; error: null }>();
+			const pendingA = createDeferred<never>();
+			const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
 			mockDesktopHost.listFiles.mockReturnValueOnce(pendingA.promise).mockResolvedValue({
 				files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }],
 				error: null
@@ -990,19 +1057,25 @@ describe('DesktopEditor', () => {
 			const second = render(DesktopEditor);
 			await waitFor(() => expect(editorSession.open).toHaveBeenCalledTimes(1));
 			expect(openCharts()[0].levels.map((level) => level.id)).toEqual(['ext.dtx', 'adv.dtx']);
-			const resetsBeforeStaleResolve = vi.mocked(editorSession.reset).mock.calls.length;
+			const resetsBeforeStaleSettle = vi.mocked(editorSession.reset).mock.calls.length;
 
-			// A's listFiles resolves only now: its mounted guard must stop it
-			// before open/reset/chartLoadError — open count and reset count
-			// stay exactly where mount B left them.
-			pendingA.resolve({ files: [{ fileName: 'bas.dtx' }], error: null });
-			await pendingA.promise;
+			// A's listFiles rejects only now: its catch must bail on `mounted`
+			// before console.error/chartLoadError — a missing guard would log
+			// 'Error loading chart from path:' for the dead shell.
+			pendingA.reject(new Error('stale folder failure'));
+			await pendingA.promise.catch(() => {});
 			await new Promise((resolve) => setTimeout(resolve, 0));
 			await new Promise((resolve) => setTimeout(resolve, 0));
+			consoleError.mockRestore();
 
 			expect(editorSession.open).toHaveBeenCalledTimes(1);
-			expect(vi.mocked(editorSession.reset).mock.calls.length).toBe(resetsBeforeStaleResolve);
+			expect(vi.mocked(editorSession.reset).mock.calls.length).toBe(resetsBeforeStaleSettle);
 			expect(screen.queryByText(/Could not load/)).toBeNull();
+			expect(
+				consoleError.mock.calls.filter(
+					([message]) => message === 'Error loading chart from path:'
+				)
+			).toHaveLength(0);
 			second.unmount();
 		});
 
@@ -1021,6 +1094,7 @@ describe('DesktopEditor', () => {
 			const { unmount } = render(DesktopEditor);
 			const selector = await screen.findByRole('combobox');
 			await waitFor(() => expect(selector).toHaveValue('ext.dtx'));
+			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
 
 			await fireEvent.change(selector, { target: { value: 'adv.dtx' } });
 			await waitFor(() =>

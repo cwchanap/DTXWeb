@@ -194,37 +194,42 @@
 		// Set up validation error event listener
 		EventBus.on(EventType.VALIDATION_ERROR, handleValidationError);
 
+		// Resolve the song folder and reset the session synchronously — before
+		// the Phaser teardown await below, which can pend for the whole 5 s
+		// destroy timeout. A remount must not expose the previous chart's
+		// picker or dock state (and its folder's files) during that window;
+		// everything needed here is a synchronous read.
+		const workspacePath = $workspaceStore.path;
+		const id = simFileId ? decodeURIComponent(simFileId) : null;
+		const metadata = id ? editorMappingStore.getSongMetadata(id) : null;
+		const folderPath = id
+			? metadata?.folderPath || editorMappingStore.getFolderPath(id)
+			: workspacePath;
+		if (id && folderPath) {
+			currentSongName =
+				metadata?.songName ||
+				folderPath
+					.split(isWindowsPath(folderPath) ? /[/\\]/ : /\//)
+					.filter(Boolean)
+					.pop() ||
+				id;
+		}
+
+		// Local samples are relative to the song directory, including for linked songs.
+		setFileProvider(new DesktopFileProvider(folderPath));
+		const blank = new DTXFile();
+		blank.title = currentSongName || id || 'New Song';
+		blank.artist = 'Unknown Artist';
+		blank.comment = '';
+		blank.bpm = 120;
+		blank.level = 1;
+		editorSession.reset(blank);
+
 		const initializeEditor = async () => {
 			try {
 				await pendingPhaserTeardown;
 				await tick();
 				if (!mounted) return;
-
-				const workspacePath = $workspaceStore.path;
-				const id = simFileId ? decodeURIComponent(simFileId) : null;
-				const metadata = id ? editorMappingStore.getSongMetadata(id) : null;
-				const folderPath = id
-					? metadata?.folderPath || editorMappingStore.getFolderPath(id)
-					: workspacePath;
-				if (id && folderPath) {
-					currentSongName =
-						metadata?.songName ||
-						folderPath
-							.split(isWindowsPath(folderPath) ? /[/\\]/ : /\//)
-							.filter(Boolean)
-							.pop() ||
-						id;
-				}
-
-				// Local samples are relative to the song directory, including for linked songs.
-				setFileProvider(new DesktopFileProvider(folderPath));
-				const blank = new DTXFile();
-				blank.title = currentSongName || id || 'New Song';
-				blank.artist = 'Unknown Artist';
-				blank.comment = '';
-				blank.bpm = 120;
-				blank.level = 1;
-				editorSession.reset(blank);
 
 				if (folderPath && folderPath !== '""') {
 					await loadChartFromPath(folderPath);

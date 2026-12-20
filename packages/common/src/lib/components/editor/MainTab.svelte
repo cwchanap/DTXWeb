@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { run } from 'svelte/legacy';
+	import { get } from 'svelte/store';
 
 	import { EventBus } from '../../game/EventBus';
 	import EventType from '../../game/EventType';
@@ -48,6 +49,19 @@
 	});
 
 	function handleMeasureChange() {
+		// Same contract as cell height: only a positive integer may reach the
+		// scene/store — fractional or empty input would throw in
+		// buildTimingInput's `new Array(measureCount)`. The store still holds
+		// the last committed count because set() runs only on success, so
+		// restore from it.
+		if (!Number.isInteger(measureCount) || measureCount < 1) {
+			EventBus.emit(
+				EventType.VALIDATION_ERROR,
+				'Number of measures must be a positive integer'
+			);
+			measureCount = get(store.measureCount);
+			return;
+		}
 		store.measureCount.set(measureCount);
 		EventBus.emit(EventType.MEASURE_UPDATE, measureCount);
 	}

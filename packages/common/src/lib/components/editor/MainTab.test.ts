@@ -212,6 +212,24 @@ describe('MainTab', () => {
 		expect(mockStore.measureCount.set).toHaveBeenCalled();
 	});
 
+	it('rejects fractional and negative measure counts, keeping the last valid value', async () => {
+		render(MainTab);
+		const input = screen.getByLabelText('Number of Measures:');
+
+		// Fractional input would reach `new Array(measureCount)` in
+		// buildTimingInput and throw a RangeError; negative likewise.
+		await fireEvent.input(input, { target: { value: '2.5' } });
+		await fireEvent.change(input);
+		await fireEvent.input(input, { target: { value: '-3' } });
+		await fireEvent.change(input);
+
+		expect(mockEmit).toHaveBeenCalledWith('validation-error', expect.anything());
+		expect(mockEmit).not.toHaveBeenCalledWith('measure-update', expect.anything());
+		expect(mockStore.measureCount.set).not.toHaveBeenCalled();
+		// The input snaps back to the last committed count (store holds 10).
+		await waitFor(() => expect(input).toHaveValue(10));
+	});
+
 	it('syncs dtxFile properties to store when dtxFile is non-null', async () => {
 		const mockDtxFile: MockDtxFile = {
 			title: 'Test Title',

@@ -314,6 +314,9 @@ describe('editorSession', () => {
 
 	it('restores ready on VALIDATION_ERROR while an import is in flight', async () => {
 		disconnect = editorSession.connect();
+		// The import only goes in flight when a NOTE_IMPORT listener exists —
+		// the Editor scene's own listener stands in for it here.
+		EventBus.on(EventType.NOTE_IMPORT, vi.fn());
 		const { level } = await parsedLevel('bas');
 
 		await editorSession.open({ levels: [level] });
@@ -885,5 +888,45 @@ describe('editorSession', () => {
 		EventBus.emit(EventType.EDITOR_LOADED);
 		expect(noteImports).toHaveLength(2);
 		expect(noteImports[1]).toEqual([[], {}, 10]);
+	});
+
+	it('retains an import queued while the Editor restart has no NOTE_IMPORT listener', async () => {
+		disconnect = editorSession.connect();
+		// The Editor scene's own listener stands in for the real handler; the
+		// session only checks that somebody is listening before emitting.
+		const editorListener = vi.fn();
+		EventBus.on(EventType.NOTE_IMPORT, editorListener);
+		const { level: first } = await parsedLevel('one', chartText('One'));
+		const { level: second } = await parsedLevel('two', chartText('Two'));
+
+		await editorSession.open({ levels: [first, second] });
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+		expect(editorListener).toHaveBeenCalledTimes(1);
+
+		// Editor.restart() (e.g. a measure-count update) removes the NOTE_IMPORT
+		// listener synchronously in tearDown() while scene.restart() finishes
+		// asynchronously. editorLoaded stays true — there is no unloading
+		// signal — so an import completing in this window must wait for the
+		// restarted scene instead of emitting into the empty bus.
+		EventBus.off(EventType.NOTE_IMPORT, editorListener);
+
+		await editorSession.switchDifficulty('two');
+		expect(editorListener).toHaveBeenCalledTimes(1);
+
+		// The restarted scene re-registers its listeners before emitting
+		// EDITOR_LOADED, so the retained import lands on the next handshake.
+		EventBus.on(EventType.NOTE_IMPORT, editorListener);
+		EventBus.emit(EventType.EDITOR_LOADED);
+
+		expect(editorListener).toHaveBeenCalledTimes(2);
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+		expect(editorListener).toHaveBeenCalledTimes(2);
 	});
 });

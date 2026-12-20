@@ -97,10 +97,15 @@ const publish = () => {
 };
 
 // Drains queued imports to the Editor. Dispatch requires the loaded
-// handshake and no emitted import still awaiting acknowledgement; the loop
-// publishes ready:false while an import is reserved-but-unemitted, then
-// re-checks the cancellation generation before EventBus.emit so work
-// cancelled, superseded or disconnected during that publish is never sent.
+// handshake, no emitted import still awaiting acknowledgement, and at least
+// one NOTE_IMPORT listener — Editor.restart() removes its listeners
+// synchronously in tearDown() while scene.restart() completes
+// asynchronously, and editorLoaded stays true through that window, so an
+// emit with no listener would be lost while EDITOR_LOADED then wrongly
+// acknowledges it. The loop publishes ready:false while an import is
+// reserved-but-unemitted, then re-checks the cancellation generation before
+// EventBus.emit so work cancelled, superseded or disconnected during that
+// publish is never sent.
 const dispatch = () => {
 	if (dispatching) {
 		dispatchPending = true;
@@ -110,7 +115,12 @@ const dispatch = () => {
 	try {
 		do {
 			dispatchPending = false;
-			while (editorLoaded && inFlightImport === null && pendingImport !== null) {
+			while (
+				editorLoaded &&
+				inFlightImport === null &&
+				pendingImport !== null &&
+				EventBus.listenerCount(EventType.NOTE_IMPORT) > 0
+			) {
 				const imp = pendingImport;
 				pendingImport = null;
 				reservedImport = imp;

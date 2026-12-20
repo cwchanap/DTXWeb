@@ -81,9 +81,15 @@ export class Editor extends BaseGame {
 			this.bpmNotes = bpmNotes;
 			this.syncNotesToStore();
 			this.setDirty(false); // Clear dirty state after importing notes
-			// A paused Preview still runs the previous chart's timing; stop it
-			// so the restart below cannot leave stale audio resumable.
-			if (this.scene.isActive(Preview.key) || this.scene.isPaused(Preview.key)) {
+			// A Preview still running the previous chart's timing must stop so
+			// the restart below cannot leave it resumable. isActive()/isPaused()
+			// only cover RUNNING/PAUSED; a Preview mid-preload() sits in
+			// LOADING/CREATING and would finish loading into startPreview() with
+			// the old chart. Stop any live status — getStatus() is undefined for
+			// a scene that does not exist, and SceneManager.stop() itself skips
+			// SHUTDOWN scenes.
+			const previewStatus = this.scene.getStatus(Preview.key);
+			if (previewStatus !== undefined && previewStatus < Phaser.Scenes.SHUTDOWN) {
 				this.scene.stop(Preview.key);
 			}
 			this.restart({ measureCount: this.measureCount });

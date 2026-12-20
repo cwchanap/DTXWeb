@@ -108,6 +108,15 @@ describe('Desktop workspace library', () => {
 		await expect($('#level-input')).toHaveValue('50');
 		await expect($('//*[contains(normalize-space(), "Could not load")]')).not.toExist();
 
+		// The dock fields update before the session's queued scene import is
+		// acknowledged; the transport Play button is enabled only once the
+		// session reports the chart drawn. Wait for it and the Phaser canvas
+		// so the capture cannot be blank or stale, then confirm the picker
+		// still shows the switched level.
+		await $('button[aria-label="Play preview"]').waitForEnabled();
+		await $('#game-container canvas').waitForDisplayed();
+		await expect(difficultySelect).toHaveValue('basic.dtx');
+
 		const screenshotPath = fileURLToPath(
 			new URL('../test-results/hpa-1042/desktop-editor.png', import.meta.url)
 		);

@@ -404,7 +404,12 @@
 			selectedDtx = names[0];
 			chartLoadError = null;
 			try {
-				await editorSession.open({ simfile, levels, localSamplePaths: true });
+				await editorSession.open({
+					simfile,
+					levels,
+					localSamplePaths: true,
+					origin: { kind: 'local' }
+				});
 			} catch (error) {
 				chartLoadError = `Could not load ${names[0]}: ${error}`;
 			}

@@ -19,16 +19,9 @@ import { setFileProvider } from '../../services/fileProvider';
 // mock scene-events emitter (inert vi.fn()s) is swapped for a real
 // eventemitter3 so events.emit('shutdown') reaches BaseGame's listener.
 
+// 'loading' stands in for any live non-RUNNING/PAUSED state (LOADING while
+// preload() runs, CREATING, ...); 'stopped' covers SHUTDOWN and never-started.
 type SceneLife = 'active' | 'paused' | 'loading' | 'stopped';
-
-// SceneLife -> Phaser.Scenes status; 'loading' stands in for any live
-// non-RUNNING/PAUSED state (LOADING while preload() runs, CREATING, ...).
-const lifeToStatus: Record<SceneLife, number> = {
-	loading: Phaser.Scenes.LOADING,
-	active: Phaser.Scenes.RUNNING,
-	paused: Phaser.Scenes.PAUSED,
-	stopped: Phaser.Scenes.SHUTDOWN
-};
 
 const chartText = '#TITLE: Preview Stop\n#ARTIST: Tester\n#BPM: 120\n#DLEVEL: 5\n';
 
@@ -122,10 +115,6 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 		scene = editorScene.scene as any;
 		scene.isActive = vi.fn((key: string) => sceneStates.get(key) === 'active');
 		scene.isPaused = vi.fn((key: string) => sceneStates.get(key) === 'paused');
-		scene.getStatus = vi.fn((key: string) => {
-			const life = sceneStates.get(key);
-			return life === undefined ? undefined : lifeToStatus[life];
-		});
 		scene.pause = vi.fn((key: string) => {
 			if (sceneStates.get(key) === 'active') sceneStates.set(key, 'paused');
 		});
@@ -133,6 +122,11 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 			if (sceneStates.get(key) === 'paused') sceneStates.set(key, 'active');
 		});
 		scene.stop = vi.fn((key: string) => {
+			// SceneManager.stop() no-ops on SHUTDOWN scenes and missing keys;
+			// a queued stop for either is inert, which is what lets the Editor
+			// queue one unconditionally.
+			const life = sceneStates.get(key);
+			if (life === undefined || life === 'stopped') return;
 			sceneStates.set(key, 'stopped');
 			if (key === Preview.key) {
 				// Real Phaser SceneManager.stop() emits SHUTDOWN on the scene's
@@ -218,12 +212,35 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 		expect((previewScene as any).isInitialized).toBe(false);
 	});
 
-	it('does not stop Preview when it is already stopped', () => {
+	it('queues a Preview stop even while SHUTDOWN, covering a launch still pending in the SceneManager queue', () => {
+		// scene.launch() only enqueues a 'start' op — it drains on the next
+		// SceneManager update, so getStatus() still reads SHUTDOWN. A status
+		// check would skip the stop and the stale boot would reach create() ->
+		// startPreview() with the previous chart. queueOp is FIFO, so the
+		// unconditional stop lands after the pending start and kills the boot.
+		sceneStates.set(Preview.key, 'stopped');
+		scene.launch(Preview.key, { notes: {} });
+
+		EventBus.emit(EventType.NOTE_IMPORT, [], {});
+
+		expect(scene.stop).toHaveBeenCalledWith(Preview.key);
+		expect(vi.mocked(scene.stop).mock.invocationCallOrder[0]).toBeGreaterThan(
+			vi.mocked(scene.launch).mock.invocationCallOrder[0]
+		);
+		// The queued stop is inert on a SHUTDOWN scene: no second shutdown.
+		expect(sceneStates.get(Preview.key)).toBe('stopped');
+		expect(fakeAudio.stop).not.toHaveBeenCalled();
+		expect(EventBus.listenerCount(EventType.RESUME_PREVIEW)).toBeGreaterThan(0);
+	});
+
+	it('queues an inert Preview stop when it is already stopped', () => {
 		sceneStates.set(Preview.key, 'stopped');
 
 		EventBus.emit(EventType.NOTE_IMPORT, [], {});
 
-		expect(scene.stop).not.toHaveBeenCalled();
+		// SceneManager.stop() no-ops on SHUTDOWN, so queueing one unconditionally
+		// is safe and keeps the pending-launch case covered.
+		expect(scene.stop).toHaveBeenCalledWith(Preview.key);
 		expect(scene.restart).toHaveBeenCalled();
 		// Preview keeps running: its shutdown never ran.
 		expect(fakeAudio.stop).not.toHaveBeenCalled();

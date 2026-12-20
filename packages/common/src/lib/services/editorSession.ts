@@ -1,4 +1,4 @@
-import { writable, type Readable } from 'svelte/store';
+import { get, writable, type Readable } from 'svelte/store';
 import store from '../store';
 import { EventBus } from '../game/EventBus';
 import EventType from '../game/EventType';
@@ -15,11 +15,21 @@ export interface ChartLevel {
 	sampleDir?: string; // web remote: the chart's folder inside the simfile, e.g. 'song'
 }
 
+export interface EditorChartOrigin {
+	/** Which shell surface opened the chart. */
+	kind: 'remote' | 'workspace' | 'import' | 'local';
+	/** For kind 'workspace': name of the workspace the chart was opened from. */
+	workspace?: string;
+	/** For kind 'workspace': workspace-relative DTX path opened as currentDTX. */
+	file?: string;
+}
+
 export interface EditorChart {
 	levels: ChartLevel[]; // non-empty; levels[0] opens first
 	simfileId?: string | null; // IFileProvider key and currentSimfileID (null = local)
 	simfile?: SimFile | null;
 	localSamplePaths?: boolean; // desktop: chip names honour #PATH_WAV
+	origin?: EditorChartOrigin | null; // shell-recorded provenance, echoed in state
 }
 
 export interface EditorSessionState {
@@ -27,6 +37,7 @@ export interface EditorSessionState {
 	current: string | null; // id of the open level
 	loading: boolean;
 	ready: boolean; // the Editor scene has drawn the current chart
+	origin: EditorChartOrigin | null; // provenance of the committed chart
 }
 
 interface PendingImport {
@@ -40,13 +51,15 @@ interface SessionChart {
 	simfileId: string | null;
 	simfile: SimFile | null;
 	localSamplePaths: boolean;
+	origin: EditorChartOrigin | null;
 }
 
 const state = writable<EditorSessionState>({
 	levels: [],
 	current: null,
 	loading: false,
-	ready: false
+	ready: false,
+	origin: null
 });
 
 let levels: ChartLevel[] = [];
@@ -75,6 +88,10 @@ let importSeq = 0;
 // An EDITOR_LOADED has been heard since the last disconnect, so the Editor
 // scene is listening and can take a NOTE_IMPORT right now.
 let editorLoaded = false;
+// The Editor scene instance that most recently emitted EDITOR_LOADED. A
+// different instance means the previous scene died with its game, so its
+// notes are gone and the committed chart must be re-dispatched.
+let loadedScene: object | null = null;
 let connections = 0;
 // Serializes dispatch: publish() notifies subscribers synchronously and one
 // may queueImport/emit EDITOR_LOADED/reset/disconnect reentrantly. Nested
@@ -92,7 +109,8 @@ const publish = () => {
 			editorLoaded &&
 			pendingImport === null &&
 			reservedImport === null &&
-			inFlightImport === null
+			inFlightImport === null,
+		origin: sessionChart?.origin ?? null
 	});
 };
 
@@ -102,10 +120,13 @@ const publish = () => {
 // synchronously in tearDown() while scene.restart() completes
 // asynchronously, and editorLoaded stays true through that window, so an
 // emit with no listener would be lost while EDITOR_LOADED then wrongly
-// acknowledges it. The loop publishes ready:false while an import is
-// reserved-but-unemitted, then re-checks the cancellation generation before
-// EventBus.emit so work cancelled, superseded or disconnected during that
-// publish is never sent.
+// acknowledges it. The count is only a pre-check: a state subscriber can
+// still remove the last listener during the pre-dispatch publish, so the
+// emit's own boolean result is authoritative — a false return means the
+// import was never seen and is rolled back to pending. The loop publishes
+// ready:false while an import is reserved-but-unemitted, then re-checks the
+// cancellation generation before EventBus.emit so work cancelled,
+// superseded or disconnected during that publish is never sent.
 const dispatch = () => {
 	if (dispatching) {
 		dispatchPending = true;
@@ -135,10 +156,26 @@ const dispatch = () => {
 				}
 				reservedImport = null;
 				inFlightImport = imp;
-				if (imp.measureCount !== undefined) {
-					EventBus.emit(EventType.NOTE_IMPORT, imp.notes, imp.bpmNotes, imp.measureCount);
-				} else {
-					EventBus.emit(EventType.NOTE_IMPORT, imp.notes, imp.bpmNotes);
+				const delivered =
+					imp.measureCount !== undefined
+						? EventBus.emit(
+								EventType.NOTE_IMPORT,
+								imp.notes,
+								imp.bpmNotes,
+								imp.measureCount
+							)
+						: EventBus.emit(EventType.NOTE_IMPORT, imp.notes, imp.bpmNotes);
+				if (!delivered) {
+					// The listener vanished between the count check and the
+					// emit (e.g. a subscriber tore the scene down during
+					// publish): the import never reached the Editor, so it is
+					// not in-flight — roll it back to pending for the next
+					// dispatch instead of letting a later EDITOR_LOADED
+					// acknowledge work that never ran.
+					inFlightImport = null;
+					pendingImport = imp;
+					publish();
+					break;
 				}
 				publish();
 			}
@@ -156,12 +193,45 @@ const queueImport = (imp: PendingImport) => {
 	dispatch();
 };
 
-const handleEditorLoaded = () => {
+// Rebuilds the committed level's import for a fresh Editor instance: the
+// same notes/bpmNotes applyLevel dispatched. measureCount stays unset so
+// the scene derives it exactly as the original import did.
+const requeueChartImport = () => {
+	const level = sessionChart?.levels.find((l) => l.id === current);
+	const dtx = level?.dtx ?? get(store.currentDtxFile);
+	if (!dtx) return;
+	try {
+		pendingImport = { notes: dtx.parseNotes(), bpmNotes: dtx.parseBPMChanges() };
+	} catch (error) {
+		console.error('[editorSession] could not rebuild the chart import:', error);
+	}
+};
+
+const handleEditorLoaded = (scene?: object) => {
+	// EDITOR_LOADED carries the Editor scene instance. A different instance
+	// means the previous scene died with its game (remount): its notes are
+	// gone, so with no chart work already queued the committed chart must be
+	// re-dispatched or the fresh scene draws an empty grid. A scene.restart()
+	// reuses the instance — its notes survived — so only a new instance
+	// rehydrates; emits without a scene stay conservative. A load still in
+	// flight will deliver its own import, so it suppresses rehydration too.
+	const freshInstance = scene !== undefined && scene !== loadedScene;
+	if (scene !== undefined) loadedScene = scene;
 	editorLoaded = true;
 	// Acks an emitted import. A reserved-but-unemitted import is not
 	// in-flight, so this can neither cancel nor acknowledge it — dispatch
 	// proceeds exactly once in the outer loop.
 	inFlightImport = null;
+	if (
+		freshInstance &&
+		!loading &&
+		pendingImport === null &&
+		reservedImport === null &&
+		sessionChart !== null &&
+		current !== null
+	) {
+		requeueChartImport();
+	}
 	dispatch();
 };
 
@@ -257,8 +327,14 @@ const connect = (): (() => void) => {
 			// EDITOR_LOADED. While a connection survives the Editor is still
 			// loaded, so editorLoaded/inFlightImport are preserved and its
 			// next import dispatches immediately instead of queueing forever.
+			// loadedScene drops its reference to the dead scene so the next
+			// EDITOR_LOADED reads as a fresh instance. isPreviewing goes false
+			// too: the Preview scene died with the game, so a retained true
+			// would leave the next mount's transport claiming a live preview.
 			inFlightImport = null;
 			editorLoaded = false;
+			loadedScene = null;
+			store.isPreviewing.set(false);
 			EventBus.off(EventType.EDITOR_LOADED, handleEditorLoaded);
 			EventBus.off(EventType.VALIDATION_ERROR, handleValidationError);
 		}
@@ -275,7 +351,8 @@ const open = async (chart: EditorChart): Promise<void> => {
 		levels: chart.levels,
 		simfileId: chart.simfileId ?? null,
 		simfile: chart.simfile ?? null,
-		localSamplePaths: chart.localSamplePaths ?? false
+		localSamplePaths: chart.localSamplePaths ?? false,
+		origin: chart.origin ?? null
 	};
 	levels = chart.levels;
 	loading = true;

@@ -85,13 +85,14 @@ export class Editor extends BaseGame {
 			// the restart below cannot leave it resumable. isActive()/isPaused()
 			// only cover RUNNING/PAUSED; a Preview mid-preload() sits in
 			// LOADING/CREATING and would finish loading into startPreview() with
-			// the old chart. Stop any live status — getStatus() is undefined for
-			// a scene that does not exist, and SceneManager.stop() itself skips
-			// SHUTDOWN scenes.
-			const previewStatus = this.scene.getStatus(Preview.key);
-			if (previewStatus !== undefined && previewStatus < Phaser.Scenes.SHUTDOWN) {
-				this.scene.stop(Preview.key);
-			}
+			// the old chart. Worse, a launch queued this frame is invisible to
+			// getStatus() — ScenePlugin ops drain on the next SceneManager
+			// update, so it still reads SHUTDOWN — and a status check would
+			// skip the stop, letting the stale boot reach create() ->
+			// startPreview(). queueOp is FIFO, so an unconditional stop lands
+			// after any pending start and shuts that boot before create();
+			// SceneManager.stop() itself no-ops on SHUTDOWN scenes.
+			this.scene.stop(Preview.key);
 			this.restart({ measureCount: this.measureCount });
 		} catch (error) {
 			console.error('[Editor] handleNoteImport failed:', error);

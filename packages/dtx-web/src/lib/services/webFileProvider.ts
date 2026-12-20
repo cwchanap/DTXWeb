@@ -5,13 +5,44 @@
  * This implementation stores files in browser memory
  */
 
-import type { IFileProvider } from '@dtx/common';
+import { dedupedFetch, normalizeAudioReference, type IFileProvider } from '@dtx/common';
 import * as FileManager from '@dtx/common/services/fileManager';
 
 export class WebFileProvider implements IFileProvider {
+	private readonly bucketUrl: string;
+
+	constructor(bucketUrl?: string) {
+		this.bucketUrl = bucketUrl?.replace(/\/+$/, '') ?? '';
+	}
+
 	async getFile(simfileId: string | null, fileName: string): Promise<File | undefined> {
 		const key = FileManager.generateKey(simfileId, fileName);
-		return FileManager.getFile(key);
+		const cached = FileManager.getFile(key);
+		if (cached) {
+			return cached;
+		}
+
+		if (!simfileId || !this.bucketUrl) {
+			return undefined;
+		}
+
+		const normalized = normalizeAudioReference(fileName);
+		if (normalized === null) {
+			return undefined;
+		}
+
+		try {
+			const encodedPath = normalized.split('/').map(encodeURIComponent).join('/');
+			const response = await dedupedFetch(`${this.bucketUrl}/${simfileId}/${encodedPath}`);
+			if (!response.ok) {
+				return undefined;
+			}
+			const file = new File([await response.blob()], fileName);
+			FileManager.setFile(key, file);
+			return file;
+		} catch {
+			return undefined;
+		}
 	}
 
 	async setFile(simfileId: string | null, fileName: string, file: File): Promise<boolean> {

@@ -9,6 +9,8 @@ interface DtxLevel {
 	file: DTXFile;
 	/** Canonical #LxFILE reference when an explicit ./ prefix affects round-trip resolution. */
 	setDefFileName?: string;
+	/** R2 object key that answered the remote fetch, e.g. '42/song/master.dtx'. */
+	objectKey?: string;
 }
 
 const encodeR2Path = (path: string): string => path.split('/').map(encodeURIComponent).join('/');
@@ -32,7 +34,7 @@ const fetchRemoteChartFile = async (
 	simfileID: string,
 	bucketUrl: string,
 	fileName: string
-): Promise<File | null> => {
+): Promise<{ file: File; objectKey: string } | null> => {
 	const trimmedFileName = fileName.trim();
 	const explicitlyRelative = /^\.[\\/]/.test(trimmedFileName);
 	const normalizedFileName = normalizeSetDefFileName(fileName);
@@ -47,7 +49,9 @@ const fetchRemoteChartFile = async (
 
 	for (const [index, objectKey] of candidates.entries()) {
 		const response = await dedupedFetch(`${bucketUrl}/${encodeR2Path(objectKey)}`);
-		if (response.ok) return new File([await response.blob()], normalizedFileName);
+		if (response.ok) {
+			return { file: new File([await response.blob()], normalizedFileName), objectKey };
+		}
 		const canTryNext =
 			index < candidates.length - 1 &&
 			(response.status === 404 || response.status === undefined);
@@ -142,16 +146,17 @@ export class SimFile {
 			const level = Number(levelKey);
 			const { label, fileName } = levelData;
 			try {
-				const file = await fetchRemoteChartFile(simfileID, bucketUrl, fileName);
-				if (!file) {
+				const result = await fetchRemoteChartFile(simfileID, bucketUrl, fileName);
+				if (!result) {
 					return;
 				}
-				const dtx = new DTXFile(file, label);
+				const dtx = new DTXFile(result.file, label);
 				await dtx.parse();
 				simFile.levels[level] = {
 					label,
 					file: dtx,
-					setDefFileName: explicitRelativeSetDefFileName(fileName)
+					setDefFileName: explicitRelativeSetDefFileName(fileName),
+					objectKey: result.objectKey
 				};
 			} catch (error) {
 				console.error(`Failed to load DTX file ${fileName}:`, error);
@@ -234,20 +239,19 @@ export class SimFile {
 			// prefixes; File names and R2 keys use `/` paths without them.
 			const normalizedFileName = normalizeSetDefFileName(fileName);
 			let dtxSourceFile;
+			let objectKey: string | undefined;
 			if (!this.isParseFromRemoteURL) {
 				dtxSourceFile =
 					(setDefDir
 						? this.files.find((f) => f.name === `${setDefDir}${normalizedFileName}`)
 						: undefined) ?? this.files.find((f) => f.name === normalizedFileName);
 			} else {
-				dtxSourceFile = await fetchRemoteChartFile(
-					this.simFileID,
-					this.bucketUrl,
-					fileName
-				);
-				if (!dtxSourceFile) {
+				const result = await fetchRemoteChartFile(this.simFileID, this.bucketUrl, fileName);
+				if (!result) {
 					return;
 				}
+				dtxSourceFile = result.file;
+				objectKey = result.objectKey;
 			}
 			if (!dtxSourceFile) {
 				return;
@@ -257,7 +261,8 @@ export class SimFile {
 			this.levels[level] = {
 				label,
 				file: dtx,
-				setDefFileName: explicitRelativeSetDefFileName(fileName)
+				setDefFileName: explicitRelativeSetDefFileName(fileName),
+				objectKey
 			};
 		});
 

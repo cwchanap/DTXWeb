@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { dedupedFetch } from '@dtx/common';
 import { WebFileProvider } from './webFileProvider';
 import * as FileManager from '@dtx/common/services/fileManager';
 
 vi.mock('@dtx/common/services/fileManager');
 
 const mockFileManager = vi.mocked(FileManager);
+const mockDedupedFetch = vi.mocked(dedupedFetch);
 
 describe('WebFileProvider', () => {
 	let provider: WebFileProvider;
@@ -259,6 +261,105 @@ describe('WebFileProvider', () => {
 			const result = await provider.getFileKeys('');
 
 			expect(result).toEqual(['file1.dtx', 'file2.wav']);
+		});
+	});
+
+	describe('remote fetch', () => {
+		const okResponse = () =>
+			new Response(new Blob(['audio-bytes']), { status: 200 }) as Response;
+
+		// Back FileManager with a real map so a stored fetch result is served
+		// from cache on the next lookup, like the browser-memory store does.
+		const storedFiles = new Map<string, File>();
+		let remoteProvider: WebFileProvider;
+
+		beforeEach(() => {
+			storedFiles.clear();
+			remoteProvider = new WebFileProvider('https://bucket.test');
+			mockFileManager.getFile.mockImplementation((key: string) => storedFiles.get(key));
+			mockFileManager.setFile.mockImplementation((key: string, file: File) => {
+				storedFiles.set(key, file);
+			});
+			mockDedupedFetch.mockImplementation(() => Promise.resolve(okResponse()));
+		});
+
+		it('fetches a remote miss once and serves the second call from cache', async () => {
+			const first = await remoteProvider.getFile('42', 'song/kick.wav');
+			const second = await remoteProvider.getFile('42', 'song/kick.wav');
+
+			expect(mockDedupedFetch).toHaveBeenCalledTimes(1);
+			expect(mockDedupedFetch).toHaveBeenCalledWith('https://bucket.test/42/song/kick.wav');
+			expect(first).toBeInstanceOf(File);
+			expect(first?.name).toBe('song/kick.wav');
+			expect(second).toBe(first);
+		});
+
+		it('never fetches for a local (null) simfile id', async () => {
+			const result = await remoteProvider.getFile(null, 'kick.wav');
+
+			expect(result).toBeUndefined();
+			expect(mockDedupedFetch).not.toHaveBeenCalled();
+		});
+
+		it('normalizes backslashes and encodes reserved characters per segment', async () => {
+			await remoteProvider.getFile('42', 'drums\\kick.wav');
+			await remoteProvider.getFile('42', 'snare#1.wav');
+
+			expect(mockDedupedFetch).toHaveBeenNthCalledWith(
+				1,
+				'https://bucket.test/42/drums/kick.wav'
+			);
+			expect(mockDedupedFetch).toHaveBeenNthCalledWith(
+				2,
+				'https://bucket.test/42/snare%231.wav'
+			);
+		});
+
+		it('never fetches a path-traversal reference', async () => {
+			const result = await remoteProvider.getFile('42', '../x.wav');
+
+			expect(result).toBeUndefined();
+			expect(mockDedupedFetch).not.toHaveBeenCalled();
+		});
+
+		it('builds a single-slash URL from a bucket URL with a trailing slash', async () => {
+			const slashed = new WebFileProvider('https://bucket.test/');
+
+			await slashed.getFile('42', 'kick.wav');
+
+			expect(mockDedupedFetch).toHaveBeenCalledWith('https://bucket.test/42/kick.wav');
+		});
+
+		it('returns undefined on a non-OK response and on a rejected fetch', async () => {
+			mockDedupedFetch.mockResolvedValueOnce(
+				new Response('missing', { status: 404 }) as Response
+			);
+			expect(await remoteProvider.getFile('42', 'missing.wav')).toBeUndefined();
+
+			mockDedupedFetch.mockRejectedValueOnce(new Error('network down'));
+			expect(await remoteProvider.getFile('42', 'other.wav')).toBeUndefined();
+		});
+
+		it('caches same-named samples from different folders under different keys', async () => {
+			await remoteProvider.getFile('42', 'song/kick.wav');
+			await remoteProvider.getFile('42', 'other/kick.wav');
+
+			expect(mockDedupedFetch).toHaveBeenNthCalledWith(
+				1,
+				'https://bucket.test/42/song/kick.wav'
+			);
+			expect(mockDedupedFetch).toHaveBeenNthCalledWith(
+				2,
+				'https://bucket.test/42/other/kick.wav'
+			);
+			expect(mockFileManager.setFile).toHaveBeenCalledWith(
+				'42:song/kick.wav',
+				expect.any(File)
+			);
+			expect(mockFileManager.setFile).toHaveBeenCalledWith(
+				'42:other/kick.wav',
+				expect.any(File)
+			);
 		});
 	});
 });

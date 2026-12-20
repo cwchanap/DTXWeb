@@ -4,24 +4,16 @@
 	import { store } from '@dtx/common';
 	import { SoundChip, type SimFile } from '@dtx/common';
 	import { XAaudioContext } from '../../browser/audioDecoder';
-	// Note: PUBLIC_SIMFILE_BUCKET_URL is platform-specific - dtx-web and dtx-desktop will handle this differently
-	import * as FileManager from '../../services/fileManager';
+	import { getFileProvider } from '../../services/fileProvider';
 
 	interface Props {
 		simfileID?: string;
 		hasSimfile?: boolean;
 		theme?: 'light' | 'dark';
-		bucketUrl?: string;
-		loadLocalFile?: (name: string) => Promise<File | undefined>;
+		compact?: boolean;
 	}
 
-	let {
-		simfileID,
-		hasSimfile = false,
-		theme = 'dark',
-		bucketUrl,
-		loadLocalFile
-	}: Props = $props();
+	let { simfileID, hasSimfile = false, theme = 'dark', compact = false }: Props = $props();
 
 	// Theme-based classes
 	const themeClasses = {
@@ -84,56 +76,13 @@
 		const volumeLevel = volume / 100;
 
 		if (typeof file === 'string') {
-			if (simfileID) {
-				// Remote chart case - check FileManager first, then chip.file as fallback
-				const fileKey = FileManager.generateKey(simfileID, file);
-				soundFile = FileManager.getFile(fileKey);
-
-				if (!soundFile && chip?.file) {
-					soundFile = chip.file;
-				}
-
-				if (!soundFile) {
-					// Try to fetch the remote file if not yet loaded
-					if (chip && bucketUrl) {
-						try {
-							await chip.fetchRemote(simfileID, bucketUrl);
-							if (chip.file) {
-								// Store in FileManager and clear from chip (following the pattern in editor page)
-								FileManager.setFile(fileKey, chip.file);
-								soundFile = chip.file;
-								chip.file = undefined;
-							}
-						} catch (error) {
-							console.error('Failed to fetch remote audio file:', file, error);
-							showToastMessage(`Failed to load remote audio file "${file}"`, 'error');
-							return;
-						}
-					} else {
-						console.warn('Remote file not yet fetched:', file);
-						showToastMessage(
-							`Sound file "${file}" is not yet loaded from remote`,
-							'warning'
-						);
-						return;
-					}
-				}
-			} else if (loadLocalFile) {
-				soundFile = await loadLocalFile(file);
-				if (!soundFile) {
-					showToastMessage(`Could not load sound file "${file}"`, 'error');
-					return;
-				}
-			} else {
-				// Local chart case
-				const fileKey = FileManager.generateKey(null, file);
-				soundFile = FileManager.getFile(fileKey);
-				if (!soundFile) {
-					// Fallback: search in simfile.files (for backwards compatibility)
-					soundFile = simfile?.files.find(
-						(f) => f.name.toLowerCase() === file.toLowerCase()
-					);
-				}
+			soundFile =
+				chip?.file ??
+				(await getFileProvider().getFile(simfileID ?? null, chip?.path ?? file)) ??
+				simfile?.files.find((f) => f.name.toLowerCase() === file.toLowerCase());
+			if (!soundFile) {
+				showToastMessage(`Could not load sound file "${file}"`, 'error');
+				return;
 			}
 		} else {
 			soundFile = file;
@@ -190,7 +139,7 @@
 			nextFileName,
 			file
 		);
-		if (loadLocalFile) updated.fileName = nextFileName;
+		if (compact) updated.fileName = nextFileName;
 		store.currentSoundChip.set(soundChips.map((c) => (c.id === chip.id ? updated : c)));
 	}
 
@@ -255,14 +204,14 @@
 					soundChips.length > 0 ? Math.max(...soundChips.map((chip) => chip.id)) + 1 : 1;
 
 				store.currentSoundChip.set([...soundChips, new SoundChip('', nextId, 100, 0, '')]);
-				if (loadLocalFile) expandedChip = nextId;
+				if (compact) expandedChip = nextId;
 			}}
 		>
-			{#if loadLocalFile}<Plus size={15} />{/if} New Sound
+			{#if compact}<Plus size={15} />{/if} New Sound
 		</button>
 	{/if}
 
-	{#if loadLocalFile}
+	{#if compact}
 		<ul class="sound-list">
 			{#each soundChips as chip (chip.id)}
 				{@const id = chip.id.toString(36).toUpperCase().padStart(2, '0')}

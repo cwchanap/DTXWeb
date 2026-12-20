@@ -639,7 +639,6 @@
 			{isEditorReady}
 			{simfileID}
 			{hasSimfile}
-			bucketUrl={PUBLIC_SIMFILE_BUCKET_URL}
 			onTabChange={() => {}}
 			onToggleCollapsed={() => (isTabsCollapsed = !isTabsCollapsed)}
 		/>

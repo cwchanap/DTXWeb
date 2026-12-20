@@ -107,10 +107,9 @@ export class Editor extends BaseGame {
 			this.restart({ measureCount: this.measureCount });
 		} catch (error) {
 			console.error('[Editor] handleNoteImport failed:', error);
-			EventBus.emit(
-				EventType.VALIDATION_ERROR,
-				`Failed to import notes: ${error instanceof Error ? error.message : String(error)}`
-			);
+			const message = `Failed to import notes: ${error instanceof Error ? error.message : String(error)}`;
+			EventBus.emit(EventType.NOTE_IMPORT_ERROR, message);
+			EventBus.emit(EventType.VALIDATION_ERROR, message);
 		}
 	};
 	private readonly handleMeasureGoto = (measure: number) => {

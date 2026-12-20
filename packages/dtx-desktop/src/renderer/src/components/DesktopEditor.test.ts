@@ -1074,17 +1074,33 @@ describe('DesktopEditor', () => {
 			);
 			const selector = screen.getByRole('combobox');
 			expect(selector).toBeVisible();
+			expect((selector as HTMLSelectElement).selectedIndex).toBe(-1);
 			expect(
 				within(selector)
 					.getAllByRole('option')
 					.map((option) => (option as HTMLOptionElement).value)
 			).toEqual(['real.dtx', 'ext.dtx', 'bas.dtx']);
 
-			await fireEvent.change(selector, { target: { value: 'bas.dtx' } });
+			// A failed manual pick with no committed chart also clears, so the
+			// same file remains retryable after the read is fixed.
+			await fireEvent.change(selector, { target: { value: 'real.dtx' } });
+			const switchResult = vi.mocked(editorSession.switchDifficulty).mock.results.at(-1);
+			if (switchResult?.type !== 'return') {
+				throw new Error('switchDifficulty did not return a promise');
+			}
+			await expect(switchResult.value).rejects.toThrow('Could not read real.dtx');
+			expect((selector as HTMLSelectElement).selectedIndex).toBe(-1);
 
-			expect(vi.mocked(editorSession.switchDifficulty)).toHaveBeenCalledWith('bas.dtx');
-			await waitFor(() => expect(selector).toHaveValue('bas.dtx'));
-			expect(get(editorSession.state).current).toBe('bas.dtx');
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+			await fireEvent.change(selector, { target: { value: 'real.dtx' } });
+
+			expect(vi.mocked(editorSession.switchDifficulty)).toHaveBeenCalledWith('real.dtx');
+			await waitFor(() => expect(selector).toHaveValue('real.dtx'));
+			expect(get(editorSession.state).current).toBe('real.dtx');
 		});
 
 		it('returns the selector to the current chart when a later switch fails', async () => {

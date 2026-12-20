@@ -1,4 +1,4 @@
-import { get, writable, type Readable } from 'svelte/store';
+import { writable, type Readable } from 'svelte/store';
 import store from '../store';
 import { EventBus } from '../game/EventBus';
 import EventType from '../game/EventType';
@@ -11,7 +11,7 @@ export interface ChartLevel {
 	id: string; // unique per chart: the SET.def slot on web remote charts, the file name elsewhere
 	label: string; // shown in pickers; written to currentDifficulty
 	fileName: string; // path read through IFileProvider when dtx is absent (may repeat across slots)
-	dtx?: DTXFile; // already parsed (web remote preload, file import, workspace)
+	dtx?: DTXFile; // already parsed reusable source; the session clones it before exposing it to the editor
 	sampleDir?: string; // web remote: the chart's folder inside the simfile, e.g. 'song'
 }
 
@@ -71,7 +71,8 @@ let pendingImport: PendingImport | null = null;
 // load merely starting — its import can only queue behind once it applies.
 let reservedImport: PendingImport | null = null;
 // Emitted through NOTE_IMPORT, awaiting acknowledgement by EDITOR_LOADED or
-// failure through VALIDATION_ERROR.
+// failure through NOTE_IMPORT_ERROR. VALIDATION_ERROR is user-input feedback
+// too, so it cannot acknowledge this lifecycle.
 let inFlightImport: PendingImport | null = null;
 // Bumped only by reset/disconnect — the events that cancel not-yet-emitted
 // work. Starting a replacement load (open/switchDifficulty) is not a
@@ -186,26 +187,22 @@ const queueImport = (imp: PendingImport) => {
 	dispatch();
 };
 
-// Re-applies the committed chart to a fresh Editor instance. Level charts
-// re-parse store.currentDtxFile — the committed DTXFile — and re-queue the
-// import, which rewrites the scene's notes, store.editorNotes, measureCount
-// and dirty back to committed content through the normal import path; the
-// stores themselves still hold committed values because edits never touch
-// them. A level-less session is the reset blank chart: reset() always
-// commits the same empty import, so it is re-sent verbatim — draft note and
-// measure-count edits die on remount exactly like on a level chart.
-// Unsaved draft edits are dropped on remount everywhere, matching the
-// pre-session behavior where a remount rebuilt the scene from the committed
-// file. currentDtxFile parseNotes/parseBPMChanges read the raw lines, so
-// MainTab's in-place metadata edits cannot leak into the import.
+// Re-applies the committed chart to a fresh Editor instance. Level charts go
+// back through applyLevel with the cached source: store.currentDtxFile is
+// mutable editor state (MainTab edits its metadata in place), so it cannot be
+// the restore source. A level-less session is the reset blank chart: reset()
+// always commits the same empty import, so it is re-sent verbatim and draft
+// note or measure-count edits die on remount. On a level chart, applyLevel
+// also restores the cached metadata, matching the pre-session behavior where
+// a remount rebuilt the scene from the committed file.
 const reapplyCommittedChart = () => {
 	if (sessionChart !== null && sessionChart.levels.length === 0) {
 		queueImport({ notes: [], bpmNotes: {}, measureCount: 10 });
 		return;
 	}
-	const dtx = get(store.currentDtxFile);
-	if (!dtx) return;
-	queueImport({ notes: dtx.parseNotes(), bpmNotes: dtx.parseBPMChanges() });
+	const level = sessionChart?.levels.find((candidate) => candidate.id === current);
+	if (!level?.dtx) return;
+	applyLevel(level, level.dtx);
 };
 
 const handleEditorLoaded = (scene?: object) => {
@@ -240,7 +237,7 @@ const handleEditorLoaded = (scene?: object) => {
 	dispatch();
 };
 
-const handleValidationError = () => {
+const handleNoteImportError = () => {
 	// Only an emitted import can fail. The Editor reports the error and does
 	// not restart, so the chart it still shows is ready again and a later
 	// queued import can go out now.
@@ -264,11 +261,17 @@ const loadLevel = async (level: ChartLevel): Promise<DTXFile> => {
 
 const applyLevel = (level: ChartLevel, dtx: DTXFile) => {
 	// Everything fallible runs before any store write: a parse failure must
-	// reject with the previous chart still selected.
-	dtx.bpm ||= 120;
-	const notes = dtx.parseNotes();
-	const bpmNotes = dtx.parseBPMChanges();
-	const chips = dtx.parseSoundChips({ localPaths: sessionChart?.localSamplePaths ?? false });
+	// reject with the previous chart still selected. The cached level source
+	// stays immutable; MainTab edits metadata in place on the cloned editor
+	// copy, so cloning here is what lets a later switch or remount restore
+	// committed metadata rather than the abandoned draft.
+	const editableDtx = dtx.clone();
+	editableDtx.bpm ||= 120;
+	const notes = editableDtx.parseNotes();
+	const bpmNotes = editableDtx.parseBPMChanges();
+	const chips = editableDtx.parseSoundChips({
+		localPaths: sessionChart?.localSamplePaths ?? false
+	});
 	if (level.sampleDir) {
 		for (const chip of chips) {
 			chip.path = `${level.sampleDir}/${chip.fileName}`;
@@ -280,7 +283,7 @@ const applyLevel = (level: ChartLevel, dtx: DTXFile) => {
 	// simfile, as DTXSwitcherModal requires.
 	store.currentSimfileID.set(sessionChart?.simfileId ?? null);
 	store.currentSimfile.set(sessionChart?.simfile ?? null);
-	store.currentDtxFile.set(dtx);
+	store.currentDtxFile.set(editableDtx);
 	store.currentDifficulty.set(level.label);
 	store.currentSoundChip.set(chips);
 	current = level.id;
@@ -310,7 +313,7 @@ const connect = (): (() => void) => {
 	connections++;
 	if (connections === 1) {
 		EventBus.on(EventType.EDITOR_LOADED, handleEditorLoaded);
-		EventBus.on(EventType.VALIDATION_ERROR, handleValidationError);
+		EventBus.on(EventType.NOTE_IMPORT_ERROR, handleNoteImportError);
 	}
 	let disconnected = false;
 	return () => {
@@ -342,7 +345,7 @@ const connect = (): (() => void) => {
 			loadedScene = null;
 			store.isPreviewing.set(false);
 			EventBus.off(EventType.EDITOR_LOADED, handleEditorLoaded);
-			EventBus.off(EventType.VALIDATION_ERROR, handleValidationError);
+			EventBus.off(EventType.NOTE_IMPORT_ERROR, handleNoteImportError);
 		}
 		publish();
 	};

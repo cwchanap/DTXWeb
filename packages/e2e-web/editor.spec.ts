@@ -28,7 +28,7 @@ const waitForXaDecoder = async (page: Page) => {
 	expect(ready).toBe(true);
 };
 
-// VALIDATION_ERROR also restores session readiness — the failed import is
+// NOTE_IMPORT_ERROR restores session readiness — the failed import is
 // dropped and the chart still on screen counts as ready again — so the
 // Play-button gate alone cannot prove the new chart drew. Record every
 // toast title for the critical window only: install the observer on the
@@ -62,7 +62,7 @@ const recordToastTitles = (page: Page) =>
 // reports the chart drawn (Editor scene acknowledged the import); round-
 // trip through that tab for the readiness signal, then return to Main
 // so the capture shows the asserted dock fields. Finally fail on any
-// recorded toast — a validation error restores readiness over the stale
+// recorded toast — an import error restores readiness over the stale
 // chart, which the gate cannot distinguish from a successful draw.
 const waitForDrawnChart = async (page: Page) => {
 	await page.getByRole('button', { name: 'Preview', exact: true }).click();

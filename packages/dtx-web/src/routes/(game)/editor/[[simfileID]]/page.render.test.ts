@@ -313,6 +313,53 @@ describe('Editor Page render', () => {
 		});
 	});
 
+	it.each([
+		{
+			name: 'collapses a parent reference to the simfile root',
+			objectKey: 'chart-sim/song/../mas.dtx',
+			expected: undefined
+		},
+		{
+			name: 'keeps the canonical nested directory',
+			objectKey: 'chart-sim/song/nested/../mas.dtx',
+			expected: 'song'
+		},
+		{
+			name: 'rejects a key that dot-escapes the simfile',
+			objectKey: 'chart-sim/../outside/mas.dtx',
+			expected: undefined
+		}
+	])(
+		'derives sampleDir after canonicalizing objectKey: $name',
+		async ({ objectKey, expected }) => {
+			const level25 = mockSimfile.levels[25];
+			const originalObjectKey = level25.objectKey;
+			level25.objectKey = objectKey;
+			try {
+				render(EditorPage, {
+					props: {
+						data: {
+							simfileID: 'chart-sim',
+							metadata: { title: 'Song', levels: {} }
+						}
+					}
+				});
+
+				await vi.waitFor(() => {
+					expect(editorSession.open).toHaveBeenCalledWith(
+						expect.objectContaining({
+							levels: expect.arrayContaining([
+								expect.objectContaining({ id: '25', sampleDir: expected })
+							])
+						})
+					);
+				});
+			} finally {
+				level25.objectKey = originalObjectKey;
+			}
+		}
+	);
+
 	it('does not call importFolder on initial render', () => {
 		vi.mocked(workspaceService.importFolder).mockResolvedValue({
 			name: 'MyWorkspace',

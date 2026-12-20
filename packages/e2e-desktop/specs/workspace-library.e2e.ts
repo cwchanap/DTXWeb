@@ -104,7 +104,7 @@ describe('Desktop workspace library', () => {
 		await expect($('#level-input')).toHaveValue('70');
 		await expect($('#comment-input')).toHaveValue('テスト');
 
-		// VALIDATION_ERROR also restores session readiness over the stale
+		// NOTE_IMPORT_ERROR restores session readiness over the stale
 		// chart, and its dock banner auto-hides after 5s — a not.toExist()
 		// poll passes if the banner appears and expires inside the window.
 		// Record every banner text for the whole switch window instead; the

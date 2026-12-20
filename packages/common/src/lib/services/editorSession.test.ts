@@ -124,7 +124,7 @@ describe('editorSession', () => {
 		]);
 		expect(get(store.currentSimfileID)).toBe('sim-1');
 		expect(get(store.currentSimfile)).toBe(simfile);
-		expect(get(store.currentDtxFile)).toBe(dtx);
+		expect(get(store.currentDtxFile)?.title).toBe(dtx.title);
 		expect(get(store.currentDifficulty)).toBe('BASIC');
 		expect(get(store.currentSoundChip)[0]?.fileName).toBe('kick.wav');
 		expect(state().current).toBe('bas');
@@ -179,6 +179,40 @@ describe('editorSession', () => {
 		await editorSession.switchDifficulty('bas');
 		expect(provider.getFile).toHaveBeenCalledTimes(2);
 		expect(get(store.currentDtxFile)?.title).toBe('Base');
+	});
+
+	it('keeps cached chart sources separate from mutable editor metadata', async () => {
+		disconnect = editorSession.connect();
+		const { level: first, dtx: firstSource } = await parsedLevel('one', chartText('One'));
+		const { level: second } = await parsedLevel('two', chartText('Two'));
+
+		await editorSession.open({ levels: [first, second] });
+		const editable = get(store.currentDtxFile);
+		expect(editable?.title).toBe('One');
+		editable!.title = 'Draft title';
+
+		await editorSession.switchDifficulty('two');
+		await editorSession.switchDifficulty('one');
+
+		expect(get(store.currentDtxFile)?.title).toBe('One');
+		expect(firstSource.title).toBe('One');
+	});
+
+	it('reapplies the cached source rather than mutable editor state to a fresh editor', async () => {
+		disconnect = editorSession.connect();
+		EventBus.on(EventType.NOTE_IMPORT, vi.fn());
+		const { level } = await parsedLevel('one', chartText('One'));
+
+		await editorSession.open({ levels: [level] });
+		const firstScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, firstScene);
+		EventBus.emit(EventType.EDITOR_LOADED, firstScene);
+		expect(state().ready).toBe(true);
+
+		get(store.currentDtxFile)!.title = 'Draft title';
+		EventBus.emit(EventType.EDITOR_LOADED, {});
+
+		expect(get(store.currentDtxFile)?.title).toBe('One');
 	});
 
 	it('keeps levels with the same fileName distinct by id', async () => {
@@ -337,7 +371,7 @@ describe('editorSession', () => {
 		expect(state().loading).toBe(false);
 	});
 
-	it('restores ready on VALIDATION_ERROR while an import is in flight', async () => {
+	it('ignores unrelated validation errors and restores ready only on import failure', async () => {
 		disconnect = editorSession.connect();
 		// The import only goes in flight when a NOTE_IMPORT listener exists —
 		// the Editor scene's own listener stands in for it here.
@@ -348,8 +382,10 @@ describe('editorSession', () => {
 		EventBus.emit(EventType.EDITOR_LOADED);
 		expect(state().ready).toBe(false);
 
-		EventBus.emit(EventType.VALIDATION_ERROR, 'import failed');
+		EventBus.emit(EventType.VALIDATION_ERROR, 'Number of measures must be an integer');
+		expect(state().ready).toBe(false);
 
+		EventBus.emit(EventType.NOTE_IMPORT_ERROR, 'import failed');
 		expect(state().ready).toBe(true);
 	});
 
@@ -534,12 +570,14 @@ describe('editorSession', () => {
 		const stops: unknown[][] = [];
 		EventBus.on(EventType.STOP_PREVIEW, (...args: unknown[]) => stops.push(args));
 		const { level: good } = await parsedLevel('good', chartText('Good'));
-		const { level: bad, dtx: badDtx } = await parsedLevel('bad', chartText('Bad'));
+		const { level: bad } = await parsedLevel('bad', chartText('Bad'));
 		await editorSession.open({ levels: [good, bad] });
 		expect(get(store.currentDtxFile)?.title).toBe('Good');
 		stops.length = 0;
 
-		vi.spyOn(badDtx, 'parseNotes').mockImplementation(() => {
+		// applyLevel parses a clone, so the failure has to come from the
+		// prototype rather than the cached source instance.
+		vi.spyOn(DTXFile.prototype, 'parseNotes').mockImplementation(() => {
 			throw new Error('note parse boom');
 		});
 

@@ -48,7 +48,6 @@ export {
 	type EditorChart,
 	type EditorSessionState
 } from './services/editorSession';
-export { dedupedFetch } from './utils/dedupedFetch';
 
 // Notation model (pure; safe for SSR — no Phaser/Svelte)
 export {

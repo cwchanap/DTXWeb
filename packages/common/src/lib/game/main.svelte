@@ -20,25 +20,24 @@
 
 	interface Props {
 		phaserRef?: TPhaserRef;
-		currentActiveScene: (scene: Scene) => void;
 	}
 
-	let {
-		phaserRef = $bindable({
-			game: null,
-			scene: null
-		}),
-		currentActiveScene
-	}: Props = $props();
+	let { phaserRef = $bindable({ game: null, scene: null }) }: Props = $props();
 
 	onMount(() => {
 		phaserRef.game = StartGame('game-container');
-		EventBus.on(EventType.SCENE_READY, (scene_instance: Scene) => {
+		const handleSceneReady = (scene_instance: Scene) => {
 			phaserRef.scene = scene_instance;
-			if (currentActiveScene) {
-				currentActiveScene(scene_instance);
-			}
-		});
+		};
+		EventBus.on(EventType.SCENE_READY, handleSceneReady);
+		return () => {
+			EventBus.off(EventType.SCENE_READY, handleSceneReady);
+			phaserRef.scene = null;
+			// destroy(true) also removes the canvas element; Phaser defers the
+			// actual teardown to the game's next step.
+			phaserRef.game?.destroy(true);
+			phaserRef.game = null;
+		};
 	});
 </script>
 

@@ -36,7 +36,7 @@ const { mockEventBus } = vi.hoisted(() => {
 vi.mock('./EventBus', () => ({ EventBus: mockEventBus }));
 
 import { render } from '@testing-library/svelte';
-import MainGame from './main.svelte';
+import MainGame, { type TPhaserRef } from './main.svelte';
 
 describe('main.svelte component', () => {
 	beforeEach(() => {
@@ -44,25 +44,24 @@ describe('main.svelte component', () => {
 	});
 
 	it('renders the game container div', () => {
-		render(MainGame, { props: { currentActiveScene: vi.fn() } });
+		render(MainGame);
 		expect(document.getElementById('game-container')).toBeInTheDocument();
 	});
 
 	it('initialises Phaser.Game on mount', () => {
-		render(MainGame, { props: { currentActiveScene: vi.fn() } });
+		render(MainGame);
 		expect(Phaser.Game).toHaveBeenCalled();
 	});
 
 	it('registers SCENE_READY listener on EventBus on mount', () => {
-		render(MainGame, { props: { currentActiveScene: vi.fn() } });
+		render(MainGame);
 		expect(mockEventBus.on).toHaveBeenCalled();
 	});
 
-	it('calls currentActiveScene when SCENE_READY fires', () => {
-		const currentActiveScene = vi.fn();
-		render(MainGame, { props: { currentActiveScene } });
+	it('sets phaserRef.scene when SCENE_READY fires', () => {
+		const phaserRef: TPhaserRef = { game: null, scene: null };
+		render(MainGame, { props: { phaserRef } });
 
-		// Grab the SCENE_READY callback registered on EventBus.on
 		const sceneReadyCall = mockEventBus.on.mock.calls.find(
 			(call) => call[0] === 'current-scene-ready'
 		);
@@ -70,12 +69,26 @@ describe('main.svelte component', () => {
 		const mockScene = { key: 'Editor' };
 		sceneReadyCallback(mockScene);
 
-		expect(currentActiveScene).toHaveBeenCalledWith(mockScene);
+		expect(phaserRef.scene).toBe(mockScene);
 	});
 
 	it('sets phaserRef.game after mount', () => {
-		const phaserRef = { game: null, scene: null };
-		render(MainGame, { props: { phaserRef, currentActiveScene: vi.fn() } });
+		const phaserRef: TPhaserRef = { game: null, scene: null };
+		render(MainGame, { props: { phaserRef } });
 		expect(phaserRef.game).not.toBeNull();
+	});
+
+	it('destroys the Phaser game and removes the SCENE_READY listener on unmount', () => {
+		const phaserRef: TPhaserRef = { game: null, scene: null };
+		const { unmount } = render(MainGame, { props: { phaserRef } });
+		const game = phaserRef.game;
+		expect(game).not.toBeNull();
+
+		unmount();
+
+		expect(game?.destroy).toHaveBeenCalledWith(true);
+		expect(mockEventBus.off).toHaveBeenCalledWith('current-scene-ready', expect.any(Function));
+		expect(phaserRef.game).toBeNull();
+		expect(phaserRef.scene).toBeNull();
 	});
 });

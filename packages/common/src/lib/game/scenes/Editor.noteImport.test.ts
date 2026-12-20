@@ -19,7 +19,16 @@ import { setFileProvider } from '../../services/fileProvider';
 // mock scene-events emitter (inert vi.fn()s) is swapped for a real
 // eventemitter3 so events.emit('shutdown') reaches BaseGame's listener.
 
-type SceneLife = 'active' | 'paused' | 'stopped';
+type SceneLife = 'active' | 'paused' | 'loading' | 'stopped';
+
+// SceneLife -> Phaser.Scenes status; 'loading' stands in for any live
+// non-RUNNING/PAUSED state (LOADING while preload() runs, CREATING, ...).
+const lifeToStatus: Record<SceneLife, number> = {
+	loading: Phaser.Scenes.LOADING,
+	active: Phaser.Scenes.RUNNING,
+	paused: Phaser.Scenes.PAUSED,
+	stopped: Phaser.Scenes.SHUTDOWN
+};
 
 const chartText = '#TITLE: Preview Stop\n#ARTIST: Tester\n#BPM: 120\n#DLEVEL: 5\n';
 
@@ -113,6 +122,10 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 		scene = editorScene.scene as any;
 		scene.isActive = vi.fn((key: string) => sceneStates.get(key) === 'active');
 		scene.isPaused = vi.fn((key: string) => sceneStates.get(key) === 'paused');
+		scene.getStatus = vi.fn((key: string) => {
+			const life = sceneStates.get(key);
+			return life === undefined ? undefined : lifeToStatus[life];
+		});
 		scene.pause = vi.fn((key: string) => {
 			if (sceneStates.get(key) === 'active') sceneStates.set(key, 'paused');
 		});
@@ -184,6 +197,25 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 		expect(vi.mocked(scene.stop).mock.invocationCallOrder[0]).toBeLessThan(
 			vi.mocked(scene.restart).mock.invocationCallOrder[0]
 		);
+	});
+
+	it('stops a Preview still in preload() before restarting on NOTE_IMPORT', () => {
+		// A Preview launched moments ago sits in LOADING while its texture
+		// loads finish: isActive()/isPaused() both report false, so without a
+		// status check the import restart leaves it alive — the delayed
+		// preload then completes into create() -> startPreview() and plays the
+		// previous chart's timing over the new one.
+		sceneStates.set(Preview.key, 'loading');
+
+		EventBus.emit(EventType.NOTE_IMPORT, [], {});
+
+		expect(sceneStates.get(Preview.key)).toBe('stopped');
+		expect(scene.stop).toHaveBeenCalledWith(Preview.key);
+		expect(vi.mocked(scene.stop).mock.invocationCallOrder[0]).toBeLessThan(
+			vi.mocked(scene.restart).mock.invocationCallOrder[0]
+		);
+		// The real SHUTDOWN listener ran Preview.shutdown().
+		expect((previewScene as any).isInitialized).toBe(false);
 	});
 
 	it('does not stop Preview when it is already stopped', () => {

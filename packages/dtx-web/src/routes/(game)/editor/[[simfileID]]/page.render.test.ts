@@ -13,6 +13,7 @@ const {
 	mockSimfile,
 	editorSessionMock,
 	sessionStateStore,
+	simfileIDStore,
 	mockLibState,
 	disconnectMock
 } = vi.hoisted(() => {
@@ -57,6 +58,9 @@ const {
 		};
 	};
 	const sessionStateStore = makeWritable<EditorSessionState>(sessionStateInitial);
+	// Writable so tests can simulate applyLevel committing a remote chart's
+	// simfileId (or clearing it on a local import).
+	const simfileIDStore = makeWritable<string | null>(null);
 	const disconnectMock = vi.fn();
 	const editorSessionMock = {
 		state: sessionStateStore,
@@ -73,6 +77,7 @@ const {
 		mockSimfile,
 		editorSessionMock,
 		sessionStateStore,
+		simfileIDStore,
 		mockLibState,
 		disconnectMock
 	};
@@ -137,7 +142,7 @@ vi.mock('$lib/store', () => {
 			isPreviewing: ms(false),
 			measureCount: ms(),
 			currentSoundChip: ms(),
-			currentSimfileID: ms(),
+			currentSimfileID: simfileIDStore,
 			currentDifficulty: ms()
 		}
 	};
@@ -234,8 +239,10 @@ import MainModule from '@dtx/common/game';
 
 const defaultData = { simfileID: null, metadata: null };
 
-const resetSessionState = () =>
+const resetSessionState = () => {
 	sessionStateStore.set({ levels: [], current: null, loading: false, ready: false });
+	simfileIDStore.set(null);
+};
 
 describe('Editor Page render', () => {
 	beforeEach(() => {
@@ -372,6 +379,59 @@ describe('Editor Page – onMount path variations', () => {
 		// Early return before the new-file initialization path
 		expect(editorSession.reset).not.toHaveBeenCalled();
 		expect(editorSession.open).not.toHaveBeenCalled();
+	});
+
+	it('resets a retained remote chart when mounting the local editor', () => {
+		// Disconnect retains the session chart across mounts; a remote simfile
+		// chart must not keep supplying the local editor's dock, picker and
+		// samples after the user navigates to /editor.
+		mockLibState.currentSimfile = { levels: { 25: {} } };
+		sessionStateStore.set({
+			levels: [{ id: '25', label: 'Basic', fileName: 'mas.dtx' }],
+			current: '25',
+			loading: false,
+			ready: true
+		});
+		vi.mocked(workspaceService.getCurrentWorkspace).mockReturnValueOnce({
+			name: 'WS',
+			path: '/ws',
+			dtxFiles: [{ name: 'song.dtx', content: '', path: '/ws/song.dtx' }],
+			audioFiles: [],
+			currentDTX: 'song.dtx',
+			lastModified: Date.now()
+		});
+		vi.mocked(editorSession.reset).mockClear();
+
+		render(EditorPage, { props: { data: defaultData } });
+
+		expect(editorSession.reset).toHaveBeenCalled();
+		expect(editorSession.open).not.toHaveBeenCalled();
+	});
+
+	it('keeps the retained chart when it is the current workspace file', () => {
+		// A workspace SimFile carries no SET.def levels, and the session's
+		// current level id is the workspace file path — the retained chart is
+		// this workspace's own chart and stays.
+		mockLibState.currentSimfile = { levels: {} };
+		sessionStateStore.set({
+			levels: [{ id: 'song.dtx', label: 'song', fileName: 'song.dtx' }],
+			current: 'song.dtx',
+			loading: false,
+			ready: true
+		});
+		vi.mocked(workspaceService.getCurrentWorkspace).mockReturnValueOnce({
+			name: 'WS',
+			path: '/ws',
+			dtxFiles: [{ name: 'song.dtx', content: '', path: '/ws/song.dtx' }],
+			audioFiles: [],
+			currentDTX: 'song.dtx',
+			lastModified: Date.now()
+		});
+		vi.mocked(editorSession.reset).mockClear();
+
+		render(EditorPage, { props: { data: defaultData } });
+
+		expect(editorSession.reset).not.toHaveBeenCalled();
 	});
 
 	it('loads simfile from remote when simfileID and metadata are provided', async () => {
@@ -566,6 +626,40 @@ describe('Editor Page – chart intent sequencing', () => {
 		await new Promise((resolve) => setTimeout(resolve, 0));
 
 		expect(editorSession.open).toHaveBeenCalledTimes(1);
+
+		// The route still says 'pending-sim', but the committed chart is the
+		// local import (currentSimfileID null) — children must not keep the
+		// stale remote id.
+		const tabsProps = getLastMockProps<{ simfileID: string }>(vi.mocked(EditorTabsModule));
+		expect(tabsProps?.simfileID).toBe('');
+		const navProps = getLastMockProps<{ simfileID: string }>(vi.mocked(EditorNavigationModule));
+		expect(navProps?.simfileID).toBe('');
+	});
+
+	it('passes the committed simfile id — not the route id — to the editor chrome', async () => {
+		const data = {
+			simfileID: 'route-sim',
+			metadata: { title: 'Song', levels: {} }
+		};
+		// applyLevel commits sessionChart.simfileId into currentSimfileID;
+		// the route id and the committed id can differ, and children must
+		// follow the committed one.
+		vi.mocked(editorSession.open).mockImplementationOnce(() => {
+			simfileIDStore.set('committed-sim');
+			return Promise.resolve();
+		});
+
+		render(EditorPage, { props: { data } });
+
+		await vi.waitFor(() => {
+			expect(editorSession.open).toHaveBeenCalled();
+		});
+		await vi.waitFor(() => {
+			const tabsProps = getLastMockProps<{ simfileID: string }>(vi.mocked(EditorTabsModule));
+			expect(tabsProps?.simfileID).toBe('committed-sim');
+		});
+		const navProps = getLastMockProps<{ simfileID: string }>(vi.mocked(EditorNavigationModule));
+		expect(navProps?.simfileID).toBe('committed-sim');
 	});
 
 	it('does not open an imported chart after unmount', async () => {
@@ -962,6 +1056,37 @@ describe('Editor Page – DifficultyModal', () => {
 		});
 	});
 
+	it('toasts and keeps the modal open when switchDifficulty rejects', async () => {
+		render(EditorPage, { props: { data: defaultData } });
+		const navProps = getLastMockProps<Record<string, () => void>>(
+			vi.mocked(EditorNavigationModule)
+		);
+		navProps!.onShowDifficultyModal();
+		await vi.waitFor(() => {
+			expect(
+				getLastMockProps<Record<string, unknown>>(vi.mocked(DifficultyModalModule))?.show
+			).toBe(true);
+		});
+
+		vi.mocked(editorSession.switchDifficulty).mockRejectedValueOnce(new Error('no chart'));
+		vi.mocked(toastStore.error).mockClear();
+
+		const diffProps = getLastMockProps<{
+			onSwitchLevel: (level: number) => Promise<void>;
+		}>(vi.mocked(DifficultyModalModule));
+		await diffProps!.onSwitchLevel(25);
+
+		await vi.waitFor(() => {
+			expect(vi.mocked(toastStore.error)).toHaveBeenCalledWith(
+				expect.objectContaining({ title: 'Failed to switch chart' })
+			);
+		});
+		// The modal stays open so the user can retry or cancel.
+		expect(
+			getLastMockProps<Record<string, unknown>>(vi.mocked(DifficultyModalModule))?.show
+		).toBe(true);
+	});
+
 	it('passes session levels to the modal only for a remote chart', () => {
 		mockLibState.currentSimfile = { levels: { 25: {} } };
 		sessionStateStore.set({
@@ -1195,53 +1320,6 @@ describe('Editor Page – switchToWorkspace via WorkspaceManagerModal prop', () 
 		);
 		expect(wmProps?.onClose).toBeDefined();
 		expect(() => wmProps!.onClose()).not.toThrow();
-	});
-});
-
-describe('Editor Page – currentActiveScene function via Main mock props', () => {
-	beforeEach(() => {
-		vi.clearAllMocks();
-		mockLibState.currentSimfile = null;
-		resetSessionState();
-	});
-
-	afterEach(() => {
-		vi.restoreAllMocks();
-	});
-
-	it('currentActiveScene calls getIsLoaded when scene key matches Editor', () => {
-		render(EditorPage, { props: { data: defaultData } });
-		// Main is mocked as default export from @dtx/common/game
-		const mainProps = getLastMockProps<Record<string, unknown>>(vi.mocked(MainModule));
-		const currentActiveSceneFn = mainProps?.currentActiveScene as (scene: unknown) => unknown;
-		expect(currentActiveSceneFn).toBeDefined();
-
-		const mockGetIsLoaded = vi.fn();
-		const mockScene = {
-			scene: { key: 'EditorScene', isActive: vi.fn(), isPaused: vi.fn(), stop: vi.fn() },
-			getIsLoaded: mockGetIsLoaded,
-			setDirty: vi.fn()
-		};
-		const result = currentActiveSceneFn(mockScene);
-
-		expect(mockGetIsLoaded).toHaveBeenCalled();
-		expect(result).toBe(mockScene);
-	});
-
-	it('currentActiveScene returns scene unchanged when key does not match Editor', () => {
-		render(EditorPage, { props: { data: defaultData } });
-		const mainProps = getLastMockProps<Record<string, unknown>>(vi.mocked(MainModule));
-		const currentActiveSceneFn = mainProps?.currentActiveScene as (scene: unknown) => unknown;
-		expect(currentActiveSceneFn).toBeDefined();
-
-		const mockScene = {
-			scene: { key: 'PreviewScene' },
-			getIsLoaded: vi.fn()
-		};
-		const result = currentActiveSceneFn(mockScene);
-
-		expect(mockScene.getIsLoaded).not.toHaveBeenCalled();
-		expect(result).toBe(mockScene);
 	});
 });
 

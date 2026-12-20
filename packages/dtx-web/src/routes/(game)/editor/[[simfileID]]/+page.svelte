@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { type Scene } from 'phaser';
 	import Main, { type TPhaserRef } from '@dtx/common/game';
 	import { Editor } from '@dtx/common/game';
 	import { onMount, onDestroy } from 'svelte';
@@ -55,7 +54,11 @@
 	// workspace SimFiles and file imports have none, matching the old
 	// getAvailableLevels() empty-modal behavior.
 	let isRemoteChart = $state(false);
+	// Route value: preload + redirect only. Children get the committed id —
+	// session.currentSimfileID — so a superseded remote route cannot leave
+	// them pointing at a chart the session no longer has open.
 	let simfileID = $state('');
+	let committedSimfileID = $state('');
 	let showDifficultyModal = $state(false);
 	let showTips = $state(false);
 	let showSoundLibraryModal = $state(false);
@@ -83,6 +86,7 @@
 	// subscription below only counts foreign writes as newer chart intents.
 	let selfSessionWrite = false;
 	let unsubscribeSession: (() => void) | undefined;
+	const storeUnsubscribes: (() => void)[] = [];
 	// Top-level alias: $-subscription needs a plain identifier, not editorSession.state.
 	const sessionState = editorSession.state;
 	const availableLevels = $derived(
@@ -94,15 +98,6 @@
 				}))
 			: []
 	);
-
-	// Event emitted from the PhaserGame component
-	const currentActiveScene = (scene: Scene) => {
-		// Check if the Editor scene is loaded when it becomes active
-		if (scene.scene.key === Editor.key) {
-			(scene as Editor).getIsLoaded();
-		}
-		return scene;
-	};
 
 	function exportFile() {
 		const dtxFile = get(store.currentDtxFile);
@@ -314,13 +309,20 @@
 			}
 		});
 
-		store.isPreviewing.subscribe((value) => {
-			isPreviewing = value;
-		});
-		store.currentSimfile.subscribe((value) => {
-			hasSimfile = !!value;
-			isRemoteChart = !!value && Object.keys(value.levels ?? {}).length > 0;
-		});
+		storeUnsubscribes.push(
+			store.isPreviewing.subscribe((value) => {
+				isPreviewing = value;
+			}),
+			store.currentSimfile.subscribe((value) => {
+				hasSimfile = !!value;
+				isRemoteChart = !!value && Object.keys(value.levels ?? {}).length > 0;
+			}),
+			// Children key off the committed chart, not the route: a remote
+			// preload superseded by an import leaves the route id stale.
+			store.currentSimfileID.subscribe((value) => {
+				committedSimfileID = value ?? '';
+			})
+		);
 		simfileID = data.simfileID || '';
 
 		EventBus.on(EventType.VALIDATION_ERROR, handleValidationError);
@@ -333,7 +335,18 @@
 			// Try to restore workspace from localStorage or URL
 
 			if (currentWorkspace && currentWorkspace.currentDTX) {
-				// Restore workspace state
+				// Disconnect retains the session chart, so a chart left open by
+				// a previous mount is still here. Keep it only when it is this
+				// workspace's chart — anything else (a remote simfile chart, a
+				// file import, another workspace's file) would keep supplying
+				// this local editor's dock, picker and samples.
+				const retainedChart =
+					$sessionState.levels.length > 0 || $sessionState.current !== null;
+				const isWorkspaceChart =
+					!isRemoteChart && $sessionState.current === currentWorkspace.currentDTX;
+				if (retainedChart && !isWorkspaceChart) {
+					editorSession.reset();
+				}
 				// Note: Detailed DTX switching is now handled by DTXSwitcherModal
 				// For initialization, we'll keep a simplified version
 				return;
@@ -393,6 +406,7 @@
 	onDestroy(() => {
 		disconnect?.();
 		unsubscribeSession?.();
+		for (const unsubscribe of storeUnsubscribes) unsubscribe();
 		destroyed = true;
 		chartSeq++;
 		EventBus.off(EventType.VALIDATION_ERROR, handleValidationError);
@@ -477,7 +491,7 @@
 	</div>
 
 	<EditorNavigation
-		{simfileID}
+		simfileID={committedSimfileID}
 		{isPreviewing}
 		{hasSimfile}
 		{currentWorkspace}
@@ -502,7 +516,7 @@
 			bind:isTabsCollapsed
 			{isPreviewing}
 			isEditorReady={$sessionState.ready && !$sessionState.loading}
-			{simfileID}
+			simfileID={committedSimfileID}
 			{hasSimfile}
 			onTabChange={() => {}}
 			onToggleCollapsed={() => (isTabsCollapsed = !isTabsCollapsed)}
@@ -510,7 +524,7 @@
 
 		<!-- Center game component - expanded to fill remaining space -->
 		<div class="flex w-full justify-center p-5 2xl:w-[75%]">
-			<Main {phaserRef} {currentActiveScene} />
+			<Main {phaserRef} />
 		</div>
 	</div>
 </div>
@@ -523,9 +537,9 @@
 	show={showDifficultyModal}
 	{availableLevels}
 	onSwitchLevel={(level) =>
-		sessionWrite(() => editorSession.switchDifficulty(String(level))).then(
-			() => (showDifficultyModal = false)
-		)}
+		sessionWrite(() => editorSession.switchDifficulty(String(level)))
+			.then(() => (showDifficultyModal = false))
+			.catch(() => toastStore.error({ title: 'Failed to switch chart', duration: 3000 }))}
 	onClose={() => (showDifficultyModal = false)}
 />
 

@@ -136,7 +136,6 @@ export { decodeArrayBufferWithBomDetection } from '../../packages/common/src/lib
 // page load) must exercise the real implementation in tests.
 export { parseSetDef } from '../../packages/common/src/lib/chart/setDef';
 export { normalizeAudioReference } from '../../packages/common/src/lib/audio/reference';
-export const dedupedFetch = vi.fn();
 
 // Shared editor session — consumer tests assert calls against these fns and
 // can drive `state` like the real writable store.

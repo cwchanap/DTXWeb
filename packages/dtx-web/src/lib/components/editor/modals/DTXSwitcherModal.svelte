@@ -3,8 +3,6 @@
 	import { Modal } from '@dtx/common/components';
 	import { editorSession } from '@dtx/common';
 	import { workspaceService, type Workspace } from '$lib/services/workspaceService';
-	import { EventBus } from '@dtx/common/game';
-	import { EventType } from '@dtx/common/game';
 
 	interface Props {
 		show: boolean;
@@ -46,9 +44,8 @@
 		const seq = ++switchSeq;
 
 		try {
-			// Stop any existing preview to ensure clean re-draw when switching DTX files
-			EventBus.emit(EventType.STOP_PREVIEW);
-
+			// editorSession.open's applyLevel emits STOP_PREVIEW itself; a
+			// second emit here would be a duplicate.
 			const result = await workspaceService.parseDTXFile(currentWorkspace, dtxPath, {
 				// The service commits the shared local: audio cache and the
 				// workspace snapshot only while this parse is still wanted;

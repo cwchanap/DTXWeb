@@ -25,12 +25,6 @@ vi.mock('@dtx/common/components', () => ({
 	Modal: ModalStub
 }));
 
-const mockEmit = vi.hoisted(() => vi.fn());
-vi.mock('@dtx/common/game', () => ({
-	EventBus: { emit: mockEmit },
-	EventType: { STOP_PREVIEW: 'STOP_PREVIEW', NOTE_IMPORT: 'NOTE_IMPORT' }
-}));
-
 import DTXSwitcherModal from './DTXSwitcherModal.svelte';
 import { editorSession } from '@dtx/common';
 
@@ -323,13 +317,6 @@ describe('DTXSwitcherModal', () => {
 		const songBBtn = screen.getByText('Song B/mas.dtx').closest('button')!;
 		expect(within(songABtn).queryByText('Currently active')).toBeNull();
 		expect(within(songBBtn).queryByText('Currently active')).not.toBeNull();
-	});
-
-	it('emits STOP_PREVIEW before switching DTX', async () => {
-		render(DTXSwitcherModal, { props: defaultProps });
-		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
-		await fireEvent.click(advancedBtn);
-		expect(mockEmit).toHaveBeenCalledWith('STOP_PREVIEW');
 	});
 
 	it('handles parseDTXFile returning null gracefully without opening a chart', async () => {

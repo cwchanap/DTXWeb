@@ -144,7 +144,8 @@ export const editorSession = {
 		levels: [],
 		current: null,
 		loading: false,
-		ready: false
+		ready: false,
+		origin: null
 	}),
 	connect: vi.fn(() => vi.fn()),
 	open: vi.fn(),

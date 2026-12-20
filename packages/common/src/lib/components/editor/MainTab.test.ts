@@ -212,15 +212,19 @@ describe('MainTab', () => {
 		expect(mockStore.measureCount.set).toHaveBeenCalled();
 	});
 
-	it('rejects fractional and negative measure counts, keeping the last valid value', async () => {
+	it('rejects fractional, negative and over-max measure counts, keeping the last valid value', async () => {
 		render(MainTab);
 		const input = screen.getByLabelText('Number of Measures:');
 
 		// Fractional input would reach `new Array(measureCount)` in
-		// buildTimingInput and throw a RangeError; negative likewise.
+		// buildTimingInput and throw a RangeError; negative likewise. The
+		// input's max attribute does not constrain typed values, so 500 must
+		// be rejected here just like the spinner bound.
 		await fireEvent.input(input, { target: { value: '2.5' } });
 		await fireEvent.change(input);
 		await fireEvent.input(input, { target: { value: '-3' } });
+		await fireEvent.change(input);
+		await fireEvent.input(input, { target: { value: '500' } });
 		await fireEvent.change(input);
 
 		expect(mockEmit).toHaveBeenCalledWith('validation-error', expect.anything());

@@ -40,7 +40,8 @@ const {
 		levels: [],
 		current: null,
 		loading: false,
-		ready: false
+		ready: false,
+		origin: null
 	};
 	const makeWritable = <T>(initial: T) => {
 		let value = initial;
@@ -240,7 +241,13 @@ import MainModule from '@dtx/common/game';
 const defaultData = { simfileID: null, metadata: null };
 
 const resetSessionState = () => {
-	sessionStateStore.set({ levels: [], current: null, loading: false, ready: false });
+	sessionStateStore.set({
+		levels: [],
+		current: null,
+		loading: false,
+		ready: false,
+		origin: null
+	});
 	simfileIDStore.set(null);
 };
 
@@ -299,7 +306,8 @@ describe('Editor Page render', () => {
 						dtx: mockEasyDtx,
 						sampleDir: undefined
 					}
-				]
+				],
+				origin: { kind: 'remote' }
 			});
 		});
 	});
@@ -390,7 +398,8 @@ describe('Editor Page – onMount path variations', () => {
 			levels: [{ id: '25', label: 'Basic', fileName: 'mas.dtx' }],
 			current: '25',
 			loading: false,
-			ready: true
+			ready: true,
+			origin: { kind: 'remote' }
 		});
 		vi.mocked(workspaceService.getCurrentWorkspace).mockReturnValueOnce({
 			name: 'WS',
@@ -409,15 +418,16 @@ describe('Editor Page – onMount path variations', () => {
 	});
 
 	it('keeps the retained chart when it is the current workspace file', () => {
-		// A workspace SimFile carries no SET.def levels, and the session's
-		// current level id is the workspace file path — the retained chart is
-		// this workspace's own chart and stays.
+		// A workspace SimFile carries no SET.def levels, and the session
+		// recorded this chart as THIS workspace's currentDTX at open time —
+		// the retained chart is the workspace's own and stays.
 		mockLibState.currentSimfile = { levels: {} };
 		sessionStateStore.set({
 			levels: [{ id: 'song.dtx', label: 'song', fileName: 'song.dtx' }],
 			current: 'song.dtx',
 			loading: false,
-			ready: true
+			ready: true,
+			origin: { kind: 'workspace', workspace: 'WS', file: 'song.dtx' }
 		});
 		vi.mocked(workspaceService.getCurrentWorkspace).mockReturnValueOnce({
 			name: 'WS',
@@ -432,6 +442,34 @@ describe('Editor Page – onMount path variations', () => {
 		render(EditorPage, { props: { data: defaultData } });
 
 		expect(editorSession.reset).not.toHaveBeenCalled();
+	});
+
+	it('resets a retained chart opened from a different workspace with the same file name', () => {
+		// Two workspaces can both have 'song.dtx' as currentDTX; matching on
+		// the level id alone cannot tell them apart. The recorded origin —
+		// workspace name plus file — is what makes the retained chart
+		// recognisably foreign here.
+		mockLibState.currentSimfile = { levels: {} };
+		sessionStateStore.set({
+			levels: [{ id: 'song.dtx', label: 'song', fileName: 'song.dtx' }],
+			current: 'song.dtx',
+			loading: false,
+			ready: true,
+			origin: { kind: 'workspace', workspace: 'OtherWS', file: 'song.dtx' }
+		});
+		vi.mocked(workspaceService.getCurrentWorkspace).mockReturnValueOnce({
+			name: 'WS',
+			path: '/ws',
+			dtxFiles: [{ name: 'song.dtx', content: '', path: '/ws/song.dtx' }],
+			audioFiles: [],
+			currentDTX: 'song.dtx',
+			lastModified: Date.now()
+		});
+		vi.mocked(editorSession.reset).mockClear();
+
+		render(EditorPage, { props: { data: defaultData } });
+
+		expect(editorSession.reset).toHaveBeenCalled();
 	});
 
 	it('loads simfile from remote when simfileID and metadata are provided', async () => {
@@ -705,7 +743,13 @@ describe('Editor Page – chart intent sequencing', () => {
 
 		// DTXSwitcherModal's editorSession.open publishes loading:true
 		// synchronously; the page must treat that edge as a newer chart intent.
-		sessionStateStore.set({ levels: [], current: null, loading: true, ready: false });
+		sessionStateStore.set({
+			levels: [],
+			current: null,
+			loading: true,
+			ready: false,
+			origin: null
+		});
 
 		preload.resolve(mockSimfile);
 		await new Promise((resolve) => setTimeout(resolve, 0));
@@ -723,12 +767,19 @@ describe('Editor Page – chart intent sequencing', () => {
 
 		// The workspace switcher's open starts and finishes before the
 		// preload resolves; the invalidation must already be in place.
-		sessionStateStore.set({ levels: [], current: null, loading: true, ready: false });
+		sessionStateStore.set({
+			levels: [],
+			current: null,
+			loading: true,
+			ready: false,
+			origin: null
+		});
 		sessionStateStore.set({
 			levels: [{ id: 'basic.dtx', label: 'basic', fileName: 'basic.dtx' }],
 			current: 'basic.dtx',
 			loading: false,
-			ready: true
+			ready: true,
+			origin: null
 		});
 
 		preload.resolve(mockSimfile);
@@ -779,7 +830,13 @@ describe('Editor Page – chart intent sequencing', () => {
 		const importPromise = (mockInput.onchange as (e: Event) => Promise<void>)(mockEvent);
 
 		// A workspace DTX switch begins while the decode is in flight.
-		sessionStateStore.set({ levels: [], current: null, loading: true, ready: false });
+		sessionStateStore.set({
+			levels: [],
+			current: null,
+			loading: true,
+			ready: false,
+			origin: null
+		});
 
 		resolveDecode({ content: '#TITLE:T', encoding: 'utf-8' });
 		await importPromise;
@@ -796,7 +853,13 @@ describe('Editor Page – chart intent sequencing', () => {
 		// The real editorSession.open publishes loading:true synchronously
 		// when called; emulate that inside the mock, then fail the load.
 		vi.mocked(editorSession.open).mockImplementationOnce(() => {
-			sessionStateStore.set({ levels: [], current: null, loading: true, ready: false });
+			sessionStateStore.set({
+				levels: [],
+				current: null,
+				loading: true,
+				ready: false,
+				origin: null
+			});
 			return Promise.reject(new Error('open failed'));
 		});
 		vi.mocked(toastStore.error).mockClear();
@@ -824,14 +887,21 @@ describe('Editor Page – chart intent sequencing', () => {
 		// must bump chartSeq so the catch cannot toast/reset/redirect over the
 		// foreign chart.
 		vi.mocked(editorSession.open).mockImplementationOnce(() => {
-			sessionStateStore.set({ levels: [], current: null, loading: true, ready: false });
+			sessionStateStore.set({
+				levels: [],
+				current: null,
+				loading: true,
+				ready: false,
+				origin: null
+			});
 			return new Promise((_, reject) => {
 				setTimeout(() => {
 					sessionStateStore.set({
 						levels: [{ id: 'other.dtx', label: 'other', fileName: 'other.dtx' }],
 						current: 'other.dtx',
 						loading: true,
-						ready: false
+						ready: false,
+						origin: null
 					});
 					reject(new Error('open failed'));
 				}, 0);
@@ -859,14 +929,21 @@ describe('Editor Page – chart intent sequencing', () => {
 		// edge still bumps chartSeq (a newer intent did start), yet nothing
 		// after the await depends on seq, so the load completes untouched.
 		vi.mocked(editorSession.open).mockImplementationOnce(() => {
-			sessionStateStore.set({ levels: [], current: null, loading: true, ready: false });
+			sessionStateStore.set({
+				levels: [],
+				current: null,
+				loading: true,
+				ready: false,
+				origin: null
+			});
 			return new Promise((resolve) => {
 				setTimeout(() => {
 					sessionStateStore.set({
 						levels: [{ id: 'other.dtx', label: 'other', fileName: 'other.dtx' }],
 						current: 'other.dtx',
 						loading: true,
-						ready: false
+						ready: false,
+						origin: null
 					});
 					resolve();
 				}, 0);
@@ -1096,7 +1173,8 @@ describe('Editor Page – DifficultyModal', () => {
 			],
 			current: '25',
 			loading: false,
-			ready: true
+			ready: true,
+			origin: null
 		});
 
 		render(EditorPage, { props: { data: defaultData } });
@@ -1117,7 +1195,8 @@ describe('Editor Page – DifficultyModal', () => {
 			levels: [{ id: 'basic.dtx', label: 'basic', fileName: 'basic.dtx' }],
 			current: 'basic.dtx',
 			loading: false,
-			ready: true
+			ready: true,
+			origin: null
 		});
 
 		render(EditorPage, { props: { data: defaultData } });
@@ -1129,7 +1208,13 @@ describe('Editor Page – DifficultyModal', () => {
 	});
 
 	it('derives isEditorReady from session ready and loading', () => {
-		sessionStateStore.set({ levels: [], current: null, loading: false, ready: true });
+		sessionStateStore.set({
+			levels: [],
+			current: null,
+			loading: false,
+			ready: true,
+			origin: null
+		});
 
 		render(EditorPage, { props: { data: defaultData } });
 
@@ -1557,7 +1642,8 @@ describe('Editor Page – handleFileImport callback', () => {
 						fileName: 'test.dtx',
 						dtx: mockDtxInstance
 					})
-				]
+				],
+				origin: { kind: 'import' }
 			});
 		});
 	});

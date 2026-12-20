@@ -230,7 +230,8 @@
 				editorSession.open({
 					levels: [
 						{ id: file.name, label: 'Imported', fileName: file.name, dtx: dtxFile }
-					]
+					],
+					origin: { kind: 'import' }
 				})
 			);
 		} catch (error) {
@@ -336,14 +337,20 @@
 
 			if (currentWorkspace && currentWorkspace.currentDTX) {
 				// Disconnect retains the session chart, so a chart left open by
-				// a previous mount is still here. Keep it only when it is this
-				// workspace's chart — anything else (a remote simfile chart, a
-				// file import, another workspace's file) would keep supplying
-				// this local editor's dock, picker and samples.
+				// a previous mount is still here. Keep it only when the shell
+				// recorded it as THIS workspace's currentDTX at open time —
+				// anything else (a remote simfile chart, a file import, another
+				// workspace's file, even a same-named one) would keep supplying
+				// this local editor's dock, picker and samples. The fresh
+				// Editor instance rehydrates the retained chart's notes via
+				// editorSession's EDITOR_LOADED path.
 				const retainedChart =
 					$sessionState.levels.length > 0 || $sessionState.current !== null;
+				const origin = $sessionState.origin;
 				const isWorkspaceChart =
-					!isRemoteChart && $sessionState.current === currentWorkspace.currentDTX;
+					origin?.kind === 'workspace' &&
+					origin.workspace === currentWorkspace.name &&
+					origin.file === currentWorkspace.currentDTX;
 				if (retainedChart && !isWorkspaceChart) {
 					editorSession.reset();
 				}
@@ -394,7 +401,14 @@
 				})
 				.sort((a, b) => Number(b.id) - Number(a.id));
 
-			await sessionWrite(() => editorSession.open({ simfileId: simfileID, simfile, levels }));
+			await sessionWrite(() =>
+				editorSession.open({
+					simfileId: simfileID,
+					simfile,
+					levels,
+					origin: { kind: 'remote' }
+				})
+			);
 		} catch (error) {
 			if (destroyed || seq !== chartSeq) return;
 			console.error('Error loading simfile:', error);

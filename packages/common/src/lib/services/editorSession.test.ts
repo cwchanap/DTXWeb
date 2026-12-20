@@ -349,7 +349,13 @@ describe('editorSession', () => {
 		expect(get(store.currentSoundChip)).toEqual([]);
 		expect(get(store.measureCount)).toBe(10);
 		expect(get(store.isPreviewing)).toBe(false);
-		expect(state()).toEqual({ levels: [], current: null, loading: false, ready: false });
+		expect(state()).toEqual({
+			levels: [],
+			current: null,
+			loading: false,
+			ready: false,
+			origin: null
+		});
 
 		EventBus.emit(EventType.EDITOR_LOADED);
 
@@ -928,5 +934,210 @@ describe('editorSession', () => {
 		EventBus.emit(EventType.EDITOR_LOADED);
 		expect(state().ready).toBe(true);
 		expect(editorListener).toHaveBeenCalledTimes(2);
+	});
+
+	it('retains an import whose NOTE_IMPORT listener is removed during the dispatch publish', async () => {
+		disconnect = editorSession.connect();
+		// The Editor scene's own listener stands in for the real handler.
+		const editorListener = vi.fn();
+		EventBus.on(EventType.NOTE_IMPORT, editorListener);
+		const { level: first } = await parsedLevel('one', chartText('One'));
+		const { level: second } = await parsedLevel('two', chartText('Two'));
+
+		await editorSession.open({ levels: [first, second] });
+		EventBus.emit(EventType.EDITOR_LOADED);
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+		expect(editorListener).toHaveBeenCalledTimes(1);
+
+		// The listenerCount pre-check passes, but a synchronous state
+		// subscriber can still remove the last listener during the
+		// pre-dispatch publish — e.g. a scene teardown triggered by the same
+		// state change. emit() reports the truth, so the import must roll
+		// back to pending instead of being marked in-flight and later
+		// acknowledged by an EDITOR_LOADED for work that never ran.
+		let fired = false;
+		const unsubscribe = editorSession.state.subscribe((s) => {
+			if (!fired && s.current === 'two' && !s.ready && !s.loading) {
+				fired = true;
+				EventBus.off(EventType.NOTE_IMPORT, editorListener);
+			}
+		});
+
+		await editorSession.switchDifficulty('two');
+		unsubscribe();
+
+		// The emit reached nobody: nothing was delivered and the import is
+		// still owed to the Editor — ready stays false, not a stale ack.
+		expect(editorListener).toHaveBeenCalledTimes(1);
+		expect(state().ready).toBe(false);
+
+		// Once a listener is back, the retained import dispatches on the
+		// next EDITOR_LOADED like any queued work.
+		EventBus.on(EventType.NOTE_IMPORT, editorListener);
+		EventBus.emit(EventType.EDITOR_LOADED);
+
+		expect(editorListener).toHaveBeenCalledTimes(2);
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+		expect(editorListener).toHaveBeenCalledTimes(2);
+	});
+
+	it('re-dispatches the committed chart to a fresh Editor instance after remount', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const { level, dtx } = await parsedLevel('bas', chartText('Base', ['#00011: 01000000']));
+
+		await editorSession.open({ levels: [level] });
+		const firstScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, firstScene);
+		expect(noteImports).toHaveLength(1);
+		EventBus.emit(EventType.EDITOR_LOADED, firstScene);
+		expect(state().ready).toBe(true);
+		noteImports.length = 0;
+
+		// Remount: the last disconnect keeps the chart but drops the
+		// handshake, so the next scene instance starts with no notes.
+		disconnect();
+		disconnect = null;
+		disconnect = editorSession.connect();
+
+		const secondScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, secondScene);
+
+		// The fresh instance is handed the same import applyLevel sent —
+		// notes and bpmNotes, no measureCount — not an empty grid.
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0]).toHaveLength(2);
+		expect(noteImports[0][0]).toEqual(dtx.parseNotes());
+		expect(noteImports[0][1]).toEqual(dtx.parseBPMChanges());
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED, secondScene);
+		expect(state().ready).toBe(true);
+		expect(noteImports).toHaveLength(1);
+	});
+
+	it('does not re-dispatch on a same-instance EDITOR_LOADED (scene restart)', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		const scene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		expect(state().ready).toBe(true);
+		expect(noteImports).toHaveLength(1);
+
+		// Editor.restart() (measure update, import ack) reuses the scene
+		// instance — its notes survived, so a repeated loaded signal must
+		// not queue another import or every restart would re-import.
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+
+		expect(noteImports).toHaveLength(1);
+		expect(state().ready).toBe(true);
+	});
+
+	it('does not rehydrate a reset (blank) chart or while a load is in flight', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const { level } = await parsedLevel('bas', chartText('Base', ['#00011: 01000000']));
+
+		await editorSession.open({ levels: [level] });
+		const scene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		expect(state().ready).toBe(true);
+		noteImports.length = 0;
+
+		// A reset chart carries no sessionChart: the fresh scene's empty
+		// notes already are the blank chart, so nothing is re-dispatched.
+		// (reset's own blank import may dispatch immediately — the editor is
+		// still connected and loaded here — so re-baseline after it.)
+		editorSession.reset();
+		noteImports.length = 0;
+		disconnect();
+		disconnect = null;
+		disconnect = editorSession.connect();
+		const remountScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, remountScene);
+		expect(noteImports).toHaveLength(0);
+		expect(state().ready).toBe(true);
+
+		// The next chart opens and acks on that same remount instance.
+		const { level: next } = await parsedLevel('next', chartText('Next'));
+		await editorSession.open({ levels: [next] });
+		expect(noteImports).toHaveLength(1);
+		EventBus.emit(EventType.EDITOR_LOADED, remountScene);
+		expect(state().ready).toBe(true);
+		noteImports.length = 0;
+
+		// While a replacement open is in flight its own import is coming;
+		// rehydrating the previous chart would only flash the wrong notes.
+		let resolveRead: (file: File) => void = () => {};
+		setFileProvider(
+			createProvider(
+				{},
+				vi.fn(
+					() =>
+						new Promise<File | undefined>((resolve) => {
+							resolveRead = resolve as (file: File) => void;
+						})
+				)
+			)
+		);
+		const slowOpen = editorSession.open({ levels: [fileLevel('slow', 'slow.dtx')] });
+		expect(state().loading).toBe(true);
+
+		const thirdScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, thirdScene);
+		expect(noteImports).toHaveLength(0);
+
+		const slowText = chartText('Slow', ['#00011: 10000000']);
+		resolveRead(new File([slowText], 'slow.dtx'));
+		await slowOpen;
+		EventBus.emit(EventType.EDITOR_LOADED, thirdScene);
+
+		// Exactly the slow chart's import went out — no rehydrated 'next'.
+		const expected = new DTXFile(slowText);
+		await expected.parse();
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0][0]).toEqual(expected.parseNotes());
+		expect(state().ready).toBe(true);
+	});
+
+	it('echoes the chart origin in state and clears it on reset', async () => {
+		disconnect = editorSession.connect();
+		const { level: first } = await parsedLevel('one', chartText('One'));
+		const { level: second } = await parsedLevel('two', chartText('Two'));
+		const origin = { kind: 'workspace' as const, workspace: 'WS', file: 'one.dtx' };
+
+		await editorSession.open({ levels: [first, second], origin });
+		expect(state().origin).toEqual(origin);
+
+		// Origin is chart-level: a difficulty switch keeps it.
+		await editorSession.switchDifficulty('two');
+		expect(state().origin).toEqual(origin);
+
+		editorSession.reset();
+		expect(state().origin).toBeNull();
+	});
+
+	it('clears isPreviewing on the last disconnect', () => {
+		disconnect = editorSession.connect();
+		store.isPreviewing.set(true);
+
+		disconnect();
+		disconnect = null;
+
+		// The Preview scene died with the game; a retained true would leave
+		// the next mount's transport claiming a live preview.
+		expect(get(store.isPreviewing)).toBe(false);
 	});
 });

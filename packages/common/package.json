@@ -20,8 +20,11 @@
 		"./components": "./src/lib/components.ts",
 		"./game": "./src/lib/game.ts",
 		"./audio": "./src/lib/audio.ts",
+		"./audio/reference": "./src/lib/audio/reference.ts",
 		"./encoding": "./src/lib/encoding.ts",
-		"./services/fileManager": "./src/lib/services/fileManager.ts"
+		"./services/fileManager": "./src/lib/services/fileManager.ts",
+		"./services/fileProvider": "./src/lib/services/fileProvider.ts",
+		"./utils/dedupedFetch": "./src/lib/utils/dedupedFetch.ts"
 	},
 	"peerDependencies": {
 		"@lucide/svelte": "^1.82.0",

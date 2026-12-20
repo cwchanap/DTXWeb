@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { dedupedFetch } from '@dtx/common';
+import { dedupedFetch } from '@dtx/common/utils/dedupedFetch';
 import { WebFileProvider } from './webFileProvider';
 import * as FileManager from '@dtx/common/services/fileManager';
 
+vi.mock('@dtx/common/utils/dedupedFetch', () => ({ dedupedFetch: vi.fn() }));
 vi.mock('@dtx/common/services/fileManager');
 
 const mockFileManager = vi.mocked(FileManager);

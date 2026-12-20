@@ -140,6 +140,14 @@
 			file
 		);
 		if (compact) updated.fileName = nextFileName;
+		// chip.path is <sampleDir>/<fileName>; rebase its directory prefix onto
+		// the current authored name so provider lookups stay chart-relative
+		// after a pick-then-remove cycle.
+		if (chip.path && chip.fileName) {
+			updated.path = chip.path.toLowerCase().endsWith(chip.fileName.toLowerCase())
+				? chip.path.slice(0, chip.path.length - chip.fileName.length) + updated.fileName
+				: chip.path;
+		}
 		store.currentSoundChip.set(soundChips.map((c) => (c.id === chip.id ? updated : c)));
 	}
 

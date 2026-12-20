@@ -2786,6 +2786,32 @@ describe('Editor Scene', () => {
 				expect.stringContaining('Failed to import notes')
 			);
 		});
+
+		it('stops a paused Preview scene before restarting on NOTE_IMPORT', () => {
+			// A difficulty switch pauses Preview rather than destroying it; the
+			// import restart must stop it or the stale chart stays resumable.
+			editorScene.create();
+
+			const restartSpy = vi.spyOn(editorScene as any, 'restart').mockImplementation(() => {});
+			vi.spyOn(editorScene as any, 'syncNotesToStore').mockImplementation(() => {});
+			(editorScene.scene as any).isActive = vi.fn().mockReturnValue(false);
+			(editorScene.scene as any).isPaused = vi.fn().mockReturnValue(true);
+
+			const eventBusOnMock = EventBus.on as MockedFn;
+			const noteImportCallback = eventBusOnMock.mock.calls.find(
+				(call) => call[0] === EventType.NOTE_IMPORT
+			)?.[1];
+			expect(noteImportCallback).toBeDefined();
+
+			noteImportCallback?.([], {});
+
+			expect(editorScene.scene.stop).toHaveBeenCalledWith('Preview');
+			expect(vi.mocked(editorScene.scene.stop).mock.invocationCallOrder[0]).toBeLessThan(
+				restartSpy.mock.invocationCallOrder[0]
+			);
+
+			restartSpy.mockRestore();
+		});
 	});
 
 	describe('START_PREVIEW event handler', () => {

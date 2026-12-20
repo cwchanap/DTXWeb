@@ -22,6 +22,9 @@ export class SoundChip {
 	volume: number;
 	position: number;
 	fileName: string;
+	/** Provider lookup path set by editorSession (e.g. the simfile's sample
+	 * folder); fileName stays the authored name that export writes. */
+	path?: string;
 	file?: File;
 
 	constructor(
@@ -118,6 +121,12 @@ export class DTXFile {
 			throw new Error('File is not set');
 		}
 
+		// An explicit charset declaration is authoritative (our own exports
+		// write it): skip detection and leave detectedEncoding unset.
+		if (/charset=utf-8/i.test(this.file.type)) {
+			return await this.file.text();
+		}
+
 		// DTX file validation callback
 		const validateDtxContent = (content: string): boolean => {
 			return (
@@ -156,6 +165,7 @@ export class DTXFile {
 		};
 
 		this.title = remove_prefix('#TITLE');
+		this.comment = remove_prefix('#COMMENT');
 		this.artist = remove_prefix('#ARTIST');
 		this.level = parseInt(remove_prefix('#DLEVEL')) || 0;
 		// Base BPM needs the exact `#BPM` directive: prefix matching would let

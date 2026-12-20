@@ -23,7 +23,7 @@ export class DesktopFileProvider implements IFileProvider {
 
 	setWorkspaceRoot(workspaceRoot: string): void {
 		this._workspaceRoot = workspaceRoot;
-		// Clear cache and the directory listing when workspace changes
+		// Clear cache and registered literal names when workspace changes
 		this.fileCache.clear();
 		this.listedFileNames = null;
 	}
@@ -33,10 +33,13 @@ export class DesktopFileProvider implements IFileProvider {
 	}
 
 	/**
-	 * Record the native directory listing for the workspace root. A listed
-	 * name resolves literally — on POSIX a '\' is a filename character, not
-	 * a separator — while an unlisted name keeps authored-path semantics
-	 * (#WAV/#PATH_WAV references where '\' is a Windows-authored separator).
+	 * Register the names that must resolve literally — entries that came
+	 * from the native directory listing and will be read back by name
+	 * (chart .dtx files, SET.def). On POSIX a '\' is a filename character,
+	 * not a separator. Names NOT registered keep authored-path semantics
+	 * (#WAV/#PATH_WAV references where '\' is a Windows-authored separator),
+	 * so a sample spelled `sound\kick.wav` still resolves to `sound/kick.wav`
+	 * even when the root literally contains a `sound\kick.wav` file.
 	 */
 	setListedFileNames(fileNames: string[]): void {
 		this.listedFileNames = new Set(fileNames);
@@ -166,16 +169,16 @@ export class DesktopFileProvider implements IFileProvider {
 
 	/**
 	 * Resolve a requested name to its cache key and the relative path used
-	 * for the host read. A name present in the native directory listing is
-	 * a literal filesystem entry: on POSIX a '\' is a filename character,
+	 * for the host read. A name registered via setListedFileNames is a
+	 * literal filesystem entry: on POSIX a '\' is a filename character,
 	 * so `AC\DC.dtx` opens that exact file — never the normalized
 	 * `AC/DC.dtx`, and never a fallback when the listed file is unreadable.
-	 * Unlisted names are authored paths (#WAV/#PATH_WAV references) where
-	 * '\' is a Windows-authored separator: they normalize to '/' and are
-	 * checked for '..' under that form. The literal form has no directory
-	 * semantics for '\' on POSIX, so `AC\..\DC.dtx` stays a legal filename
-	 * while `songs/../x` still rejects. Cache keys use the logical name so
-	 * the two resolved files never share an entry.
+	 * Unregistered names are authored paths (#WAV/#PATH_WAV references)
+	 * where '\' is a Windows-authored separator: they normalize to '/' and
+	 * are checked for '..' under that form. The literal form has no
+	 * directory semantics for '\' on POSIX, so `AC\..\DC.dtx` stays a
+	 * legal filename while `songs/../x` still rejects. Cache keys use the
+	 * logical name so the two resolved files never share an entry.
 	 */
 	private resolveFileName(
 		simfileId: string | null,

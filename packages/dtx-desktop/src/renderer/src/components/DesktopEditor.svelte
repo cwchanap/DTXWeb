@@ -349,17 +349,33 @@
 				return;
 			}
 
-			// Chart and SET.def names come from this listing, so the provider
-			// must resolve them literally — a POSIX '\' is a filename
-			// character there. Authored #WAV paths stay unlisted and keep
-			// separator semantics.
-			fileProvider?.setListedFileNames(files.map(({ fileName }) => fileName));
+			// Order the .dtx files by the existing priority list; unlisted
+			// names keep their listing order behind the known difficulties.
+			const priority = ['real.dtx', 'mas.dtx', 'ext.dtx', 'adv.dtx', 'bas.dtx', 'nov.dtx'];
+			const rank = (fileName: string) => {
+				const index = priority.indexOf(fileName.toLowerCase());
+				return index === -1 ? priority.length : index;
+			};
+			const names = files
+				.map(({ fileName }) => fileName)
+				.filter((fileName) => /\.dtx$/i.test(fileName))
+				.sort((a, b) => rank(a) - rank(b));
 
 			// SET.def is read only when the listing names it (any case); a
 			// missing, unreadable or unparseable one leaves simfile null and
 			// never blocks loading the DTX files.
 			let simfile: SimFile | null = null;
 			const setDef = files.find(({ fileName }) => fileName.toLowerCase() === 'set.def');
+
+			// Only the names this load reads through the provider resolve
+			// literally — the chart levels and SET.def come from the native
+			// listing, so a POSIX '\' in them is a filename character.
+			// Authored #WAV/#PATH_WAV sample paths are never registered:
+			// `sound\kick.wav` keeps separator semantics and resolves to
+			// `sound/kick.wav` even when the root literally contains a
+			// `sound\kick.wav` file.
+			fileProvider?.setListedFileNames(setDef ? [...names, setDef.fileName] : names);
+
 			if (setDef) {
 				try {
 					const file = await getFileProvider().getFile(null, setDef.fileName);
@@ -374,17 +390,6 @@
 			}
 			if (!mounted) return;
 
-			// Order the .dtx files by the existing priority list; unlisted
-			// names keep their listing order behind the known difficulties.
-			const priority = ['real.dtx', 'mas.dtx', 'ext.dtx', 'adv.dtx', 'bas.dtx', 'nov.dtx'];
-			const rank = (fileName: string) => {
-				const index = priority.indexOf(fileName.toLowerCase());
-				return index === -1 ? priority.length : index;
-			};
-			const names = files
-				.map(({ fileName }) => fileName)
-				.filter((fileName) => /\.dtx$/i.test(fileName))
-				.sort((a, b) => rank(a) - rank(b));
 			if (!names.length) {
 				if (simFileId) chartLoadError = 'No DTX files found in the song folder.';
 				return;

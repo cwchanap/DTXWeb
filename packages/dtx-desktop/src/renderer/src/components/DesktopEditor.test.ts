@@ -156,7 +156,7 @@ import { __resetPendingTeardownForTests } from './DesktopEditor.svelte';
 import { editorMappingStore } from '../stores/editorMappingStore';
 import { workspaceStore } from '../stores/workspaceStore';
 import Phaser from 'phaser';
-import { DTXFile, SimFile, editorSession } from '@dtx/common';
+import { DTXFile, SimFile, editorSession, getFileProvider } from '@dtx/common';
 import { get } from 'svelte/store';
 
 // Captured before the per-test spies so the connect wrapper can still reach
@@ -922,6 +922,37 @@ describe('DesktopEditor', () => {
 			await waitFor(() => expect(get(editorSession.state).current).toBe('AC\\DC.dtx'));
 			expect(mockDesktopHost.readFile).toHaveBeenCalledWith('/songs/AC\\DC.dtx');
 			expect(mockDesktopHost.readFile).not.toHaveBeenCalledWith('/songs/AC/DC.dtx');
+		});
+
+		it('resolves an authored backslash sample path to the nested file even when a literal root file shares the spelling', async () => {
+			// The listing contains a literal `sound\kick.wav` root entry, but
+			// sample reads are authored #WAV/#PATH_WAV references — never
+			// listing-derived — so only the chart name may be registered for
+			// literal resolution. `sound\kick.wav` must keep separator
+			// semantics and open the nested `sound/kick.wav`, not the root file.
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'song.dtx' }, { fileName: 'sound\\kick.wav' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockImplementation(async (filePath: string) => {
+				if (filePath === '/songs/song.dtx') {
+					return { kind: 'text', error: null, content: dtxText };
+				}
+				if (filePath === '/songs/sound/kick.wav') {
+					return { kind: 'binary', error: null, content: new Uint8Array([1, 2, 3]) };
+				}
+				return { kind: 'error', error: 'not found', content: '' };
+			});
+
+			render(DesktopEditor);
+			await waitFor(() => expect(get(editorSession.state).current).toBe('song.dtx'));
+
+			// What Preview/SoundTab do for a `#WAV01: sound\kick.wav` chip.
+			const sample = await getFileProvider().getFile(null, 'sound\\kick.wav');
+			expect(sample).toBeInstanceOf(File);
+			expect(mockDesktopHost.readFile).toHaveBeenCalledWith('/songs/sound/kick.wav');
+			expect(mockDesktopHost.readFile).not.toHaveBeenCalledWith('/songs/sound\\kick.wav');
 		});
 
 		it('opens a DTX file delivered as Uint8Array binary content', async () => {

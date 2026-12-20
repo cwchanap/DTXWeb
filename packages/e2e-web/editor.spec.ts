@@ -30,23 +30,21 @@ const waitForXaDecoder = async (page: Page) => {
 
 // VALIDATION_ERROR also restores session readiness — the failed import is
 // dropped and the chart still on screen counts as ready again — so the
-// Play-button gate alone cannot prove the new chart drew. Install a
-// recorder before navigation that captures every toast title for the
-// page's lifetime; the only toasts these flows can raise are error or
-// warning ones, so any recorded title is a failure.
+// Play-button gate alone cannot prove the new chart drew. Record every
+// toast title for the critical window only: install the observer on the
+// live document immediately before the triggering action, so unrelated
+// startup toasts cannot cause a conservative false failure. The only
+// toasts these flows can raise are error or warning ones, so any
+// recorded title is a failure.
 const recordToastTitles = (page: Page) =>
-	page.addInitScript(() => {
+	page.evaluate(() => {
 		const w = window as unknown as { __e2eToastTitles?: string[] };
 		w.__e2eToastTitles = [];
-		const observe = () => {
-			new MutationObserver(() => {
-				document
-					.querySelectorAll('[data-testid="toast-title"]')
-					.forEach((el) => w.__e2eToastTitles?.push(el.textContent ?? ''));
-			}).observe(document.body, { childList: true, subtree: true });
-		};
-		if (document.body) observe();
-		else document.addEventListener('DOMContentLoaded', observe, { once: true });
+		new MutationObserver(() => {
+			document
+				.querySelectorAll('[data-testid="toast-title"]')
+				.forEach((el) => w.__e2eToastTitles?.push(el.textContent ?? ''));
+		}).observe(document.body, { childList: true, subtree: true });
 	});
 
 // The dock fields update before the session's queued scene import is
@@ -63,7 +61,7 @@ const waitForDrawnChart = async (page: Page) => {
 	await page.getByRole('button', { name: 'Main', exact: true }).click();
 	await expect(page.locator('#game-container canvas')).toBeVisible({ timeout: 15000 });
 	const toastTitles = await page.evaluate(
-		() => (window as { __e2eToastTitles?: string[] }).__e2eToastTitles ?? []
+		() => (window as { __e2eToastTitles?: string[] }).__e2eToastTitles
 	);
 	expect(toastTitles).toEqual([]);
 };
@@ -133,6 +131,10 @@ test.describe('Editor page', () => {
 	});
 
 	test.describe('Editor session', () => {
+		// Full editor boot + hydration + difficulty switch/import + readiness
+		// gate + 1920x1280 capture legitimately exceeds the 30s default on
+		// slower hosts.
+		test.slow();
 		// The dock only sits beside the canvas at the 2xl breakpoint
 		// (1536px); the default 1280×720 viewport stacks the 600px dock
 		// above it and crops the grid out of the capture. The Phaser canvas
@@ -163,7 +165,6 @@ test.describe('Editor page', () => {
 				await page.route(`${routeBase}/${CHART_D_ID}/*.dtx`, proxyChartFile);
 			}
 
-			await recordToastTitles(page);
 			await page.goto(PAGES.EDITOR_WITH_SIMFILE(String(CHART_D_ID)));
 
 			await page.waitForLoadState('networkidle');
@@ -185,6 +186,7 @@ test.describe('Editor page', () => {
 			await expect(maniacLevel).toBeDisabled();
 			await expect(maniacLevel).toContainText('Current');
 
+			await recordToastTitles(page);
 			await page.getByRole('button', { name: /BASIC/ }).click();
 			await expect(levelInput).toHaveValue('40');
 
@@ -204,7 +206,6 @@ test.describe('Editor page', () => {
 		});
 
 		test('imports a local DTX file', async ({ page }) => {
-			await recordToastTitles(page);
 			await page.goto(PAGES.EDITOR);
 
 			await page.waitForLoadState('networkidle');
@@ -224,6 +225,7 @@ test.describe('Editor page', () => {
 				.getByRole('button', { name: 'Import File' })
 				.evaluate((element: HTMLElement) => element.click());
 			const chooser = await chooserPromise;
+			await recordToastTitles(page);
 			await chooser.setFiles('fixtures/test-sample.dtx');
 
 			await expect(page.locator('#title-input')).toHaveValue('Test Sample Song', {

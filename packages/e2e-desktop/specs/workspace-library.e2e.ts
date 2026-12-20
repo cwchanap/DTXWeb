@@ -137,7 +137,20 @@ describe('Desktop workspace library', () => {
 			});
 		});
 
-		await difficultySelect.selectByAttribute('value', 'basic.dtx');
+		// wdio's selectBy* commands click the <option> element, which the
+		// embedded webview drivers (webkit on macOS, msedge on Windows) do
+		// not honor — option elements are not independently hit-testable in
+		// their native dropdowns, so no selection or change event results.
+		// Set the value and dispatch the change a real selection produces,
+		// which exercises the same handler → session → commit path.
+		await browser.execute(() => {
+			const select = document.querySelector<HTMLSelectElement>(
+				'select[aria-label="Difficulty"]'
+			);
+			if (!select) throw new Error('difficulty select not found');
+			select.value = 'basic.dtx';
+			select.dispatchEvent(new Event('change', { bubbles: true }));
+		});
 		await expect($('#level-input')).toHaveValue('50');
 		await expect($('//*[contains(normalize-space(), "Could not load")]')).not.toExist();
 

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import '../app.css';
+	import { PUBLIC_SIMFILE_BUCKET_URL } from '$env/static/public';
 	import { Toaster } from '@skeletonlabs/skeleton-svelte';
 	import type { Snippet } from 'svelte';
 	import { onMount } from 'svelte';
@@ -20,7 +21,7 @@
 		(async () => {
 			const { setFileProvider } = await import('@dtx/common');
 			const { WebFileProvider } = await import('$lib/services/webFileProvider');
-			setFileProvider(new WebFileProvider());
+			setFileProvider(new WebFileProvider(PUBLIC_SIMFILE_BUCKET_URL));
 		})();
 	});
 </script>

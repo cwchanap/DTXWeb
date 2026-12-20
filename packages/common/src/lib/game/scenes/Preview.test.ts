@@ -2933,6 +2933,32 @@ describe('Preview Scene', () => {
 			expect(fixture.soundApi.get(cacheKey)).not.toBeNull();
 		});
 
+		it('should request a chip with a path by its path', async () => {
+			const mockSoundChips = [{ fileName: 'kick.wav', id: 1, path: 'song/kick.wav' }];
+			const cacheKey = 'soundchip_provider_kick.wav';
+			const mockFile = new File(['audio'], 'song/kick.wav', { type: 'audio/wav' });
+			const mockGetFile = vi.fn().mockResolvedValue(mockFile);
+			const fixture = createAudioHarness(previewScene);
+
+			mockStore.currentSoundChip.subscribe.mockImplementationOnce(
+				(callback: (v: typeof mockSoundChips) => void) => {
+					callback(mockSoundChips);
+					return vi.fn();
+				}
+			);
+
+			vi.mocked(getFileProvider).mockReturnValueOnce({ getFile: mockGetFile } as any);
+
+			const pending = previewScene['setupSoundsAsync']();
+			await vi.waitFor(() => expect(fixture.load.audio).toHaveBeenCalledTimes(1));
+			fixture.completeFile(
+				Object.assign(fixture.pendingFileFor(cacheKey)!, { data: { bytes: 'kick' } })
+			);
+			await pending;
+
+			expect(mockGetFile).toHaveBeenCalledWith(null, 'song/kick.wav');
+		});
+
 		it('should use global sound cache when processed entry exists for XA file', async () => {
 			const mockSoundChips = [{ fileName: 'kick.xa', id: 1 }];
 			const mockFile = new File([new Uint8Array(4)], 'kick.xa');

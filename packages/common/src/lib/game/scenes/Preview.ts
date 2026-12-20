@@ -309,7 +309,10 @@ export class Preview extends BaseGame {
 				// files from other directories or return an older same-name file.
 				const actualFile =
 					soundChip.file ??
-					(await fileProvider.getFile(currentSimfileID, soundChip.fileName));
+					(await fileProvider.getFile(
+						currentSimfileID,
+						soundChip.path ?? soundChip.fileName
+					));
 				if (generation !== this.lifecycleGeneration || setupSeq !== this.setupSoundsSeq) {
 					return;
 				}

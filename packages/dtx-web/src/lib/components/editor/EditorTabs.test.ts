@@ -12,7 +12,6 @@ const defaultProps = {
 	isEditorReady: true,
 	simfileID: '',
 	hasSimfile: false,
-	bucketUrl: 'https://cdn.example.com',
 	onTabChange: vi.fn(),
 	onToggleCollapsed: vi.fn()
 };

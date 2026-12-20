@@ -178,11 +178,57 @@ describe('DTXSwitcherModal', () => {
 		await fireEvent.click(advancedBtn);
 		expect(isCurrent()).toBe(true);
 
-		// User closes the modal while the parse is still in flight.
+		// User closes the modal while the parse is still in flight; the close
+		// must be visible to isCurrent synchronously, without waiting for the
+		// $effect that bumps switchSeq.
 		await fireEvent.click(screen.getByText('Cancel'));
-		await vi.waitFor(() => {
-			expect(isCurrent()).toBe(false);
+		expect(isCurrent()).toBe(false);
+
+		resolveParse(chart);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(editorSession.open).not.toHaveBeenCalled();
+		expect(mockService.switchDTXFile).not.toHaveBeenCalled();
+	});
+
+	it('does not open when the modal closes via prop in the same turn a parse resolves', async () => {
+		const chart = { dtxFile: { tag: 'A' }, simFile: { tag: 'simA' } };
+		let resolveParse!: (value: unknown) => void;
+		mockService.parseDTXFile.mockImplementationOnce(() => {
+			return new Promise((resolve) => (resolveParse = resolve));
 		});
+
+		const { rerender } = render(DTXSwitcherModal, { props: defaultProps });
+		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
+		await fireEvent.click(advancedBtn);
+
+		// Queue the parse continuation, then close through the show prop —
+		// the parent-driven write updates show synchronously while the
+		// $effect that bumps switchSeq is still queued, so only the
+		// synchronous !show guard can stop the open.
+		resolveParse(chart);
+		await rerender({ show: false });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(editorSession.open).not.toHaveBeenCalled();
+		expect(mockService.switchDTXFile).not.toHaveBeenCalled();
+	});
+
+	it('does not open a pending parse after the modal is closed and reopened', async () => {
+		const chart = { dtxFile: { tag: 'A' }, simFile: { tag: 'simA' } };
+		let resolveParse!: (value: unknown) => void;
+		mockService.parseDTXFile.mockImplementationOnce(() => {
+			return new Promise((resolve) => (resolveParse = resolve));
+		});
+
+		const { rerender } = render(DTXSwitcherModal, { props: defaultProps });
+		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
+		await fireEvent.click(advancedBtn);
+
+		// Close (letting the close effect bump switchSeq), then reopen: the
+		// reopened modal must not resurrect the cancelled parse.
+		await fireEvent.click(screen.getByText('Cancel'));
+		await rerender({ show: true });
 
 		resolveParse(chart);
 		await new Promise((resolve) => setTimeout(resolve, 0));

@@ -41,11 +41,13 @@
 			EventBus.emit(EventType.STOP_PREVIEW);
 
 			const result = await workspaceService.parseDTXFile(currentWorkspace, dtxPath, {
-				// The service commits the shared local: audio cache only while
-				// this parse is still the newest pending switch.
-				isCurrent: () => seq === switchSeq
+				// The service commits the shared local: audio cache and the
+				// workspace snapshot only while this parse is still wanted;
+				// !show makes a mid-parse close synchronous — the $effect
+				// switchSeq bump can run after an already-queued continuation.
+				isCurrent: () => seq === switchSeq && show
 			});
-			if (seq !== switchSeq) return;
+			if (seq !== switchSeq || !show) return;
 			if (!result) {
 				console.error('Failed to parse DTX file:', dtxPath);
 				return;
@@ -66,6 +68,10 @@
 					}
 				]
 			});
+			// A newer click may have superseded this one while open() was in
+			// flight, or the modal may have closed; only the newest switch on
+			// a still-open modal persists the workspace file.
+			if (seq !== switchSeq || !show) return;
 
 			// Switch workspace current DTX
 			workspaceService.switchDTXFile(currentWorkspace, dtxPath);

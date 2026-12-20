@@ -74,9 +74,15 @@
 	let destroyed = false;
 	let disconnect: (() => void) | undefined;
 	// Bumped by every chart intent — remote preload, file import, new-file
-	// reset — so a late async continuation cannot open or reset a chart the
+	// reset, or a foreign session write such as the workspace switcher's
+	// open — so a late async continuation cannot open or reset a chart the
 	// user already replaced; onDestroy bumps it too.
 	let chartSeq = 0;
+	// Session writes this page initiates (open/switchDifficulty) publish
+	// loading:true synchronously; selfSessionWrite marks them so the state
+	// subscription below only counts foreign writes as newer chart intents.
+	let selfSessionWrite = false;
+	let unsubscribeSession: (() => void) | undefined;
 	// Top-level alias: $-subscription needs a plain identifier, not editorSession.state.
 	const sessionState = editorSession.state;
 	const availableLevels = $derived(
@@ -225,9 +231,13 @@
 			await dtxFile.parseFromText(fileContent);
 			if (destroyed || seq !== chartSeq) return;
 
-			await editorSession.open({
-				levels: [{ id: file.name, label: 'Imported', fileName: file.name, dtx: dtxFile }]
-			});
+			await sessionWrite(() =>
+				editorSession.open({
+					levels: [
+						{ id: file.name, label: 'Imported', fileName: file.name, dtx: dtxFile }
+					]
+				})
+			);
 		} catch (error) {
 			if (destroyed || seq !== chartSeq) return;
 			console.error('Error importing DTX file:', error);
@@ -238,6 +248,18 @@
 
 	function getEditorScene(): Editor | null {
 		return (phaserRef.game?.scene.getScene(Editor.key) ?? null) as Editor | null;
+	}
+
+	// Runs a session mutation with selfSessionWrite held for the whole
+	// await, so the loading edge it publishes is not mistaken for a foreign
+	// chart intent by the state subscription in onMount.
+	async function sessionWrite<T>(write: () => Promise<T>): Promise<T> {
+		selfSessionWrite = true;
+		try {
+			return await write();
+		} finally {
+			selfSessionWrite = false;
+		}
 	}
 
 	function newFile() {
@@ -277,6 +299,15 @@
 		// Connect before any await so an unmount during the first load still
 		// bumps the session's sequence and drops the late open().
 		disconnect = editorSession.connect();
+		// A session write this page did not start — the workspace switcher's
+		// open — is a newer chart intent too: bump chartSeq so a pending
+		// preload or import cannot overwrite it. This page's own writes are
+		// flagged through sessionWrite and skipped here.
+		unsubscribeSession = sessionState.subscribe((s) => {
+			if (s.loading && !selfSessionWrite) {
+				chartSeq++;
+			}
+		});
 
 		store.isPreviewing.subscribe((value) => {
 			isPreviewing = value;
@@ -345,7 +376,7 @@
 				})
 				.sort((a, b) => Number(b.id) - Number(a.id));
 
-			await editorSession.open({ simfileId: simfileID, simfile, levels });
+			await sessionWrite(() => editorSession.open({ simfileId: simfileID, simfile, levels }));
 		} catch (error) {
 			if (destroyed || seq !== chartSeq) return;
 			console.error('Error loading simfile:', error);
@@ -356,6 +387,7 @@
 
 	onDestroy(() => {
 		disconnect?.();
+		unsubscribeSession?.();
 		destroyed = true;
 		chartSeq++;
 		EventBus.off(EventType.VALIDATION_ERROR, handleValidationError);
@@ -486,7 +518,9 @@
 	show={showDifficultyModal}
 	{availableLevels}
 	onSwitchLevel={(level) =>
-		editorSession.switchDifficulty(String(level)).then(() => (showDifficultyModal = false))}
+		sessionWrite(() => editorSession.switchDifficulty(String(level))).then(
+			() => (showDifficultyModal = false)
+		)}
 	onClose={() => (showDifficultyModal = false)}
 />
 

@@ -316,6 +316,22 @@ describe('WebFileProvider', () => {
 			);
 		});
 
+		it('normalizes current-directory segments before fetching', async () => {
+			await remoteProvider.getFile('42', './kick.wav');
+			await remoteProvider.getFile('42', 'song/./snare.wav');
+			await remoteProvider.getFile('42', '.\\cymbal.wav');
+
+			expect(mockDedupedFetch).toHaveBeenNthCalledWith(1, 'https://bucket.test/42/kick.wav');
+			expect(mockDedupedFetch).toHaveBeenNthCalledWith(
+				2,
+				'https://bucket.test/42/song/snare.wav'
+			);
+			expect(mockDedupedFetch).toHaveBeenNthCalledWith(
+				3,
+				'https://bucket.test/42/cymbal.wav'
+			);
+		});
+
 		it('never fetches a path-traversal reference', async () => {
 			const result = await remoteProvider.getFile('42', '../x.wav');
 

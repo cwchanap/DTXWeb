@@ -79,6 +79,7 @@ describe('Desktop native filesystem boundary', () => {
 		expect(result.files.map((file) => file.fileName).sort()).toEqual([
 			'SET.def',
 			'basic.dtx',
+			'ext.dtx',
 			'preview.wav'
 		]);
 		for (const file of result.files) {
@@ -109,8 +110,13 @@ describe('Desktop native filesystem boundary', () => {
 		const parsed = await parseDtxFiles(fixture.songFolder);
 		expect(parsed).toMatchObject({ bpm: 120, artist: 'Integration Test' });
 		// Generated DtxParseResult/DtxLevel carry the exact top-level basename
-		// from the real Rust IPC response instead of a handwritten shape.
-		expect(parsed.levels).toEqual([{ label: 'BASIC', level: 50, fileName: 'basic.dtx' }]);
+		// from the real Rust IPC response instead of a handwritten shape. ext.dtx
+		// is absent from SET.def, so it takes the EXT fallback label; sorting by
+		// fileName removes the dependence on directory read order.
+		expect([...parsed.levels].sort((a, b) => a.fileName.localeCompare(b.fileName))).toEqual([
+			{ label: 'BASIC', level: 50, fileName: 'basic.dtx' },
+			{ label: 'EXT', level: 70, fileName: 'ext.dtx' }
+		]);
 
 		const exported = await exportSongToZip({
 			songPath: fixture.songFolder,
@@ -120,7 +126,7 @@ describe('Desktop native filesystem boundary', () => {
 		expect(exported).toEqual({
 			success: true,
 			zipPath: join(fixture.exportRoot, 'Fixture Export.zip'),
-			filesCount: 3
+			filesCount: 4
 		});
 		expect(await pathExists(fixture.exportRoot, 'Fixture Export.zip')).toEqual({
 			exists: true,

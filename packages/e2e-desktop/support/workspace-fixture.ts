@@ -72,6 +72,21 @@ export const createWorkspaceFixture = ({
 			'\n'
 		)
 	);
+	// #TITLE/#ARTIST/#BPM match basic.dtx so the Rust scan's first-file-wins
+	// metadata does not depend on directory read order. The #COMMENT bytes are
+	// Shift-JIS for テスト, proving the native-text → provider → DTXFile path.
+	writeFileSync(
+		join(songFolder, 'ext.dtx'),
+		Buffer.concat([
+			Buffer.from(
+				'#TITLE:' +
+					fixtureSongTitle +
+					'\n#ARTIST:Integration Test\n#BPM:120\n#DLEVEL:70\n#COMMENT:'
+			),
+			Buffer.from([0x83, 0x65, 0x83, 0x58, 0x83, 0x67]),
+			Buffer.from('\n')
+		])
+	);
 	writeFileSync(join(songFolder, 'preview.wav'), new Uint8Array([0, 1, 2, 127, 255]));
 
 	writeFileSync(join(canonicalOutsideRoot, 'private.dtx'), '#TITLE:Outside Workspace');

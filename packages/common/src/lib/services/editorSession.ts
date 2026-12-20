@@ -58,13 +58,20 @@ let loadSeq = 0;
 let sessionChart: SessionChart | null = null;
 let pendingImport: PendingImport | null = null;
 // Selected for dispatch: ready:false has been published but NOTE_IMPORT has
-// not been emitted yet. A loadSeq bump (open/switchDifficulty/reset/
-// disconnect) or a newer queued import cancels it before emit; a reentrant
-// EDITOR_LOADED is only a fresh loaded signal and leaves it alone.
+// not been emitted yet. A reset/disconnect (importSeq bump) or a newer
+// queued import cancels it before emit; a reentrant EDITOR_LOADED is only a
+// fresh loaded signal and leaves it alone, and neither does a replacement
+// load merely starting — its import can only queue behind once it applies.
 let reservedImport: PendingImport | null = null;
 // Emitted through NOTE_IMPORT, awaiting acknowledgement by EDITOR_LOADED or
 // failure through VALIDATION_ERROR.
 let inFlightImport: PendingImport | null = null;
+// Bumped only by reset/disconnect — the events that cancel not-yet-emitted
+// work. Starting a replacement load (open/switchDifficulty) is not a
+// cancellation: if that load fails the previous chart's reserved import
+// must still go out, so a reservation is released only by these events or
+// by a newer queued import superseding it.
+let importSeq = 0;
 // An EDITOR_LOADED has been heard since the last disconnect, so the Editor
 // scene is listening and can take a NOTE_IMPORT right now.
 let editorLoaded = false;
@@ -107,9 +114,9 @@ const dispatch = () => {
 				const imp = pendingImport;
 				pendingImport = null;
 				reservedImport = imp;
-				const seq = loadSeq;
+				const seq = importSeq;
 				publish();
-				if (loadSeq !== seq || !editorLoaded || pendingImport !== null) {
+				if (importSeq !== seq || !editorLoaded || pendingImport !== null) {
 					// Cancelled or superseded during the pre-dispatch publish:
 					// release the reservation and let the loop take the newest
 					// pending import, if the handshake still holds.
@@ -225,10 +232,11 @@ const connect = (): (() => void) => {
 		disconnected = true;
 		connections--;
 		// Every disconnect invalidates the session work started under it: bump
-		// the sequence so late loads resolve silently and any not-yet-emitted
+		// both sequences so late loads resolve silently and any not-yet-emitted
 		// import is cancelled at its next re-check, drop queued and reserved
 		// imports and clear loading so nothing stale applies or gets inherited.
 		loadSeq++;
+		importSeq++;
 		pendingImport = null;
 		reservedImport = null;
 		loading = false;
@@ -278,6 +286,7 @@ const switchDifficulty = async (id: string): Promise<void> => {
 
 const reset = (dtx?: DTXFile, difficulty?: string | null): void => {
 	loadSeq++;
+	importSeq++;
 	sessionChart = null;
 	levels = [];
 	current = null;
@@ -291,6 +300,12 @@ const reset = (dtx?: DTXFile, difficulty?: string | null): void => {
 	store.measureCount.set(10);
 	store.isPreviewing.set(false);
 	queueImport({ notes: [], bpmNotes: {}, measureCount: 10 });
+	// queueImport only flags dispatchPending when called reentrantly, so a
+	// reset inside a dispatch publish would otherwise return with
+	// editorSession.state still showing the previous chart next to the
+	// already-cleared stores. Publish here: the mutation is synchronous even
+	// though the blank import's emission stays serialized.
+	publish();
 };
 
 const setSoundChips = (chips: SoundChip[]): void => {

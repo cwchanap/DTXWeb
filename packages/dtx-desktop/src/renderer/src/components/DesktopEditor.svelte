@@ -52,6 +52,7 @@
 	// Editor state
 	let gameContainer: HTMLDivElement;
 	let game: Phaser.Game | null = null;
+	let fileProvider: DesktopFileProvider | null = null;
 	let isGameInitialized = $state(false);
 	const SIDEBAR_WIDTH_DEFAULT = 320;
 	let windowWidth = $state(window.innerWidth);
@@ -198,25 +199,37 @@
 		// the Phaser teardown await below, which can pend for the whole 5 s
 		// destroy timeout. A remount must not expose the previous chart's
 		// picker or dock state (and its folder's files) during that window;
-		// everything needed here is a synchronous read.
-		const workspacePath = $workspaceStore.path;
-		const id = simFileId ? decodeURIComponent(simFileId) : null;
-		const metadata = id ? editorMappingStore.getSongMetadata(id) : null;
-		const folderPath = id
-			? metadata?.folderPath || editorMappingStore.getFolderPath(id)
-			: workspacePath;
-		if (id && folderPath) {
-			currentSongName =
-				metadata?.songName ||
-				folderPath
-					.split(isWindowsPath(folderPath) ? /[/\\]/ : /\//)
-					.filter(Boolean)
-					.pop() ||
-				id;
+		// everything needed here is a synchronous read. The resolution stays
+		// inside a try: connect() and the EventBus listener above are already
+		// live and only the returned cleanup releases them, so a synchronous
+		// throw (decodeURIComponent rejects a malformed '#editor/%' hash)
+		// must not escape onMount.
+		let folderPath: string | null | undefined;
+		let id: string | null = null;
+		try {
+			const workspacePath = $workspaceStore.path;
+			id = simFileId ? decodeURIComponent(simFileId) : null;
+			const metadata = id ? editorMappingStore.getSongMetadata(id) : null;
+			folderPath = id
+				? metadata?.folderPath || editorMappingStore.getFolderPath(id)
+				: workspacePath;
+			if (id && folderPath) {
+				currentSongName =
+					metadata?.songName ||
+					folderPath
+						.split(isWindowsPath(folderPath) ? /[/\\]/ : /\//)
+						.filter(Boolean)
+						.pop() ||
+					id;
+			}
+		} catch (error) {
+			console.error('Failed to resolve the editor folder:', error);
+			chartLoadError = 'Could not initialize the desktop editor.';
 		}
 
 		// Local samples are relative to the song directory, including for linked songs.
-		setFileProvider(new DesktopFileProvider(folderPath));
+		fileProvider = new DesktopFileProvider(folderPath);
+		setFileProvider(fileProvider);
 		const blank = new DTXFile();
 		blank.title = currentSongName || id || 'New Song';
 		blank.artist = 'Unknown Artist';
@@ -335,6 +348,12 @@
 				chartLoadError = `Could not load chart files: ${error}`;
 				return;
 			}
+
+			// Chart and SET.def names come from this listing, so the provider
+			// must resolve them literally — a POSIX '\' is a filename
+			// character there. Authored #WAV paths stay unlisted and keep
+			// separator semantics.
+			fileProvider?.setListedFileNames(files.map(({ fileName }) => fileName));
 
 			// SET.def is read only when the listing names it (any case); a
 			// missing, unreadable or unparseable one leaves simfile null and

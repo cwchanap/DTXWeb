@@ -1060,38 +1060,9 @@ describe('DTXFile', () => {
 			expect(decodeFileWithEncodingDetection).not.toHaveBeenCalled();
 		});
 
-		it('keeps shift-jis-first detection for the same bytes without a charset', async () => {
-			// Run a real TextDecoder-based detector honoring the encoding order
-			// DTXFile passes: UTF-8 bytes decode as mojibake under shift-jis,
-			// which is tried first for DTX files.
-			vi.mocked(decodeFileWithEncodingDetection).mockImplementation(
-				async (file, validateContent, encodings = [], fallbackEncoding = 'utf-8') => {
-					const buffer = await file.arrayBuffer();
-					for (const encoding of encodings) {
-						try {
-							const content = new TextDecoder(encoding).decode(buffer);
-							if (validateContent(content)) {
-								return { content, encoding };
-							}
-						} catch {
-							continue;
-						}
-					}
-					const content = new TextDecoder(fallbackEncoding).decode(buffer);
-					return { content, encoding: fallbackEncoding };
-				}
-			);
-			const file = new File(['#TITLE:テスト\n#BPM: 120\n'], 'test.dtx', {
-				type: 'text/plain'
-			});
-			const dtxFile = new DTXFile(file);
-
-			await dtxFile.parse();
-
-			expect(decodeFileWithEncodingDetection).toHaveBeenCalled();
-			expect(dtxFile.detectedEncoding).toBe('shift-jis');
-			expect(dtxFile.title).not.toBe('テスト');
-		});
+		// The no-charset counterpart runs the real encoding detector and lives
+		// in dtx.encoding.test.ts: this file's window.URL clobber and module-wide
+		// encoding-utils mock make vi.importActual unreliable here.
 
 		it('should call parseWithSpecificEncoding when parsing a File with explicit encoding', async () => {
 			const mockContent = '#TITLE: UTF8 Song\r\n#BPM: 140\r\n';

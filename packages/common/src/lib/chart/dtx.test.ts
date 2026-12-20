@@ -236,6 +236,21 @@ describe('DTXFile', () => {
 			expect(dtxFile.bpm).toBe(150);
 		});
 
+		it('parses #COMMENT into comment', async () => {
+			await dtxFile.parseFromText('#COMMENT:hello');
+
+			expect(dtxFile.comment).toBe('hello');
+		});
+
+		it('round-trips #COMMENT through toDtxText and reparse', async () => {
+			await dtxFile.parseFromText('#TITLE: T\r\n#COMMENT:hello');
+
+			const reparsed = new DTXFile(dtxFile.toDtxText());
+			await reparsed.parse();
+
+			expect(reparsed.comment).toBe('hello');
+		});
+
 		it('parses LF and CRLF content identically across all parsed facets', async () => {
 			const lfContent = [
 				'#TITLE: LF Song',
@@ -1030,6 +1045,52 @@ describe('DTXFile', () => {
 			expect(dtxFile.title).toBe('Encoded Song');
 			expect(dtxFile.artist).toBe('Encoded Artist');
 			expect(dtxFile.detectedEncoding).toBe('shift-jis');
+		});
+
+		it('reads the File as UTF-8 text when its type declares charset=utf-8', async () => {
+			const file = new File(['#TITLE:テスト\n#BPM: 120\n'], 'test.dtx', {
+				type: 'text/plain;charset=utf-8'
+			});
+			const dtxFile = new DTXFile(file);
+
+			await dtxFile.parse();
+
+			expect(dtxFile.title).toBe('テスト');
+			expect(dtxFile.detectedEncoding).toBeUndefined();
+			expect(decodeFileWithEncodingDetection).not.toHaveBeenCalled();
+		});
+
+		it('keeps shift-jis-first detection for the same bytes without a charset', async () => {
+			// Run a real TextDecoder-based detector honoring the encoding order
+			// DTXFile passes: UTF-8 bytes decode as mojibake under shift-jis,
+			// which is tried first for DTX files.
+			vi.mocked(decodeFileWithEncodingDetection).mockImplementation(
+				async (file, validateContent, encodings = [], fallbackEncoding = 'utf-8') => {
+					const buffer = await file.arrayBuffer();
+					for (const encoding of encodings) {
+						try {
+							const content = new TextDecoder(encoding).decode(buffer);
+							if (validateContent(content)) {
+								return { content, encoding };
+							}
+						} catch {
+							continue;
+						}
+					}
+					const content = new TextDecoder(fallbackEncoding).decode(buffer);
+					return { content, encoding: fallbackEncoding };
+				}
+			);
+			const file = new File(['#TITLE:テスト\n#BPM: 120\n'], 'test.dtx', {
+				type: 'text/plain'
+			});
+			const dtxFile = new DTXFile(file);
+
+			await dtxFile.parse();
+
+			expect(decodeFileWithEncodingDetection).toHaveBeenCalled();
+			expect(dtxFile.detectedEncoding).toBe('shift-jis');
+			expect(dtxFile.title).not.toBe('テスト');
 		});
 
 		it('should call parseWithSpecificEncoding when parsing a File with explicit encoding', async () => {

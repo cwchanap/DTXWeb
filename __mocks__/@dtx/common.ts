@@ -1,4 +1,6 @@
 import { vi } from 'vitest';
+import { writable } from 'svelte/store';
+import type { EditorSessionState } from '../../packages/common/src/lib/services/editorSession';
 
 // Mock the core classes and functions
 export class SimFile {
@@ -134,6 +136,23 @@ export { decodeArrayBufferWithBomDetection } from '../../packages/common/src/lib
 // page load) must exercise the real implementation in tests.
 export { parseSetDef } from '../../packages/common/src/lib/chart/setDef';
 export { normalizeAudioReference } from '../../packages/common/src/lib/audio/reference';
+export const dedupedFetch = vi.fn();
+
+// Shared editor session — consumer tests assert calls against these fns and
+// can drive `state` like the real writable store.
+export const editorSession = {
+	state: writable<EditorSessionState>({
+		levels: [],
+		current: null,
+		loading: false,
+		ready: false
+	}),
+	connect: vi.fn(() => vi.fn()),
+	open: vi.fn(),
+	switchDifficulty: vi.fn(),
+	reset: vi.fn(),
+	setSoundChips: vi.fn()
+};
 
 // UploadedAssetFiles component is now exported from @dtx/common/components
 // This mock is no longer needed here since the component is in a separate export

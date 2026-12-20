@@ -1,0 +1,459 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { get } from 'svelte/store';
+import { editorSession, type ChartLevel } from './editorSession';
+import { DTXFile } from '../chart/dtx';
+import { SimFile } from '../chart/simFile';
+import store from '../store';
+import { EventBus } from '../game/EventBus';
+import EventType from '../game/EventType';
+import { setFileProvider, type IFileProvider } from './fileProvider';
+
+const chartText = (title = 'Session Song', extra: string[] = []): string =>
+	[`#TITLE: ${title}`, '#ARTIST: Tester', '#BPM: 120', '#DLEVEL: 5', ...extra].join('\r\n');
+
+const parsedLevel = async (
+	id: string,
+	text = chartText(),
+	label = id
+): Promise<{ level: ChartLevel; dtx: DTXFile }> => {
+	const dtx = new DTXFile(text);
+	await dtx.parse();
+	return { level: { id, label, fileName: `${id}.dtx`, dtx }, dtx };
+};
+
+const fileLevel = (id: string, fileName: string, label = id): ChartLevel => ({
+	id,
+	label,
+	fileName
+});
+
+const dtxFile = (title: string, name: string): File => new File([chartText(title)], name);
+
+const createProvider = (
+	files: Record<string, File | undefined> = {},
+	getFile?: IFileProvider['getFile']
+): IFileProvider => ({
+	getFile:
+		getFile ??
+		vi.fn(
+			async (simfileId: string | null, fileName: string) =>
+				files[`${simfileId ?? 'null'}|${fileName}`]
+		),
+	setFile: vi.fn(async () => true),
+	removeFile: vi.fn(async () => true),
+	clearFiles: vi.fn(async () => true),
+	getFileKeys: vi.fn(async () => [])
+});
+
+const state = () => get(editorSession.state);
+
+describe('editorSession', () => {
+	let disconnect: (() => void) | null = null;
+
+	beforeEach(() => {
+		disconnect?.();
+		disconnect = null;
+		// Blank stores/state, then connect+disconnect once so no blank import
+		// stays queued for the next test's first EDITOR_LOADED.
+		editorSession.reset();
+		const dc = editorSession.connect();
+		dc();
+		setFileProvider(createProvider());
+	});
+
+	afterEach(() => {
+		disconnect?.();
+		disconnect = null;
+		EventBus.removeAllListeners();
+		vi.restoreAllMocks();
+	});
+
+	it('open writes the five stores in order, simfile id before chips', async () => {
+		disconnect = editorSession.connect();
+		const { level, dtx } = await parsedLevel('bas', chartText('Base', ['#WAV01: kick.wav']));
+		level.label = 'BASIC';
+		const simfile = new SimFile([]);
+		const stores = {
+			currentSimfileID: store.currentSimfileID,
+			currentSimfile: store.currentSimfile,
+			currentDtxFile: store.currentDtxFile,
+			currentDifficulty: store.currentDifficulty,
+			currentSoundChip: store.currentSoundChip
+		} as const;
+		const spies = Object.entries(stores).map(
+			([name, s]) => [name, vi.spyOn(s, 'set')] as const
+		);
+
+		await editorSession.open({ levels: [level], simfileId: 'sim-1', simfile });
+
+		const order = spies
+			.map(([name, spy]) => [name, spy.mock.invocationCallOrder[0]] as const)
+			.sort((a, b) => a[1] - b[1])
+			.map(([name]) => name);
+		expect(order).toEqual([
+			'currentSimfileID',
+			'currentSimfile',
+			'currentDtxFile',
+			'currentDifficulty',
+			'currentSoundChip'
+		]);
+		expect(get(store.currentSimfileID)).toBe('sim-1');
+		expect(get(store.currentSimfile)).toBe(simfile);
+		expect(get(store.currentDtxFile)).toBe(dtx);
+		expect(get(store.currentDifficulty)).toBe('BASIC');
+		expect(get(store.currentSoundChip)[0]?.fileName).toBe('kick.wav');
+		expect(state().current).toBe('bas');
+	});
+
+	it('holds NOTE_IMPORT until EDITOR_LOADED, emits it once, and toggles ready', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const { level, dtx } = await parsedLevel('bas', chartText('Base', ['#00011: 01000000']));
+
+		await editorSession.open({ levels: [level] });
+
+		expect(noteImports).toHaveLength(0);
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0]).toHaveLength(2);
+		expect(noteImports[0][0]).toEqual(dtx.parseNotes());
+		expect(noteImports[0][1]).toEqual(dtx.parseBPMChanges());
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+
+		expect(state().ready).toBe(true);
+		expect(noteImports).toHaveLength(1);
+	});
+
+	it('reads an uncached level through the provider once and caches it', async () => {
+		disconnect = editorSession.connect();
+		const provider = createProvider({
+			'sim-1|bas.dtx': dtxFile('Base', 'bas.dtx'),
+			'sim-1|adv.dtx': dtxFile('Advanced', 'adv.dtx')
+		});
+		setFileProvider(provider);
+
+		await editorSession.open({
+			levels: [fileLevel('bas', 'bas.dtx', 'BASIC'), fileLevel('adv', 'adv.dtx', 'ADVANCED')],
+			simfileId: 'sim-1'
+		});
+
+		expect(provider.getFile).toHaveBeenCalledTimes(1);
+		expect(provider.getFile).toHaveBeenCalledWith('sim-1', 'bas.dtx');
+		expect(get(store.currentDtxFile)?.title).toBe('Base');
+
+		await editorSession.switchDifficulty('adv');
+		expect(provider.getFile).toHaveBeenCalledTimes(2);
+		expect(get(store.currentDtxFile)?.title).toBe('Advanced');
+
+		await editorSession.switchDifficulty('bas');
+		expect(provider.getFile).toHaveBeenCalledTimes(2);
+		expect(get(store.currentDtxFile)?.title).toBe('Base');
+	});
+
+	it('keeps levels with the same fileName distinct by id', async () => {
+		disconnect = editorSession.connect();
+		const shared = 'song/chart.dtx';
+		const { level: first } = await parsedLevel('slot1', chartText('One'));
+		first.fileName = shared;
+		const { level: second } = await parsedLevel('slot2', chartText('Two'));
+		second.fileName = shared;
+
+		await editorSession.open({ levels: [first, second] });
+
+		expect(state().levels.map((l) => l.id)).toEqual(['slot1', 'slot2']);
+		await editorSession.switchDifficulty('slot2');
+		expect(state().current).toBe('slot2');
+		expect(get(store.currentDtxFile)?.title).toBe('Two');
+		await editorSession.switchDifficulty('slot1');
+		expect(state().current).toBe('slot1');
+		expect(get(store.currentDtxFile)?.title).toBe('One');
+	});
+
+	it('prefixes chip.path with sampleDir while fileName stays authored', async () => {
+		disconnect = editorSession.connect();
+		const text = chartText('Song', ['#WAV01: kick.wav']);
+		const { level: song } = await parsedLevel('song-slot', text);
+		song.sampleDir = 'song';
+		const { level: other } = await parsedLevel('other-slot', text);
+		other.sampleDir = 'other';
+		const { level: plain } = await parsedLevel('plain-slot', text);
+
+		await editorSession.open({ levels: [song, other, plain] });
+
+		let chips = get(store.currentSoundChip);
+		expect(chips[0]?.fileName).toBe('kick.wav');
+		expect(chips[0]?.path).toBe('song/kick.wav');
+
+		await editorSession.switchDifficulty('other-slot');
+		chips = get(store.currentSoundChip);
+		expect(chips[0]?.path).toBe('other/kick.wav');
+
+		await editorSession.switchDifficulty('plain-slot');
+		chips = get(store.currentSoundChip);
+		expect(chips[0]?.fileName).toBe('kick.wav');
+		expect(chips[0]?.path).toBeUndefined();
+	});
+
+	it('publishes levels before the first read; a failed open keeps them and switchDifficulty recovers', async () => {
+		disconnect = editorSession.connect();
+		setFileProvider(
+			createProvider({
+				'null|bad.dtx': undefined,
+				'null|good.dtx': dtxFile('Good', 'good.dtx')
+			})
+		);
+
+		const openPromise = editorSession.open({
+			levels: [fileLevel('bad', 'bad.dtx'), fileLevel('good', 'good.dtx', 'GOOD')]
+		});
+
+		expect(state().levels.map((l) => l.id)).toEqual(['bad', 'good']);
+		expect(state().loading).toBe(true);
+
+		await expect(openPromise).rejects.toThrow('Could not read bad.dtx');
+
+		expect(state().levels.map((l) => l.id)).toEqual(['bad', 'good']);
+		expect(state().current).toBeNull();
+		expect(state().loading).toBe(false);
+
+		await editorSession.switchDifficulty('good');
+
+		expect(state().current).toBe('good');
+		expect(get(store.currentDtxFile)?.title).toBe('Good');
+		expect(get(store.currentDifficulty)).toBe('GOOD');
+	});
+
+	it('honours #PATH_WAV when localSamplePaths is true', async () => {
+		disconnect = editorSession.connect();
+		const { level } = await parsedLevel(
+			'bas',
+			chartText('Local', ['#PATH_WAV: samples', '#WAV01: kick.wav'])
+		);
+
+		await editorSession.open({ levels: [level], localSamplePaths: true });
+
+		const chips = get(store.currentSoundChip);
+		expect(chips[0]?.fileName).toBe('samples/kick.wav');
+	});
+
+	it('switchDifficulty emits STOP_PREVIEW and clears isPreviewing', async () => {
+		disconnect = editorSession.connect();
+		const stops: unknown[][] = [];
+		EventBus.on(EventType.STOP_PREVIEW, (...args: unknown[]) => stops.push(args));
+		const { level: first } = await parsedLevel('one', chartText('One'));
+		const { level: second } = await parsedLevel('two', chartText('Two'));
+
+		await editorSession.open({ levels: [first, second] });
+		stops.length = 0;
+		store.isPreviewing.set(true);
+
+		await editorSession.switchDifficulty('two');
+
+		expect(stops).toHaveLength(1);
+		expect(get(store.isPreviewing)).toBe(false);
+	});
+
+	it('drops a slower open that finishes after a newer one', async () => {
+		disconnect = editorSession.connect();
+		let resolveSlow: (file: File) => void = () => {};
+		setFileProvider(
+			createProvider(
+				{},
+				vi.fn((simfileId: string | null, fileName: string) => {
+					if (fileName === 'slow.dtx') {
+						return new Promise<File | undefined>((resolve) => {
+							resolveSlow = resolve as (file: File) => void;
+						});
+					}
+					return Promise.resolve(dtxFile('Fast', 'fast.dtx'));
+				})
+			)
+		);
+
+		const slowOpen = editorSession.open({ levels: [fileLevel('slow', 'slow.dtx')] });
+		const fastOpen = editorSession.open({ levels: [fileLevel('fast', 'fast.dtx')] });
+
+		await fastOpen;
+		expect(get(store.currentDtxFile)?.title).toBe('Fast');
+
+		resolveSlow(dtxFile('Slow', 'slow.dtx'));
+		await expect(slowOpen).resolves.toBeUndefined();
+
+		expect(get(store.currentDtxFile)?.title).toBe('Fast');
+		expect(state().current).toBe('fast');
+	});
+
+	it('rejects a provider miss and keeps the previous chart in stores and state.current', async () => {
+		disconnect = editorSession.connect();
+		setFileProvider(
+			createProvider({
+				'null|good.dtx': dtxFile('Good', 'good.dtx'),
+				'null|missing.dtx': undefined
+			})
+		);
+
+		await editorSession.open({
+			levels: [fileLevel('good', 'good.dtx'), fileLevel('missing', 'missing.dtx')]
+		});
+		expect(get(store.currentDtxFile)?.title).toBe('Good');
+
+		await expect(editorSession.switchDifficulty('missing')).rejects.toThrow(
+			'Could not read missing.dtx'
+		);
+
+		expect(get(store.currentDtxFile)?.title).toBe('Good');
+		expect(state().current).toBe('good');
+		expect(state().loading).toBe(false);
+	});
+
+	it('restores ready on VALIDATION_ERROR while an import is in flight', async () => {
+		disconnect = editorSession.connect();
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.VALIDATION_ERROR, 'import failed');
+
+		expect(state().ready).toBe(true);
+	});
+
+	it('reset writes the blank chart state and queues NOTE_IMPORT([], {}, 10)', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const { level } = await parsedLevel('bas');
+		await editorSession.open({ levels: [level] });
+		EventBus.emit(EventType.EDITOR_LOADED);
+		noteImports.length = 0;
+
+		const dtx = new DTXFile(chartText('Fresh'));
+		await dtx.parse();
+		editorSession.reset(dtx, 'Fresh');
+
+		expect(get(store.currentSimfileID)).toBeNull();
+		expect(get(store.currentSimfile)).toBeNull();
+		expect(get(store.currentDtxFile)).toBe(dtx);
+		expect(get(store.currentDifficulty)).toBe('Fresh');
+		expect(get(store.editorNotes)).toEqual({});
+		expect(get(store.currentSoundChip)).toEqual([]);
+		expect(get(store.measureCount)).toBe(10);
+		expect(get(store.isPreviewing)).toBe(false);
+		expect(state()).toEqual({ levels: [], current: null, loading: false, ready: false });
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0]).toEqual([[], {}, 10]);
+	});
+
+	it('disconnect drops a pending import', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		disconnect();
+		disconnect = null;
+
+		expect(state().ready).toBe(false);
+
+		// Even a reconnect + EDITOR_LOADED must not flush the dropped import.
+		disconnect = editorSession.connect();
+		EventBus.emit(EventType.EDITOR_LOADED);
+
+		expect(noteImports).toHaveLength(0);
+	});
+
+	it('disconnect drops an in-flight load', async () => {
+		disconnect = editorSession.connect();
+		let resolveRead: (file: File) => void = () => {};
+		setFileProvider(
+			createProvider(
+				{},
+				vi.fn(
+					() =>
+						new Promise<File | undefined>((resolve) => {
+							resolveRead = resolve as (file: File) => void;
+						})
+				)
+			)
+		);
+
+		const openPromise = editorSession.open({ levels: [fileLevel('bas', 'bas.dtx')] });
+		disconnect();
+		disconnect = null;
+
+		resolveRead(dtxFile('Late', 'bas.dtx'));
+		await expect(openPromise).resolves.toBeUndefined();
+
+		expect(get(store.currentDtxFile)).toBeNull();
+		expect(state().current).toBeNull();
+	});
+
+	it('switchDifficulty rejects an unknown id without touching the stores', async () => {
+		disconnect = editorSession.connect();
+		const { level } = await parsedLevel('bas', chartText('Base'));
+		await editorSession.open({ levels: [level] });
+		const before = get(store.currentDtxFile);
+		const dtxSet = vi.spyOn(store.currentDtxFile, 'set');
+
+		await expect(editorSession.switchDifficulty('nope')).rejects.toThrow();
+
+		expect(dtxSet).not.toHaveBeenCalled();
+		expect(get(store.currentDtxFile)).toBe(before);
+		expect(state().current).toBe('bas');
+		expect(state().loading).toBe(false);
+	});
+
+	it('open rejects an empty levels array', async () => {
+		disconnect = editorSession.connect();
+
+		await expect(editorSession.open({ levels: [] })).rejects.toThrow();
+
+		expect(state().levels).toEqual([]);
+		expect(state().current).toBeNull();
+	});
+
+	it('publishes loading while a provider-backed switchDifficulty is in flight', async () => {
+		disconnect = editorSession.connect();
+		let resolveRead: (file: File) => void = () => {};
+		setFileProvider(
+			createProvider(
+				{
+					'null|a.dtx': dtxFile('A', 'a.dtx')
+				},
+				vi.fn((simfileId: string | null, fileName: string) => {
+					if (fileName === 'b.dtx') {
+						return new Promise<File | undefined>((resolve) => {
+							resolveRead = resolve as (file: File) => void;
+						});
+					}
+					return Promise.resolve(dtxFile('A', 'a.dtx'));
+				})
+			)
+		);
+
+		await editorSession.open({
+			levels: [fileLevel('a', 'a.dtx'), fileLevel('b', 'b.dtx')]
+		});
+
+		const switchPromise = editorSession.switchDifficulty('b');
+		expect(state().loading).toBe(true);
+
+		resolveRead(dtxFile('B', 'b.dtx'));
+		await switchPromise;
+
+		expect(state().loading).toBe(false);
+		expect(state().current).toBe('b');
+		expect(get(store.currentDtxFile)?.title).toBe('B');
+	});
+});

@@ -267,6 +267,7 @@ const Scene = class MockScene {
 
 	scene = {
 		pause: vi.fn(),
+		stop: vi.fn(),
 		setVisible: vi.fn(),
 		isPaused: vi.fn().mockReturnValue(false),
 		isActive: vi.fn().mockReturnValue(true),

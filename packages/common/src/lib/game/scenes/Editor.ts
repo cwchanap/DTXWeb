@@ -81,6 +81,11 @@ export class Editor extends BaseGame {
 			this.bpmNotes = bpmNotes;
 			this.syncNotesToStore();
 			this.setDirty(false); // Clear dirty state after importing notes
+			// A paused Preview still runs the previous chart's timing; stop it
+			// so the restart below cannot leave stale audio resumable.
+			if (this.scene.isActive(Preview.key) || this.scene.isPaused(Preview.key)) {
+				this.scene.stop(Preview.key);
+			}
 			this.restart({ measureCount: this.measureCount });
 		} catch (error) {
 			console.error('[Editor] handleNoteImport failed:', error);

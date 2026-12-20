@@ -58,7 +58,11 @@ describe('DTXSwitcherModal', () => {
 		render(DTXSwitcherModal, { props: defaultProps });
 		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
 		await fireEvent.click(advancedBtn);
-		expect(mockService.parseDTXFile).toHaveBeenCalledWith(ws, 'advanced.dtx');
+		expect(mockService.parseDTXFile).toHaveBeenCalledWith(
+			ws,
+			'advanced.dtx',
+			expect.objectContaining({ isCurrent: expect.any(Function) })
+		);
 	});
 
 	it('opens the parsed chart through editorSession and switches the workspace file', async () => {
@@ -103,7 +107,11 @@ describe('DTXSwitcherModal', () => {
 		const songBBtn = screen.getByText('Song B/mas.dtx').closest('button')!;
 		await fireEvent.click(songBBtn);
 
-		expect(mockService.parseDTXFile).toHaveBeenCalledWith(pack, 'Song B/mas.dtx');
+		expect(mockService.parseDTXFile).toHaveBeenCalledWith(
+			pack,
+			'Song B/mas.dtx',
+			expect.objectContaining({ isCurrent: expect.any(Function) })
+		);
 		expect(mockService.switchDTXFile).toHaveBeenCalledWith(pack, 'Song B/mas.dtx');
 		await vi.waitFor(() => {
 			expect(vi.mocked(editorSession.open).mock.calls[0]?.[0].levels[0]).toMatchObject({
@@ -146,6 +154,73 @@ describe('DTXSwitcherModal', () => {
 		});
 		expect(mockService.switchDTXFile).toHaveBeenCalledTimes(1);
 		expect(mockService.switchDTXFile).toHaveBeenCalledWith(ws, 'basic.dtx');
+	});
+
+	it('does not open or commit when the modal closes while a parse is pending', async () => {
+		const chart = { dtxFile: { tag: 'A' }, simFile: { tag: 'simA' } };
+		let resolveParse!: (value: unknown) => void;
+		let isCurrent!: () => boolean;
+		mockService.parseDTXFile.mockImplementationOnce(
+			(
+				_ws: unknown,
+				_path: string,
+				opts: {
+					isCurrent: () => boolean;
+				}
+			) => {
+				isCurrent = opts.isCurrent;
+				return new Promise((resolve) => (resolveParse = resolve));
+			}
+		);
+
+		render(DTXSwitcherModal, { props: defaultProps });
+		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
+		await fireEvent.click(advancedBtn);
+		expect(isCurrent()).toBe(true);
+
+		// User closes the modal while the parse is still in flight.
+		await fireEvent.click(screen.getByText('Cancel'));
+		await vi.waitFor(() => {
+			expect(isCurrent()).toBe(false);
+		});
+
+		resolveParse(chart);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(editorSession.open).not.toHaveBeenCalled();
+		expect(mockService.switchDTXFile).not.toHaveBeenCalled();
+	});
+
+	it('does not open when the component is destroyed while a parse is pending', async () => {
+		const chart = { dtxFile: { tag: 'A' }, simFile: { tag: 'simA' } };
+		let resolveParse!: (value: unknown) => void;
+		let isCurrent!: () => boolean;
+		mockService.parseDTXFile.mockImplementationOnce(
+			(
+				_ws: unknown,
+				_path: string,
+				opts: {
+					isCurrent: () => boolean;
+				}
+			) => {
+				isCurrent = opts.isCurrent;
+				return new Promise((resolve) => (resolveParse = resolve));
+			}
+		);
+
+		const { unmount } = render(DTXSwitcherModal, { props: defaultProps });
+		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
+		await fireEvent.click(advancedBtn);
+		expect(isCurrent()).toBe(true);
+
+		unmount();
+		expect(isCurrent()).toBe(false);
+
+		resolveParse(chart);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(editorSession.open).not.toHaveBeenCalled();
+		expect(mockService.switchDTXFile).not.toHaveBeenCalled();
 	});
 
 	it('marks the active chart by path for same-named DTX files', () => {

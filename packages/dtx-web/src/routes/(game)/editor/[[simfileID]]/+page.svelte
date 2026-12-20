@@ -73,6 +73,10 @@
 	let availableWorkspaces = $state<Workspace[]>([]);
 	let destroyed = false;
 	let disconnect: (() => void) | undefined;
+	// Bumped by every chart intent — remote preload, file import, new-file
+	// reset — so a late async continuation cannot open or reset a chart the
+	// user already replaced; onDestroy bumps it too.
+	let chartSeq = 0;
 	// Top-level alias: $-subscription needs a plain identifier, not editorSession.state.
 	const sessionState = editorSession.state;
 	const availableLevels = $derived(
@@ -191,6 +195,7 @@
 		const file = target.files?.[0];
 		if (!file) return;
 
+		const seq = ++chartSeq;
 		try {
 			// DTX file validation callback
 			const validateDtxContent = (content: string): boolean => {
@@ -211,17 +216,20 @@
 				['utf-8', 'shift-jis', 'utf-16le', 'utf-16be'], // Try UTF-8 first for exported files
 				'utf-8' // UTF-8 fallback for safety
 			);
+			if (destroyed || seq !== chartSeq) return;
 			const fileContent = result.content;
 
 			const dtxFile = new DTXFile();
 			// Store the detected encoding for proper export
 			dtxFile.detectedEncoding = result.encoding;
 			await dtxFile.parseFromText(fileContent);
+			if (destroyed || seq !== chartSeq) return;
 
 			await editorSession.open({
 				levels: [{ id: file.name, label: 'Imported', fileName: file.name, dtx: dtxFile }]
 			});
 		} catch (error) {
+			if (destroyed || seq !== chartSeq) return;
 			console.error('Error importing DTX file:', error);
 			importErrorMessage = 'Failed to import DTX file. Please check the file format.';
 			showImportErrorModal = true;
@@ -242,6 +250,8 @@
 	}
 
 	function createNewFile(redirectOnRemote = true) {
+		// Invalidate any pending preload or import before resetting.
+		chartSeq++;
 		editorSession.reset(new DTXFile(), 'New Chart');
 
 		// If we're currently in a remote chart, redirect to local workspace after cleanup
@@ -297,6 +307,7 @@
 			return;
 		}
 
+		const seq = ++chartSeq;
 		try {
 			// In production, we should always have server-side metadata
 			// In development, fall back to client-side fetching if needed
@@ -308,7 +319,7 @@
 					)
 				: await SimFile.parseFromRemoteURL(simfileID, PUBLIC_SIMFILE_BUCKET_URL);
 
-			if (destroyed) return;
+			if (destroyed || seq !== chartSeq) return;
 
 			if (!data.metadata) {
 				console.warn(
@@ -336,7 +347,7 @@
 
 			await editorSession.open({ simfileId: simfileID, simfile, levels });
 		} catch (error) {
-			if (destroyed) return;
+			if (destroyed || seq !== chartSeq) return;
 			console.error('Error loading simfile:', error);
 			toastStore.error({ title: 'Failed to load chart', duration: 3000 });
 			createNewFile();
@@ -346,6 +357,7 @@
 	onDestroy(() => {
 		disconnect?.();
 		destroyed = true;
+		chartSeq++;
 		EventBus.off(EventType.VALIDATION_ERROR, handleValidationError);
 	});
 

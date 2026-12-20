@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { DTXFile } from '@dtx/common';
 import { WorkspaceService, type Workspace } from './workspaceService';
 import { WebFileProvider } from './webFileProvider';
 import { SoundLibrary } from './soundLibrary';
@@ -183,6 +184,53 @@ describe('WorkspaceService.parseDTXFile song-pack integration', () => {
 		await service.parseDTXFile(workspace, 'Song A/mas.dtx');
 
 		expect(await (await provider.getFile(null, 'cymbal.wav'))!.text()).toBe('cymbal-bytes');
+	});
+
+	it('commits only the winning parse\u2019s audio when a stale parse resolves last', async () => {
+		const workspace = buildWorkspace();
+		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+		// Park chart A inside parseFromText so chart B can win and commit first.
+		const realParseFromText = DTXFile.prototype.parseFromText;
+		let releaseA!: () => void;
+		const gateA = new Promise<void>((resolve) => (releaseA = resolve));
+		let aParseStarted!: () => void;
+		const startedA = new Promise<void>((resolve) => (aParseStarted = resolve));
+		let first = true;
+		vi.spyOn(DTXFile.prototype, 'parseFromText').mockImplementation(function (
+			this: DTXFile,
+			text: string
+		) {
+			if (first) {
+				first = false;
+				aParseStarted();
+				return gateA.then(() => realParseFromText.call(this, text));
+			}
+			return realParseFromText.call(this, text);
+		});
+
+		let aCurrent = true;
+		const pA = service.parseDTXFile(workspace, 'Song A/mas.dtx', {
+			isCurrent: () => aCurrent
+		});
+		await startedA;
+		// Chart B is the newer pick: it commits the shared local: cache.
+		const resultB = await service.parseDTXFile(workspace, 'Song B/mas.dtx');
+		expect(resultB).not.toBeNull();
+		expect(await (await provider.getFile(null, 'kick.wav'))!.text()).toBe('B-audio-bytes');
+
+		// A's click was superseded; let its parse resolve last.
+		aCurrent = false;
+		releaseA();
+		const resultA = await pA;
+
+		expect(resultA).not.toBeNull();
+		expect(resultA!.dtxFile.title).toBe('A');
+		// The stale parse staged nothing: B's samples are still what resolves,
+		// and A-only chips (drums\cymbal.wav) never landed.
+		expect(await (await provider.getFile(null, 'kick.wav'))!.text()).toBe('B-audio-bytes');
+		expect(await (await provider.getFile(null, 'bgm.wav'))!.text()).toBe('B-bgm-bytes');
+		expect(await provider.getFile(null, 'drums\\cymbal.wav')).toBeUndefined();
 	});
 });
 

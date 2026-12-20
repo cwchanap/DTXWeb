@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { Modal } from '@dtx/common/components';
 	import { editorSession } from '@dtx/common';
 	import { workspaceService, type Workspace } from '$lib/services/workspaceService';
@@ -14,14 +15,21 @@
 	// Internal state management
 	let currentWorkspace = $state<Workspace | null>(workspaceService.getCurrentWorkspace());
 	// Bumped per click so a slow parse from an earlier click cannot open its
-	// chart after a newer click already did.
+	// chart after a newer click already did; also bumped on close/destroy so
+	// a pending parse can neither commit its audio cache nor open a chart.
 	let switchSeq = 0;
 
-	// Refresh workspace when modal opens
+	// Refresh workspace when modal opens; closing invalidates pending parses.
 	$effect(() => {
 		if (show) {
 			currentWorkspace = workspaceService.getCurrentWorkspace();
+		} else {
+			switchSeq++;
 		}
+	});
+
+	onDestroy(() => {
+		switchSeq++;
 	});
 
 	async function switchWorkspaceDTX(dtxPath: string) {
@@ -32,7 +40,11 @@
 			// Stop any existing preview to ensure clean re-draw when switching DTX files
 			EventBus.emit(EventType.STOP_PREVIEW);
 
-			const result = await workspaceService.parseDTXFile(currentWorkspace, dtxPath);
+			const result = await workspaceService.parseDTXFile(currentWorkspace, dtxPath, {
+				// The service commits the shared local: audio cache only while
+				// this parse is still the newest pending switch.
+				isCurrent: () => seq === switchSeq
+			});
 			if (seq !== switchSeq) return;
 			if (!result) {
 				console.error('Failed to parse DTX file:', dtxPath);

@@ -69,7 +69,9 @@ const {
 		open: vi.fn(() => Promise.resolve()),
 		switchDifficulty: vi.fn(() => Promise.resolve()),
 		reset: vi.fn(),
-		setSoundChips: vi.fn()
+		setSoundChips: vi.fn(),
+		noteChartIntent: vi.fn(),
+		cancelChartIntent: vi.fn()
 	};
 	const mockLibState: { currentSimfile: unknown } = { currentSimfile: null };
 	return {

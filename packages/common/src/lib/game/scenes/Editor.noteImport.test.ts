@@ -246,4 +246,86 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 		expect(fakeAudio.stop).not.toHaveBeenCalled();
 		expect(EventBus.listenerCount(EventType.RESUME_PREVIEW)).toBeGreaterThan(0);
 	});
+
+	it('refuses a queued Preview launch superseded by NOTE_IMPORT before the queue drains', async () => {
+		// Phaser's SceneManager drains queueOps FIFO on the next update, but
+		// a launch whose preload assets are already texture-cached completes
+		// synchronously inside the start op — init -> preload -> create all
+		// run before the import's queued stop. Model that here: launch/stop
+		// only enqueue, and drainQueue() runs each op with 'start' doing the
+		// cached path's synchronous init -> preload -> create.
+		const ops: { op: 'start' | 'stop'; key: string; data?: any }[] = [];
+		scene.launch = vi.fn((key: string, data?: unknown) => {
+			ops.push({ op: 'start', key, data });
+		});
+		scene.stop = vi.fn((key: string) => {
+			ops.push({ op: 'stop', key });
+		});
+		const drainQueue = () => {
+			for (const entry of ops.splice(0)) {
+				if (entry.key !== Preview.key) continue;
+				if (entry.op === 'start') {
+					// SceneManager.start on a SHUTDOWN scene: sys.start ->
+					// bootScene -> init -> preload -> (cached loader) -> create,
+					// synchronously inside this op.
+					previewScene.init(entry.data);
+					previewScene.preload();
+					void previewScene.create();
+					// SceneManager.create marks the scene RUNNING even when the
+					// scene's own create() returned early.
+					sceneStates.set(Preview.key, 'active');
+				} else if (sceneStates.get(Preview.key) !== 'stopped') {
+					sceneStates.set(Preview.key, 'stopped');
+					previewEvents.emit(Phaser.Scenes.Events.SHUTDOWN);
+				}
+			}
+		};
+
+		// The preview was stopped earlier; Play queues a launch whose status
+		// still reads SHUTDOWN until the queue drains. drawPanel is stubbed
+		// bare in beforeEach, so seed the panel position handleStartPreview
+		// reads to compute startMeasure.
+		(editorScene as any).panelContainer = { y: 0 };
+		sceneStates.set(Preview.key, 'stopped');
+		EventBus.emit(EventType.START_PREVIEW, 120);
+		expect(scene.launch).toHaveBeenCalledWith(
+			Preview.key,
+			expect.objectContaining({ launchId: expect.any(Number) })
+		);
+
+		// NOTE_IMPORT lands before the queue drains: it stops the preview
+		// and bumps launchSeq, superseding the queued launch.
+		(previewScene as any).drawPanel.mockClear();
+		(previewScene as any).drawNotes.mockClear();
+		const sceneReadySpy = vi.fn();
+		EventBus.on(EventType.SCENE_READY, sceneReadySpy);
+		EventBus.emit(EventType.NOTE_IMPORT, [], {});
+
+		drainQueue();
+
+		// The stale launch's create() refused to boot: no panel, no notes,
+		// no SCENE_READY — even though its start op ran before the stop.
+		expect((previewScene as any).drawPanel).not.toHaveBeenCalled();
+		expect((previewScene as any).drawNotes).not.toHaveBeenCalled();
+		expect(sceneReadySpy).not.toHaveBeenCalledWith(previewScene);
+		// The queued stop still shut the scene down.
+		expect(sceneStates.get(Preview.key)).toBe('stopped');
+		expect(fakeAudio.stop).toHaveBeenCalled();
+
+		// A later Play issues a fresh id and boots normally. NOTE_IMPORT's
+		// restart() ran tearDown(), which removed the bus listeners; the
+		// mock scene.restart doesn't re-run create(), so do it here to model
+		// the restarted Editor scene registering its handlers again.
+		(previewScene as any).drawPanel.mockClear();
+		(previewScene as any).drawNotes.mockClear();
+		sceneReadySpy.mockClear();
+		editorScene.create();
+		sceneStates.set(Preview.key, 'stopped');
+		EventBus.emit(EventType.START_PREVIEW, 120);
+		drainQueue();
+
+		expect((previewScene as any).drawPanel).toHaveBeenCalled();
+		expect((previewScene as any).drawNotes).toHaveBeenCalled();
+		expect(sceneReadySpy).toHaveBeenCalledWith(previewScene);
+	});
 });

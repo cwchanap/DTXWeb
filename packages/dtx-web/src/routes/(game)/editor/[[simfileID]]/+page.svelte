@@ -197,6 +197,10 @@
 		if (!file) return;
 
 		const seq = ++chartSeq;
+		// A different chart is coming: tell the session before the decode so
+		// a fresh Editor instance cannot rehydrate the retained chart into
+		// edits this import will overwrite.
+		editorSession.noteChartIntent();
 		try {
 			// DTX file validation callback
 			const validateDtxContent = (content: string): boolean => {
@@ -236,6 +240,9 @@
 			);
 		} catch (error) {
 			if (destroyed || seq !== chartSeq) return;
+			// The import never reached open(): its intent is ours to cancel so
+			// the retained chart can rehydrate again on the next remount.
+			editorSession.cancelChartIntent();
 			console.error('Error importing DTX file:', error);
 			importErrorMessage = 'Failed to import DTX file. Please check the file format.';
 			showImportErrorModal = true;
@@ -364,6 +371,10 @@
 		}
 
 		const seq = ++chartSeq;
+		// A different chart is coming: tell the session before the fetch so
+		// a fresh Editor instance cannot rehydrate the retained chart into
+		// edits this load will overwrite.
+		editorSession.noteChartIntent();
 		try {
 			// In production, we should always have server-side metadata
 			// In development, fall back to client-side fetching if needed

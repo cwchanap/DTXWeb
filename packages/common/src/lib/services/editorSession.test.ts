@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { editorSession, type ChartLevel, type EditorSessionState } from './editorSession';
 import { DTXFile } from '../chart/dtx';
+import { LaneMeasureNote } from '../chart/note';
 import { SimFile } from '../chart/simFile';
 import store from '../store';
 import { EventBus } from '../game/EventBus';
@@ -46,6 +47,30 @@ const createProvider = (
 });
 
 const state = () => get(editorSession.state);
+
+// Mimics the real Editor scene's handleNoteImport -> syncNotesToStore: the
+// flat import is regrouped into the lane-keyed map store.editorNotes holds,
+// and the resolved measure count lands in store.measureCount exactly as the
+// scene computes it (max note measure + 1, floored by any draft count).
+const applyImportToStores = (
+	notes: LaneMeasureNote[],
+	_draftBpmNotes: unknown,
+	draftMeasureCount?: number
+) => {
+	const grouped: Record<string, LaneMeasureNote[]> = {};
+	for (const note of notes) {
+		(grouped[note.laneID] ??= []).push(note);
+	}
+	store.editorNotes.set(grouped);
+	const resolved =
+		notes.length > 0
+			? Math.max(
+					notes.reduce((max, note) => Math.max(max, note.measure), 0) + 1,
+					draftMeasureCount || 0
+				)
+			: draftMeasureCount || get(store.measureCount);
+	store.measureCount.set(resolved);
+};
 
 describe('editorSession', () => {
 	let disconnect: (() => void) | null = null;
@@ -988,7 +1013,14 @@ describe('editorSession', () => {
 	it('re-dispatches the committed chart to a fresh Editor instance after remount', async () => {
 		disconnect = editorSession.connect();
 		const noteImports: unknown[][] = [];
-		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			applyImportToStores(
+				args[0] as LaneMeasureNote[],
+				args[1],
+				args[2] as number | undefined
+			);
+		});
 		const { level, dtx } = await parsedLevel('bas', chartText('Base', ['#00011: 01000000']));
 
 		await editorSession.open({ levels: [level] });
@@ -1008,17 +1040,174 @@ describe('editorSession', () => {
 		const secondScene = {};
 		EventBus.emit(EventType.EDITOR_LOADED, secondScene);
 
-		// The fresh instance is handed the same import applyLevel sent —
-		// notes and bpmNotes, no measureCount — not an empty grid.
+		// The fresh instance is handed the live draft — the lane-grouped
+		// notes flattened back out, the file's bpmNotes, and the live
+		// measure count — not an empty grid.
 		expect(noteImports).toHaveLength(1);
-		expect(noteImports[0]).toHaveLength(2);
-		expect(noteImports[0][0]).toEqual(dtx.parseNotes());
+		expect(noteImports[0]).toHaveLength(3);
+		expect(noteImports[0][0]).toEqual(Object.values(get(store.editorNotes)).flat());
 		expect(noteImports[0][1]).toEqual(dtx.parseBPMChanges());
+		expect(noteImports[0][2]).toBe(get(store.measureCount));
 		expect(state().ready).toBe(false);
 
 		EventBus.emit(EventType.EDITOR_LOADED, secondScene);
 		expect(state().ready).toBe(true);
 		expect(noteImports).toHaveLength(1);
+	});
+
+	it('re-dispatches unsaved draft edits — added notes and measure count — to a fresh Editor instance', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			applyImportToStores(
+				args[0] as LaneMeasureNote[],
+				args[1],
+				args[2] as number | undefined
+			);
+		});
+		const { level, dtx } = await parsedLevel('bas', chartText('Base', ['#00011: 01000000']));
+
+		await editorSession.open({ levels: [level] });
+		const scene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		expect(state().ready).toBe(true);
+		noteImports.length = 0;
+
+		// Simulate unsaved edits the way the scene leaves them: an added
+		// note synced into store.editorNotes and a user-set measure count.
+		// Reparsing the file would lose both.
+		const draft = get(store.editorNotes);
+		(draft['11'] ??= []).push(new LaneMeasureNote(3, '11', [{ noteID: '01', position: 0.5 }]));
+		store.editorNotes.set(draft);
+		store.measureCount.set(20);
+
+		disconnect();
+		disconnect = null;
+		disconnect = editorSession.connect();
+
+		const remountScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, remountScene);
+
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0][2]).toBe(20);
+		const rehydrated = noteImports[0][0] as LaneMeasureNote[];
+		// Both the file note and the added draft note survive the remount.
+		expect(rehydrated).toHaveLength(2);
+		expect(
+			rehydrated.some((n) => n.measure === 3 && n.notes.some((chip) => chip.noteID === '01'))
+		).toBe(true);
+		// bpmNotes still come from the committed level's dtx.
+		expect(noteImports[0][1]).toEqual(dtx.parseBPMChanges());
+	});
+
+	it('holds rehydration and ready while chart intent is pending, then commits the replacement', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			applyImportToStores(
+				args[0] as LaneMeasureNote[],
+				args[1],
+				args[2] as number | undefined
+			);
+		});
+		const { level: first } = await parsedLevel('one', chartText('One'));
+		const { level: second } = await parsedLevel('two', chartText('Two'));
+
+		await editorSession.open({ levels: [first] });
+		const scene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		expect(state().ready).toBe(true);
+		noteImports.length = 0;
+
+		// The page signals a different chart is coming before its fetch
+		// starts: ready drops and a fresh Editor instance must not
+		// rehydrate the outgoing chart — its notes would be editable only
+		// to be overwritten by the incoming load.
+		editorSession.noteChartIntent();
+		expect(state().ready).toBe(false);
+
+		const freshScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, freshScene);
+		expect(noteImports).toHaveLength(0);
+		expect(state().ready).toBe(false);
+
+		// The replacement commits, clearing the intent; its import goes out
+		// on the already-loaded handshake and the next loaded signal acks.
+		await editorSession.open({ levels: [second] });
+		expect(noteImports).toHaveLength(1);
+		EventBus.emit(EventType.EDITOR_LOADED, freshScene);
+		expect(state().ready).toBe(true);
+		expect(noteImports).toHaveLength(1);
+	});
+
+	it('cancels a pending chart intent so the retained chart rehydrates again', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			applyImportToStores(
+				args[0] as LaneMeasureNote[],
+				args[1],
+				args[2] as number | undefined
+			);
+		});
+		const { level } = await parsedLevel('bas', chartText('Base', ['#00011: 01000000']));
+
+		await editorSession.open({ levels: [level] });
+		const scene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		expect(state().ready).toBe(true);
+		noteImports.length = 0;
+
+		// An import that fails before open() cancels its own intent: the
+		// retained chart is still the committed one and may rehydrate.
+		editorSession.noteChartIntent();
+		expect(state().ready).toBe(false);
+		editorSession.cancelChartIntent();
+		expect(state().ready).toBe(true);
+
+		const freshScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, freshScene);
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0][0]).toEqual(Object.values(get(store.editorNotes)).flat());
+	});
+
+	it('keeps the committed origin while a replacement open is in flight or fails', async () => {
+		disconnect = editorSession.connect();
+		const { level: first } = await parsedLevel('one', chartText('One'));
+		const remoteOrigin = { kind: 'remote' as const };
+		const workspaceOrigin = {
+			kind: 'workspace' as const,
+			workspace: 'WS',
+			file: 'missing.dtx'
+		};
+
+		await editorSession.open({ levels: [first], origin: remoteOrigin });
+		expect(state().origin).toEqual(remoteOrigin);
+
+		setFileProvider(createProvider({ 'null|missing.dtx': undefined }));
+		const failing = editorSession.open({
+			levels: [fileLevel('missing', 'missing.dtx')],
+			origin: workspaceOrigin
+		});
+
+		// While the replacement loads, published provenance still describes
+		// the committed chart — not the incoming one whose stores have not
+		// landed yet.
+		expect(state().origin).toEqual(remoteOrigin);
+
+		await expect(failing).rejects.toThrow('Could not read missing.dtx');
+
+		// A failed open rolls nothing forward: the retained remote chart
+		// keeps both its stores and its origin.
+		expect(state().origin).toEqual(remoteOrigin);
+		expect(state().current).toBe('one');
+		expect(get(store.currentDtxFile)?.title).toBe('One');
 	});
 
 	it('does not re-dispatch on a same-instance EDITOR_LOADED (scene restart)', async () => {

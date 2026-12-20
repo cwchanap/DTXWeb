@@ -600,6 +600,31 @@ describe('DesktopEditor', () => {
 		expect(screen.getByText(/test-song-42/)).toBeInTheDocument();
 	});
 
+	it('initializes safely when the editor hash is malformed', async () => {
+		// decodeURIComponent throws on a bare '%'. The throw must stay inside
+		// onMount's guarded block: connect() and the EventBus listener are
+		// already live and only the returned cleanup releases them, so an
+		// escape would leak the session connection and leave the component
+		// uninitialized.
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const resetsBefore = vi.mocked(editorSession.reset).mock.calls.length;
+		const { unmount } = render(DesktopEditor, { props: { simFileId: '%' } });
+
+		expect(editorSession.connect).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(editorSession.reset).mock.calls.length).toBe(resetsBefore + 1);
+		await waitFor(() => {
+			expect(screen.getByText(/Could not initialize the desktop editor/)).toBeInTheDocument();
+		});
+		expect(consoleError).toHaveBeenCalled();
+
+		// The editor shell still boots and the cleanup is registered.
+		await waitFor(() => expect(Phaser.Game).toHaveBeenCalled());
+		unmount();
+		expect(disconnectMock).toHaveBeenCalledTimes(1);
+		expect(mockEventBus.off).toHaveBeenCalledWith('validation-error', expect.any(Function));
+		consoleError.mockRestore();
+	});
+
 	describe('loadChartFromPath', () => {
 		it('opens the priority-first level with filename-keyed levels and localSamplePaths', async () => {
 			workspaceStore.setPath('/songs');
@@ -877,6 +902,28 @@ describe('DesktopEditor', () => {
 			});
 		});
 
+		it('reads a listed backslash filename literally through the provider', async () => {
+			// The chart name comes from the native listing, so the provider must
+			// resolve it literally: `AC\DC.dtx` is one POSIX directory entry and
+			// the normalized `AC/DC.dtx` path must never be requested.
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'AC\\DC.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockImplementation(async (filePath: string) =>
+				filePath === '/songs/AC\\DC.dtx'
+					? { kind: 'text', error: null, content: dtxText }
+					: { kind: 'error', error: 'not found', content: '' }
+			);
+
+			render(DesktopEditor);
+
+			await waitFor(() => expect(get(editorSession.state).current).toBe('AC\\DC.dtx'));
+			expect(mockDesktopHost.readFile).toHaveBeenCalledWith('/songs/AC\\DC.dtx');
+			expect(mockDesktopHost.readFile).not.toHaveBeenCalledWith('/songs/AC/DC.dtx');
+		});
+
 		it('opens a DTX file delivered as Uint8Array binary content', async () => {
 			workspaceStore.setPath('/songs');
 			mockDesktopHost.listFiles.mockResolvedValue({
@@ -1061,12 +1108,13 @@ describe('DesktopEditor', () => {
 
 			// A's listFiles rejects only now: its catch must bail on `mounted`
 			// before console.error/chartLoadError — a missing guard would log
-			// 'Error loading chart from path:' for the dead shell.
+			// 'Error loading chart from path:' for the dead shell. Assert
+			// before mockRestore: restoring first clears the recorded calls
+			// and would make the console.error check vacuous.
 			pendingA.reject(new Error('stale folder failure'));
 			await pendingA.promise.catch(() => {});
 			await new Promise((resolve) => setTimeout(resolve, 0));
 			await new Promise((resolve) => setTimeout(resolve, 0));
-			consoleError.mockRestore();
 
 			expect(editorSession.open).toHaveBeenCalledTimes(1);
 			expect(vi.mocked(editorSession.reset).mock.calls.length).toBe(resetsBeforeStaleSettle);
@@ -1076,6 +1124,47 @@ describe('DesktopEditor', () => {
 					([message]) => message === 'Error loading chart from path:'
 				)
 			).toHaveLength(0);
+			consoleError.mockRestore();
+			second.unmount();
+		});
+
+		it('drops a stale folder load whose listFiles resolves after unmount', async () => {
+			workspaceStore.setPath('/songs');
+			const pendingA = createDeferred<{
+				files: Array<{ fileName: string }>;
+				error: null;
+			}>();
+			mockDesktopHost.listFiles.mockReturnValueOnce(pendingA.promise).mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+
+			const first = render(DesktopEditor);
+			await waitFor(() => expect(mockDesktopHost.listFiles).toHaveBeenCalledWith('/songs'));
+			first.unmount();
+
+			const second = render(DesktopEditor);
+			await waitFor(() => expect(editorSession.open).toHaveBeenCalledTimes(1));
+			const resetsBeforeStaleSettle = vi.mocked(editorSession.reset).mock.calls.length;
+
+			// A's listFiles resolves only now: its continuation must bail on
+			// `mounted` before registering the listing, reading SET.def,
+			// building levels or calling open — the dead shell's folder must
+			// not overwrite B's chart.
+			pendingA.resolve({ files: [{ fileName: 'stale.dtx' }], error: null });
+			await pendingA.promise;
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			expect(editorSession.open).toHaveBeenCalledTimes(1);
+			expect(openCharts()[0].levels.map((level) => level.id)).toEqual(['ext.dtx', 'adv.dtx']);
+			expect(vi.mocked(editorSession.reset).mock.calls.length).toBe(resetsBeforeStaleSettle);
+			expect(screen.queryByText(/Could not load/)).toBeNull();
 			second.unmount();
 		});
 

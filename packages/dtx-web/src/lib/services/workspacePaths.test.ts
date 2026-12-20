@@ -85,6 +85,9 @@ describe('resolveChipPath', () => {
 		['Song A/mas.dtx', 'kick.wav', 'Song A/kick.wav'],
 		['Song A/mas.dtx', 'drums\\cymbal.wav', 'Song A/drums/cymbal.wav'],
 		['Song A/mas.dtx', 'drums/cymbal.wav', 'Song A/drums/cymbal.wav'],
+		['Song A/mas.dtx', './kick.wav', 'Song A/kick.wav'],
+		['Song A/mas.dtx', '.\\kick.wav', 'Song A/kick.wav'],
+		['Song A/mas.dtx', 'a/./b.wav', 'Song A/a/b.wav'],
 		['Song A/mas.dtx', 'a/b/c.wav', 'Song A/a/b/c.wav'],
 		['dir/sub/mas.dtx', 'kick.wav', 'dir/sub/kick.wav'],
 		['mas.dtx', 'kick.wav', 'kick.wav'],
@@ -98,13 +101,11 @@ describe('resolveChipPath', () => {
 		'',
 		'.',
 		'..',
-		'./kick.wav',
 		'../kick.wav',
 		'..\\kick.wav',
 		'/kick.wav',
 		'//share/kick.wav',
 		'a//b.wav',
-		'a/./b.wav',
 		'a/../b.wav'
 	])('rejects chip ref %s', (ref) => {
 		const audioKeys = recordsFor('Song A/kick.wav', 'kick.wav');

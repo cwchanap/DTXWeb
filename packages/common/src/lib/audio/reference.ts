@@ -5,18 +5,21 @@
 // `sound\kick.wav` must be fetched as `sound/kick.wav`. Without
 // this, the backslash survives segment splitting and is
 // percent-encoded to %5C, producing a URL R2 does not have.
-// Reject path-traversal segments before building the URL. The
-// fileName originates from untrusted DTX `#WAV` lines, and
-// encodeURIComponent does NOT encode `.` — so `../foo.wav`
-// would survive encoding and let the browser normalize the URL
-// out of the chart directory. Block `.`, `..`, empty segments,
-// and absolute paths (leading `/`) to confine fetches to the
-// intended bucket subdirectory.
+// Current-directory segments are harmless relative references and resolve
+// away in browser URLs, so drop them before validation. Still reject `..`,
+// empty segments, and absolute paths (leading `/`): the fileName originates
+// from untrusted DTX `#WAV` lines, and encodeURIComponent does NOT encode
+// `.` — so `../foo.wav` would survive encoding and let the browser normalize
+// the URL out of the chart directory.
 export const normalizeAudioReference = (reference: string): string | null => {
 	const normalized = reference.replaceAll('\\', '/');
-	const segments = normalized.split('/');
-	if (segments.some((s) => s === '..' || s === '.' || s === '') || normalized.startsWith('/')) {
+	const segments = normalized.split('/').filter((segment) => segment !== '.');
+	if (
+		segments.length === 0 ||
+		segments.some((s) => s === '..' || s === '') ||
+		normalized.startsWith('/')
+	) {
 		return null;
 	}
-	return normalized;
+	return segments.join('/');
 };

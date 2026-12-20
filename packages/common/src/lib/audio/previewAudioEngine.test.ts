@@ -196,6 +196,24 @@ describe('PreviewAudioEngine', () => {
 		expect(fetchFn).toHaveBeenCalledWith('https://b.test/42/song/sound/kick.wav');
 	});
 
+	it('normalizes current-directory segments before fetching', async () => {
+		const kick = new LaneMeasureNote(0, '12', [{ noteID: '02', position: 0 }]);
+		const engine = new PreviewAudioEngine();
+		const res = await engine.load({
+			simfileID: '42',
+			bucketUrl: 'https://b.test',
+			chartFileUrl: 'https://b.test/42/song/master.dtx',
+			soundChips: [makeChip(2, './kick.wav')],
+			notesByLane: { '12': [kick] },
+			timing,
+			fetchFn: fetchFn as unknown as typeof fetch,
+			context: ctx as unknown as never
+		});
+		expect(res.loaded).toBe(1);
+		expect(res.failedFiles).toEqual([]);
+		expect(fetchFn).toHaveBeenCalledWith('https://b.test/42/song/kick.wav');
+	});
+
 	it('rejects path-traversal filenames without fetching outside the chart directory', async () => {
 		// Security: a malicious DTX `#WAV` line like `../../secret.wav` must not
 		// escape the chart directory. encodeURIComponent does not encode `.`,
@@ -219,22 +237,20 @@ describe('PreviewAudioEngine', () => {
 		expect(fetchFn).not.toHaveBeenCalled();
 	});
 
-	it('rejects absolute-path and dot-segment filenames', async () => {
-		// Leading `/` and lone `.`/`..` segments are also unsafe.
+	it('rejects absolute-path filenames', async () => {
 		const kick = new LaneMeasureNote(0, '12', [{ noteID: '02', position: 0 }]);
-		const snare = new LaneMeasureNote(0, '12', [{ noteID: '03', position: 0.5 }]);
 		const engine = new PreviewAudioEngine();
 		const res = await engine.load({
 			simfileID: '42',
 			bucketUrl: 'https://b.test',
 			chartFileUrl: 'https://b.test/42/song/master.dtx',
-			soundChips: [makeChip(2, '/etc/passwd'), makeChip(3, './local.wav')],
-			notesByLane: { '12': [kick, snare] },
+			soundChips: [makeChip(2, '/etc/passwd')],
+			notesByLane: { '12': [kick] },
 			timing,
 			fetchFn: fetchFn as unknown as typeof fetch,
 			context: ctx as unknown as never
 		});
-		expect(res.failedFiles.sort()).toEqual(['./local.wav', '/etc/passwd']);
+		expect(res.failedFiles).toEqual(['/etc/passwd']);
 		expect(res.loaded).toBe(0);
 		expect(fetchFn).not.toHaveBeenCalled();
 	});

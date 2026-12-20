@@ -179,14 +179,23 @@ const queueImport = (imp: PendingImport) => {
 	dispatch();
 };
 
-// Re-applies the committed chart to a fresh Editor instance. The chart
-// stores still hold the committed level's dtx — edits never touch them —
-// so re-parsing it and re-queueing the import rewrites the scene's notes,
-// store.editorNotes, measureCount and dirty back to committed content
-// through the normal import path. Unsaved draft edits are dropped on
-// remount everywhere, matching the pre-session behavior where a remount
-// rebuilt the scene from the committed file.
+// Re-applies the committed chart to a fresh Editor instance. Level charts
+// re-parse store.currentDtxFile — the committed DTXFile — and re-queue the
+// import, which rewrites the scene's notes, store.editorNotes, measureCount
+// and dirty back to committed content through the normal import path; the
+// stores themselves still hold committed values because edits never touch
+// them. A level-less session is the reset blank chart: reset() always
+// commits the same empty import, so it is re-sent verbatim — draft note and
+// measure-count edits die on remount exactly like on a level chart.
+// Unsaved draft edits are dropped on remount everywhere, matching the
+// pre-session behavior where a remount rebuilt the scene from the committed
+// file. currentDtxFile parseNotes/parseBPMChanges read the raw lines, so
+// MainTab's in-place metadata edits cannot leak into the import.
 const reapplyCommittedChart = () => {
+	if (sessionChart !== null && sessionChart.levels.length === 0) {
+		queueImport({ notes: [], bpmNotes: {}, measureCount: 10 });
+		return;
+	}
 	const dtx = get(store.currentDtxFile);
 	if (!dtx) return;
 	queueImport({ notes: dtx.parseNotes(), bpmNotes: dtx.parseBPMChanges() });
@@ -196,10 +205,15 @@ const handleEditorLoaded = (scene?: object) => {
 	// EDITOR_LOADED carries the Editor scene instance. A different instance
 	// means the previous scene died with its game (remount): its notes are
 	// gone, so with no chart work already queued the committed chart must be
-	// re-applied or the fresh scene draws an empty grid. A scene.restart()
-	// reuses the instance — its notes survived — so only a new instance
-	// re-applies; emits without a scene stay conservative. A load still in
-	// flight will deliver its own import, so it suppresses re-application too.
+	// re-applied or the fresh scene draws an empty grid while the stores
+	// keep the draft — exporting would then write notes the user cannot
+	// see. A scene.restart() reuses the instance — its notes survived — so
+	// only a new instance re-applies; emits without a scene stay
+	// conservative. A load still in flight will deliver its own import, so
+	// it suppresses re-application too. sessionChart is non-null for both
+	// level charts and the reset blank chart; only a session that never
+	// committed anything (null) skips, where stores and scene are both
+	// pristine.
 	const freshInstance = scene !== undefined && scene !== loadedScene;
 	if (scene !== undefined) loadedScene = scene;
 	editorLoaded = true;
@@ -212,8 +226,7 @@ const handleEditorLoaded = (scene?: object) => {
 		!loading &&
 		pendingImport === null &&
 		reservedImport === null &&
-		sessionChart !== null &&
-		current !== null
+		sessionChart !== null
 	) {
 		reapplyCommittedChart();
 	}
@@ -358,7 +371,10 @@ const switchDifficulty = async (id: string): Promise<void> => {
 const reset = (dtx?: DTXFile, difficulty?: string | null): void => {
 	loadSeq++;
 	importSeq++;
-	sessionChart = null;
+	// The blank chart is committed state like any other: keep a level-less
+	// sessionChart so a remount re-applies the empty import and draft edits
+	// cannot survive into a scene that never saw them.
+	sessionChart = { levels: [], simfileId: null, simfile: null, localSamplePaths: false };
 	levels = [];
 	current = null;
 	loading = false;

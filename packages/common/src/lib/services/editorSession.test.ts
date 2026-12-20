@@ -1174,10 +1174,17 @@ describe('editorSession', () => {
 		expect(state().ready).toBe(true);
 	});
 
-	it('does not rehydrate a reset (blank) chart or while a load is in flight', async () => {
+	it('re-applies the committed blank chart to a fresh Editor instance after remount', async () => {
 		disconnect = editorSession.connect();
 		const noteImports: unknown[][] = [];
-		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			applyImportToStores(
+				args[0] as LaneMeasureNote[],
+				args[1],
+				args[2] as number | undefined
+			);
+		});
 		const { level } = await parsedLevel('bas', chartText('Base', ['#00011: 01000000']));
 
 		await editorSession.open({ levels: [level] });
@@ -1187,25 +1194,74 @@ describe('editorSession', () => {
 		expect(state().ready).toBe(true);
 		noteImports.length = 0;
 
-		// A reset chart carries no sessionChart: the fresh scene's empty
-		// notes already are the blank chart, so nothing is re-dispatched.
-		// (reset's own blank import may dispatch immediately — the editor is
-		// still connected and loaded here — so re-baseline after it.)
-		editorSession.reset();
+		// Reset to a blank chart — the same path New File and the desktop
+		// boot take — then leave unsaved draft edits behind: an added note
+		// and a user-set measure count. reset's own blank import dispatches
+		// on the still-connected scene, so re-baseline after it.
+		editorSession.reset(new DTXFile(), 'New Chart');
 		noteImports.length = 0;
+		const draft = get(store.editorNotes);
+		(draft['11'] ??= []).push(new LaneMeasureNote(3, '11', [{ noteID: '01', position: 0.5 }]));
+		store.editorNotes.set(draft);
+		store.measureCount.set(20);
+
 		disconnect();
 		disconnect = null;
 		disconnect = editorSession.connect();
 		const remountScene = {};
 		EventBus.emit(EventType.EDITOR_LOADED, remountScene);
-		expect(noteImports).toHaveLength(0);
-		expect(state().ready).toBe(true);
 
-		// The next chart opens and acks on that same remount instance.
-		const { level: next } = await parsedLevel('next', chartText('Next'));
-		await editorSession.open({ levels: [next] });
+		// The committed blank chart re-applies verbatim — the same
+		// {[], {}, 10} reset() queued — so the fresh scene and the stores
+		// land on committed blank together; without it the scene draws
+		// empty while the draft stays in the stores and export writes
+		// notes the user cannot see.
 		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0]).toEqual([[], {}, 10]);
+		expect(state().ready).toBe(false);
+
 		EventBus.emit(EventType.EDITOR_LOADED, remountScene);
+		expect(state().ready).toBe(true);
+		expect(get(store.measureCount)).toBe(10);
+		expect(Object.values(get(store.editorNotes)).flat()).toHaveLength(0);
+	});
+
+	it('does not re-apply when no chart was ever committed (stores and scene both pristine)', async () => {
+		// The singleton starts with sessionChart=null; only a fresh module
+		// instance reaches the never-committed path since reset() now
+		// commits the blank chart. Re-importing gives a pristine session
+		// wired to its own bus and stores.
+		vi.resetModules();
+		const session = await import('./editorSession');
+		const bus = await import('../game/EventBus');
+		const types = await import('../game/EventType');
+		const noteImports: unknown[][] = [];
+		bus.EventBus.on(types.default.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const dc = session.editorSession.connect();
+
+		bus.EventBus.emit(types.default.EDITOR_LOADED, {});
+
+		expect(noteImports).toHaveLength(0);
+		dc();
+	});
+
+	it('does not rehydrate while a load is in flight', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			applyImportToStores(
+				args[0] as LaneMeasureNote[],
+				args[1],
+				args[2] as number | undefined
+			);
+		});
+		const { level } = await parsedLevel('bas', chartText('Base', ['#00011: 01000000']));
+
+		await editorSession.open({ levels: [level] });
+		const scene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
 		expect(state().ready).toBe(true);
 		noteImports.length = 0;
 
@@ -1226,16 +1282,16 @@ describe('editorSession', () => {
 		const slowOpen = editorSession.open({ levels: [fileLevel('slow', 'slow.dtx')] });
 		expect(state().loading).toBe(true);
 
-		const thirdScene = {};
-		EventBus.emit(EventType.EDITOR_LOADED, thirdScene);
+		const freshScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, freshScene);
 		expect(noteImports).toHaveLength(0);
 
 		const slowText = chartText('Slow', ['#00011: 10000000']);
 		resolveRead(new File([slowText], 'slow.dtx'));
 		await slowOpen;
-		EventBus.emit(EventType.EDITOR_LOADED, thirdScene);
+		EventBus.emit(EventType.EDITOR_LOADED, freshScene);
 
-		// Exactly the slow chart's import went out — no rehydrated 'next'.
+		// Exactly the slow chart's import went out — no rehydrated 'bas'.
 		const expected = new DTXFile(slowText);
 		await expected.parse();
 		expect(noteImports).toHaveLength(1);

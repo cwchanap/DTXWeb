@@ -39,6 +39,9 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 
 	beforeEach(async () => {
 		vi.clearAllMocks();
+		// Static launch state survives between tests; a leftover pending boot
+		// would be consumed by this test's first create().
+		Preview.pendingBoot = null;
 		setFileProvider({
 			getFile: vi.fn(async () => undefined),
 			setFile: vi.fn(async () => true),
@@ -393,6 +396,131 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 
 		expect((previewScene as any).drawPanel).toHaveBeenCalled();
 		expect((previewScene as any).drawNotes).toHaveBeenCalled();
+		expect(sceneReadySpy).toHaveBeenCalledWith(previewScene);
+	});
+
+	it('applies the newest Play payload when a second Play lands during the first preload', async () => {
+		// Same ops/drainQueue harness as the coalesce test: a 'start' op on
+		// a still-booting scene is a Phaser no-op, so the second Play's
+		// launch never reaches init/create — the pending-boot slot must
+		// carry its payload to the in-flight boot's create().
+		const ops: { op: 'start' | 'stop'; key: string; data?: any }[] = [];
+		scene.launch = vi.fn((key: string, data?: unknown) => {
+			ops.push({ op: 'start', key, data });
+		});
+		scene.stop = vi.fn((key: string) => {
+			ops.push({ op: 'stop', key });
+		});
+		const drainQueue = () => {
+			for (const entry of ops.splice(0)) {
+				if (entry.key !== Preview.key) continue;
+				if (entry.op === 'start') {
+					const life = sceneStates.get(Preview.key);
+					if (life === 'loading' || life === 'active' || life === 'paused') continue;
+					previewScene.init(entry.data);
+					previewScene.preload();
+					sceneStates.set(Preview.key, 'loading');
+				} else if (sceneStates.get(Preview.key) !== 'stopped') {
+					sceneStates.set(Preview.key, 'stopped');
+					previewEvents.emit(Phaser.Scenes.Events.SHUTDOWN);
+				}
+			}
+		};
+
+		(editorScene as any).panelContainer = { y: 0 };
+		(previewScene as any).drawPanel.mockClear();
+		(previewScene as any).drawNotes.mockClear();
+		// STOP_PREVIEW reaches Preview's real pausePreview(); give the mock
+		// tween the pause() it calls.
+		(previewScene as any).previewTween = {
+			pause: vi.fn(),
+			stop: vi.fn(),
+			destroy: vi.fn()
+		};
+		const sceneReadySpy = vi.fn();
+		EventBus.on(EventType.SCENE_READY, sceneReadySpy);
+		sceneStates.set(Preview.key, 'stopped');
+
+		// Play at 120, Stop, Play at 150 — all inside the first preload.
+		// init() only ever sees the first payload; create() must apply the
+		// newest one or the preview plays the stale BPM.
+		EventBus.emit(EventType.START_PREVIEW, 120);
+		EventBus.emit(EventType.STOP_PREVIEW);
+		EventBus.emit(EventType.START_PREVIEW, 150);
+		drainQueue();
+		expect((previewScene as any).bpm).toBe(120);
+
+		await previewScene.create();
+		sceneStates.set(Preview.key, 'active');
+
+		expect((previewScene as any).bpm).toBe(150);
+		expect(Preview.pendingBoot).toBeNull();
+		expect((previewScene as any).drawPanel).toHaveBeenCalled();
+		expect((previewScene as any).drawNotes).toHaveBeenCalled();
+		expect(sceneReadySpy).toHaveBeenCalledWith(previewScene);
+	});
+
+	it('suppresses a pending boot when the latest transport action is Stop', async () => {
+		// Play then Stop inside the first preload: the booting scene has no
+		// bus listeners yet, so pausePreview cannot reach it — the
+		// pending-boot cancel is the only signal, and create() must turn it
+		// into a self-stop instead of starting playback after a Stop.
+		const ops: { op: 'start' | 'stop'; key: string; data?: any }[] = [];
+		scene.launch = vi.fn((key: string, data?: unknown) => {
+			ops.push({ op: 'start', key, data });
+		});
+		scene.stop = vi.fn((key: string) => {
+			ops.push({ op: 'stop', key });
+		});
+		const drainQueue = () => {
+			for (const entry of ops.splice(0)) {
+				if (entry.key !== Preview.key) continue;
+				if (entry.op === 'start') {
+					const life = sceneStates.get(Preview.key);
+					if (life === 'loading' || life === 'active' || life === 'paused') continue;
+					previewScene.init(entry.data);
+					previewScene.preload();
+					sceneStates.set(Preview.key, 'loading');
+				} else if (sceneStates.get(Preview.key) !== 'stopped') {
+					sceneStates.set(Preview.key, 'stopped');
+					previewEvents.emit(Phaser.Scenes.Events.SHUTDOWN);
+				}
+			}
+		};
+
+		(editorScene as any).panelContainer = { y: 0 };
+		(previewScene as any).drawPanel.mockClear();
+		(previewScene as any).drawNotes.mockClear();
+		(previewScene as any).previewTween = {
+			pause: vi.fn(),
+			stop: vi.fn(),
+			destroy: vi.fn()
+		};
+		const sceneReadySpy = vi.fn();
+		EventBus.on(EventType.SCENE_READY, sceneReadySpy);
+		sceneStates.set(Preview.key, 'stopped');
+
+		EventBus.emit(EventType.START_PREVIEW, 120);
+		EventBus.emit(EventType.STOP_PREVIEW);
+		drainQueue();
+		await previewScene.create();
+
+		// Boot suppressed: the scene stopped itself, nothing was drawn and
+		// playback was never armed, and the slot was consumed.
+		expect(previewScene.scene.stop).toHaveBeenCalledWith(Preview.key);
+		expect(Preview.pendingBoot).toBeNull();
+		expect((previewScene as any).drawPanel).not.toHaveBeenCalled();
+		expect((previewScene as any).drawNotes).not.toHaveBeenCalled();
+		expect(sceneReadySpy).not.toHaveBeenCalledWith(previewScene);
+
+		// The self-stop drained to SHUTDOWN; a later Play boots normally.
+		sceneStates.set(Preview.key, 'stopped');
+		EventBus.emit(EventType.START_PREVIEW, 120);
+		drainQueue();
+		await previewScene.create();
+		sceneStates.set(Preview.key, 'active');
+
+		expect((previewScene as any).drawPanel).toHaveBeenCalled();
 		expect(sceneReadySpy).toHaveBeenCalledWith(previewScene);
 	});
 });

@@ -40,10 +40,19 @@ const recordToastTitles = (page: Page) =>
 	page.evaluate(() => {
 		const w = window as unknown as { __e2eToastTitles?: string[] };
 		w.__e2eToastTitles = [];
+		// Baseline the toasts already on screen at install — they predate
+		// the action under test. Element identity (not text) so a same-text
+		// re-render of a new toast still counts.
+		const seen = new Set<Element>(
+			Array.from(document.querySelectorAll('[data-testid="toast-title"]'))
+		);
 		new MutationObserver(() => {
-			document
-				.querySelectorAll('[data-testid="toast-title"]')
-				.forEach((el) => w.__e2eToastTitles?.push(el.textContent ?? ''));
+			document.querySelectorAll('[data-testid="toast-title"]').forEach((el) => {
+				if (!seen.has(el)) {
+					seen.add(el);
+					w.__e2eToastTitles?.push(el.textContent ?? '');
+				}
+			});
 		}).observe(document.body, { childList: true, subtree: true });
 	});
 

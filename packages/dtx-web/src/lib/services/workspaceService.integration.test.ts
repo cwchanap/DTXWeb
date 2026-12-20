@@ -232,6 +232,85 @@ describe('WorkspaceService.parseDTXFile song-pack integration', () => {
 		expect(await (await provider.getFile(null, 'bgm.wav'))!.text()).toBe('B-bgm-bytes');
 		expect(await provider.getFile(null, 'drums\\cymbal.wav')).toBeUndefined();
 	});
+
+	it('returns the parse without mutating or persisting the workspace when stale', async () => {
+		const workspace = buildWorkspace();
+		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+		const result = await service.parseDTXFile(workspace, 'Song A/mas.dtx', {
+			isCurrent: () => false
+		});
+
+		// The parse result is still returned, but a superseded parse must not
+		// write dtxEntry.parsed/simFile or saveWorkspace — that snapshot could
+		// overwrite a newer currentDTX or resurrect a deleted workspace.
+		expect(result).not.toBeNull();
+		expect(result!.dtxFile.title).toBe('A');
+		expect(result!.simFile.title).toBe('A');
+		expect(workspace.dtxFiles[0].parsed).toBeUndefined();
+		expect(workspace.dtxFiles[0].simFile).toBeUndefined();
+		expect(localStorage.getItem('dtx_workspaces')).toBeNull();
+		expect(await provider.getFile(null, 'kick.wav')).toBeUndefined();
+	});
+
+	it('re-checks staleness after the FileManager import so a newer commit cannot be overwritten', async () => {
+		const workspace = buildWorkspace();
+		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+		// Park both parses after their real parseFromText so their
+		// FileManager-import continuations can be interleaved deterministically.
+		const realParseFromText = DTXFile.prototype.parseFromText;
+		const gates: Record<'A' | 'B', Promise<void>> = {} as Record<'A' | 'B', Promise<void>>;
+		const releases: Record<'A' | 'B', () => void> = {} as Record<'A' | 'B', () => void>;
+		const parsed: Record<'A' | 'B', Promise<void>> = {} as Record<'A' | 'B', Promise<void>>;
+		const parsedNotify: Record<'A' | 'B', () => void> = {} as Record<'A' | 'B', () => void>;
+		for (const key of ['A', 'B'] as const) {
+			gates[key] = new Promise<void>((resolve) => (releases[key] = resolve));
+			parsed[key] = new Promise<void>((resolve) => (parsedNotify[key] = resolve));
+		}
+		vi.spyOn(DTXFile.prototype, 'parseFromText').mockImplementation(function (
+			this: DTXFile,
+			text: string
+		) {
+			const key = text.includes('#TITLE: A') ? 'A' : 'B';
+			return realParseFromText.call(this, text).then(() => {
+				parsedNotify[key]();
+				return gates[key];
+			});
+		});
+
+		// A is the stale pick: still "current" until B's samples land in the
+		// shared local: cache, which is exactly what the post-import re-check
+		// must observe.
+		const isCurrentA = () => FileManager.getFile('local:kick.wav') === undefined;
+		const pA = service.parseDTXFile(workspace, 'Song A/mas.dtx', {
+			isCurrent: isCurrentA
+		});
+		const pB = service.parseDTXFile(workspace, 'Song B/mas.dtx');
+
+		// B reaches its FileManager await first; A's continuation is released
+		// into the same window so A's import resolves after B's commit.
+		await Promise.all([parsed.A, parsed.B]);
+		releases.B();
+		await Promise.resolve();
+		releases.A();
+		await Promise.resolve();
+
+		const [resultA, resultB] = await Promise.all([pA, pB]);
+
+		expect(resultA).not.toBeNull();
+		expect(resultA!.dtxFile.title).toBe('A');
+		expect(resultB).not.toBeNull();
+		// B's chips own the shared cache; A's stale parse staged nothing —
+		// no A-only cymbal, and kick.wav still serves B's bytes.
+		const kick = FileManager.getFile('local:kick.wav');
+		expect(kick).toBeDefined();
+		expect(await kick!.text()).toBe('B-audio-bytes');
+		expect(FileManager.getKeys()).not.toContain('local:drums\\cymbal.wav');
+		const entryA = workspace.dtxFiles.find((f) => f.path === 'Song A/mas.dtx')!;
+		expect(entryA.parsed).toBeUndefined();
+		expect(entryA.simFile).toBeUndefined();
+	});
 });
 
 describe('WorkspaceService.importFolder song-pack integration', () => {

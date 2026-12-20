@@ -600,6 +600,124 @@ describe('Editor Page – chart intent sequencing', () => {
 
 		expect(editorSession.open).not.toHaveBeenCalled();
 	});
+
+	it('drops a pending preload when a foreign session open starts', async () => {
+		const preload = await deferredPreload();
+		const data = {
+			simfileID: 'pending-sim',
+			metadata: { title: 'Song', levels: {} }
+		};
+		render(EditorPage, { props: { data } });
+
+		// DTXSwitcherModal's editorSession.open publishes loading:true
+		// synchronously; the page must treat that edge as a newer chart intent.
+		sessionStateStore.set({ levels: [], current: null, loading: true, ready: false });
+
+		preload.resolve(mockSimfile);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(editorSession.open).not.toHaveBeenCalled();
+	});
+
+	it('drops a pending preload when a foreign session open completes first', async () => {
+		const preload = await deferredPreload();
+		const data = {
+			simfileID: 'pending-sim',
+			metadata: { title: 'Song', levels: {} }
+		};
+		render(EditorPage, { props: { data } });
+
+		// The workspace switcher's open starts and finishes before the
+		// preload resolves; the invalidation must already be in place.
+		sessionStateStore.set({ levels: [], current: null, loading: true, ready: false });
+		sessionStateStore.set({
+			levels: [{ id: 'basic.dtx', label: 'basic', fileName: 'basic.dtx' }],
+			current: 'basic.dtx',
+			loading: false,
+			ready: true
+		});
+
+		preload.resolve(mockSimfile);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(editorSession.open).not.toHaveBeenCalled();
+	});
+
+	it('drops a pending file import when a foreign session open starts', async () => {
+		const mockInput = {
+			type: '',
+			accept: '',
+			onchange: null as ((e: Event) => void) | null,
+			click: vi.fn()
+		};
+		const { decodeFileWithEncodingDetection, DTXFile } = await import('@dtx/common');
+		let resolveDecode!: (value: unknown) => void;
+		vi.mocked(decodeFileWithEncodingDetection).mockReturnValueOnce(
+			new Promise<never>((resolve) => {
+				resolveDecode = resolve as (value: unknown) => void;
+			})
+		);
+		// Give the import a parseable DTXFile so it reaches editorSession.open
+		// when the staleness guard fails to drop it. The mount's new-file
+		// reset constructs one DTXFile first, so the parseable instance must
+		// be the second construction.
+		const mockDtxInstance = {
+			detectedEncoding: '',
+			parseFromText: vi.fn().mockResolvedValue(undefined)
+		};
+		vi.mocked(DTXFile)
+			.mockImplementationOnce(function () {
+				// ponytail: vitest 4+ constructable-mock rule - new DTXFile()
+				return {} as never;
+			})
+			.mockImplementationOnce(function () {
+				return mockDtxInstance as never;
+			});
+
+		render(EditorPage, { props: { data: defaultData } });
+		vi.spyOn(document, 'createElement').mockReturnValueOnce(
+			mockInput as unknown as HTMLElement
+		);
+		navigationProps().onImportFile();
+
+		const mockFile = new File(['#TITLE:T'], 'test.dtx');
+		const mockEvent = { target: { files: [mockFile] } } as unknown as Event;
+		const importPromise = (mockInput.onchange as (e: Event) => Promise<void>)(mockEvent);
+
+		// A workspace DTX switch begins while the decode is in flight.
+		sessionStateStore.set({ levels: [], current: null, loading: true, ready: false });
+
+		resolveDecode({ content: '#TITLE:T', encoding: 'utf-8' });
+		await importPromise;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(editorSession.open).not.toHaveBeenCalled();
+	});
+
+	it('still toasts and resets when its own open fails after publishing loading', async () => {
+		const data = {
+			simfileID: 'sim-1',
+			metadata: { title: 'Song', levels: {} }
+		};
+		// The real editorSession.open publishes loading:true synchronously
+		// when called; emulate that inside the mock, then fail the load.
+		vi.mocked(editorSession.open).mockImplementationOnce(() => {
+			sessionStateStore.set({ levels: [], current: null, loading: true, ready: false });
+			return Promise.reject(new Error('open failed'));
+		});
+		vi.mocked(toastStore.error).mockClear();
+		vi.mocked(editorSession.reset).mockClear();
+
+		render(EditorPage, { props: { data } });
+
+		await vi.waitFor(() => {
+			expect(toastStore.error).toHaveBeenCalledWith(
+				expect.objectContaining({ title: 'Failed to load chart' })
+			);
+		});
+		expect(editorSession.reset).toHaveBeenCalledWith(expect.anything(), 'New Chart');
+		expect(editorSession.reset).toHaveBeenCalledTimes(1);
+	});
 });
 
 // Helper: get the props passed to a mocked Svelte 5 component (anchor, props) → index 1

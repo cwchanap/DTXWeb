@@ -172,9 +172,11 @@ export class WorkspaceService {
 
 	/**
 	 * Parse a DTX file in the workspace
-	 * @param options.isCurrent evaluated once before the shared local: audio
-	 * cache is committed; return false to parse without touching it (a
-	 * superseded parse resolving last must not overwrite the winner's chips)
+	 * @param options.isCurrent evaluated once after every await, immediately
+	 * before the shared local: audio cache is committed; return false to skip
+	 * the cache commit, the workspace entry mutation and saveWorkspace (a
+	 * superseded parse resolving last must not overwrite the winner's chips
+	 * or persist a stale snapshot)
 	 */
 	async parseDTXFile(
 		workspace: Workspace,
@@ -247,17 +249,22 @@ export class WorkspaceService {
 				return file;
 			};
 
+			// Await the FileManager import BEFORE the staleness check: once
+			// isCurrent passes, the cache commit, entry mutation and
+			// persistence below run synchronously — no await can interleave a
+			// newer parse's commit between the check and the writes.
+			const {
+				setFile: setFileInManager,
+				getKeys: getManagerKeys,
+				removeFile: removeFileInManager
+			} = await import('@dtx/common/services/fileManager');
+
 			// Store all files in FileManager for the FileProvider, but only
 			// while the caller still wants this chart: the local: namespace is
 			// shared, so a superseded parse resolving last would otherwise
 			// overwrite the winning chart's samples. Use null as simfileId for
 			// local workspace files.
 			if (options?.isCurrent?.() ?? true) {
-				const {
-					setFile: setFileInManager,
-					getKeys: getManagerKeys,
-					removeFile: removeFileInManager
-				} = await import('@dtx/common/services/fileManager');
 				// Drop entries left by a previous parse so a file missing from this
 				// workspace cannot resolve through a stale local:<filename> entry.
 				// Keys are lowercased to match SoundChip.fileName, which the parser
@@ -283,13 +290,15 @@ export class WorkspaceService {
 					}
 					setFileInManager(`local:${soundChip.fileName.toLowerCase()}`, file);
 				}
+
+				// Update the workspace entry and persist only for the winning
+				// parse: a stale saveWorkspace could overwrite a newer
+				// currentDTX or resurrect a deleted workspace.
+				dtxEntry.parsed = dtxFile;
+				dtxEntry.simFile = simFile;
+
+				this.saveWorkspace(workspace);
 			}
-
-			// Update the workspace entry
-			dtxEntry.parsed = dtxFile;
-			dtxEntry.simFile = simFile;
-
-			this.saveWorkspace(workspace);
 
 			return { dtxFile, simFile };
 		} catch (error) {

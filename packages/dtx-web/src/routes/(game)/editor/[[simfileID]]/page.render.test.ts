@@ -68,7 +68,11 @@ const {
 		open: vi.fn(() => Promise.resolve()),
 		switchDifficulty: vi.fn(() => Promise.resolve()),
 		reset: vi.fn(),
-		setSoundChips: vi.fn()
+		setSoundChips: vi.fn(),
+		// Default "a chart is committed" — the mount path only consults this
+		// on the workspace early-return; tests for the never-committed case
+		// override per-test.
+		hasCommittedChart: vi.fn(() => true)
 	};
 	const mockLibState: { currentSimfile: unknown } = { currentSimfile: null };
 	return {
@@ -411,6 +415,29 @@ describe('Editor Page – onMount path variations', () => {
 		render(EditorPage, { props: { data: defaultData } });
 
 		expect(editorSession.reset).not.toHaveBeenCalled();
+		expect(editorSession.open).not.toHaveBeenCalled();
+	});
+
+	it('commits the blank chart when the workspace path mounts with no committed session chart', () => {
+		// Fresh browser session: nothing was ever committed, so the
+		// workspace early-return would leave sessionChart null — draft
+		// edits would then survive a remount into a blank scene while
+		// export could still see the store notes. The mount must commit
+		// the blank so remount rehydration applies the same
+		// committed-state semantics as every other chart.
+		vi.mocked(workspaceService.getCurrentWorkspace).mockReturnValueOnce({
+			name: 'ExistingWorkspace',
+			path: '/workspace',
+			dtxFiles: [{ name: 'song.dtx', content: '', path: '/workspace/song.dtx' }],
+			audioFiles: [],
+			currentDTX: 'song.dtx',
+			lastModified: Date.now()
+		});
+		vi.mocked(editorSession.hasCommittedChart).mockReturnValueOnce(false);
+
+		render(EditorPage, { props: { data: defaultData } });
+
+		expect(editorSession.reset).toHaveBeenCalledWith(expect.anything(), 'New Chart');
 		expect(editorSession.open).not.toHaveBeenCalled();
 	});
 

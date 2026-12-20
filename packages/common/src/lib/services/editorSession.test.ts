@@ -1245,6 +1245,23 @@ describe('editorSession', () => {
 		dc();
 	});
 
+	it('hasCommittedChart flips on the first commit and survives disconnect', async () => {
+		// Fresh module instance: the flag starts false and only a commit —
+		// reset's blank or applyLevel's chart — sets it. Disconnect retains
+		// the session, so it must stay true across mounts.
+		vi.resetModules();
+		const session = await import('./editorSession');
+
+		expect(session.editorSession.hasCommittedChart()).toBe(false);
+
+		const dc = session.editorSession.connect();
+		session.editorSession.reset();
+		expect(session.editorSession.hasCommittedChart()).toBe(true);
+
+		dc();
+		expect(session.editorSession.hasCommittedChart()).toBe(true);
+	});
+
 	it('does not rehydrate while a load is in flight', async () => {
 		disconnect = editorSession.connect();
 		const noteImports: unknown[][] = [];

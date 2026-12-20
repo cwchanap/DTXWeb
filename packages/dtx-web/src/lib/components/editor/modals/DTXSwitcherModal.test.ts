@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/svelte';
 import ModalStub from '../../../../tests/stubs/ModalStub.svelte';
+import SwitcherHarness from '../../../../tests/stubs/SwitcherHarness.svelte';
 import { makeWorkspace } from '../../../../tests/mocks/services';
 
 const mockService = vi.hoisted(() => ({
@@ -233,6 +234,43 @@ describe('DTXSwitcherModal', () => {
 		resolveParse(chart);
 		await new Promise((resolve) => setTimeout(resolve, 0));
 
+		expect(editorSession.open).not.toHaveBeenCalled();
+		expect(mockService.switchDTXFile).not.toHaveBeenCalled();
+	});
+
+	it('does not open when the modal closes and reopens in the same turn a parse resolves', async () => {
+		const chart = { dtxFile: { tag: 'A' }, simFile: { tag: 'simA' } };
+		let resolveParse!: (value: unknown) => void;
+		let isCurrentFn!: () => boolean;
+		mockService.parseDTXFile.mockImplementationOnce(
+			(
+				_ws: unknown,
+				_path: string,
+				opts: {
+					isCurrent: () => boolean;
+				}
+			) => {
+				isCurrentFn = opts.isCurrent;
+				return new Promise((resolve) => (resolveParse = resolve));
+			}
+		);
+
+		const { component } = render(SwitcherHarness);
+		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
+		await fireEvent.click(advancedBtn);
+		expect(isCurrentFn()).toBe(true);
+
+		// Close through the Modal's own open write, then reopen through the
+		// parent — synchronously, with no flush between, so the $effect sees
+		// only the final show=true and cannot bump switchSeq. Only a
+		// synchronous close invalidation can stop this parse from opening.
+		const cancelBtn = screen.getByText('Cancel');
+		cancelBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+		component.reopen();
+		resolveParse(chart);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(isCurrentFn()).toBe(false);
 		expect(editorSession.open).not.toHaveBeenCalled();
 		expect(mockService.switchDTXFile).not.toHaveBeenCalled();
 	});

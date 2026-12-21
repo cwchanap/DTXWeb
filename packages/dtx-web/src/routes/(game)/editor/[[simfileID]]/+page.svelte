@@ -559,10 +559,14 @@
 <DifficultyModal
 	show={showDifficultyModal}
 	{availableLevels}
-	onSwitchLevel={(level) =>
-		sessionWrite(() => editorSession.switchDifficulty(String(level)))
+	onSwitchLevel={(level) => {
+		// Difficulty selection is a newer chart intent even though sessionWrite
+		// suppresses the foreign-write subscription for its own loading edge.
+		chartSeq++;
+		return sessionWrite(() => editorSession.switchDifficulty(String(level)))
 			.then(() => (showDifficultyModal = false))
-			.catch(() => toastStore.error({ title: 'Failed to switch chart', duration: 3000 }))}
+			.catch(() => toastStore.error({ title: 'Failed to switch chart', duration: 3000 }));
+	}}
 	onClose={() => (showDifficultyModal = false)}
 />
 

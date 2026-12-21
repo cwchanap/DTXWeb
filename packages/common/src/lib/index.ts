@@ -46,6 +46,7 @@ export {
 	editorSession,
 	type ChartLevel,
 	type EditorChart,
+	type EditorOpenOptions,
 	type EditorSessionState
 } from './services/editorSession';
 

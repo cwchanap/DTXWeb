@@ -23,6 +23,10 @@ export interface EditorChart {
 	localSamplePaths?: boolean; // desktop: chip names honour #PATH_WAV
 }
 
+export interface EditorOpenOptions {
+	waitForImport?: boolean; // resolve only after the Editor accepts the import; reject if it fails or is superseded
+}
+
 export interface EditorSessionState {
 	levels: ChartLevel[];
 	current: string | null; // id of the open level
@@ -35,6 +39,7 @@ interface PendingImport {
 	bpmNotes: Record<string, number>;
 	measureCount?: number;
 	transaction?: ImportTransaction;
+	outcome?: ImportOutcome;
 }
 
 interface SessionChart {
@@ -42,6 +47,13 @@ interface SessionChart {
 	simfileId: string | null;
 	simfile: SimFile | null;
 	localSamplePaths: boolean;
+	// Level-less blank chart only: immutable reset defaults used to restore
+	// metadata when a fresh Editor is remounted. The stores get clones; users
+	// edit those clones in place.
+	blank?: {
+		dtx: DTXFile | null;
+		difficulty: string | null;
+	};
 }
 
 interface ChartSnapshot {
@@ -62,6 +74,12 @@ interface ImportTransaction {
 	levelId: string;
 	dtx: DTXFile;
 	rollback: ChartSnapshot;
+}
+
+interface ImportOutcome {
+	promise: Promise<void>;
+	resolve: () => void;
+	reject: (error: Error) => void;
 }
 
 const state = writable<EditorSessionState>({
@@ -120,6 +138,30 @@ let connections = 0;
 // recursive emits are not allowed.
 let dispatching = false;
 let dispatchPending = false;
+
+const createImportOutcome = (): ImportOutcome => {
+	let resolve!: () => void;
+	let reject!: (error: Error) => void;
+	const promise = new Promise<void>((promiseResolve, promiseReject) => {
+		resolve = promiseResolve;
+		reject = promiseReject;
+	});
+	return { promise, resolve, reject };
+};
+
+const supersededImportError = (): Error => new Error('Chart import was superseded');
+
+const settleImportOutcome = (outcome: ImportOutcome | undefined, error?: Error) => {
+	if (!outcome) return;
+	// Promise settlement is first-write-wins, which is exactly the import
+	// outcome's semantics when teardown and supersession race.
+	if (error) outcome.reject(error);
+	else outcome.resolve();
+};
+
+const cancelImport = (imp: PendingImport | null) => {
+	if (imp) settleImportOutcome(imp.outcome, supersededImportError());
+};
 
 const publish = () => {
 	state.set({
@@ -205,6 +247,7 @@ const dispatch = () => {
 					// release the reservation and let the loop take the newest
 					// pending import, if the handshake still holds.
 					reservedImport = null;
+					cancelImport(imp);
 					continue;
 				}
 				reservedImport = null;
@@ -242,6 +285,7 @@ const dispatch = () => {
 // Newest import wins; it goes out only once the Editor handshake allows —
 // immediately when loaded and idle, otherwise on EDITOR_LOADED.
 const queueImport = (imp: PendingImport) => {
+	cancelImport(pendingImport);
 	pendingImport = imp;
 	dispatch();
 };
@@ -256,6 +300,9 @@ const queueImport = (imp: PendingImport) => {
 // a remount rebuilt the scene from the committed file.
 const reapplyCommittedChart = () => {
 	if (sessionChart !== null && sessionChart.levels.length === 0) {
+		store.currentDtxFile.set(sessionChart.blank?.dtx?.clone() ?? null);
+		store.currentDifficulty.set(sessionChart.blank?.difficulty ?? null);
+		store.currentSoundChip.set([]);
 		queueImport({ notes: [], bpmNotes: {}, measureCount: 10 });
 		return;
 	}
@@ -284,6 +331,7 @@ const handleEditorLoaded = (scene?: object) => {
 	// Acks an emitted import. A reserved-but-unemitted import is not
 	// in-flight, so this can neither cancel nor acknowledge it — dispatch
 	// proceeds exactly once in the outer loop.
+	if (inFlightImport) settleImportOutcome(inFlightImport.outcome);
 	inFlightImport = null;
 	if (freshInstance && loading && sessionChart !== null) {
 		deferredRehydration = true;
@@ -300,13 +348,19 @@ const handleEditorLoaded = (scene?: object) => {
 	dispatch();
 };
 
-const handleNoteImportError = () => {
+const handleNoteImportError = (message?: unknown) => {
 	// Only an emitted import can fail. The Editor reports the error and does
 	// not restart, so the chart it still shows is ready again and a later
 	// queued import can go out now.
 	if (inFlightImport === null) return;
 	const failed = inFlightImport;
 	inFlightImport = null;
+	settleImportOutcome(
+		failed.outcome,
+		message instanceof Error
+			? message
+			: new Error(typeof message === 'string' ? message : 'Chart import failed')
+	);
 	// applyLevel commits optimistically so the shell can draw the new chart as
 	// soon as the import acknowledgement arrives. If the import fails instead,
 	// restore the chart that was consistent before that optimistic commit — but
@@ -339,7 +393,12 @@ const loadLevel = async (level: ChartLevel, chart: SessionChart): Promise<DTXFil
 	return dtx;
 };
 
-const applyLevel = (level: ChartLevel, dtx: DTXFile, chart: SessionChart) => {
+const applyLevel = (
+	level: ChartLevel,
+	dtx: DTXFile,
+	chart: SessionChart,
+	waitForImport = false
+): ImportOutcome | undefined => {
 	// All parse work runs before any session or store write: a parse failure
 	// must reject with the previous chart still selected. The cached
 	// level source stays immutable; MainTab edits metadata in place on the
@@ -372,34 +431,57 @@ const applyLevel = (level: ChartLevel, dtx: DTXFile, chart: SessionChart) => {
 	store.currentSoundChip.set(chips);
 	current = level.id;
 	committedChart = true;
+	const outcome = waitForImport ? createImportOutcome() : undefined;
 	queueImport({
 		notes,
 		bpmNotes,
-		transaction: { levelId: level.id, dtx: editableDtx, rollback }
+		transaction: { levelId: level.id, dtx: editableDtx, rollback },
+		outcome
 	});
 	deferredRehydration = false;
+	return outcome;
 };
 
 // Shared tail of open/switchDifficulty: a stale load resolves silently, a
 // current one caches the parse on the level and commits through applyLevel.
-const applyLoaded = async (level: ChartLevel, seq: number, chart: SessionChart): Promise<void> => {
+// When the caller waits for import acceptance, applyLevel's outcome promise
+// carries the Editor handshake result instead of settling at queue time.
+const applyLoaded = async (
+	level: ChartLevel,
+	seq: number,
+	chart: SessionChart,
+	waitForImport = false
+): Promise<void> => {
+	let outcome: ImportOutcome | undefined;
+	let stale = false;
 	try {
 		const dtx = await loadLevel(level, chart);
-		if (seq !== loadSeq) return;
-		loading = false;
-		applyLevel(level, dtx, chart);
-		level.dtx = dtx;
-		publish();
-	} catch (error) {
-		if (seq !== loadSeq) return;
-		loading = false;
-		if (deferredRehydration) {
-			deferredRehydration = false;
-			reapplyCommittedChart();
+		if (seq !== loadSeq) {
+			stale = true;
+		} else {
+			loading = false;
+			outcome = applyLevel(level, dtx, chart, waitForImport);
+			level.dtx = dtx;
+			publish();
 		}
-		publish();
-		throw error;
+	} catch (error) {
+		if (seq !== loadSeq) {
+			stale = true;
+		} else {
+			loading = false;
+			if (deferredRehydration) {
+				deferredRehydration = false;
+				reapplyCommittedChart();
+			}
+			publish();
+			throw error;
+		}
 	}
+	if (stale) {
+		if (waitForImport) throw supersededImportError();
+		return;
+	}
+	if (outcome) await outcome.promise;
 };
 
 const connect = (): (() => void) => {
@@ -419,6 +501,8 @@ const connect = (): (() => void) => {
 		// imports and clear loading so nothing stale applies or gets inherited.
 		loadSeq++;
 		importSeq++;
+		cancelImport(pendingImport);
+		cancelImport(reservedImport);
 		pendingImport = null;
 		reservedImport = null;
 		loading = false;
@@ -434,6 +518,7 @@ const connect = (): (() => void) => {
 			// EDITOR_LOADED reads as a fresh instance. isPreviewing goes false
 			// too: the Preview scene died with the game, so a retained true
 			// would leave the next mount's transport claiming a live preview.
+			cancelImport(inFlightImport);
 			inFlightImport = null;
 			editorLoaded = false;
 			loadedScene = null;
@@ -445,7 +530,7 @@ const connect = (): (() => void) => {
 	};
 };
 
-const open = async (chart: EditorChart): Promise<void> => {
+const open = async (chart: EditorChart, options: EditorOpenOptions = {}): Promise<void> => {
 	if (chart.levels.length === 0) {
 		throw new Error('Cannot open a chart with no levels');
 	}
@@ -469,7 +554,7 @@ const open = async (chart: EditorChart): Promise<void> => {
 	stopPreview();
 	loading = true;
 	publish();
-	await applyLoaded(initialLevel, seq, nextChart);
+	await applyLoaded(initialLevel, seq, nextChart, options.waitForImport ?? false);
 };
 
 const switchDifficulty = async (id: string): Promise<void> => {
@@ -491,7 +576,13 @@ const reset = (dtx?: DTXFile, difficulty?: string | null): void => {
 	// The blank chart is committed state like any other: keep a level-less
 	// sessionChart so a remount re-applies the empty import and draft edits
 	// cannot survive into a scene that never saw them.
-	sessionChart = { levels: [], simfileId: null, simfile: null, localSamplePaths: false };
+	sessionChart = {
+		levels: [],
+		simfileId: null,
+		simfile: null,
+		localSamplePaths: false,
+		blank: { dtx: dtx?.clone() ?? null, difficulty: difficulty ?? null }
+	};
 	committedChart = true;
 	levels = [];
 	current = null;
@@ -526,7 +617,7 @@ const hasCommittedChart = (): boolean => committedChart;
 export const editorSession: {
 	state: Readable<EditorSessionState>;
 	connect(): () => void;
-	open(chart: EditorChart): Promise<void>;
+	open(chart: EditorChart, options?: EditorOpenOptions): Promise<void>;
 	switchDifficulty(id: string): Promise<void>;
 	reset(dtx?: DTXFile, difficulty?: string | null): void;
 	setSoundChips(chips: SoundChip[]): void;

@@ -253,6 +253,32 @@ describe('WorkspaceService.parseDTXFile song-pack integration', () => {
 		expect(await provider.getFile(null, 'kick.wav')).toBeUndefined();
 	});
 
+	it('defers audio and workspace publication until publish when requested', async () => {
+		const workspace = buildWorkspace();
+		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+		const previousKick = new File(['previous-kick-bytes'], 'kick.wav');
+		FileManager.setFile('local:kick.wav', previousKick);
+
+		const result = await service.parseDTXFile(workspace, 'Song A/mas.dtx', {
+			deferPublish: true
+		});
+
+		expect(result).not.toBeNull();
+		expect(result!.publish).toBeTypeOf('function');
+		// The old chart's cache, workspace entry, and persisted snapshot stay
+		// authoritative until the caller says the new chart was accepted.
+		expect(FileManager.getFile('local:kick.wav')).toBe(previousKick);
+		expect(workspace.dtxFiles[0].parsed).toBeUndefined();
+		expect(workspace.dtxFiles[0].simFile).toBeUndefined();
+		expect(localStorage.getItem('dtx_workspaces')).toBeNull();
+
+		result!.publish!();
+		expect(await (await provider.getFile(null, 'kick.wav'))!.text()).toBe('A-audio-bytes');
+		expect(workspace.dtxFiles[0].parsed).toBe(result!.dtxFile);
+		expect(workspace.dtxFiles[0].simFile).toBe(result!.simFile);
+		expect(localStorage.getItem('dtx_workspaces')).not.toBeNull();
+	});
+
 	it('re-checks staleness after the FileManager import so a newer commit cannot be overwritten', async () => {
 		const workspace = buildWorkspace();
 		vi.spyOn(console, 'warn').mockImplementation(() => undefined);

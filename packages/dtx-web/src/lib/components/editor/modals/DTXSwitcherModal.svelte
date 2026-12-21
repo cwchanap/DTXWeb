@@ -47,11 +47,11 @@
 			// editorSession.open emits STOP_PREVIEW when the load starts; a
 			// second emit here would be a duplicate.
 			const result = await workspaceService.parseDTXFile(currentWorkspace, dtxPath, {
-				// The service commits the shared local: audio cache and the
-				// workspace snapshot only while this parse is still wanted;
-				// !show makes a mid-parse close synchronous — the $effect
-				// switchSeq bump can run after an already-queued continuation.
-				isCurrent: () => seq === switchSeq && show
+				// Deferred publication has no side effects before editorSession
+				// accepts the import. The seq/show checks below decide whether the
+				// parse may reach the session at all; once accepted, its samples must
+				// publish even if this modal has since closed or another parse started.
+				deferPublish: true
 			});
 			if (seq !== switchSeq || !show) return;
 			if (!result) {
@@ -63,26 +63,31 @@
 			const dtxName =
 				currentWorkspace.dtxFiles.find((file) => file.path === dtxPath)?.name ?? dtxPath;
 
-			await editorSession.open({
-				simfile: simFile,
-				levels: [
-					{
-						id: dtxPath,
-						label: dtxName.replace(/\.dtx$/i, ''),
-						fileName: dtxPath,
-						dtx: dtxFile
-					}
-				]
-			});
-			// A newer click may have superseded this one while open() was in
-			// flight, or the modal may have closed; only the newest switch on
-			// a still-open modal persists the workspace file.
-			if (seq !== switchSeq || !show) return;
-
-			// Switch workspace current DTX
+			await editorSession.open(
+				{
+					simfile: simFile,
+					levels: [
+						{
+							id: dtxPath,
+							label: dtxName.replace(/\.dtx$/i, ''),
+							fileName: dtxPath,
+							dtx: dtxFile
+						}
+					]
+				},
+				{ waitForImport: true }
+			);
+			// open() resolving means this chart reached the Editor. Publish its
+			// samples and selection even if the modal closed or another parse has
+			// started since then: the session does not cancel an accepted import,
+			// and a newer switch publishes over this one when its own import lands.
+			result.publish?.();
 			workspaceService.switchDTXFile(currentWorkspace, dtxPath);
 
-			// Close modal — a close invalidates pending parses like any other.
+			// Only the newest switch on a still-open modal closes it. An older
+			// accepted import still had to publish above, but must not close the
+			// modal out from under the user's newer selection.
+			if (seq !== switchSeq || !show) return;
 			closeSwitcher();
 		} catch (error) {
 			console.error('Error switching DTX file:', error);

@@ -28,6 +28,13 @@ export interface Workspace {
 	lastModified: number;
 }
 
+export interface ParsedWorkspaceDTX {
+	dtxFile: DTXFile;
+	simFile: SimFile;
+	/** Commits the staged local audio cache and workspace snapshot. */
+	publish?: () => void;
+}
+
 export class WorkspaceService {
 	private static readonly STORAGE_KEY = 'dtx_workspaces';
 	private static sessionLargeFiles: Map<string, File> = new Map(); // Store large files in memory
@@ -177,12 +184,15 @@ export class WorkspaceService {
 	 * the cache commit, the workspace entry mutation and saveWorkspace (a
 	 * superseded parse resolving last must not overwrite the winner's chips
 	 * or persist a stale snapshot)
+	 * @param options.deferPublish return `publish` instead of committing those
+	 * writes immediately, so the caller can publish them only after the editor
+	 * accepts the chart import
 	 */
 	async parseDTXFile(
 		workspace: Workspace,
 		dtxPath: string,
-		options?: { isCurrent?: () => boolean }
-	): Promise<{ dtxFile: DTXFile; simFile: SimFile } | null> {
+		options?: { isCurrent?: () => boolean; deferPublish?: boolean }
+	): Promise<ParsedWorkspaceDTX | null> {
 		const dtxEntry = workspace.dtxFiles.find((f) => f.path === dtxPath);
 		if (!dtxEntry) return null;
 
@@ -263,8 +273,11 @@ export class WorkspaceService {
 			// while the caller still wants this chart: the local: namespace is
 			// shared, so a superseded parse resolving last would otherwise
 			// overwrite the winning chart's samples. Use null as simfileId for
-			// local workspace files.
-			if (options?.isCurrent?.() ?? true) {
+			// local workspace files. Deferred publication keeps the previous
+			// chart's samples authoritative until the new import is accepted.
+			let published = false;
+			const publish = (): void => {
+				if (published || !(options?.isCurrent?.() ?? true)) return;
 				// Drop entries left by a previous parse so a file missing from this
 				// workspace cannot resolve through a stale local:<filename> entry.
 				// Keys are lowercased to match SoundChip.fileName, which the parser
@@ -298,9 +311,18 @@ export class WorkspaceService {
 				dtxEntry.simFile = simFile;
 
 				this.saveWorkspace(workspace);
+				published = true;
+			};
+
+			if (!options?.deferPublish) {
+				publish();
 			}
 
-			return { dtxFile, simFile };
+			return {
+				dtxFile,
+				simFile,
+				...(options?.deferPublish ? { publish } : {})
+			};
 		} catch (error) {
 			console.error('Failed to parse DTX file:', error);
 			return null;

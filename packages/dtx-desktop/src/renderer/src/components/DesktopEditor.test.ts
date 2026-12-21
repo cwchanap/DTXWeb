@@ -31,6 +31,7 @@ vi.mock('@dtx/common/game', () => ({
 		EDITOR_LOADED: 'editor-loaded',
 		VALIDATION_ERROR: 'validation-error',
 		NOTE_IMPORT: 'note-import',
+		NOTE_IMPORT_ERROR: 'note-import-error',
 		STOP_PREVIEW: 'stop-preview',
 		START_PREVIEW: 'start-preview',
 		CELL_HEIGHT_UPDATE: 'cell-height-update'
@@ -252,9 +253,10 @@ describe('DesktopEditor', () => {
 		expect(window.location.hash).toBe('');
 	});
 
-	it('registers a validation error event listener on mount', () => {
+	it('registers validation and import error event listeners on mount', () => {
 		render(DesktopEditor);
 		expect(mockEventBus.on).toHaveBeenCalledWith('validation-error', expect.any(Function));
+		expect(mockEventBus.on).toHaveBeenCalledWith('note-import-error', expect.any(Function));
 	});
 
 	it('displays validation error when event is emitted and auto-hides it', async () => {
@@ -273,10 +275,11 @@ describe('DesktopEditor', () => {
 		vi.useRealTimers();
 	});
 
-	it('removes the validation error listener on destroy', () => {
+	it('removes the validation and import error listeners on destroy', () => {
 		const { unmount } = render(DesktopEditor);
 		unmount();
 		expect(mockEventBus.off).toHaveBeenCalledWith('validation-error', expect.any(Function));
+		expect(mockEventBus.off).toHaveBeenCalledWith('note-import-error', expect.any(Function));
 	});
 
 	it('connects the editor session synchronously on mount, before any await', () => {
@@ -1053,7 +1056,7 @@ describe('DesktopEditor', () => {
 			expect(get(editorSession.state).current).toBe('adv.dtx');
 		});
 
-		it('keeps the picker visible with every level and recovers via switchDifficulty when the first chart fails', async () => {
+		it('keeps the picker visible with every level and recovers by reopening the selected level when the first chart fails', async () => {
 			workspaceStore.setPath('/songs');
 			mockDesktopHost.listFiles.mockResolvedValue({
 				files: [{ fileName: 'real.dtx' }, { fileName: 'ext.dtx' }, { fileName: 'bas.dtx' }],
@@ -1067,14 +1070,15 @@ describe('DesktopEditor', () => {
 
 			render(DesktopEditor);
 
-			// open publishes the levels before its first read, so a rejected
-			// open still leaves the full picker on screen.
+			// The shell owns the folder listing, so a rejected open still leaves
+			// the full picker on screen even though the session stays empty.
 			await waitFor(() =>
 				expect(screen.getByText(/Could not load real\.dtx/)).toBeInTheDocument()
 			);
 			const selector = screen.getByRole('combobox');
 			expect(selector).toBeVisible();
 			expect((selector as HTMLSelectElement).selectedIndex).toBe(-1);
+			expect(get(editorSession.state).levels).toEqual([]);
 			expect(
 				within(selector)
 					.getAllByRole('option')
@@ -1084,11 +1088,15 @@ describe('DesktopEditor', () => {
 			// A failed manual pick with no committed chart also clears, so the
 			// same file remains retryable after the read is fixed.
 			await fireEvent.change(selector, { target: { value: 'real.dtx' } });
-			const switchResult = vi.mocked(editorSession.switchDifficulty).mock.results.at(-1);
-			if (switchResult?.type !== 'return') {
-				throw new Error('switchDifficulty did not return a promise');
+			expect(vi.mocked(editorSession.open)).toHaveBeenCalledTimes(2);
+			expect(openCharts()[1]).toEqual(
+				expect.objectContaining({ initialLevelId: 'real.dtx' })
+			);
+			const openResult = vi.mocked(editorSession.open).mock.results.at(-1);
+			if (openResult?.type !== 'return') {
+				throw new Error('open did not return a promise');
 			}
-			await expect(switchResult.value).rejects.toThrow('Could not read real.dtx');
+			await expect(openResult.value).rejects.toThrow('Could not read real.dtx');
 			expect((selector as HTMLSelectElement).selectedIndex).toBe(-1);
 
 			mockDesktopHost.readFile.mockResolvedValue({
@@ -1098,7 +1106,11 @@ describe('DesktopEditor', () => {
 			});
 			await fireEvent.change(selector, { target: { value: 'real.dtx' } });
 
-			expect(vi.mocked(editorSession.switchDifficulty)).toHaveBeenCalledWith('real.dtx');
+			expect(vi.mocked(editorSession.open)).toHaveBeenCalledTimes(3);
+			expect(openCharts()[2]).toEqual(
+				expect.objectContaining({ initialLevelId: 'real.dtx' })
+			);
+			expect(vi.mocked(editorSession.switchDifficulty)).not.toHaveBeenCalled();
 			await waitFor(() => expect(selector).toHaveValue('real.dtx'));
 			expect(get(editorSession.state).current).toBe('real.dtx');
 		});

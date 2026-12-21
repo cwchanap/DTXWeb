@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { get } from 'svelte/store';
 import EventEmitter from 'eventemitter3';
 import Phaser from 'phaser';
 import { Editor } from './Editor';
@@ -6,6 +7,7 @@ import { Preview } from './Preview';
 import { EventBus } from '../EventBus';
 import EventType from '../EventType';
 import { DTXFile } from '../../chart/dtx';
+import { LaneMeasureNote } from '../../chart/note';
 import store from '../../store';
 import { setFileProvider } from '../../services/fileProvider';
 
@@ -160,9 +162,13 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 		// The paused Preview was stopped through the real lifecycle.
 		expect(sceneStates.get(Preview.key)).toBe('stopped');
 		expect(scene.stop).toHaveBeenCalledWith(Preview.key);
+		expect((editorScene as any).sound.removeAll).toHaveBeenCalledOnce();
 		expect(vi.mocked(scene.stop).mock.invocationCallOrder[0]).toBeLessThan(
-			vi.mocked(scene.restart).mock.invocationCallOrder[0]
+			vi.mocked((editorScene as any).sound.removeAll).mock.invocationCallOrder[0]
 		);
+		expect(
+			vi.mocked((editorScene as any).sound.removeAll).mock.invocationCallOrder[0]
+		).toBeLessThan(vi.mocked(scene.restart).mock.invocationCallOrder[0]);
 
 		// Real Preview.shutdown() effects: stale audio stopped, tween killed,
 		// scheduled events cleared, in-flight loads cancelled, subscriptions
@@ -178,6 +184,35 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 		expect((previewScene as any).unsubscribePlaySpeed).toBeNull();
 		expect(EventBus.listenerCount(EventType.RESUME_PREVIEW)).toBe(0);
 		expect(EventBus.listenerCount(EventType.NOTE_IMPORT)).toBe(0);
+	});
+
+	it('restores the previous note state when an import fails before restart', () => {
+		const firstNote = new LaneMeasureNote(0, '11', [{ noteID: '01', position: 0 }]);
+		const secondNote = new LaneMeasureNote(0, '12', [{ noteID: '01', position: 0 }]);
+		const firstBpmNotes = { 1: 140 };
+		const previousNotes = { '11': [firstNote] };
+		(editorScene as any).notes = previousNotes;
+		(editorScene as any).bpmNotes = firstBpmNotes;
+		(editorScene as any).measureCount = 2;
+		(editorScene as any).measureLength = [1, 1];
+		store.editorNotes.set(previousNotes);
+		store.measureCount.set(2);
+		const previousMeasureLength = [...(editorScene as any).measureLength];
+		(editorScene as any).setDirty(true);
+		vi.mocked(scene.stop).mockImplementationOnce(() => {
+			throw new Error('stop boom');
+		});
+
+		EventBus.emit(EventType.NOTE_IMPORT, [secondNote], { 1: 160 }, 3);
+
+		expect((editorScene as any).notes).toBe(previousNotes);
+		expect((editorScene as any).bpmNotes).toBe(firstBpmNotes);
+		expect((editorScene as any).measureCount).toBe(2);
+		expect((editorScene as any).measureLength).toEqual(previousMeasureLength);
+		expect((editorScene as any).getDirty()).toBe(true);
+		expect(get(store.editorNotes)).toBe(previousNotes);
+		expect(get(store.measureCount)).toBe(2);
+		expect((editorScene as any).sound.removeAll).not.toHaveBeenCalled();
 	});
 
 	it('stops an active Preview before restarting on NOTE_IMPORT', () => {

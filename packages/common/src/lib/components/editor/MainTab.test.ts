@@ -218,13 +218,13 @@ describe('MainTab', () => {
 
 		// Fractional input would reach `new Array(measureCount)` in
 		// buildTimingInput and throw a RangeError; negative likewise. The
-		// input's max attribute does not constrain typed values, so 500 must
+		// input's max attribute does not constrain typed values, so 1001 must
 		// be rejected here just like the spinner bound.
 		await fireEvent.input(input, { target: { value: '2.5' } });
 		await fireEvent.change(input);
 		await fireEvent.input(input, { target: { value: '-3' } });
 		await fireEvent.change(input);
-		await fireEvent.input(input, { target: { value: '500' } });
+		await fireEvent.input(input, { target: { value: '1001' } });
 		await fireEvent.change(input);
 
 		expect(mockEmit).toHaveBeenCalledWith('validation-error', expect.anything());
@@ -234,19 +234,23 @@ describe('MainTab', () => {
 		await waitFor(() => expect(input).toHaveValue(10));
 	});
 
-	it('accepts the boundary measure counts 1 and 499', async () => {
+	it('accepts measure counts above 499 through the 1000-count DTX boundary', async () => {
 		render(MainTab);
 		const input = screen.getByLabelText('Number of Measures:');
 
 		await fireEvent.input(input, { target: { value: '1' } });
 		await fireEvent.change(input);
-		await fireEvent.input(input, { target: { value: '499' } });
+		await fireEvent.input(input, { target: { value: '500' } });
+		await fireEvent.change(input);
+		await fireEvent.input(input, { target: { value: '1000' } });
 		await fireEvent.change(input);
 
 		expect(mockStore.measureCount.set).toHaveBeenNthCalledWith(1, 1);
-		expect(mockStore.measureCount.set).toHaveBeenNthCalledWith(2, 499);
+		expect(mockStore.measureCount.set).toHaveBeenNthCalledWith(2, 500);
+		expect(mockStore.measureCount.set).toHaveBeenNthCalledWith(3, 1000);
 		expect(mockEmit).toHaveBeenCalledWith('measure-update', 1);
-		expect(mockEmit).toHaveBeenCalledWith('measure-update', 499);
+		expect(mockEmit).toHaveBeenCalledWith('measure-update', 500);
+		expect(mockEmit).toHaveBeenCalledWith('measure-update', 1000);
 	});
 
 	it('syncs dtxFile properties to store when dtxFile is non-null', async () => {

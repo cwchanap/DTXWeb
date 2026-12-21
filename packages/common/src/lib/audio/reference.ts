@@ -6,20 +6,25 @@
 // this, the backslash survives segment splitting and is
 // percent-encoded to %5C, producing a URL R2 does not have.
 // Current-directory segments are harmless relative references and resolve
-// away in browser URLs, so drop them before validation. Still reject `..`,
-// empty segments, and absolute paths (leading `/`): the fileName originates
+// away in browser URLs, so drop them before validation. Interior empty
+// segments are significant object-key characters and survive browser URL
+// normalization, so preserve them; still reject `..`, absolute paths
+// (leading `/`), and directory-like trailing slashes. The fileName originates
 // from untrusted DTX `#WAV` lines, and encodeURIComponent does NOT encode
 // `.` — so `../foo.wav` would survive encoding and let the browser normalize
 // the URL out of the chart directory.
 export const normalizeAudioReference = (reference: string): string | null => {
-	const normalized = reference.replaceAll('\\', '/');
-	const segments = normalized.split('/').filter((segment) => segment !== '.');
+	const slashNormalized = reference.replaceAll('\\', '/');
+	const segments = slashNormalized.split('/').filter((segment) => segment !== '.');
+	const normalized = segments.join('/');
 	if (
-		segments.length === 0 ||
-		segments.some((s) => s === '..' || s === '') ||
-		normalized.startsWith('/')
+		normalized === '' ||
+		segments.some((s) => s === '..') ||
+		normalized.startsWith('/') ||
+		normalized.endsWith('/') ||
+		slashNormalized.endsWith('/.')
 	) {
 		return null;
 	}
-	return segments.join('/');
+	return normalized;
 };

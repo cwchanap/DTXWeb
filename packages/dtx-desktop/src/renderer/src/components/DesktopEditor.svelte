@@ -32,7 +32,8 @@
 		editorSession,
 		getFileProvider,
 		setFileProvider,
-		store
+		store,
+		type ChartLevel
 	} from '@dtx/common';
 	import { DesktopFileProvider } from '../services/desktopFileProvider';
 	import { desktopHost } from '../services/desktopHost';
@@ -62,6 +63,11 @@
 	let isSidebarCollapsed = $derived(overlayDock);
 	let currentSongName = $state<string | null>(null);
 	let selectedDtx = $state('');
+	// The picker belongs to the shell: session levels are committed chart
+	// state, so an unreadable preferred file must still leave the folder's
+	// files retryable here.
+	let folderLevels = $state.raw<ChartLevel[]>([]);
+	let folderSimfile: SimFile | null = null;
 	// Set in onMount, cleared in its cleanup; guards the shell's own awaits so
 	// an unmounted shell never calls open or writes chartLoadError.
 	let mounted = false;
@@ -187,13 +193,20 @@
 		}, 5000);
 	};
 
+	// connect() registers the session rollback listener before this one, so
+	// the picker reads the committed chart that rollback restored.
+	const handleNoteImportError = () => {
+		selectedDtx = $sessionState.current ?? '';
+	};
+
 	onMount(() => {
 		// Connect before any await so an unmount during the first load still
 		// bumps the session's sequence and drops the late open().
 		const disconnect = editorSession.connect();
 		mounted = true;
-		// Set up validation error event listener
+		// Set up validation and import error event listeners
 		EventBus.on(EventType.VALIDATION_ERROR, handleValidationError);
+		EventBus.on(EventType.NOTE_IMPORT_ERROR, handleNoteImportError);
 
 		// Resolve the song folder and reset the session synchronously — before
 		// the Phaser teardown await below, which can pend for the whole 5 s
@@ -294,6 +307,7 @@
 			mounted = false;
 			store.isPreviewing.set(false);
 			EventBus.off(EventType.VALIDATION_ERROR, handleValidationError);
+			EventBus.off(EventType.NOTE_IMPORT_ERROR, handleNoteImportError);
 			if (validationErrorTimeout !== null) {
 				clearTimeout(validationErrorTimeout);
 				validationErrorTimeout = null;
@@ -339,6 +353,8 @@
 
 	const loadChartFromPath = async (folderPath: string) => {
 		try {
+			folderLevels = [];
+			folderSimfile = null;
 			const { files, error } = await desktopHost.listFiles<{
 				files: Array<{ fileName: string }>;
 				error?: string;
@@ -395,18 +411,19 @@
 				return;
 			}
 
-			const levels = names.map((name) => ({
+			folderLevels = names.map((name) => ({
 				id: name,
 				label: name.replace(/\.dtx$/i, ''),
 				fileName: name
 			}));
+			folderSimfile = simfile;
 			// The session opens levels[0] first, which is the priority pick.
 			selectedDtx = names[0];
 			chartLoadError = null;
 			try {
 				await editorSession.open({
 					simfile,
-					levels,
+					levels: folderLevels,
 					localSamplePaths: true
 				});
 			} catch (error) {
@@ -426,7 +443,16 @@
 		selectedDtx = name;
 		chartLoadError = null;
 		try {
-			await editorSession.switchDifficulty(name);
+			if (!$sessionState.current && folderLevels.some((level) => level.id === name)) {
+				await editorSession.open({
+					simfile: folderSimfile,
+					levels: folderLevels,
+					localSamplePaths: true,
+					initialLevelId: name
+				});
+			} else {
+				await editorSession.switchDifficulty(name);
+			}
 		} catch (error) {
 			chartLoadError = `Could not load ${name}: ${error}`;
 			// Roll the picker back to the chart the session still has open;
@@ -443,7 +469,7 @@
 	<EditorContextBar
 		songName={currentSongName}
 		{simFileId}
-		difficulties={$sessionState.levels.map((level) => ({ name: level.id }))}
+		difficulties={folderLevels.map((level) => ({ name: level.id }))}
 		currentDtx={selectedDtx}
 		onBack={handleBackToWorkspace}
 		onSwitchDifficulty={switchChartDifficulty}

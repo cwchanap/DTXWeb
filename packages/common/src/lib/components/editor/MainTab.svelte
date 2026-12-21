@@ -39,7 +39,10 @@
 
 	// The number inputs' max attribute only constrains the spinner; typed
 	// values still reach handleMeasureChange, so the bound lives here too.
-	const MAX_MEASURES = 499;
+	// DTX measure headers are three digits with zero-based indices 0-999,
+	// so a chart may contain 1000 measures.
+	const MAX_MEASURE_COUNT = 1000;
+	const MAX_MEASURE_INDEX = MAX_MEASURE_COUNT - 1;
 
 	run(() => {
 		if (dtxFile) {
@@ -58,10 +61,14 @@
 		// buildTimingInput's `new Array(measureCount)`. The store still holds
 		// the last committed count because set() runs only on success, so
 		// restore from it.
-		if (!Number.isInteger(measureCount) || measureCount < 1 || measureCount > MAX_MEASURES) {
+		if (
+			!Number.isInteger(measureCount) ||
+			measureCount < 1 ||
+			measureCount > MAX_MEASURE_COUNT
+		) {
 			EventBus.emit(
 				EventType.VALIDATION_ERROR,
-				`Number of measures must be an integer between 1 and ${MAX_MEASURES}`
+				`Number of measures must be an integer between 1 and ${MAX_MEASURE_COUNT}`
 			);
 			measureCount = get(store.measureCount);
 			return;
@@ -190,7 +197,7 @@
 			type="number"
 			class="music-input w-24"
 			min="1"
-			max={MAX_MEASURES}
+			max={MAX_MEASURE_COUNT}
 			bind:value={measureCount}
 			onchange={handleMeasureChange}
 			disabled={isPreviewing}
@@ -261,7 +268,7 @@
 				type="number"
 				class="music-input w-24"
 				min="0"
-				max={MAX_MEASURES}
+				max={MAX_MEASURE_INDEX}
 				bind:value={gotoMeasure}
 				disabled={isPreviewing}
 			/>

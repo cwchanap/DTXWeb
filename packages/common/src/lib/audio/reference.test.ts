@@ -18,7 +18,12 @@ describe('normalizeAudioReference', () => {
 		['./../kick.wav', null],
 		['a/./b.wav', 'a/b.wav'],
 		['a/../b.wav', null],
-		['a//b.wav', null],
+		['a//b.wav', 'a//b.wav'],
+		['song//kick.wav', 'song//kick.wav'],
+		['song/', null],
+		['a/./', null],
+		['a/.', null],
+		['.//.', null],
 		['//share/kick.wav', null],
 		['/kick.wav', null],
 		['/etc/passwd', null]

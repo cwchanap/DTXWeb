@@ -44,7 +44,7 @@
 		const seq = ++switchSeq;
 
 		try {
-			// editorSession.open's applyLevel emits STOP_PREVIEW itself; a
+			// editorSession.open emits STOP_PREVIEW when the load starts; a
 			// second emit here would be a duplicate.
 			const result = await workspaceService.parseDTXFile(currentWorkspace, dtxPath, {
 				// The service commits the shared local: audio cache and the

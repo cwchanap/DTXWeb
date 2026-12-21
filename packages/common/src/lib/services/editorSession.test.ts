@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { editorSession, type ChartLevel, type EditorSessionState } from './editorSession';
-import { DTXFile } from '../chart/dtx';
+import { DTXFile, SoundChip } from '../chart/dtx';
 import { LaneMeasureNote } from '../chart/note';
 import { SimFile } from '../chart/simFile';
 import store from '../store';
@@ -515,6 +515,92 @@ describe('editorSession', () => {
 		expect(get(store.currentSoundChip)).toBe(previous.chips);
 		expect(get(store.editorNotes)).toBe(previous.notes);
 		expect(get(store.measureCount)).toBe(previous.measureCount);
+	});
+
+	it('keeps a waited open pending until the editor acknowledges the import', async () => {
+		disconnect = editorSession.connect();
+		EventBus.on(EventType.NOTE_IMPORT, vi.fn());
+		const { level } = await parsedLevel('bas');
+
+		const openPromise = editorSession.open({ levels: [level] }, { waitForImport: true });
+		let settled = false;
+		openPromise.then(
+			() => (settled = true),
+			() => (settled = true)
+		);
+		await vi.waitFor(() => expect(state().current).toBe('bas'));
+		expect(state().ready).toBe(false);
+		expect(settled).toBe(false);
+
+		// The first loaded signal only puts NOTE_IMPORT in flight; the chart is
+		// not accepted until the restarted Editor signals loaded again.
+		EventBus.emit(EventType.EDITOR_LOADED);
+		await Promise.resolve();
+		expect(settled).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		await expect(openPromise).resolves.toBeUndefined();
+		expect(settled).toBe(true);
+	});
+
+	it('rejects a waited open when a synchronous import error rolls back', async () => {
+		disconnect = editorSession.connect();
+		let importCount = 0;
+		EventBus.on(EventType.NOTE_IMPORT, () => {
+			importCount++;
+			if (importCount > 1) {
+				EventBus.emit(EventType.NOTE_IMPORT_ERROR, 'import failed');
+			}
+		});
+		const { level: first } = await parsedLevel('one', chartText('One'), 'ONE');
+		const { level: second } = await parsedLevel('two', chartText('Two'), 'TWO');
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		await editorSession.open({ levels: [first] });
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+
+		const waitedOpen = editorSession.open({ levels: [second] }, { waitForImport: true });
+		const rejection = expect(waitedOpen).rejects.toThrow('import failed');
+
+		await rejection;
+		expect(state().current).toBe('one');
+		expect(get(store.currentDtxFile)?.title).toBe('One');
+	});
+
+	it('rejects a waited in-flight import when the session disconnects', async () => {
+		disconnect = editorSession.connect();
+		EventBus.on(EventType.NOTE_IMPORT, vi.fn());
+		const { level } = await parsedLevel('bas');
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		const waitedOpen = editorSession.open({ levels: [level] }, { waitForImport: true });
+		await vi.waitFor(() => expect(state().current).toBe('bas'));
+		const rejection = expect(waitedOpen).rejects.toThrow('Chart import was superseded');
+
+		disconnect();
+		disconnect = null;
+
+		await rejection;
+	});
+
+	it('rejects a waited queued import when a newer import supersedes it', async () => {
+		disconnect = editorSession.connect();
+		EventBus.on(EventType.NOTE_IMPORT, vi.fn());
+		const { level: first } = await parsedLevel('one', chartText('One'), 'ONE');
+		const { level: second } = await parsedLevel('two', chartText('Two'), 'TWO');
+		const { level: third } = await parsedLevel('three', chartText('Three'), 'THREE');
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		await editorSession.open({ levels: [first] });
+		// Leave the first import in flight so the second chart's import queues.
+		const waitedOpen = editorSession.open({ levels: [second] }, { waitForImport: true });
+		await vi.waitFor(() => expect(state().current).toBe('two'));
+		const rejection = expect(waitedOpen).rejects.toThrow('Chart import was superseded');
+
+		await editorSession.open({ levels: [third] });
+
+		await rejection;
 	});
 
 	it('publishes rolled-back state before later NOTE_IMPORT_ERROR listeners run', async () => {
@@ -1565,15 +1651,22 @@ describe('editorSession', () => {
 		noteImports.length = 0;
 
 		// Reset to a blank chart — the same path New File and the desktop
-		// boot take — then leave unsaved draft edits behind: an added note
-		// and a user-set measure count. reset's own blank import dispatches
-		// on the still-connected scene, so re-baseline after it.
-		editorSession.reset(new DTXFile(), 'New Chart');
+		// boot take — then leave unsaved draft edits behind: an added note,
+		// a user-set measure count, metadata and a chip. reset's own blank
+		// import dispatches on the still-connected scene, so re-baseline after it.
+		const blank = new DTXFile();
+		blank.title = 'Clean blank';
+		blank.artist = 'Clean artist';
+		editorSession.reset(blank, 'New Chart');
 		noteImports.length = 0;
 		const draft = get(store.editorNotes);
 		(draft['11'] ??= []).push(new LaneMeasureNote(3, '11', [{ noteID: '01', position: 0.5 }]));
 		store.editorNotes.set(draft);
 		store.measureCount.set(20);
+		get(store.currentDtxFile)!.title = 'Draft title';
+		get(store.currentDtxFile)!.artist = 'Draft artist';
+		store.currentDifficulty.set('Draft label');
+		store.currentSoundChip.set([new SoundChip('', 1, 100, 0, 'kick.wav')]);
 
 		disconnect();
 		disconnect = null;
@@ -1594,6 +1687,10 @@ describe('editorSession', () => {
 		expect(state().ready).toBe(true);
 		expect(get(store.measureCount)).toBe(10);
 		expect(Object.values(get(store.editorNotes)).flat()).toHaveLength(0);
+		expect(get(store.currentDtxFile)?.title).toBe('Clean blank');
+		expect(get(store.currentDtxFile)?.artist).toBe('Clean artist');
+		expect(get(store.currentDifficulty)).toBe('New Chart');
+		expect(get(store.currentSoundChip)).toEqual([]);
 	});
 
 	it('does not re-apply when no chart was ever committed (stores and scene both pristine)', async () => {

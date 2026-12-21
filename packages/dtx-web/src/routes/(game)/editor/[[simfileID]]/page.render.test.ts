@@ -1145,6 +1145,66 @@ describe('Editor Page – DifficultyModal', () => {
 		});
 	});
 
+	it('invalidates a pending file import when a difficulty switch starts', async () => {
+		const mockInput = {
+			type: '',
+			accept: '',
+			onchange: null as ((e: Event) => void) | null,
+			click: vi.fn()
+		};
+		const { decodeFileWithEncodingDetection, DTXFile } = await import('@dtx/common');
+		let resolveDecode!: (value: unknown) => void;
+		vi.mocked(decodeFileWithEncodingDetection).mockReturnValueOnce(
+			new Promise<never>((resolve) => {
+				resolveDecode = resolve as (value: unknown) => void;
+			})
+		);
+		const mockDtxInstance = {
+			detectedEncoding: '',
+			parseFromText: vi.fn().mockResolvedValue(undefined)
+		};
+		// The mount's new-file reset constructs the first DTXFile; the import
+		// constructs the second one.
+		vi.mocked(DTXFile)
+			.mockImplementationOnce(function () {
+				return {} as never;
+			})
+			.mockImplementationOnce(function () {
+				return mockDtxInstance as never;
+			});
+
+		render(EditorPage, { props: { data: defaultData } });
+		vi.spyOn(document, 'createElement').mockReturnValueOnce(
+			mockInput as unknown as HTMLElement
+		);
+		const navProps = getLastMockProps<Record<string, () => void>>(
+			vi.mocked(EditorNavigationModule)
+		);
+		navProps!.onImportFile();
+		const mockFile = new File(['#TITLE:T'], 'test.dtx');
+		const mockEvent = { target: { files: [mockFile] } } as unknown as Event;
+		const importPromise = (mockInput.onchange as (e: Event) => Promise<void>)(mockEvent);
+
+		navProps!.onShowDifficultyModal();
+		await vi.waitFor(() => {
+			expect(
+				getLastMockProps<Record<string, unknown>>(vi.mocked(DifficultyModalModule))?.show
+			).toBe(true);
+		});
+		const diffProps = getLastMockProps<{
+			onSwitchLevel: (level: number) => Promise<void>;
+		}>(vi.mocked(DifficultyModalModule));
+		const switchPromise = diffProps!.onSwitchLevel(25);
+
+		resolveDecode({ content: '#TITLE:T', encoding: 'utf-8' });
+		await importPromise;
+		await switchPromise;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(editorSession.switchDifficulty).toHaveBeenCalledWith('25');
+		expect(editorSession.open).not.toHaveBeenCalled();
+	});
+
 	it('toasts and keeps the modal open when switchDifficulty rejects', async () => {
 		render(EditorPage, { props: { data: defaultData } });
 		const navProps = getLastMockProps<Record<string, () => void>>(

@@ -56,7 +56,7 @@ describe('DTXSwitcherModal', () => {
 		expect(mockService.parseDTXFile).toHaveBeenCalledWith(
 			ws,
 			'advanced.dtx',
-			expect.objectContaining({ isCurrent: expect.any(Function) })
+			expect.objectContaining({ deferPublish: true })
 		);
 	});
 
@@ -70,19 +70,111 @@ describe('DTXSwitcherModal', () => {
 		await fireEvent.click(advancedBtn);
 
 		await vi.waitFor(() => {
-			expect(editorSession.open).toHaveBeenCalledWith({
-				simfile: simFile,
-				levels: [
-					{
-						id: 'advanced.dtx',
-						label: 'advanced',
-						fileName: 'advanced.dtx',
-						dtx: dtxFile
-					}
-				]
-			});
+			expect(editorSession.open).toHaveBeenCalledWith(
+				{
+					simfile: simFile,
+					levels: [
+						{
+							id: 'advanced.dtx',
+							label: 'advanced',
+							fileName: 'advanced.dtx',
+							dtx: dtxFile
+						}
+					]
+				},
+				{ waitForImport: true }
+			);
 		});
 		expect(mockService.switchDTXFile).toHaveBeenCalledWith(ws, 'advanced.dtx');
+	});
+
+	it('publishes workspace samples and selection only after the import is accepted', async () => {
+		const dtxFile = { name: 'parsed-dtx' };
+		const simFile = { files: [] };
+		const publish = vi.fn();
+		mockService.parseDTXFile.mockResolvedValueOnce({ dtxFile, simFile, publish });
+
+		render(DTXSwitcherModal, { props: defaultProps });
+		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
+		await fireEvent.click(advancedBtn);
+
+		await vi.waitFor(() => {
+			expect(editorSession.open).toHaveBeenCalledWith(
+				{
+					simfile: simFile,
+					levels: [
+						{
+							id: 'advanced.dtx',
+							label: 'advanced',
+							fileName: 'advanced.dtx',
+							dtx: dtxFile
+						}
+					]
+				},
+				{ waitForImport: true }
+			);
+		});
+		expect(publish).toHaveBeenCalledTimes(1);
+		expect(mockService.switchDTXFile).toHaveBeenCalledWith(ws, 'advanced.dtx');
+	});
+
+	it('publishes an accepted import even when the modal closes while it is pending', async () => {
+		const publish = vi.fn();
+		mockService.parseDTXFile.mockResolvedValueOnce({
+			dtxFile: { name: 'parsed-dtx' },
+			simFile: { files: [] },
+			publish
+		});
+		let resolveOpen!: () => void;
+		vi.mocked(editorSession.open).mockImplementationOnce(
+			() => new Promise<void>((resolve) => (resolveOpen = resolve))
+		);
+
+		render(DTXSwitcherModal, { props: defaultProps });
+		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
+		await fireEvent.click(advancedBtn);
+		await vi.waitFor(() => expect(editorSession.open).toHaveBeenCalled());
+
+		// Closing cancels a pending parse, but once the chart has been handed
+		// to the session the import itself is no longer cancelled by the modal.
+		// If that import is accepted, its samples and selection still publish so
+		// the workspace cannot point at the rolled-back chart with the new chart's audio.
+		await fireEvent.click(screen.getByText('Cancel'));
+		expect(publish).not.toHaveBeenCalled();
+		expect(mockService.switchDTXFile).not.toHaveBeenCalled();
+		resolveOpen();
+
+		await vi.waitFor(() => {
+			expect(publish).toHaveBeenCalledTimes(1);
+			expect(mockService.switchDTXFile).toHaveBeenCalledWith(ws, 'advanced.dtx');
+		});
+	});
+
+	it('does not publish deferred workspace samples when the import is rejected', async () => {
+		const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const publish = vi.fn();
+		mockService.parseDTXFile.mockResolvedValueOnce({
+			dtxFile: { name: 'parsed-dtx' },
+			simFile: { files: [] },
+			publish
+		});
+		vi.mocked(editorSession.open).mockRejectedValueOnce(new Error('import failed'));
+
+		render(DTXSwitcherModal, { props: defaultProps });
+		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
+		try {
+			await fireEvent.click(advancedBtn);
+			await vi.waitFor(() => {
+				expect(consoleSpy).toHaveBeenCalledWith(
+					'Error switching DTX file:',
+					expect.any(Error)
+				);
+			});
+			expect(publish).not.toHaveBeenCalled();
+			expect(mockService.switchDTXFile).not.toHaveBeenCalled();
+		} finally {
+			consoleSpy.mockRestore();
+		}
 	});
 
 	it('lets two same-named DTX files be switched independently by path', async () => {
@@ -105,7 +197,7 @@ describe('DTXSwitcherModal', () => {
 		expect(mockService.parseDTXFile).toHaveBeenCalledWith(
 			pack,
 			'Song B/mas.dtx',
-			expect.objectContaining({ isCurrent: expect.any(Function) })
+			expect.objectContaining({ deferPublish: true })
 		);
 		expect(mockService.switchDTXFile).toHaveBeenCalledWith(pack, 'Song B/mas.dtx');
 		await vi.waitFor(() => {
@@ -154,30 +246,17 @@ describe('DTXSwitcherModal', () => {
 	it('does not open or commit when the modal closes while a parse is pending', async () => {
 		const chart = { dtxFile: { tag: 'A' }, simFile: { tag: 'simA' } };
 		let resolveParse!: (value: unknown) => void;
-		let isCurrent!: () => boolean;
 		mockService.parseDTXFile.mockImplementationOnce(
-			(
-				_ws: unknown,
-				_path: string,
-				opts: {
-					isCurrent: () => boolean;
-				}
-			) => {
-				isCurrent = opts.isCurrent;
-				return new Promise((resolve) => (resolveParse = resolve));
-			}
+			() => new Promise((resolve) => (resolveParse = resolve))
 		);
 
 		render(DTXSwitcherModal, { props: defaultProps });
 		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
 		await fireEvent.click(advancedBtn);
-		expect(isCurrent()).toBe(true);
 
 		// User closes the modal while the parse is still in flight; the close
-		// must be visible to isCurrent synchronously, without waiting for the
-		// $effect that bumps switchSeq.
+		// must synchronously invalidate the parse before the queued continuation runs.
 		await fireEvent.click(screen.getByText('Cancel'));
-		expect(isCurrent()).toBe(false);
 
 		resolveParse(chart);
 		await new Promise((resolve) => setTimeout(resolve, 0));
@@ -235,24 +314,13 @@ describe('DTXSwitcherModal', () => {
 	it('does not open when the modal closes and reopens in the same turn a parse resolves', async () => {
 		const chart = { dtxFile: { tag: 'A' }, simFile: { tag: 'simA' } };
 		let resolveParse!: (value: unknown) => void;
-		let isCurrentFn!: () => boolean;
 		mockService.parseDTXFile.mockImplementationOnce(
-			(
-				_ws: unknown,
-				_path: string,
-				opts: {
-					isCurrent: () => boolean;
-				}
-			) => {
-				isCurrentFn = opts.isCurrent;
-				return new Promise((resolve) => (resolveParse = resolve));
-			}
+			() => new Promise((resolve) => (resolveParse = resolve))
 		);
 
 		const { component } = render(SwitcherHarness);
 		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
 		await fireEvent.click(advancedBtn);
-		expect(isCurrentFn()).toBe(true);
 
 		// Close through the Modal's own open write, then reopen through the
 		// parent — synchronously, with no flush between, so the $effect sees
@@ -264,7 +332,6 @@ describe('DTXSwitcherModal', () => {
 		resolveParse(chart);
 		await new Promise((resolve) => setTimeout(resolve, 0));
 
-		expect(isCurrentFn()).toBe(false);
 		expect(editorSession.open).not.toHaveBeenCalled();
 		expect(mockService.switchDTXFile).not.toHaveBeenCalled();
 	});
@@ -272,27 +339,15 @@ describe('DTXSwitcherModal', () => {
 	it('does not open when the component is destroyed while a parse is pending', async () => {
 		const chart = { dtxFile: { tag: 'A' }, simFile: { tag: 'simA' } };
 		let resolveParse!: (value: unknown) => void;
-		let isCurrent!: () => boolean;
 		mockService.parseDTXFile.mockImplementationOnce(
-			(
-				_ws: unknown,
-				_path: string,
-				opts: {
-					isCurrent: () => boolean;
-				}
-			) => {
-				isCurrent = opts.isCurrent;
-				return new Promise((resolve) => (resolveParse = resolve));
-			}
+			() => new Promise((resolve) => (resolveParse = resolve))
 		);
 
 		const { unmount } = render(DTXSwitcherModal, { props: defaultProps });
 		const advancedBtn = screen.getAllByText('advanced.dtx')[0].closest('button')!;
 		await fireEvent.click(advancedBtn);
-		expect(isCurrent()).toBe(true);
 
 		unmount();
-		expect(isCurrent()).toBe(false);
 
 		resolveParse(chart);
 		await new Promise((resolve) => setTimeout(resolve, 0));

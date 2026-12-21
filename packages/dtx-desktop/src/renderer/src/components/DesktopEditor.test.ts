@@ -159,6 +159,8 @@ import { workspaceStore } from '../stores/workspaceStore';
 import Phaser from 'phaser';
 import { DTXFile, SimFile, editorSession, getFileProvider } from '@dtx/common';
 import { get } from 'svelte/store';
+import { EventBus as sessionEventBus } from '../../../../../common/src/lib/game/EventBus';
+import SessionEventType from '../../../../../common/src/lib/game/EventType';
 
 // Captured before the per-test spies so the connect wrapper can still reach
 // the real session connect (and its disconnect) underneath.
@@ -1140,6 +1142,50 @@ describe('DesktopEditor', () => {
 				expect(screen.getByText(/Could not load adv\.dtx/)).toBeInTheDocument();
 				expect(selector).toHaveValue('ext.dtx');
 			});
+		});
+
+		it('rolls the picker back synchronously when the editor rejects an import', async () => {
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+
+			render(DesktopEditor);
+			const selector = await screen.findByRole('combobox');
+			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+
+			let importCount = 0;
+			const noteImportListener = () => {
+				importCount++;
+				if (importCount === 2) {
+					sessionEventBus.emit(SessionEventType.NOTE_IMPORT_ERROR, 'import failed');
+				}
+			};
+			// The real session rollback listener was registered by connect()
+			// before this bridge, so the mock bus reaches DesktopEditor in the
+			// same listener order production has.
+			const bridgeImportError = () => mockEventBus.emit('note-import-error', 'import failed');
+			sessionEventBus.on(SessionEventType.NOTE_IMPORT, noteImportListener);
+			sessionEventBus.on(SessionEventType.NOTE_IMPORT_ERROR, bridgeImportError);
+			try {
+				sessionEventBus.emit(SessionEventType.EDITOR_LOADED);
+				sessionEventBus.emit(SessionEventType.EDITOR_LOADED);
+				expect(get(editorSession.state).ready).toBe(true);
+
+				await fireEvent.change(selector, { target: { value: 'adv.dtx' } });
+
+				await waitFor(() => expect(importCount).toBe(2));
+				await waitFor(() => expect(selector).toHaveValue('ext.dtx'));
+			} finally {
+				sessionEventBus.off(SessionEventType.NOTE_IMPORT, noteImportListener);
+				sessionEventBus.off(SessionEventType.NOTE_IMPORT_ERROR, bridgeImportError);
+			}
 		});
 
 		it('drops a stale folder load whose listFiles rejects after unmount', async () => {

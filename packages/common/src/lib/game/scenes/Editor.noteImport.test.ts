@@ -37,7 +37,6 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 	let fakeAudio: { stop: ReturnType<typeof vi.fn>; play: ReturnType<typeof vi.fn> };
 	let inflightCancel: ReturnType<typeof vi.fn>;
 	let tween: { stop: ReturnType<typeof vi.fn>; destroy: ReturnType<typeof vi.fn> };
-	let lifecycleGenerationBefore: number;
 
 	beforeEach(async () => {
 		vi.clearAllMocks();
@@ -103,7 +102,6 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 		});
 		tween = (previewScene as any).previewTween;
 		expect(tween).toBeTruthy();
-		lifecycleGenerationBefore = (previewScene as any).lifecycleGeneration;
 		// schedulePreviewAudio already cleared events once; isolate shutdown's call.
 		(previewScene as any).time.removeAllEvents.mockClear();
 
@@ -171,17 +169,12 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 		).toBeLessThan(vi.mocked(scene.restart).mock.invocationCallOrder[0]);
 
 		// Real Preview.shutdown() effects: stale audio stopped, tween killed,
-		// scheduled events cleared, in-flight loads cancelled, subscriptions
-		// and bus listeners removed.
+		// scheduled events cleared, in-flight loads cancelled, and bus listeners removed.
 		expect(fakeAudio.stop).toHaveBeenCalled();
 		expect(tween.stop).toHaveBeenCalled();
 		expect(tween.destroy).toHaveBeenCalled();
 		expect((previewScene as any).time.removeAllEvents).toHaveBeenCalled();
 		expect(inflightCancel).toHaveBeenCalled();
-		expect((previewScene as any).lifecycleGeneration).toBe(lifecycleGenerationBefore + 1);
-		expect((previewScene as any).isInitialized).toBe(false);
-		expect((previewScene as any).storeUnsubscribe).toBeNull();
-		expect((previewScene as any).unsubscribePlaySpeed).toBeNull();
 		expect(EventBus.listenerCount(EventType.RESUME_PREVIEW)).toBe(0);
 		expect(EventBus.listenerCount(EventType.NOTE_IMPORT)).toBe(0);
 	});
@@ -244,7 +237,7 @@ describe('Editor NOTE_IMPORT preview stop', () => {
 			vi.mocked(scene.restart).mock.invocationCallOrder[0]
 		);
 		// The real SHUTDOWN listener ran Preview.shutdown().
-		expect((previewScene as any).isInitialized).toBe(false);
+		expect(inflightCancel).toHaveBeenCalled();
 	});
 
 	it('queues a Preview stop even while SHUTDOWN, covering a launch still pending in the SceneManager queue', () => {

@@ -12,7 +12,7 @@
 	},
 	"dependencies": {
 		"@pulumi/cloudflare": "^6.25.0",
-		"@pulumi/pulumi": "^3.280.0"
+		"@pulumi/pulumi": "^3.281.0"
 	},
 	"devDependencies": {
 		"@types/node": "^25.9.13",

@@ -109,6 +109,10 @@ let editorLoaded = false;
 // different instance means the previous scene died with its game, so its
 // notes are gone and the committed chart must be re-applied.
 let loadedScene: object | null = null;
+// A fresh Editor arrived while a replacement load was in flight. If that
+// load fails, no import will arrive to fill the blank scene, so the failure
+// path owes it the previously committed chart.
+let deferredRehydration = false;
 let connections = 0;
 // Serializes dispatch: publish() notifies subscribers synchronously and one
 // may queueImport/emit EDITOR_LOADED/reset/disconnect reentrantly. Nested
@@ -281,6 +285,9 @@ const handleEditorLoaded = (scene?: object) => {
 	// in-flight, so this can neither cancel nor acknowledge it — dispatch
 	// proceeds exactly once in the outer loop.
 	inFlightImport = null;
+	if (freshInstance && loading && sessionChart !== null) {
+		deferredRehydration = true;
+	}
 	if (
 		freshInstance &&
 		!loading &&
@@ -311,6 +318,11 @@ const handleNoteImportError = () => {
 	) {
 		restoreChartSnapshot(failed.transaction.rollback);
 	}
+	// NOTE_IMPORT_ERROR is emitted reentrantly from the Editor's NOTE_IMPORT
+	// handler, so dispatch() below can only flag work for the outer loop.
+	// Publish the rollback now: later error listeners (the shell pickers) run
+	// before that outer loop and must not read the failed chart selection.
+	publish();
 	dispatch();
 };
 
@@ -345,7 +357,10 @@ const applyLevel = (level: ChartLevel, dtx: DTXFile, chart: SessionChart) => {
 			chip.path = `${level.sampleDir}/${chip.fileName}`;
 		}
 	}
-	const rollback = captureChartSnapshot();
+	// A queued import has not reached the scene, so its optimistic stores are
+	// not a consistent rollback target. Anchor to the chart that queued import
+	// itself would have rolled back to — the last chart actually delivered.
+	const rollback = pendingImport?.transaction?.rollback ?? captureChartSnapshot();
 	sessionChart = chart;
 	levels = chart.levels;
 	// The id lands before the chips so Preview resolves them against the new
@@ -362,6 +377,7 @@ const applyLevel = (level: ChartLevel, dtx: DTXFile, chart: SessionChart) => {
 		bpmNotes,
 		transaction: { levelId: level.id, dtx: editableDtx, rollback }
 	});
+	deferredRehydration = false;
 };
 
 // Shared tail of open/switchDifficulty: a stale load resolves silently, a
@@ -370,13 +386,17 @@ const applyLoaded = async (level: ChartLevel, seq: number, chart: SessionChart):
 	try {
 		const dtx = await loadLevel(level, chart);
 		if (seq !== loadSeq) return;
-		level.dtx = dtx;
 		loading = false;
 		applyLevel(level, dtx, chart);
+		level.dtx = dtx;
 		publish();
 	} catch (error) {
 		if (seq !== loadSeq) return;
 		loading = false;
+		if (deferredRehydration) {
+			deferredRehydration = false;
+			reapplyCommittedChart();
+		}
 		publish();
 		throw error;
 	}
@@ -402,6 +422,7 @@ const connect = (): (() => void) => {
 		pendingImport = null;
 		reservedImport = null;
 		loading = false;
+		deferredRehydration = false;
 		if (connections === 0) {
 			// No shell remains: the Editor handshake is gone with the last
 			// connection — an emitted import can never be acknowledged, so it
@@ -475,6 +496,7 @@ const reset = (dtx?: DTXFile, difficulty?: string | null): void => {
 	levels = [];
 	current = null;
 	loading = false;
+	deferredRehydration = false;
 	store.currentSimfileID.set(null);
 	store.currentSimfile.set(null);
 	store.currentDtxFile.set(dtx ?? null);

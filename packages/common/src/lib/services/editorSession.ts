@@ -163,6 +163,18 @@ const cancelImport = (imp: PendingImport | null) => {
 	if (imp) settleImportOutcome(imp.outcome, supersededImportError());
 };
 
+// Only acceptance-gated imports roll back on disconnect: their callers defer
+// workspace selection and sample publication until the Editor acknowledges the
+// import. Ordinary opens remain committed once applied, so the identity check
+// must not clobber a newer intentional state.
+const rollbackCanceledImport = (imp: PendingImport | null) => {
+	const transaction = imp?.outcome ? imp.transaction : undefined;
+	if (!transaction) return;
+	if (current === transaction.levelId && get(store.currentDtxFile) === transaction.dtx) {
+		restoreChartSnapshot(transaction.rollback);
+	}
+};
+
 const publish = () => {
 	state.set({
 		levels,
@@ -502,7 +514,9 @@ const connect = (): (() => void) => {
 		loadSeq++;
 		importSeq++;
 		cancelImport(pendingImport);
+		rollbackCanceledImport(pendingImport);
 		cancelImport(reservedImport);
+		rollbackCanceledImport(reservedImport);
 		pendingImport = null;
 		reservedImport = null;
 		loading = false;
@@ -519,6 +533,7 @@ const connect = (): (() => void) => {
 			// too: the Preview scene died with the game, so a retained true
 			// would leave the next mount's transport claiming a live preview.
 			cancelImport(inFlightImport);
+			rollbackCanceledImport(inFlightImport);
 			inFlightImport = null;
 			editorLoaded = false;
 			loadedScene = null;

@@ -1608,6 +1608,106 @@ describe('editorSession', () => {
 		expect(state().ready).toBe(true);
 	});
 
+	it('restores the last accepted chart when disconnect cancels an unacknowledged workspace switch', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			applyImportToStores(
+				args[0] as LaneMeasureNote[],
+				args[1],
+				args[2] as number | undefined
+			);
+		});
+		const { level: first, dtx: firstDtx } = await parsedLevel(
+			'one',
+			chartText('One', ['#WAV01: kick-a.wav', '#00011: 01000000'])
+		);
+		const { level: second } = await parsedLevel(
+			'two',
+			chartText('Two', ['#WAV01: kick-b.wav', '#00211: 01000000'])
+		);
+
+		await editorSession.open({ levels: [first] });
+		const scene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		expect(state().ready).toBe(true);
+		expect(get(store.measureCount)).toBe(1);
+		expect(get(store.currentSoundChip)[0]?.fileName).toBe('kick-a.wav');
+
+		const waitedOpen = editorSession.open({ levels: [second] }, { waitForImport: true });
+		const rejection = expect(waitedOpen).rejects.toThrow('Chart import was superseded');
+		await vi.waitFor(() => expect(state().current).toBe('two'));
+		expect(noteImports).toHaveLength(2);
+		expect(get(store.measureCount)).toBe(3);
+		expect(get(store.currentSoundChip)[0]?.fileName).toBe('kick-b.wav');
+
+		disconnect();
+		disconnect = null;
+		await rejection;
+
+		expect(state().current).toBe('one');
+		expect(get(store.currentDtxFile)?.title).toBe('One');
+		expect(get(store.measureCount)).toBe(1);
+		expect(get(store.currentSoundChip)[0]?.fileName).toBe('kick-a.wav');
+
+		disconnect = editorSession.connect();
+		noteImports.length = 0;
+		const remountScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, remountScene);
+
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0]).toEqual([firstDtx.parseNotes(), firstDtx.parseBPMChanges()]);
+
+		EventBus.emit(EventType.EDITOR_LOADED, remountScene);
+		expect(state().ready).toBe(true);
+		expect(get(store.currentDtxFile)?.title).toBe('One');
+		expect(get(store.measureCount)).toBe(1);
+	});
+
+	it('restores the last accepted chart when disconnect cancels a queued workspace switch', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			applyImportToStores(
+				args[0] as LaneMeasureNote[],
+				args[1],
+				args[2] as number | undefined
+			);
+		});
+		const { level: first } = await parsedLevel('one', chartText('One', ['#00011: 01000000']));
+		const { level: second } = await parsedLevel('two', chartText('Two', ['#00211: 01000000']));
+
+		await editorSession.open({ levels: [first] });
+		const scene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		expect(state().ready).toBe(true);
+		noteImports.length = 0;
+
+		// Reconnect before the replacement shell's fresh editor signals loaded:
+		// the next optimistic chart application cannot even emit its import yet.
+		disconnect();
+		disconnect = null;
+		disconnect = editorSession.connect();
+
+		const waitedOpen = editorSession.open({ levels: [second] }, { waitForImport: true });
+		const rejection = expect(waitedOpen).rejects.toThrow('Chart import was superseded');
+		await vi.waitFor(() => expect(state().current).toBe('two'));
+		expect(noteImports).toHaveLength(0);
+		expect(get(store.currentDtxFile)?.title).toBe('Two');
+
+		disconnect();
+		disconnect = null;
+		await rejection;
+
+		expect(state().current).toBe('one');
+		expect(get(store.currentDtxFile)?.title).toBe('One');
+		expect(get(store.measureCount)).toBe(1);
+	});
+
 	it('does not re-dispatch on a same-instance EDITOR_LOADED (scene restart)', async () => {
 		disconnect = editorSession.connect();
 		const noteImports: unknown[][] = [];

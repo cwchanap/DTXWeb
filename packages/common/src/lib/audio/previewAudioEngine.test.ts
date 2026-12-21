@@ -255,7 +255,7 @@ describe('PreviewAudioEngine', () => {
 		expect(fetchFn).not.toHaveBeenCalled();
 	});
 
-	it('rejects subdirectory paths with empty segments', async () => {
+	it('preserves interior empty path segments when fetching subdirectory samples', async () => {
 		const kick = new LaneMeasureNote(0, '12', [{ noteID: '02', position: 0 }]);
 		const engine = new PreviewAudioEngine();
 		const res = await engine.load({
@@ -268,9 +268,9 @@ describe('PreviewAudioEngine', () => {
 			fetchFn: fetchFn as unknown as typeof fetch,
 			context: ctx as unknown as never
 		});
-		expect(res.failedFiles).toEqual(['drums//kick.wav']);
-		expect(res.loaded).toBe(0);
-		expect(fetchFn).not.toHaveBeenCalled();
+		expect(res.failedFiles).toEqual([]);
+		expect(res.loaded).toBe(1);
+		expect(fetchFn).toHaveBeenCalledWith('https://b.test/42/song/drums//kick.wav');
 	});
 
 	it('falls back to ${bucketUrl}/${simfileID} when chartFileUrl is omitted', async () => {

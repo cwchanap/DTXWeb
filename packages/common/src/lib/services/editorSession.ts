@@ -1,4 +1,4 @@
-import { writable, type Readable } from 'svelte/store';
+import { get, writable, type Readable } from 'svelte/store';
 import store from '../store';
 import { EventBus } from '../game/EventBus';
 import EventType from '../game/EventType';
@@ -16,7 +16,8 @@ export interface ChartLevel {
 }
 
 export interface EditorChart {
-	levels: ChartLevel[]; // non-empty; levels[0] opens first
+	levels: ChartLevel[]; // non-empty; levels[0] opens first unless initialLevelId names another
+	initialLevelId?: string; // level to open first, used when retrying a chart whose preferred level failed
 	simfileId?: string | null; // IFileProvider key and currentSimfileID (null = local)
 	simfile?: SimFile | null;
 	localSamplePaths?: boolean; // desktop: chip names honour #PATH_WAV
@@ -33,6 +34,7 @@ interface PendingImport {
 	notes: LaneMeasureNote[];
 	bpmNotes: Record<string, number>;
 	measureCount?: number;
+	transaction?: ImportTransaction;
 }
 
 interface SessionChart {
@@ -40,6 +42,26 @@ interface SessionChart {
 	simfileId: string | null;
 	simfile: SimFile | null;
 	localSamplePaths: boolean;
+}
+
+interface ChartSnapshot {
+	sessionChart: SessionChart | null;
+	levels: ChartLevel[];
+	current: string | null;
+	committedChart: boolean;
+	simfileId: string | null;
+	simfile: SimFile | null;
+	dtxFile: DTXFile | null;
+	difficulty: string | null;
+	soundChips: SoundChip[];
+	editorNotes: Record<string, LaneMeasureNote[]>;
+	measureCount: number;
+}
+
+interface ImportTransaction {
+	levelId: string;
+	dtx: DTXFile;
+	rollback: ChartSnapshot;
 }
 
 const state = writable<EditorSessionState>({
@@ -57,11 +79,11 @@ let loading = false;
 let loadSeq = 0;
 let sessionChart: SessionChart | null = null;
 // Set once a chart commits to the stores this browser session — applyLevel
-// for a level, reset for the blank chart. Never cleared: disconnect
-// retains the session, and only a fresh module instance (a new browser
-// session) starts false again. Mount paths read it to tell a retained
-// chart apart from "never committed", where remount rehydration skips
-// while informal draft edits can still accumulate in the stores.
+// for a level, reset for the blank chart. Disconnect retains it; only an
+// import rollback for the first commit restores false. Mount paths read it
+// to tell a retained chart apart from "never committed", where remount
+// rehydration skips while informal draft edits can still accumulate in the
+// stores.
 let committedChart = false;
 let pendingImport: PendingImport | null = null;
 // Selected for dispatch: ready:false has been published but NOTE_IMPORT has
@@ -106,6 +128,39 @@ const publish = () => {
 			reservedImport === null &&
 			inFlightImport === null
 	});
+};
+
+const captureChartSnapshot = (): ChartSnapshot => ({
+	sessionChart,
+	levels,
+	current,
+	committedChart,
+	simfileId: get(store.currentSimfileID),
+	simfile: get(store.currentSimfile),
+	dtxFile: get(store.currentDtxFile),
+	difficulty: get(store.currentDifficulty),
+	soundChips: get(store.currentSoundChip),
+	editorNotes: get(store.editorNotes),
+	measureCount: get(store.measureCount)
+});
+
+const restoreChartSnapshot = (snapshot: ChartSnapshot) => {
+	sessionChart = snapshot.sessionChart;
+	levels = snapshot.levels;
+	current = snapshot.current;
+	committedChart = snapshot.committedChart;
+	store.currentSimfileID.set(snapshot.simfileId);
+	store.currentSimfile.set(snapshot.simfile);
+	store.currentDtxFile.set(snapshot.dtxFile);
+	store.currentDifficulty.set(snapshot.difficulty);
+	store.currentSoundChip.set(snapshot.soundChips);
+	store.editorNotes.set(snapshot.editorNotes);
+	store.measureCount.set(snapshot.measureCount);
+};
+
+const stopPreview = () => {
+	EventBus.emit(EventType.STOP_PREVIEW);
+	store.isPreviewing.set(false);
 };
 
 // Drains queued imports to the Editor. Dispatch requires the loaded
@@ -200,9 +255,10 @@ const reapplyCommittedChart = () => {
 		queueImport({ notes: [], bpmNotes: {}, measureCount: 10 });
 		return;
 	}
-	const level = sessionChart?.levels.find((candidate) => candidate.id === current);
-	if (!level?.dtx) return;
-	applyLevel(level, level.dtx);
+	const chart = sessionChart;
+	const level = chart?.levels.find((candidate) => candidate.id === current);
+	if (!chart || !level?.dtx) return;
+	applyLevel(level, level.dtx, chart);
 };
 
 const handleEditorLoaded = (scene?: object) => {
@@ -242,13 +298,25 @@ const handleNoteImportError = () => {
 	// not restart, so the chart it still shows is ready again and a later
 	// queued import can go out now.
 	if (inFlightImport === null) return;
+	const failed = inFlightImport;
 	inFlightImport = null;
+	// applyLevel commits optimistically so the shell can draw the new chart as
+	// soon as the import acknowledgement arrives. If the import fails instead,
+	// restore the chart that was consistent before that optimistic commit — but
+	// never over a newer reset/chart application that has already replaced it.
+	if (
+		failed.transaction &&
+		current === failed.transaction.levelId &&
+		get(store.currentDtxFile) === failed.transaction.dtx
+	) {
+		restoreChartSnapshot(failed.transaction.rollback);
+	}
 	dispatch();
 };
 
-const loadLevel = async (level: ChartLevel): Promise<DTXFile> => {
+const loadLevel = async (level: ChartLevel, chart: SessionChart): Promise<DTXFile> => {
 	if (level.dtx) return level.dtx;
-	const file = await getFileProvider().getFile(sessionChart?.simfileId ?? null, level.fileName);
+	const file = await getFileProvider().getFile(chart.simfileId, level.fileName);
 	if (!file) {
 		throw new Error(`Could not read ${level.fileName}`);
 	}
@@ -259,47 +327,52 @@ const loadLevel = async (level: ChartLevel): Promise<DTXFile> => {
 	return dtx;
 };
 
-const applyLevel = (level: ChartLevel, dtx: DTXFile) => {
-	// Everything fallible runs before any store write: a parse failure must
-	// reject with the previous chart still selected. The cached level source
-	// stays immutable; MainTab edits metadata in place on the cloned editor
-	// copy, so cloning here is what lets a later switch or remount restore
-	// committed metadata rather than the abandoned draft.
+const applyLevel = (level: ChartLevel, dtx: DTXFile, chart: SessionChart) => {
+	// All parse work runs before any session or store write: a parse failure
+	// must reject with the previous chart still selected. The cached
+	// level source stays immutable; MainTab edits metadata in place on the
+	// cloned editor copy, so cloning here is what lets a later switch or
+	// remount restore committed metadata rather than the abandoned draft.
 	const editableDtx = dtx.clone();
 	editableDtx.bpm ||= 120;
 	const notes = editableDtx.parseNotes();
 	const bpmNotes = editableDtx.parseBPMChanges();
 	const chips = editableDtx.parseSoundChips({
-		localPaths: sessionChart?.localSamplePaths ?? false
+		localPaths: chart.localSamplePaths
 	});
 	if (level.sampleDir) {
 		for (const chip of chips) {
 			chip.path = `${level.sampleDir}/${chip.fileName}`;
 		}
 	}
-	EventBus.emit(EventType.STOP_PREVIEW);
-	store.isPreviewing.set(false);
+	const rollback = captureChartSnapshot();
+	sessionChart = chart;
+	levels = chart.levels;
 	// The id lands before the chips so Preview resolves them against the new
 	// simfile, as DTXSwitcherModal requires.
-	store.currentSimfileID.set(sessionChart?.simfileId ?? null);
-	store.currentSimfile.set(sessionChart?.simfile ?? null);
+	store.currentSimfileID.set(chart.simfileId);
+	store.currentSimfile.set(chart.simfile);
 	store.currentDtxFile.set(editableDtx);
 	store.currentDifficulty.set(level.label);
 	store.currentSoundChip.set(chips);
 	current = level.id;
 	committedChart = true;
-	queueImport({ notes, bpmNotes });
+	queueImport({
+		notes,
+		bpmNotes,
+		transaction: { levelId: level.id, dtx: editableDtx, rollback }
+	});
 };
 
 // Shared tail of open/switchDifficulty: a stale load resolves silently, a
 // current one caches the parse on the level and commits through applyLevel.
-const applyLoaded = async (level: ChartLevel, seq: number): Promise<void> => {
+const applyLoaded = async (level: ChartLevel, seq: number, chart: SessionChart): Promise<void> => {
 	try {
-		const dtx = await loadLevel(level);
+		const dtx = await loadLevel(level, chart);
 		if (seq !== loadSeq) return;
 		level.dtx = dtx;
 		loading = false;
-		applyLevel(level, dtx);
+		applyLevel(level, dtx, chart);
 		publish();
 	} catch (error) {
 		if (seq !== loadSeq) return;
@@ -355,28 +428,40 @@ const open = async (chart: EditorChart): Promise<void> => {
 	if (chart.levels.length === 0) {
 		throw new Error('Cannot open a chart with no levels');
 	}
-	const seq = ++loadSeq;
-	sessionChart = {
+	const initialLevel =
+		chart.initialLevelId === undefined
+			? chart.levels[0]
+			: chart.levels.find((level) => level.id === chart.initialLevelId);
+	if (!initialLevel) {
+		throw new Error(`Unknown level id: ${chart.initialLevelId}`);
+	}
+	// The candidate stays local until its first level applies. A failed or
+	// stale open must not point the session's level list at a chart whose
+	// notes never reached the editor.
+	const nextChart: SessionChart = {
 		levels: chart.levels,
 		simfileId: chart.simfileId ?? null,
 		simfile: chart.simfile ?? null,
 		localSamplePaths: chart.localSamplePaths ?? false
 	};
-	levels = chart.levels;
+	const seq = ++loadSeq;
+	stopPreview();
 	loading = true;
 	publish();
-	await applyLoaded(chart.levels[0], seq);
+	await applyLoaded(initialLevel, seq, nextChart);
 };
 
 const switchDifficulty = async (id: string): Promise<void> => {
-	const level = sessionChart?.levels.find((l) => l.id === id);
-	if (!level) {
+	const chart = sessionChart;
+	const level = chart?.levels.find((l) => l.id === id);
+	if (!chart || !level) {
 		throw new Error(`Unknown level id: ${id}`);
 	}
 	const seq = ++loadSeq;
+	stopPreview();
 	loading = true;
 	publish();
-	await applyLoaded(level, seq);
+	await applyLoaded(level, seq, chart);
 };
 
 const reset = (dtx?: DTXFile, difficulty?: string | null): void => {

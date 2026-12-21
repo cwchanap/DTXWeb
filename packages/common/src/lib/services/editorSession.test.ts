@@ -241,9 +241,11 @@ describe('editorSession', () => {
 		song.sampleDir = 'song';
 		const { level: other } = await parsedLevel('other-slot', text);
 		other.sampleDir = 'other';
+		const { level: emptySegment } = await parsedLevel('empty-segment-slot', text);
+		emptySegment.sampleDir = 'song/';
 		const { level: plain } = await parsedLevel('plain-slot', text);
 
-		await editorSession.open({ levels: [song, other, plain] });
+		await editorSession.open({ levels: [song, other, emptySegment, plain] });
 
 		let chips = get(store.currentSoundChip);
 		expect(chips[0]?.fileName).toBe('kick.wav');
@@ -253,13 +255,17 @@ describe('editorSession', () => {
 		chips = get(store.currentSoundChip);
 		expect(chips[0]?.path).toBe('other/kick.wav');
 
+		await editorSession.switchDifficulty('empty-segment-slot');
+		chips = get(store.currentSoundChip);
+		expect(chips[0]?.path).toBe('song//kick.wav');
+
 		await editorSession.switchDifficulty('plain-slot');
 		chips = get(store.currentSoundChip);
 		expect(chips[0]?.fileName).toBe('kick.wav');
 		expect(chips[0]?.path).toBeUndefined();
 	});
 
-	it('publishes levels before the first read; a failed open keeps them and switchDifficulty recovers', async () => {
+	it('does not publish a failed first open, but can reopen it at a selected level', async () => {
 		disconnect = editorSession.connect();
 		setFileProvider(
 			createProvider({
@@ -267,25 +273,53 @@ describe('editorSession', () => {
 				'null|good.dtx': dtxFile('Good', 'good.dtx')
 			})
 		);
+		const levels = [fileLevel('bad', 'bad.dtx'), fileLevel('good', 'good.dtx', 'GOOD')];
 
-		const openPromise = editorSession.open({
-			levels: [fileLevel('bad', 'bad.dtx'), fileLevel('good', 'good.dtx', 'GOOD')]
-		});
+		const openPromise = editorSession.open({ levels });
 
-		expect(state().levels.map((l) => l.id)).toEqual(['bad', 'good']);
+		expect(state().levels).toEqual([]);
 		expect(state().loading).toBe(true);
 
 		await expect(openPromise).rejects.toThrow('Could not read bad.dtx');
 
-		expect(state().levels.map((l) => l.id)).toEqual(['bad', 'good']);
+		expect(state().levels).toEqual([]);
 		expect(state().current).toBeNull();
 		expect(state().loading).toBe(false);
 
-		await editorSession.switchDifficulty('good');
+		await editorSession.open({ levels, initialLevelId: 'good' });
 
+		expect(state().levels.map((l) => l.id)).toEqual(['bad', 'good']);
 		expect(state().current).toBe('good');
 		expect(get(store.currentDtxFile)?.title).toBe('Good');
 		expect(get(store.currentDifficulty)).toBe('GOOD');
+	});
+
+	it('keeps the previous chart info and stores when a replacement open fails', async () => {
+		disconnect = editorSession.connect();
+		setFileProvider(
+			createProvider({
+				'null|good.dtx': dtxFile('Good', 'good.dtx'),
+				'null|missing.dtx': undefined
+			})
+		);
+
+		await editorSession.open({ levels: [fileLevel('good', 'good.dtx')] });
+		const previousDtx = get(store.currentDtxFile);
+
+		const replacementOpen = editorSession.open({
+			levels: [fileLevel('missing', 'missing.dtx')],
+			simfileId: 'new'
+		});
+		expect(state().levels.map((l) => l.id)).toEqual(['good']);
+		expect(state().loading).toBe(true);
+
+		await expect(replacementOpen).rejects.toThrow('Could not read missing.dtx');
+
+		expect(state().levels.map((l) => l.id)).toEqual(['good']);
+		expect(state().current).toBe('good');
+		expect(get(store.currentDtxFile)).toBe(previousDtx);
+		expect(get(store.currentSimfileID)).toBeNull();
+		expect(state().loading).toBe(false);
 	});
 
 	it('honours #PATH_WAV when localSamplePaths is true', async () => {
@@ -346,6 +380,7 @@ describe('editorSession', () => {
 
 		expect(get(store.currentDtxFile)?.title).toBe('Fast');
 		expect(state().current).toBe('fast');
+		expect(state().levels.map((level) => level.id)).toEqual(['fast']);
 	});
 
 	it('rejects a provider miss and keeps the previous chart in stores and state.current', async () => {
@@ -387,6 +422,173 @@ describe('editorSession', () => {
 
 		EventBus.emit(EventType.NOTE_IMPORT_ERROR, 'import failed');
 		expect(state().ready).toBe(true);
+	});
+
+	it('rolls back the previous chart when a replacement import fails', async () => {
+		disconnect = editorSession.connect();
+		let importCount = 0;
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			importCount++;
+			if (importCount === 1) {
+				applyImportToStores(
+					args[0] as LaneMeasureNote[],
+					args[1],
+					args[2] as number | undefined
+				);
+				return;
+			}
+			// A late failure in Editor.handleNoteImport can already have written
+			// partial note state before it emits NOTE_IMPORT_ERROR.
+			store.editorNotes.set({ broken: [] });
+			store.measureCount.set(99);
+			EventBus.emit(EventType.NOTE_IMPORT_ERROR, 'import failed');
+		});
+		const firstSimfile = new SimFile([]);
+		const secondSimfile = new SimFile([]);
+		const { level: first } = await parsedLevel(
+			'one',
+			chartText('One', ['#WAV01: kick.wav', '#00011: 01000000']),
+			'ONE'
+		);
+		const { level: second } = await parsedLevel(
+			'two',
+			chartText('Two', ['#WAV01: snare.wav', '#00012: 01000000']),
+			'TWO'
+		);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		await editorSession.open({
+			levels: [first],
+			simfileId: 'one-sim',
+			simfile: firstSimfile
+		});
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+
+		const previous = {
+			levels: state().levels,
+			simfileId: get(store.currentSimfileID),
+			simfile: get(store.currentSimfile),
+			dtx: get(store.currentDtxFile),
+			difficulty: get(store.currentDifficulty),
+			chips: get(store.currentSoundChip),
+			notes: get(store.editorNotes),
+			measureCount: get(store.measureCount)
+		};
+
+		await editorSession.open({
+			levels: [second],
+			simfileId: 'two-sim',
+			simfile: secondSimfile
+		});
+
+		expect(importCount).toBe(2);
+		expect(state().ready).toBe(true);
+		expect(state().levels).toBe(previous.levels);
+		expect(state().current).toBe('one');
+		expect(get(store.currentSimfileID)).toBe(previous.simfileId);
+		expect(get(store.currentSimfile)).toBe(previous.simfile);
+		expect(get(store.currentDtxFile)).toBe(previous.dtx);
+		expect(get(store.currentDifficulty)).toBe(previous.difficulty);
+		expect(get(store.currentSoundChip)).toBe(previous.chips);
+		expect(get(store.editorNotes)).toBe(previous.notes);
+		expect(get(store.measureCount)).toBe(previous.measureCount);
+	});
+
+	it('does not roll a superseded import failure back over a newer chart application', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const { level: first } = await parsedLevel('one', chartText('One'), 'ONE');
+		const { level: second } = await parsedLevel('two', chartText('Two'), 'TWO');
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		await editorSession.open({ levels: [first] });
+		expect(noteImports).toHaveLength(1);
+		expect(state().ready).toBe(false);
+
+		// The replacement commits its stores but its import queues behind the
+		// first one. If that first import now fails, rolling it back would
+		// clobber the newer chart even though the replacement import is next.
+		await editorSession.open({ levels: [second] });
+		const replacementDtx = get(store.currentDtxFile);
+		expect(noteImports).toHaveLength(1);
+		expect(state().current).toBe('two');
+
+		EventBus.emit(EventType.NOTE_IMPORT_ERROR, 'first import failed');
+
+		expect(noteImports).toHaveLength(2);
+		expect(state().current).toBe('two');
+		expect(get(store.currentDtxFile)).toBe(replacementDtx);
+		expect(get(store.currentDifficulty)).toBe('TWO');
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+	});
+
+	it('stops the preview when a provider-backed switch starts, before the read finishes', async () => {
+		disconnect = editorSession.connect();
+		let resolveRead: (file: File) => void = () => {};
+		setFileProvider(
+			createProvider(
+				{
+					'null|a.dtx': dtxFile('A', 'a.dtx')
+				},
+				vi.fn((simfileId: string | null, fileName: string) => {
+					if (fileName === 'b.dtx') {
+						return new Promise<File | undefined>((resolve) => {
+							resolveRead = resolve as (file: File) => void;
+						});
+					}
+					return Promise.resolve(dtxFile('A', 'a.dtx'));
+				})
+			)
+		);
+		const stops: unknown[][] = [];
+		EventBus.on(EventType.STOP_PREVIEW, (...args: unknown[]) => stops.push(args));
+
+		await editorSession.open({
+			levels: [fileLevel('a', 'a.dtx'), fileLevel('b', 'b.dtx')]
+		});
+		stops.length = 0;
+		store.isPreviewing.set(true);
+
+		const switchPromise = editorSession.switchDifficulty('b');
+
+		expect(stops).toHaveLength(1);
+		expect(get(store.isPreviewing)).toBe(false);
+
+		resolveRead(dtxFile('B', 'b.dtx'));
+		await switchPromise;
+		expect(stops).toHaveLength(1);
+	});
+
+	it('stops the preview when open starts, before the first read finishes', async () => {
+		disconnect = editorSession.connect();
+		let resolveRead: (file: File) => void = () => {};
+		setFileProvider(
+			createProvider(
+				{},
+				vi.fn(
+					() =>
+						new Promise<File | undefined>((resolve) => {
+							resolveRead = resolve as (file: File) => void;
+						})
+				)
+			)
+		);
+		const stops: unknown[][] = [];
+		EventBus.on(EventType.STOP_PREVIEW, (...args: unknown[]) => stops.push(args));
+		store.isPreviewing.set(true);
+
+		const openPromise = editorSession.open({ levels: [fileLevel('a', 'a.dtx')] });
+
+		expect(stops).toHaveLength(1);
+		expect(get(store.isPreviewing)).toBe(false);
+
+		resolveRead(dtxFile('A', 'a.dtx'));
+		await openPromise;
+		expect(stops).toHaveLength(1);
 	});
 
 	it('reset writes the blank chart state and queues NOTE_IMPORT([], {}, 10)', async () => {
@@ -496,6 +698,18 @@ describe('editorSession', () => {
 		expect(state().current).toBeNull();
 	});
 
+	it('open rejects an unknown initialLevelId without touching the session', async () => {
+		disconnect = editorSession.connect();
+
+		await expect(
+			editorSession.open({ levels: [fileLevel('bas', 'bas.dtx')], initialLevelId: 'nope' })
+		).rejects.toThrow('Unknown level id: nope');
+
+		expect(state().levels).toEqual([]);
+		expect(state().current).toBeNull();
+		expect(state().loading).toBe(false);
+	});
+
 	it('publishes loading while a provider-backed switchDifficulty is in flight', async () => {
 		disconnect = editorSession.connect();
 		let resolveRead: (file: File) => void = () => {};
@@ -565,7 +779,7 @@ describe('editorSession', () => {
 		expect(provider.getFile).toHaveBeenCalledTimes(2);
 	});
 
-	it('rejects without committing stores or STOP_PREVIEW when note parsing fails', async () => {
+	it('rejects without committing stores when note parsing fails after the preview stop', async () => {
 		disconnect = editorSession.connect();
 		const stops: unknown[][] = [];
 		EventBus.on(EventType.STOP_PREVIEW, (...args: unknown[]) => stops.push(args));
@@ -587,7 +801,7 @@ describe('editorSession', () => {
 		expect(get(store.currentDifficulty)).toBe('good');
 		expect(state().current).toBe('good');
 		expect(state().loading).toBe(false);
-		expect(stops).toHaveLength(0);
+		expect(stops).toHaveLength(1);
 	});
 
 	it('invalidates in-flight loads on every disconnect, not only the last', async () => {

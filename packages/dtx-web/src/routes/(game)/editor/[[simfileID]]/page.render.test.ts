@@ -328,6 +328,11 @@ describe('Editor Page render', () => {
 			name: 'rejects a key that dot-escapes the simfile',
 			objectKey: 'chart-sim/../outside/mas.dtx',
 			expected: undefined
+		},
+		{
+			name: 'preserves an empty object-key segment',
+			objectKey: 'chart-sim/song//mas.dtx',
+			expected: 'song/'
 		}
 	])(
 		'derives sampleDir after canonicalizing objectKey: $name',

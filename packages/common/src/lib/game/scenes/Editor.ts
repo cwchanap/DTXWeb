@@ -55,13 +55,18 @@ export class Editor extends BaseGame {
 		bpmNotes: Record<string, number>,
 		draftMeasureCount?: number
 	) => {
+		const previousNotes = this.notes;
+		const previousBpmNotes = this.bpmNotes;
+		const previousMeasureCount = this.measureCount;
+		const previousMeasureLength = [...this.measureLength];
+		const previousDirty = this.isDirty;
+		const previousIsLoaded = this.isLoaded;
 		// EventBus.emit runs handlers synchronously, so a throw here would
 		// surface in the emitting UI; report it as a validation error instead.
 		try {
 			// Mark as not loaded at the start of import process
 			this.isLoaded = false;
 			this.notes = {};
-			this.sound.removeAll();
 			notes.forEach((note) => {
 				if (!(note.laneID in this.notes)) {
 					this.notes[note.laneID] = [];
@@ -104,8 +109,26 @@ export class Editor extends BaseGame {
 			// previous chart's preview. The id check in Preview.create()
 			// refuses it; a later Play re-stamps the new generation.
 			Preview.launchSeq++;
+			// Defer clearing sounds until the note/store mutations and Preview
+			// stop have succeeded, so those rollback paths leave it resumable.
+			this.sound.removeAll();
 			this.restart({ measureCount: this.measureCount });
 		} catch (error) {
+			this.notes = previousNotes;
+			this.bpmNotes = previousBpmNotes;
+			this.measureCount = previousMeasureCount;
+			this.measureLength = previousMeasureLength;
+			this.isLoaded = previousIsLoaded;
+			try {
+				store.measureCount.set(previousMeasureCount);
+				this.syncNotesToStore();
+			} catch (rollbackError) {
+				console.error(
+					'[Editor] failed to restore note stores after import failure:',
+					rollbackError
+				);
+			}
+			this.setDirty(previousDirty);
 			console.error('[Editor] handleNoteImport failed:', error);
 			const message = `Failed to import notes: ${error instanceof Error ? error.message : String(error)}`;
 			EventBus.emit(EventType.NOTE_IMPORT_ERROR, message);

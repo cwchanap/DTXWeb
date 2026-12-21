@@ -332,6 +332,12 @@ describe('WebFileProvider', () => {
 			);
 		});
 
+		it('preserves interior empty path segments in the remote object key', async () => {
+			await remoteProvider.getFile('42', 'song//kick.wav');
+
+			expect(mockDedupedFetch).toHaveBeenCalledWith('https://bucket.test/42/song//kick.wav');
+		});
+
 		it('never fetches a path-traversal reference', async () => {
 			const result = await remoteProvider.getFile('42', '../x.wav');
 

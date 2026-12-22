@@ -27,6 +27,10 @@ export type Env = {
 	BGM_M4A_GENERATION_ENABLED?: 'true' | 'false';
 	BGM_M4A_WORKFLOW?: Workflow<GenerateBgmM4aPayload>;
 	BGM_TRANSCODER?: DurableObjectNamespace;
+	DRIVE_ZIP_PUBLISHER?: DurableObjectNamespace;
+	// Local and E2E configuration only: points the publisher container at a Drive fixture.
+	// Unset everywhere else, so the container calls Google's API.
+	DRIVE_ZIP_PUBLISHER_DRIVE_ORIGIN?: string;
 
 	// Phase 2 — var (committed to wrangler.jsonc)
 	PUBLIC_SIMFILE_BUCKET_URL: string;

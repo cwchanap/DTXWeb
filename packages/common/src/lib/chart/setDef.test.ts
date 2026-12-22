@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { parseSetDef, parseSetDefDocumentLevels, normalizeSetDefFileName } from './setDef';
+import {
+	parseSetDef,
+	parseSetDefDocumentLevels,
+	normalizeSetDefFileName,
+	listSetDefFileReferences
+} from './setDef';
 
 describe('parseSetDef', () => {
 	it('parses title and levels from space-separated directives', () => {
@@ -168,5 +173,46 @@ describe('parseSetDefDocumentLevels', () => {
 			{ level: 1, label: 'BASIC', fileName: 'basic.dtx' },
 			{ level: 2, label: 'EXTREME', fileName: 'extreme.dtx' }
 		]);
+	});
+});
+
+describe('listSetDefFileReferences', () => {
+	it('returns every file entry in document order, including entries without a label', () => {
+		const references = listSetDefFileReferences(
+			'#TITLE: Song\n#L1LABEL BASIC\n#L1FILE bas.dtx\n#L2FILE adv.dtx\n#L3LABEL MASTER\n'
+		);
+
+		expect(references).toEqual([
+			{ level: 1, fileName: 'bas.dtx' },
+			{ level: 2, fileName: 'adv.dtx' }
+		]);
+	});
+
+	it('keeps repeated levels from every #TITLE section, unlike the folded view', () => {
+		const text =
+			'#TITLE: First\n#L1FILE first.dtx\n#L1LABEL A\n#TITLE: Second\n#L1FILE second.dtx\n#L1LABEL B\n';
+
+		expect(listSetDefFileReferences(text)).toEqual([
+			{ level: 1, fileName: 'first.dtx' },
+			{ level: 1, fileName: 'second.dtx' }
+		]);
+		expect(parseSetDefDocumentLevels(text)).toEqual([
+			{ level: 1, label: 'B', fileName: 'second.dtx' }
+		]);
+	});
+
+	it('reads colon and space separators, CRLF lines and indented directives', () => {
+		const references = listSetDefFileReferences(
+			'  #L1FILE: sub\\one.dtx\r\n#L2FILE two.dtx\r\n'
+		);
+
+		expect(references).toEqual([
+			{ level: 1, fileName: 'sub\\one.dtx' },
+			{ level: 2, fileName: 'two.dtx' }
+		]);
+	});
+
+	it('skips blank file values and label directives', () => {
+		expect(listSetDefFileReferences('#L1LABEL BASIC\n#L1FILE:\n#L2FILE   \n')).toEqual([]);
 	});
 });

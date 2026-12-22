@@ -1,0 +1,185 @@
+import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
+import { NonRetryableError } from 'cloudflare:workflows';
+import { z } from 'zod';
+import type { Env } from '../env';
+import { createDriveZipContainerClient } from '../containers/driveZipPublisher';
+import { driveFetchFor } from '../services/driveOrigin';
+import {
+	DRIVE_PUBLICATION_ATTEMPT_MS,
+	DrivePublicationFailure,
+	prepareAndUpload,
+	recordDrivePublicationFailure,
+	verifyAndBind,
+	type DrivePublicationDeps,
+	type DrivePublicationErrorCode,
+	type DrivePublicationJobRef,
+	type PublishDriveZipPayload
+} from '../services/drivePublication';
+
+/** Retries of each step. The final attempt is `limit + 1`. */
+const PUBLISH_STEP_RETRY_LIMIT = 2;
+const PUBLISH_STEP_FINAL_ATTEMPT = PUBLISH_STEP_RETRY_LIMIT + 1;
+const PUBLISH_STEP_RETRY_DELAY_MS = 30 * 1000;
+const PUBLISH_STEP_BACKOFF = 'exponential' as const;
+
+/**
+ * The prepare step's timeout exceeds its absolute container deadline (25 min), so the
+ * deadline ends the attempt first and its failure is recorded.
+ */
+export const PUBLISH_PREPARE_STEP_TIMEOUT_MS = DRIVE_PUBLICATION_ATTEMPT_MS + 5 * 60 * 1000;
+/** Every step has a 30-minute limit. */
+export const PUBLISH_VERIFY_STEP_TIMEOUT_MS = 30 * 60 * 1000;
+
+const retries = {
+	limit: PUBLISH_STEP_RETRY_LIMIT,
+	delay: PUBLISH_STEP_RETRY_DELAY_MS,
+	backoff: PUBLISH_STEP_BACKOFF
+} as const;
+
+export const PUBLISH_PREPARE_STEP_CONFIG = {
+	retries,
+	timeout: PUBLISH_PREPARE_STEP_TIMEOUT_MS
+} as const;
+
+export const PUBLISH_VERIFY_STEP_CONFIG = {
+	retries,
+	timeout: PUBLISH_VERIFY_STEP_TIMEOUT_MS
+} as const;
+
+/** The final record of a job whose step timed out or ran out of retries. */
+export const PUBLISH_RECORD_STEP_CONFIG = { retries } as const;
+
+/** Workflow input: the job identity and nothing else. Tokens and file lists never enter the payload. */
+export const publishDriveZipPayloadSchema = z.object({
+	jobId: z.string().min(1),
+	simfileId: z.number().int().nonnegative(),
+	userId: z.string().min(1)
+});
+
+/** Thrown inside a step when the job no longer holds its row. It stops the Workflow without a record. */
+const JOB_NOT_ACTIVE = 'JOB_NOT_ACTIVE';
+
+export type PublishDriveZipResult =
+	| { status: 'published' }
+	| { status: 'failed'; errorCode: DrivePublicationErrorCode | 'INTERNAL_ERROR' }
+	/** The row belongs to another job or is gone. Nothing was recorded. */
+	| { status: 'stopped' };
+
+/**
+ * Records a job failure. A D1 error message includes its bound parameters, which can hold
+ * credentials, so a failed write is rethrown as its code only.
+ */
+const recordFailure = async (
+	env: Env,
+	ref: DrivePublicationJobRef,
+	code: DrivePublicationErrorCode,
+	paths: readonly string[] = []
+): Promise<boolean> => {
+	try {
+		return await recordDrivePublicationFailure(env, ref, { code, paths });
+	} catch {
+		throw new Error(code);
+	}
+};
+
+/**
+ * Runs one step body. A permanent failure, or any failure on the final attempt,
+ * records the job failure (bounded paths) and stops the Workflow. A retryable or
+ * unclassified failure before the final attempt is rethrown so the step retries.
+ * The Workflow stores each thrown error's message, so only the code is thrown.
+ */
+const guardStep = async <T>(
+	env: Env,
+	ref: DrivePublicationJobRef,
+	attempt: number,
+	body: () => Promise<T>
+): Promise<T> => {
+	try {
+		return await body();
+	} catch (error) {
+		if (error instanceof DrivePublicationFailure && error.code === JOB_NOT_ACTIVE) {
+			throw new NonRetryableError(JOB_NOT_ACTIVE);
+		}
+		const failureCode: DrivePublicationErrorCode =
+			error instanceof DrivePublicationFailure ? error.code : 'INTERNAL_ERROR';
+		// An unclassified error (a D1 or network failure) may clear on a later attempt, so it is
+		// retried like a transient code and recorded only on the last one.
+		const retryable = error instanceof DrivePublicationFailure ? error.retryable : true;
+		if (retryable && attempt < PUBLISH_STEP_FINAL_ATTEMPT) throw new Error(failureCode);
+		// Only the error name is logged: a message, token or response body must never reach the logs.
+		if (!(error instanceof DrivePublicationFailure)) {
+			console.error(
+				'Drive ZIP publication failed with an unclassified error',
+				error instanceof Error ? error.name : ''
+			);
+		}
+		await recordFailure(
+			env,
+			ref,
+			failureCode,
+			error instanceof DrivePublicationFailure ? error.paths : []
+		);
+		throw new NonRetryableError(failureCode);
+	}
+};
+
+/** Dependencies of one run: the container for this song, the Drive fetch, and the clock. */
+const dependenciesFor = (env: Env, simfileId: number): DrivePublicationDeps => {
+	if (!env.DRIVE_ZIP_PUBLISHER) {
+		throw new DrivePublicationFailure('CONTAINER_UNAVAILABLE');
+	}
+	return {
+		env,
+		fetchImpl: driveFetchFor(env),
+		container: createDriveZipContainerClient(env.DRIVE_ZIP_PUBLISHER, simfileId),
+		now: () => Date.now(),
+		newAttemptId: () => crypto.randomUUID()
+	};
+};
+
+/**
+ * Publishes a song's archive: prepare and upload, then verify and bind. Each step is
+ * durable, and the container's work directory is removed in the prepare step's
+ * `finally`. A lost Workflow instance is marked JOB_LOST by the API reconciliation.
+ */
+export class PublishDriveZipWorkflow extends WorkflowEntrypoint<Env, PublishDriveZipPayload> {
+	async run(
+		event: WorkflowEvent<PublishDriveZipPayload>,
+		step: WorkflowStep
+	): Promise<PublishDriveZipResult> {
+		const payload = publishDriveZipPayloadSchema.parse(event.payload);
+		const ref: DrivePublicationJobRef = {
+			jobId: payload.jobId,
+			simfileId: payload.simfileId,
+			userId: payload.userId
+		};
+		try {
+			await step.do('prepare and upload', PUBLISH_PREPARE_STEP_CONFIG, async (ctx) =>
+				guardStep(this.env, ref, ctx.attempt, () =>
+					prepareAndUpload(dependenciesFor(this.env, ref.simfileId), ref)
+				)
+			);
+			await step.do('verify and bind', PUBLISH_VERIFY_STEP_CONFIG, async (ctx) =>
+				guardStep(this.env, ref, ctx.attempt, () =>
+					verifyAndBind(dependenciesFor(this.env, ref.simfileId), ref)
+				)
+			);
+			return { status: 'published' };
+		} catch (error) {
+			// A step that already recorded its failure reaches here as NonRetryableError.
+			if (error instanceof NonRetryableError) {
+				return error.message === JOB_NOT_ACTIVE
+					? { status: 'stopped' }
+					: { status: 'failed', errorCode: error.message as DrivePublicationErrorCode };
+			}
+			// A step that timed out, or whose retries ran out, never reached its own record.
+			// It is recorded here, from a step of its own, with the code only.
+			const recorded = await step.do('record failure', PUBLISH_RECORD_STEP_CONFIG, () =>
+				recordFailure(this.env, ref, 'INTERNAL_ERROR')
+			);
+			return recorded
+				? { status: 'failed', errorCode: 'INTERNAL_ERROR' }
+				: { status: 'stopped' };
+		}
+	}
+}

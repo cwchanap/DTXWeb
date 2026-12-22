@@ -388,11 +388,12 @@ const resolveDriveToken = async (
 	env: Env,
 	userId: string,
 	row: GoogleAccountRow,
-	deps: DriveTokenDeps
+	deps: DriveTokenDeps,
+	minTokenLifetimeMs: number
 ): Promise<TokenResolution> => {
 	const expired =
 		row.accessTokenExpiresAt !== null &&
-		row.accessTokenExpiresAt.getTime() - Date.now() < 5_000;
+		row.accessTokenExpiresAt.getTime() - Date.now() < minTokenLifetimeMs;
 	if (!row.accessToken || expired) return attemptDirectRefresh(env, row, deps);
 	try {
 		const accessToken = await decryptOAuthToken(row.accessToken, tokenContext(env));
@@ -436,6 +437,18 @@ export type DriveRunResult<T> =
 	| { kind: 'setup-required' }
 	| { kind: 'unavailable' };
 
+export type DriveRunOptions = {
+	/**
+	 * Minimum time the cached access token must still have. A token that
+	 * expires sooner is refreshed first through the existing direct path.
+	 * Never lower than the built-in five-second margin.
+	 */
+	minTokenLifetimeMs?: number;
+};
+
+/** Built-in margin: a cached token within five seconds of expiry is refreshed. */
+const DEFAULT_MIN_TOKEN_LIFETIME_MS = 5_000;
+
 /**
  * Runs one narrow Drive operation through the trusted token path:
  * selects the owner's row, resolves a token, executes the operation, and
@@ -450,7 +463,8 @@ export const runWithDriveToken = async <T>(
 	userId: string,
 	accountId: string | undefined,
 	deps: DriveTokenDeps,
-	operation: (accessToken: string) => Promise<DriveOpResult<T>>
+	operation: (accessToken: string) => Promise<DriveOpResult<T>>,
+	options: DriveRunOptions = {}
 ): Promise<DriveRunResult<T>> => {
 	const row = await selectOwnedGoogleAccount(env, userId, accountId);
 	if (!row) return { kind: 'setup-required' };
@@ -466,7 +480,11 @@ export const runWithDriveToken = async <T>(
 			hasRefreshToken: refreshOk
 		};
 	}
-	const resolution = await resolveDriveToken(env, userId, row, deps);
+	const minTokenLifetimeMs = Math.max(
+		DEFAULT_MIN_TOKEN_LIFETIME_MS,
+		options.minTokenLifetimeMs ?? 0
+	);
+	const resolution = await resolveDriveToken(env, userId, row, deps, minTokenLifetimeMs);
 	if (resolution.kind === 'unexpected-scopes') {
 		return {
 			kind: 'reconnect-required',

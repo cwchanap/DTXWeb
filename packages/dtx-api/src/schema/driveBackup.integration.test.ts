@@ -2246,3 +2246,64 @@ describe('createDrivePickerToken', () => {
 		expect(result.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
 	});
 });
+
+describe('relink and unlink while a Drive publication is running', () => {
+	const holdPublication = async (simfileId: number): Promise<void> => {
+		await db
+			.prepare(
+				`INSERT INTO drive_publications (simfile_id, job_id, user_id, status, google_account_row_id,
+				   backup_root_folder_id, source_folder_id, destination_folder_id, make_visible, updated_at)
+				 VALUES (?, 'job-held', ?, 'UPLOADING', ?, 'root-1', 'song-1', 'share-1', 0, '2026-06-01T00:00:00.000Z')`
+			)
+			.bind(simfileId, OWNER_ID, OWNER_ROW)
+			.run();
+	};
+
+	it('refuses unlink with CONFLICT and leaves the source linked', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		await holdPublication(linkedSongId);
+
+		const result = await unlinkFolder(ctxFor(OWNER_ID), linkedSongId);
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect((await simfileDbRow(linkedSongId)).google_drive_source_folder_id).toBe('song-1');
+	});
+
+	it('refuses a replacing relink with CONFLICT and keeps the current source', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		await holdPublication(linkedSongId);
+
+		const result = await linkFolder(ctxFor(OWNER_ID), linkedSongId, 'dup-nfd', true);
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect((await simfileDbRow(linkedSongId)).google_drive_source_folder_id).toBe('song-1');
+	});
+
+	it('marks a lost job first, so unlink proceeds once its Workflow has errored', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		await holdPublication(linkedSongId);
+		const liveEnv = env;
+		env = {
+			...liveEnv,
+			PUBLISH_DRIVE_ZIP_WORKFLOW: {
+				get: async () => ({ status: async () => ({ status: 'errored' }) })
+			} as unknown as Env['PUBLISH_DRIVE_ZIP_WORKFLOW']
+		};
+		try {
+			const result = await unlinkFolder(ctxFor(OWNER_ID), linkedSongId);
+
+			expect(result.errors).toBeUndefined();
+			expect((await simfileDbRow(linkedSongId)).google_drive_source_folder_id).toBeNull();
+			expect(
+				await db
+					.prepare(
+						'SELECT status, error_code FROM drive_publications WHERE simfile_id = ?'
+					)
+					.bind(linkedSongId)
+					.first()
+			).toEqual({ status: 'FAILED', error_code: 'JOB_LOST' });
+		} finally {
+			env = liveEnv;
+		}
+	});
+});

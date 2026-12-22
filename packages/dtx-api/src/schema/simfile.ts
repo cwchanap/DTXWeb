@@ -8,6 +8,7 @@ import {
 	updateSimfile,
 	updateSimfileDriveFile,
 	deleteSimfile,
+	hasActiveDrivePublication,
 	listUserChartScores,
 	type SimfileObjectRow,
 	type SimfileUpdate,
@@ -17,6 +18,7 @@ import { builder } from './builder';
 import { ChartScoreRef } from './score';
 import { toPublicR2Url } from '../lib/r2Files';
 import { createSimfileWithDtx } from '../services/createSimfile';
+import { reconcileDrivePublicationJob } from '../services/drivePublication';
 import type { Ctx } from '../context';
 
 // --- enums ---
@@ -843,6 +845,14 @@ builder.mutationField('deleteSimfile', (t) =>
 			if (existing.userId !== ctx.user!.id) {
 				throw new GraphQLError('Forbidden', { extensions: { code: 'FORBIDDEN' } });
 			}
+			// A publication whose Workflow was lost releases the song first. A running one holds it:
+			// refuse before any R2 work. The guarded D1 batch below repeats this check against races.
+			await reconcileDrivePublicationJob(ctx.env, numeric);
+			if (await hasActiveDrivePublication(ctx.db, numeric)) {
+				throw new GraphQLError('A Drive publication is running for this song', {
+					extensions: { code: 'CONFLICT' }
+				});
+			}
 
 			// Port of dtx-web's cursor-paginated R2 list+delete.
 			// Hard cap iterations so a misbehaving R2 (or test mock) can't loop us
@@ -898,10 +908,30 @@ builder.mutationField('deleteSimfile', (t) =>
 				}
 			}
 
-			// Phase 2: delete collected keys in bounded chunks to avoid exhausting
-			// Worker memory or R2 subrequest concurrency. Log failures but always
-			// remove the DB row — a simfile with missing backing files is worse
-			// than a clean delete.
+			// Phase 2: the guarded D1 batch runs first. A batch refused by a publication
+			// that started after the check above throws here, so no R2 object is touched.
+			try {
+				await deleteSimfile(ctx.db, numeric);
+			} catch (err) {
+				if (err instanceof Error && err.message.includes('not found')) {
+					throw new GraphQLError('Simfile not found', {
+						extensions: { code: 'NOT_FOUND' }
+					});
+				}
+				if (err instanceof Error && err.message.includes('publication is active')) {
+					throw new GraphQLError('A Drive publication is running for this song', {
+						extensions: { code: 'CONFLICT' }
+					});
+				}
+				throw err;
+			}
+			ctx.inventoryLoader.clear(numeric);
+			ctx.inventoryExistenceLoader.clear(numeric);
+			ctx.chartLoader.clear(numeric);
+
+			// Phase 3: delete collected keys in bounded chunks to avoid exhausting
+			// Worker memory or R2 subrequest concurrency. Failures are logged and
+			// reported as a partial deletion; the database rows are already gone.
 			const DELETE_CHUNK_SIZE = 50;
 			const allFailures: string[] = [];
 			for (let i = 0; i < allKeys.length; i += DELETE_CHUNK_SIZE) {
@@ -918,20 +948,6 @@ builder.mutationField('deleteSimfile', (t) =>
 					failedKeys: allFailures
 				});
 			}
-
-			try {
-				await deleteSimfile(ctx.db, numeric);
-			} catch (err) {
-				if (err instanceof Error && err.message.includes('not found')) {
-					throw new GraphQLError('Simfile not found', {
-						extensions: { code: 'NOT_FOUND' }
-					});
-				}
-				throw err;
-			}
-			ctx.inventoryLoader.clear(numeric);
-			ctx.inventoryExistenceLoader.clear(numeric);
-			ctx.chartLoader.clear(numeric);
 
 			return {
 				id: String(numeric),

@@ -25,7 +25,8 @@ import {
 	hasDriveFileScope,
 	isPublishingAllowed,
 	parseStoredScopes,
-	probeDriveGrant
+	probeDriveGrant,
+	runWithDriveToken
 } from './driveToken';
 import { resetGoogleCredentials } from '../scripts/resetGoogleCredentials';
 import worker from '../index';
@@ -1325,5 +1326,74 @@ describe('Task 0 dummy-provider OAuth slice (real D1 + adapter)', () => {
 			hasRefreshToken: false,
 			hasUsableAccessToken: false
 		});
+	});
+});
+
+describe('runWithDriveToken minimum token lifetime (real D1)', () => {
+	const readAccessToken = (minTokenLifetimeMs?: number) =>
+		runWithDriveToken(
+			env,
+			OWNER_ID,
+			undefined,
+			{},
+			async (accessToken) => ({ kind: 'ok', value: accessToken }),
+			minTokenLifetimeMs === undefined ? {} : { minTokenLifetimeMs }
+		);
+
+	/** Links the owner, then sets the cached token to expire `msFromNow` ahead. */
+	const linkWithTokenExpiringIn = async (msFromNow: number): Promise<void> => {
+		const cookie = await signIn(OWNER_EMAIL);
+		await linkGoogleWithDriveScope(cookie);
+		const row = await googleRow(OWNER_ID);
+		await db
+			.prepare('UPDATE account SET access_token_expires_at = ? WHERE id = ?')
+			.bind(Date.now() + msFromNow, row!.id)
+			.run();
+		tokenResponse = { access_token: DUMMY_ACCESS_2, token_type: 'Bearer', expires_in: 3600 };
+	};
+
+	it('refreshes a cached token that expires inside the requested lifetime', async () => {
+		await linkWithTokenExpiringIn(60_000);
+		const callsBefore = tokenEndpointCalls;
+
+		await expect(readAccessToken(5 * 60_000)).resolves.toEqual({
+			kind: 'ok',
+			value: DUMMY_ACCESS_2,
+			grantSnapshot: expect.objectContaining({ userId: OWNER_ID })
+		});
+		expect(tokenEndpointCalls).toBe(callsBefore + 1);
+	});
+
+	it('keeps a cached token that outlives the requested lifetime without a refresh', async () => {
+		await linkWithTokenExpiringIn(30 * 60_000);
+		const callsBefore = tokenEndpointCalls;
+
+		await expect(readAccessToken(5 * 60_000)).resolves.toMatchObject({
+			kind: 'ok',
+			value: DUMMY_ACCESS
+		});
+		expect(tokenEndpointCalls).toBe(callsBefore);
+	});
+
+	it('keeps the built-in five-second margin when no lifetime is requested', async () => {
+		await linkWithTokenExpiringIn(60_000);
+		const callsBefore = tokenEndpointCalls;
+
+		await expect(readAccessToken()).resolves.toMatchObject({
+			kind: 'ok',
+			value: DUMMY_ACCESS
+		});
+		expect(tokenEndpointCalls).toBe(callsBefore);
+	});
+
+	it('never lowers the five-second margin for a smaller requested lifetime', async () => {
+		await linkWithTokenExpiringIn(4_000);
+		const callsBefore = tokenEndpointCalls;
+
+		await expect(readAccessToken(1_000)).resolves.toMatchObject({
+			kind: 'ok',
+			value: DUMMY_ACCESS_2
+		});
+		expect(tokenEndpointCalls).toBe(callsBefore + 1);
 	});
 });

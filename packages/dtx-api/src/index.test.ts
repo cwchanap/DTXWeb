@@ -774,6 +774,11 @@ describe('wrangler BGM Workflow names', () => {
 				name: 'dtx-api-bgm-m4a',
 				binding: 'BGM_M4A_WORKFLOW',
 				class_name: 'GenerateBgmM4aWorkflow'
+			},
+			{
+				name: 'dtx-api-publish-drive-zip',
+				binding: 'PUBLISH_DRIVE_ZIP_WORKFLOW',
+				class_name: 'PublishDriveZipWorkflow'
 			}
 		]);
 		expect(wrangler.env['pre-prod'].workflows).toEqual([
@@ -781,6 +786,11 @@ describe('wrangler BGM Workflow names', () => {
 				name: 'dtx-api-bgm-m4a-preprod',
 				binding: 'BGM_M4A_WORKFLOW',
 				class_name: 'GenerateBgmM4aWorkflow'
+			},
+			{
+				name: 'dtx-api-publish-drive-zip-preprod',
+				binding: 'PUBLISH_DRIVE_ZIP_WORKFLOW',
+				class_name: 'PublishDriveZipWorkflow'
 			}
 		]);
 		expect(wrangler.env['pre-prod'].workflows?.[0]?.name).not.toBe(wrangler.workflows[0].name);

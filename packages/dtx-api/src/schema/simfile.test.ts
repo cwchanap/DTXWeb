@@ -3,6 +3,11 @@ import type { R2Bucket } from '@cloudflare/workers-types';
 import type { Ctx } from '../context';
 import { makeEnv, makeCtx, runQuery } from './simfileTestHarness';
 
+vi.mock('../services/drivePublication', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../services/drivePublication')>();
+	return { ...actual, reconcileDrivePublicationJob: vi.fn() };
+});
+
 vi.mock('../db/queries', async () => {
 	const actual = await vi.importActual<typeof import('../db/queries')>('../db/queries');
 	return {
@@ -17,6 +22,7 @@ vi.mock('../db/queries', async () => {
 		updateSimfile: vi.fn(),
 		updateSimfileDriveFile: vi.fn(),
 		deleteSimfile: vi.fn(),
+		hasActiveDrivePublication: vi.fn(),
 		listSimfileObjects: vi.fn(),
 		listSimfileContentExistence: vi.fn(),
 		listChartsWithObjects: vi.fn(),
@@ -1673,14 +1679,91 @@ const makeR2ListFailure = (): R2Bucket => {
 	return { list: listMock, delete: deleteMock } as unknown as R2Bucket;
 };
 
-const { deleteSimfile } = await import('../db/queries');
+const { deleteSimfile, hasActiveDrivePublication } = await import('../db/queries');
 const mockedDelete = vi.mocked(deleteSimfile);
+const mockedHasActivePublication = vi.mocked(hasActiveDrivePublication);
+const { reconcileDrivePublicationJob } = await import('../services/drivePublication');
+const mockedReconcile = vi.mocked(reconcileDrivePublicationJob);
 
 describe('Mutation.deleteSimfile', () => {
 	beforeEach(() => {
 		mockedDelete.mockReset();
 		mockedGetOwner.mockReset();
 		mockedGetSimfile.mockReset();
+		mockedHasActivePublication.mockReset();
+		mockedHasActivePublication.mockResolvedValue(false);
+		mockedReconcile.mockReset();
+		mockedReconcile.mockResolvedValue('idle');
+	});
+
+	it('reconciles a lost publication before refusing, and deletes once it is marked lost', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue({ id: 42, userId: 'u1' } as never);
+		mockedHasActivePublication.mockResolvedValue(true);
+		mockedReconcile.mockImplementation(async () => {
+			mockedHasActivePublication.mockResolvedValue(false);
+			return 'lost';
+		});
+		const r2 = makeR2([]);
+
+		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'], r2 }), {
+			query: 'mutation { deleteSimfile(id: "42") { id deleted } }'
+		});
+
+		expect(result.errors).toBeUndefined();
+		expect(mockedReconcile.mock.invocationCallOrder[0]).toBeLessThan(
+			mockedHasActivePublication.mock.invocationCallOrder[0]
+		);
+		expect(mockedDelete).toHaveBeenCalledWith(expect.anything(), 42);
+	});
+
+	it('refuses with CONFLICT before any R2 work while a publication runs', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue({ id: 42, userId: 'u1' } as never);
+		mockedHasActivePublication.mockResolvedValue(true);
+		const r2 = makeR2([{ key: '42/a.dtx' }]);
+
+		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'], r2 }), {
+			query: 'mutation { deleteSimfile(id: "42") { id deleted } }'
+		});
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect(mockedDelete).not.toHaveBeenCalled();
+		expect(r2.list).not.toHaveBeenCalled();
+		expect(r2.delete).not.toHaveBeenCalled();
+	});
+
+	it('refuses a publication that starts after the check, and deletes no R2 object', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue({ id: 42, userId: 'u1' } as never);
+		mockedDelete.mockRejectedValue(new Error('Simfile publication is active'));
+		const r2 = makeR2([{ key: '42/a.dtx' }]);
+
+		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'], r2 }), {
+			query: 'mutation { deleteSimfile(id: "42") { id deleted } }'
+		});
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect(r2.delete).not.toHaveBeenCalled();
+	});
+
+	it('deletes the D1 rows before any R2 object', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue({ id: 42, userId: 'u1' } as never);
+		const order: string[] = [];
+		mockedDelete.mockImplementation(async () => {
+			order.push('d1');
+		});
+		const r2 = makeR2([{ key: '42/a.dtx' }, { key: '42/b.dtx' }]);
+		vi.mocked(r2.delete).mockImplementation(async () => {
+			order.push('r2');
+		});
+
+		await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'], r2 }), {
+			query: 'mutation { deleteSimfile(id: "42") { id deleted } }'
+		});
+
+		expect(order).toEqual(['d1', 'r2', 'r2']);
 	});
 
 	it('rejects anonymous (FORBIDDEN via owner scope)', async () => {

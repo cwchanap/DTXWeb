@@ -67,6 +67,7 @@ export type SongManifestErrorCode =
 	| 'CHART_TEXT_TOO_LARGE'
 	| 'CHART_ENCODING_UNSUPPORTED'
 	| 'INVALID_REFERENCE'
+	| 'NO_CHART_FILES'
 	| 'CATALOG_MISMATCH';
 
 export type SongManifestFile = {
@@ -450,6 +451,8 @@ export const buildSongManifest = async ({
 	}
 
 	if (invalidReferences.size > 0) return failed('INVALID_REFERENCE', [...invalidReferences]);
+	// A song needs at least one chart. A folder with none is not a song, whatever the catalog says.
+	if (charts.size === 0) return failed('NO_CHART_FILES', []);
 
 	const included = new Map<string, SourceFile>();
 	for (const file of [...allowed, ...referencedFiles.values()]) included.set(file.id, file);

@@ -11,6 +11,7 @@ import type { Env } from './env';
 export { BgmTranscoderContainer } from './containers/bgmTranscoder';
 export { DriveZipPublisherContainer } from './containers/driveZipPublisher';
 export { GenerateBgmM4aWorkflow } from './workflows/generateBgmM4a';
+export { PublishDriveZipWorkflow } from './workflows/publishDriveZip';
 
 const setDefPattern = /^\/simfiles\/([^/]+)\/set\.def$/;
 // Local-only R2 passthrough. `toPublicR2Url` encodes each path segment, so the

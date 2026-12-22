@@ -700,3 +700,128 @@ export const listDriveTree = async (
 	}
 	return { kind: 'ok', value: entries };
 };
+
+/** Archive metadata the publication job reads before and after a write. */
+export type DriveArchiveFile = {
+	id: string;
+	name: string;
+	mimeType: string;
+	trashed: boolean;
+	parents: string[];
+	/** Drive's MD5 of the stored bytes, or null for a folder or Google-native file. */
+	md5: string | null;
+	size: number | null;
+	/** True when this app created the file or the user picked it (drive.file). */
+	isAppAuthorized: boolean;
+};
+
+/**
+ * One file's metadata for the publication job. A 404 is `null`, meaning the
+ * file does not exist for this account, which is different from a transient
+ * failure: a reserved ID that is absent still needs to be created.
+ */
+export const getDriveArchiveFile = async (
+	accessToken: string,
+	fileId: string,
+	fetchImpl: DriveFetch = fetch
+): Promise<DriveOpResult<DriveArchiveFile | null>> => {
+	const params = new URLSearchParams({
+		fields: 'id,name,mimeType,trashed,parents,md5Checksum,size,isAppAuthorized'
+	});
+	let response: Response;
+	try {
+		response = await fetchImpl(
+			`${DRIVE_FILES_URL}/${encodeURIComponent(fileId)}?${params.toString()}`,
+			{ headers: { Authorization: `Bearer ${accessToken}` } }
+		);
+	} catch {
+		return { kind: 'unavailable' };
+	}
+	if (response.status === 404) return { kind: 'ok', value: null };
+	const classification = await classifyErrorResponse(response);
+	if (classification !== 'ok') return { kind: classification };
+	const body = (await response.json().catch(() => null)) as {
+		id?: unknown;
+		name?: unknown;
+		mimeType?: unknown;
+		trashed?: unknown;
+		parents?: unknown;
+		md5Checksum?: unknown;
+		size?: unknown;
+		isAppAuthorized?: unknown;
+	} | null;
+	if (!body || typeof body.id !== 'string' || body.id !== fileId) {
+		return { kind: 'unavailable' };
+	}
+	return {
+		kind: 'ok',
+		value: {
+			id: body.id,
+			name: typeof body.name === 'string' ? body.name : '',
+			mimeType: typeof body.mimeType === 'string' ? body.mimeType : '',
+			trashed: body.trashed === true,
+			parents: Array.isArray(body.parents)
+				? body.parents.filter((parent): parent is string => typeof parent === 'string')
+				: [],
+			md5: typeof body.md5Checksum === 'string' ? body.md5Checksum : null,
+			size:
+				typeof body.size === 'string' && /^\d+$/.test(body.size) ? Number(body.size) : null,
+			isAppAuthorized: body.isAppAuthorized === true
+		}
+	};
+};
+
+const GENERATED_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * Reserves one file ID from Drive before the first create, so the ID can be saved
+ * on the publication row before any bytes are sent. Only generates an ID; it
+ * creates nothing.
+ */
+export const generateDriveFileId = async (
+	accessToken: string,
+	fetchImpl: DriveFetch = fetch
+): Promise<DriveOpResult<string>> => {
+	const params = new URLSearchParams({ count: '1', space: 'drive' });
+	let response: Response;
+	try {
+		response = await fetchImpl(`${DRIVE_FILES_URL}/generateIds?${params.toString()}`, {
+			headers: { Authorization: `Bearer ${accessToken}` }
+		});
+	} catch {
+		return { kind: 'unavailable' };
+	}
+	const classification = await classifyErrorResponse(response);
+	if (classification !== 'ok') return { kind: classification };
+	const body = (await response.json().catch(() => null)) as { ids?: unknown } | null;
+	const id = Array.isArray(body?.ids) ? body.ids[0] : undefined;
+	if (typeof id !== 'string' || !GENERATED_ID_PATTERN.test(id)) {
+		return { kind: 'unavailable' };
+	}
+	return { kind: 'ok', value: id };
+};
+
+/** The bytes of one Drive file, for the chart reads of the song manifest. */
+export const downloadDriveFileBytes = async (
+	accessToken: string,
+	fileId: string,
+	fetchImpl: DriveFetch = fetch
+): Promise<DriveOpResult<ArrayBuffer>> => {
+	const params = new URLSearchParams({ alt: 'media' });
+	let response: Response;
+	try {
+		response = await fetchImpl(
+			`${DRIVE_FILES_URL}/${encodeURIComponent(fileId)}?${params.toString()}`,
+			{ headers: { Authorization: `Bearer ${accessToken}` } }
+		);
+	} catch {
+		return { kind: 'unavailable' };
+	}
+	const classification = await classifyErrorResponse(response);
+	if (classification !== 'ok') return { kind: classification };
+	try {
+		return { kind: 'ok', value: await response.arrayBuffer() };
+	} catch {
+		return { kind: 'unavailable' };
+	}
+};

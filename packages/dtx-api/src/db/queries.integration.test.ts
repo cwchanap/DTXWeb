@@ -139,6 +139,7 @@ const resetSchema = async () => {
 			'simfile_objects',
 			'user_profiles',
 			'drive_backup_settings',
+			'drive_publications',
 			'simfiles',
 			'device_code',
 			'rate_limit',
@@ -203,7 +204,7 @@ const defaultChartScoreFields = {
 };
 
 describe('Google Drive file migration and owner-constrained update (real D1)', () => {
-	it('applies every numbered migration through 0010 once and starts the Drive ID as NULL', async () => {
+	it('applies every numbered migration through 0011 once and starts the Drive ID as NULL', async () => {
 		expect(MIGRATIONS.map((migration) => migration.fileName)).toEqual([
 			'0001_initial_schema.sql',
 			'0002_scores.sql',
@@ -214,7 +215,8 @@ describe('Google Drive file migration and owner-constrained update (real D1)', (
 			'0007_score_semantics.sql',
 			'0008_better_auth.sql',
 			'0009_simfile_inventory.sql',
-			'0010_drive_backup_linkage.sql'
+			'0010_drive_backup_linkage.sql',
+			'0011_drive_publications.sql'
 		]);
 
 		const row = await db

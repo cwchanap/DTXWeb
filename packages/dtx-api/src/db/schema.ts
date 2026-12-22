@@ -58,7 +58,58 @@ export const simfiles = sqliteTable(
 export const driveBackupSettings = sqliteTable('drive_backup_settings', {
 	userId: text('user_id').primaryKey(),
 	googleAccountRowId: text('google_account_row_id').notNull(),
-	backupRootFolderId: text('backup_root_folder_id').notNull()
+	backupRootFolderId: text('backup_root_folder_id').notNull(),
+	// Public destination for published ZIPs (HPA-1046). Cleared by the same
+	// statement that changes the account or root.
+	publishFolderId: text('publish_folder_id')
+});
+
+export const DRIVE_PUBLICATION_STATUSES = [
+	'PREPARING',
+	'UPLOADING',
+	'PUBLISHED',
+	'FAILED'
+] as const;
+
+/**
+ * Latest ZIP publication of each song (HPA-1046): the job state, the lock
+ * and the retry memory. One row per simfile, so a song has at most one
+ * active job. No tokens live here.
+ */
+export const drivePublications = sqliteTable('drive_publications', {
+	simfileId: integer('simfile_id')
+		.primaryKey()
+		.references(() => simfiles.id, { onDelete: 'cascade' }),
+	// Workflow instance ID and owner.
+	jobId: text('job_id').notNull(),
+	userId: text('user_id').notNull(),
+	status: text('status', { enum: DRIVE_PUBLICATION_STATUSES }).notNull(),
+	// Snapshot checked before upload and at bind.
+	googleAccountRowId: text('google_account_row_id').notNull(),
+	backupRootFolderId: text('backup_root_folder_id').notNull(),
+	sourceFolderId: text('source_folder_id').notNull(),
+	destinationFolderId: text('destination_folder_id').notNull(),
+	// Target the owner approved, compared null-safely before upload and at bind.
+	previousDriveFileId: text('previous_drive_file_id'),
+	previousDownloadUrl: text('previous_download_url'),
+	// Existing archive, or an ID reserved before the first create.
+	archiveFileId: text('archive_file_id'),
+	// Fingerprint and digest of the latest upload attempt, and digest of the
+	// last confirmed upload.
+	sourceFingerprint: text('source_fingerprint'),
+	pendingMd5: text('pending_md5'),
+	archiveMd5: text('archive_md5'),
+	/** Show the song when a first publication commits. */
+	makeVisible: integer('make_visible').$type<0 | 1>().notNull().default(0),
+	publishedAt: text('published_at'),
+	errorCode: text('error_code'),
+	errorPaths: text('error_paths'),
+	createdAt: text('created_at')
+		.notNull()
+		.default(sql`(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`),
+	updatedAt: text('updated_at')
+		.notNull()
+		.default(sql`(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))`)
 });
 
 export const dtxFiles = sqliteTable(

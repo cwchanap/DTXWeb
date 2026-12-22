@@ -15,8 +15,9 @@ export type AuthConfig = {
 	/**
 	 * Isolated-environment Drive consent gate (env
 	 * DRIVE_BACKUP_CONSENT_ENABLED). Gates which returned Drive scopes
-	 * the Google provider hook accepts: read-only only when on, none
-	 * when off. Defaults off (strictest) for callers without the env.
+	 * the Google provider hook accepts: read-only and drive.file when
+	 * on, none when off. Defaults off (strictest) for callers without
+	 * the env.
 	 */
 	driveBackupConsentEnabled?: boolean;
 	/**

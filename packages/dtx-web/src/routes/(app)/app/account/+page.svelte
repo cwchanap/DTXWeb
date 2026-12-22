@@ -7,11 +7,15 @@
 	import { authClient } from '$lib/auth/client';
 	import { safeAppRedirectPath, sanitizeGoogleAuthError } from '$lib/auth/google';
 	import {
+		createDrivePickerToken,
 		DriveBackupStatusValue,
+		DrivePublishStatus,
 		getDriveBackupStatus,
 		setDriveBackupRoot,
+		setDrivePublishFolder,
 		type DriveBackupStatusInfo
 	} from '$lib/api/driveBackup';
+	import { pickDriveFolder } from '$lib/services/googlePicker';
 
 	type ListAccountsResult = Awaited<ReturnType<typeof authClient.listAccounts>>;
 	type LinkedAccount = NonNullable<ListAccountsResult['data']>[number];
@@ -22,6 +26,11 @@
 	// are deployed and the one-time credential reset has been verified
 	// (see docs/superpowers/hpa-1191-drive-oauth-runbook.md).
 	const driveConsentEnabled = env.PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED === 'true';
+	const DRIVE_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+	const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+	// Folder selection needs a Picker API key and the Cloud project number.
+	const pickerApiKey = env.PUBLIC_GOOGLE_PICKER_API_KEY;
+	const cloudProjectNumber = env.PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER;
 
 	let { data } = $props();
 	let { user } = $derived(data);
@@ -63,6 +72,7 @@
 	let isCheckingDrive = $state(driveConsentEnabled);
 	let isConnecting = $state(false);
 	let isSavingRoot = $state(false);
+	let isChoosingFolder = $state(false);
 	let backupRootInput = $state('');
 	let error = $state('');
 	let message = $state('');
@@ -197,7 +207,11 @@
 				hasUsableAccessToken: false,
 				googleAccountRowId: null,
 				backupRootFolderId: null,
-				backupRootFolderName: null
+				backupRootFolderName: null,
+				hasDriveFileScope: false,
+				publishFolderId: null,
+				publishFolderName: null,
+				publishStatus: DrivePublishStatus.Unavailable
 			};
 			if (afterCallback && !callbackFailed) {
 				error =
@@ -257,6 +271,47 @@
 		}
 	};
 
+	const handleChoosePublishFolder = async (): Promise<void> => {
+		const accountId = rootAccountId;
+		if (!accountId || !pickerApiKey || !cloudProjectNumber || isChoosingFolder) return;
+		isChoosingFolder = true;
+		error = '';
+		message = '';
+		let folderId: string | null = null;
+		try {
+			// The Picker token is passed straight through, never kept.
+			folderId = await pickDriveFolder({
+				accessToken: await createDrivePickerToken(accountId),
+				apiKey: pickerApiKey,
+				appId: cloudProjectNumber
+			});
+			if (!folderId) return;
+			const saved = await setDrivePublishFolder(accountId, folderId);
+			// Same rules as a root save: ignore a result for an account
+			// that is no longer selected, and supersede older status loads.
+			if (rootAccountId !== accountId) {
+				void loadDriveStatus(false);
+				return;
+			}
+			driveStatusRequestSeq += 1;
+			isCheckingDrive = false;
+			statusInfo = saved;
+			message = 'Publish folder saved.';
+		} catch {
+			if (rootAccountId !== accountId) return;
+			if (folderId) {
+				error =
+					'The publish folder could not be saved. Choose a folder you can add files to, shared as "Anyone with the link", that is separate from the backup folder.';
+			} else {
+				error = 'Google Drive folder selection could not be opened. Please try again.';
+				// An expired or revoked grant shows up as Reconnect.
+				void loadDriveStatus(false);
+			}
+		} finally {
+			isChoosingFolder = false;
+		}
+	};
+
 	// Identity-only linking (original behavior): no Drive scope, no consent
 	// prompt, no login hint — available whenever no Google account is
 	// linked, independent of the Drive consent flag. The server allowlist
@@ -286,7 +341,8 @@
 		}
 	};
 
-	const handleEnableDriveBackup = async (): Promise<void> => {
+	// Publishing needs both scopes from one consent.
+	const requestDriveAccess = async (withPublishing: boolean): Promise<void> => {
 		if (!driveConsentEnabled) return;
 		isConnecting = true;
 		error = '';
@@ -321,7 +377,9 @@
 			const email = user?.email;
 			const { error: linkError } = await authClient.linkSocial({
 				provider: 'google',
-				scopes: ['https://www.googleapis.com/auth/drive.readonly'],
+				scopes: withPublishing
+					? [DRIVE_READONLY_SCOPE, DRIVE_FILE_SCOPE]
+					: [DRIVE_READONLY_SCOPE],
 				additionalParams: { prompt: 'consent' },
 				loginHint: typeof email === 'string' ? email : undefined,
 				// Carry the selected row id as a hint through the round trip
@@ -348,6 +406,22 @@
 			isConnecting = false;
 		}
 	};
+
+	// Reconnecting keeps publishing once it has been enabled. Only a loaded
+	// status that is not Unavailable and shows no drive.file and no
+	// destination may request readonly alone. An unknown status (not loaded,
+	// or the status request failed) requests both scopes, because a
+	// readonly-only consent would replace a stored drive.file grant.
+	const handleEnableDriveBackup = (): Promise<void> => {
+		const knownBackupOnly =
+			statusInfo !== null &&
+			statusInfo.status !== DriveBackupStatusValue.Unavailable &&
+			!statusInfo.hasDriveFileScope &&
+			!statusInfo.publishFolderId;
+		return requestDriveAccess(!knownBackupOnly);
+	};
+
+	const handleEnablePublishing = (): Promise<void> => requestDriveAccess(true);
 
 	onMount(() => {
 		let active = true;
@@ -574,7 +648,7 @@
 							<button
 								type="button"
 								onclick={handleEnableDriveBackup}
-								disabled={isConnecting}
+								disabled={isConnecting || isCheckingDrive}
 								class="connect-google-btn"
 							>
 								{isConnecting
@@ -588,6 +662,80 @@
 				</div>
 			{/if}
 		</div>
+
+		{#if driveConsentEnabled && !callbackFailed && statusInfo}
+			<div class="mt-6">
+				<h2 class="mb-4 text-xl font-semibold">Archive publishing</h2>
+				<div class="rounded-md border border-slate-700 bg-slate-900/80 p-4">
+					{#if statusInfo.publishStatus === DrivePublishStatus.SetupRequired}
+						<p class="text-sm text-slate-400">Set up Drive backup first.</p>
+					{:else if statusInfo.publishStatus === DrivePublishStatus.PermissionRequired}
+						<p class="mb-3 text-sm text-amber-300">
+							Publishing permission needed to upload song ZIPs to your Drive.
+						</p>
+						<button
+							type="button"
+							onclick={handleEnablePublishing}
+							disabled={isConnecting}
+							class="connect-google-btn"
+						>
+							Enable publishing
+						</button>
+					{:else if statusInfo.publishStatus === DrivePublishStatus.ReconnectRequired}
+						<p class="mb-3 text-sm text-amber-300">
+							Reconnect Google Drive to publish archives.
+						</p>
+						<button
+							type="button"
+							onclick={handleEnablePublishing}
+							disabled={isConnecting}
+							class="connect-google-btn"
+						>
+							Reconnect publishing access
+						</button>
+					{:else if statusInfo.publishStatus === DrivePublishStatus.FolderRequired || statusInfo.publishStatus === DrivePublishStatus.FolderInvalid || statusInfo.publishStatus === DrivePublishStatus.Ready}
+						{#if statusInfo.publishStatus === DrivePublishStatus.Ready}
+							<p class="text-sm text-emerald-300">
+								Publish folder: {statusInfo.publishFolderName ??
+									statusInfo.publishFolderId}
+							</p>
+						{:else if statusInfo.publishStatus === DrivePublishStatus.FolderInvalid}
+							<p class="text-sm text-amber-300">
+								Your publish folder can no longer be used. Choose another folder.
+							</p>
+						{:else}
+							<p class="text-sm text-slate-300">
+								Choose the public Drive folder for published song ZIPs.
+							</p>
+						{/if}
+						<p class="mt-1 mb-3 text-sm text-slate-400">
+							It must be shared as "Anyone with the link" and separate from your
+							backup folder.
+						</p>
+						{#if pickerApiKey && cloudProjectNumber}
+							<button
+								type="button"
+								onclick={handleChoosePublishFolder}
+								disabled={isChoosingFolder}
+								class="connect-google-btn"
+							>
+								{statusInfo.publishStatus === DrivePublishStatus.Ready
+									? 'Change folder'
+									: 'Choose folder'}
+							</button>
+						{:else}
+							<p class="text-sm text-slate-400">
+								Folder selection is not available in this environment.
+							</p>
+						{/if}
+					{:else}
+						<p class="text-sm text-slate-300">
+							Publishing status is unavailable. Please try again.
+						</p>
+					{/if}
+				</div>
+			</div>
+		{/if}
 	</div>
 </section>
 

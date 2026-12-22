@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+	checkSourceAncestry,
 	getDriveFolder,
+	isPubliclyReadable,
 	listAllDriveChildFolders,
 	parseDriveFolderIdOrUrl,
 	resolveBackupPaths,
 	validateDriveAccess,
+	validatePublishFolder,
 	type DriveChildLister,
 	type DriveFetch
 } from './driveBackup';
@@ -141,7 +144,9 @@ describe('getDriveFolder', () => {
 				name: 'My Folder',
 				mimeType: 'application/vnd.google-apps.folder',
 				trashed: false,
-				parents: ['root-1']
+				parents: ['root-1'],
+				isAppAuthorized: true,
+				capabilities: { canAddChildren: true }
 			});
 		};
 		await expect(getDriveFolder('token', 'folder 1', fetchImpl)).resolves.toEqual({
@@ -151,11 +156,15 @@ describe('getDriveFolder', () => {
 				name: 'My Folder',
 				mimeType: 'application/vnd.google-apps.folder',
 				trashed: false,
-				parents: ['root-1']
+				parents: ['root-1'],
+				isAppAuthorized: true,
+				canAddChildren: true
 			}
 		});
 		expect(captured).toContain('/files/folder%201?');
-		expect(new URL(captured).searchParams.get('fields')).toContain('parents');
+		expect(new URL(captured).searchParams.get('fields')).toBe(
+			'id,name,mimeType,trashed,parents,isAppAuthorized,capabilities(canAddChildren)'
+		);
 	});
 
 	it('classifies 404 as not-found and keeps auth vs transient distinct', async () => {
@@ -378,5 +387,177 @@ describe('resolveBackupPaths', () => {
 		await expect(resolveBackupPaths(failing, 'root', ['Artist One/Song One'])).rejects.toThrow(
 			'transport down'
 		);
+	});
+});
+
+// --- Publish destination and source checks (HPA-1046) ---
+
+type Entry = {
+	id: string;
+	name: string;
+	mimeType: string;
+	trashed: boolean;
+	parents?: string[];
+	isAppAuthorized?: boolean;
+	capabilities?: { canAddChildren?: boolean };
+};
+
+const folderEntry = (id: string, parents: string[], extra: Partial<Entry> = {}): Entry => ({
+	id,
+	name: `name-${id}`,
+	mimeType: 'application/vnd.google-apps.folder',
+	trashed: false,
+	parents,
+	isAppAuthorized: true,
+	capabilities: { canAddChildren: true },
+	...extra
+});
+
+const ANYONE_READER = { type: 'anyone', role: 'reader' };
+
+/** In-memory Drive: files by id, plus paginated permissions (one per page). */
+const driveWith = (entries: Entry[], permissions: Record<string, object[]> = {}): DriveFetch => {
+	const byId = new Map(entries.map((entry) => [entry.id, entry]));
+	return async (input) => {
+		const url = new URL(input);
+		const [, , , id, child] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+		const entry = byId.get(id);
+		if (!entry) return new Response('{}', { status: 404 });
+		if (child !== 'permissions') return Response.json(entry);
+		const all = permissions[id] ?? [];
+		const page = Number(url.searchParams.get('pageToken') ?? '0');
+		return Response.json({
+			permissions: all.slice(page, page + 1),
+			...(page + 1 < all.length ? { nextPageToken: String(page + 1) } : {})
+		});
+	};
+};
+
+describe('isPubliclyReadable', () => {
+	const check = (permissions: object[], maxPages?: number) =>
+		isPubliclyReadable(
+			'token',
+			'f',
+			driveWith([folderEntry('f', [])], { f: permissions }),
+			maxPages
+		);
+
+	it('follows pagination until it finds a plain anyone grant', async () => {
+		await expect(check([{ type: 'user', role: 'owner' }, ANYONE_READER])).resolves.toEqual({
+			kind: 'ok',
+			value: true
+		});
+	});
+
+	it.each(['reader', 'commenter', 'writer'])('accepts anyone as %s', async (role) => {
+		await expect(check([{ type: 'anyone', role }])).resolves.toEqual({
+			kind: 'ok',
+			value: true
+		});
+	});
+
+	it.each([
+		['no permissions', []],
+		['a user grant', [{ type: 'user', role: 'reader' }]],
+		['a domain grant', [{ type: 'domain', role: 'reader' }]],
+		['a publish-to-web grant', [{ type: 'anyone', role: 'publishedReader' }]],
+		['a metadata view grant', [{ type: 'anyone', role: 'reader', view: 'metadata' }]],
+		['a published view grant', [{ type: 'anyone', role: 'reader', view: 'published' }]]
+	])('is private with %s', async (_label, permissions) => {
+		await expect(check(permissions)).resolves.toEqual({ kind: 'ok', value: false });
+	});
+
+	it('reports an exhausted page cap as incomplete, never as private', async () => {
+		await expect(check([{ type: 'user', role: 'reader' }, ANYONE_READER], 1)).resolves.toEqual({
+			kind: 'incomplete'
+		});
+	});
+
+	it('keeps auth and transient failures distinct', async () => {
+		const unauthorized: DriveFetch = async () => new Response('{}', { status: 401 });
+		await expect(isPubliclyReadable('token', 'f', unauthorized)).resolves.toEqual({
+			kind: 'unauthorized'
+		});
+		const serverError: DriveFetch = async () => new Response('{}', { status: 503 });
+		await expect(isPubliclyReadable('token', 'f', serverError)).resolves.toEqual({
+			kind: 'unavailable'
+		});
+	});
+});
+
+describe('validatePublishFolder', () => {
+	// my-drive > parent > backup > artist, and my-drive > share > deeper
+	const tree = [
+		folderEntry('my-drive', []),
+		folderEntry('parent', ['my-drive']),
+		folderEntry('backup', ['parent']),
+		folderEntry('artist', ['backup']),
+		folderEntry('share', ['my-drive']),
+		folderEntry('private', ['my-drive']),
+		folderEntry('binned', ['my-drive'], { trashed: true }),
+		folderEntry('unpicked', ['my-drive'], { isAppAuthorized: false }),
+		folderEntry('read-only', ['my-drive'], { capabilities: { canAddChildren: false } }),
+		folderEntry('a-zip', ['my-drive'], { mimeType: 'application/zip' })
+	];
+	const publicIds = ['my-drive', 'parent', 'backup', 'artist', 'share', 'binned', 'unpicked'];
+	const drive = driveWith(tree, {
+		...Object.fromEntries(
+			[...publicIds, 'read-only', 'a-zip'].map((id) => [id, [ANYONE_READER]])
+		),
+		private: [{ type: 'user', role: 'owner' }]
+	});
+	const rejectionFor = async (folderId: string) => {
+		const result = await validatePublishFolder('token', folderId, 'backup', drive);
+		return result.kind === 'ok' ? result.value.rejection : result.kind;
+	};
+
+	it('accepts a public, writable, app-authorized folder outside the backup', async () => {
+		await expect(validatePublishFolder('token', 'share', 'backup', drive)).resolves.toEqual({
+			kind: 'ok',
+			value: { folderId: 'share', folderName: 'name-share', rejection: null }
+		});
+	});
+
+	it.each([
+		['backup', 'overlaps-backup'],
+		['parent', 'overlaps-backup'],
+		['my-drive', 'overlaps-backup'],
+		['artist', 'overlaps-backup'],
+		['private', 'not-public'],
+		['binned', 'trashed'],
+		['unpicked', 'not-authorized'],
+		['read-only', 'not-writable'],
+		['a-zip', 'not-folder'],
+		['missing', 'not-found']
+	])('rejects %s as %s', async (folderId, rejection) => {
+		await expect(rejectionFor(folderId)).resolves.toBe(rejection);
+	});
+
+	it('passes a Drive failure through instead of judging the folder', async () => {
+		const serverError: DriveFetch = async () => new Response('{}', { status: 503 });
+		await expect(
+			validatePublishFolder('token', 'share', 'backup', serverError)
+		).resolves.toEqual({ kind: 'unavailable' });
+	});
+});
+
+describe('checkSourceAncestry', () => {
+	const drive = driveWith([
+		folderEntry('root', []),
+		folderEntry('artist', ['root']),
+		folderEntry('song', ['artist']),
+		folderEntry('outside', [])
+	]);
+
+	it('is valid only for a folder strictly inside the root', async () => {
+		await expect(checkSourceAncestry('token', 'song', 'root', drive)).resolves.toEqual({
+			kind: 'ok',
+			value: { valid: true, folderName: 'name-song' }
+		});
+		for (const sourceId of ['root', 'outside']) {
+			await expect(
+				checkSourceAncestry('token', sourceId, 'root', drive)
+			).resolves.toMatchObject({ value: { valid: false } });
+		}
 	});
 });

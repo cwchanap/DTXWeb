@@ -7,6 +7,13 @@ import type { Env } from '../env';
 
 /** Incremental scope requested only by the explicit Enable/Reconnect action. */
 export const DRIVE_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+/** Requested together with read-only, to publish ZIPs into a picked folder. */
+export const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+/** The only Drive scopes this app may request, store or use. */
+export const ALLOWED_DRIVE_SCOPES: ReadonlySet<string> = new Set([
+	DRIVE_READONLY_SCOPE,
+	DRIVE_FILE_SCOPE
+]);
 
 export type DriveGrantStatus = 'ready' | 'setup-required' | 'reconnect-required' | 'unavailable';
 
@@ -85,22 +92,25 @@ export const parseStoredScopes = (scope: string | null | undefined): string[] =>
 export const hasDriveReadonlyScope = (scope: string | null | undefined): boolean =>
 	parseStoredScopes(scope).includes(DRIVE_READONLY_SCOPE);
 
+export const hasDriveFileScope = (scope: string | null | undefined): boolean =>
+	parseStoredScopes(scope).includes(DRIVE_FILE_SCOPE);
+
 const DRIVE_SCOPE_PREFIX = 'https://www.googleapis.com/auth/drive';
 
 /**
  * Drive scopes in an explicitly returned or stored scope list that this
- * app must never accept: any `auth/drive*` scope other than the
- * read-only one (and, when `allowReadonly` is false, the read-only
- * scope itself). Non-Drive scopes are ignored — providers may return
+ * app must never accept: any `auth/drive*` scope outside
+ * `ALLOWED_DRIVE_SCOPES` (and, when `consentEnabled` is false, every
+ * Drive scope). Non-Drive scopes are ignored — providers may return
  * unrelated OIDC scopes legitimately. Accepts BA's parsed string[]
  * form and the space/comma-joined string form used on Google token
- * responses and stored rows. Membership of `drive.readonly` alone is
+ * responses and stored rows. Membership of an allowed scope alone is
  * not a boundary: a token carrying a broader Drive grant must be
- * rejected even when read-only is also present.
+ * rejected even when the allowed scopes are also present.
  */
 export const findUnexpectedDriveScopes = (
 	returned: string[] | string | null | undefined,
-	allowReadonly: boolean
+	consentEnabled: boolean
 ): string[] => {
 	const tokens = (
 		Array.isArray(returned)
@@ -110,9 +120,21 @@ export const findUnexpectedDriveScopes = (
 	return tokens.filter(
 		(token) =>
 			token.startsWith(DRIVE_SCOPE_PREFIX) &&
-			(token !== DRIVE_READONLY_SCOPE || !allowReadonly)
+			(!consentEnabled || !ALLOWED_DRIVE_SCOPES.has(token))
 	);
 };
+
+/**
+ * Publishing is allowed on a grant that holds both Drive scopes and a
+ * refresh token, with no broader Drive grant.
+ */
+export const isPublishingAllowed = (
+	row: Pick<GoogleAccountRow, 'scope' | 'refreshToken'>
+): boolean =>
+	Boolean(row.refreshToken) &&
+	hasDriveReadonlyScope(row.scope) &&
+	hasDriveFileScope(row.scope) &&
+	findUnexpectedDriveScopes(row.scope, true).length === 0;
 
 /**
  * Selects the owner's existing Google account row (never a caller-supplied
@@ -219,10 +241,10 @@ const attemptDirectRefresh = async (
 			};
 			if (!data.access_token) return { kind: 'transient' };
 			// Effective-grant boundary: when Google explicitly returns the
-			// granted scope set on refresh, a broader Drive grant than the
-			// read-only scope this path exists for must never be persisted
-			// or used (stored scope metadata alone does not bound the
-			// refresh grant). An absent scope keeps the stored metadata.
+			// granted scope set on refresh, a Drive grant outside the
+			// allowed scopes must never be persisted or used (stored
+			// scope metadata alone does not bound the refresh grant). An
+			// absent scope keeps the stored metadata.
 			if (findUnexpectedDriveScopes(data.scope, true).length > 0) {
 				return { kind: 'unexpected-scopes' };
 			}
@@ -416,8 +438,8 @@ export const runWithDriveToken = async <T>(
 	const scopeOk = hasDriveReadonlyScope(row.scope);
 	const refreshOk = Boolean(row.refreshToken);
 	// Exclusion, not just membership: a stored scope carrying any broader
-	// Drive grant alongside (or instead of) read-only is not a usable
-	// read-only grant, whatever the metadata claims.
+	// Drive grant alongside (or instead of) the allowed scopes is not a
+	// usable grant, whatever the metadata claims.
 	if (!scopeOk || !refreshOk || findUnexpectedDriveScopes(row.scope, true).length > 0) {
 		return {
 			kind: 'reconnect-required',

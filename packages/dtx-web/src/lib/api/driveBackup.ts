@@ -1,14 +1,17 @@
 import {
+	CreateDrivePickerTokenDocument,
 	DriveBackupStatusDocument,
 	SetDriveBackupRootDocument,
+	SetDrivePublishFolderDocument,
 	type DriveBackupStatusQuery,
-	type SetDriveBackupRootMutation
+	type SetDriveBackupRootMutation,
+	type SetDrivePublishFolderMutation
 } from './generated/graphql';
 import { getClient, type ClientCtx } from './client';
 
 export type DriveBackupStatusInfo = DriveBackupStatusQuery['driveBackupStatus'];
 
-export { DriveBackupStatusValue } from './generated/graphql';
+export { DriveBackupStatusValue, DrivePublishStatus } from './generated/graphql';
 
 /**
  * Live-validated Drive backup grant/root status from the owner-only
@@ -40,4 +43,32 @@ export const setDriveBackupRoot = async (
 	const client = await getClient(ctx);
 	const result = await client.request(SetDriveBackupRootDocument, { accountId, folderIdOrUrl });
 	return result.setDriveBackupRoot;
+};
+
+/**
+ * Short-lived access token for one Google Picker session on an owned account
+ * with both Drive scopes. Cookie sessions only. Hand it to Picker and drop
+ * it: never store or log it.
+ */
+export const createDrivePickerToken = async (
+	accountId: string,
+	ctx?: ClientCtx
+): Promise<string> => {
+	const client = await getClient(ctx);
+	const result = await client.request(CreateDrivePickerTokenDocument, { accountId });
+	return result.createDrivePickerToken;
+};
+
+/**
+ * Saves the public folder that published ZIPs are uploaded into, after the
+ * server has checked it live.
+ */
+export const setDrivePublishFolder = async (
+	accountId: string,
+	folderId: string,
+	ctx?: ClientCtx
+): Promise<SetDrivePublishFolderMutation['setDrivePublishFolder']> => {
+	const client = await getClient(ctx);
+	const result = await client.request(SetDrivePublishFolderDocument, { accountId, folderId });
+	return result.setDrivePublishFolder;
 };

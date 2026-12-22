@@ -26,7 +26,15 @@ vi.mock('$app/navigation', () => ({
 
 const webEnvMock = vi.hoisted(() => ({
 	PUBLIC_DTX_API_URL: 'http://localhost:8787',
-	PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED: 'true'
+	PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED: 'true',
+	PUBLIC_GOOGLE_PICKER_API_KEY: 'picker-key',
+	PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER: '1234'
+}));
+
+const publishMock = vi.hoisted(() => ({
+	createToken: vi.fn(),
+	setFolder: vi.fn(),
+	pickFolder: vi.fn()
 }));
 
 const statusMock = vi.hoisted(() => ({
@@ -46,9 +54,21 @@ const statusMock = vi.hoisted(() => ({
 
 vi.mock('$env/dynamic/public', () => ({ env: webEnvMock }));
 vi.mock('$lib/auth/client', () => ({ authClient: authClientMock }));
+vi.mock('$lib/services/googlePicker', () => ({ pickDriveFolder: publishMock.pickFolder }));
 vi.mock('$lib/api/driveBackup', () => ({
 	getDriveBackupStatus: statusMock.get,
 	setDriveBackupRoot: statusMock.setRoot,
+	createDrivePickerToken: publishMock.createToken,
+	setDrivePublishFolder: publishMock.setFolder,
+	DrivePublishStatus: {
+		FolderInvalid: 'FOLDER_INVALID',
+		FolderRequired: 'FOLDER_REQUIRED',
+		PermissionRequired: 'PERMISSION_REQUIRED',
+		Ready: 'READY',
+		ReconnectRequired: 'RECONNECT_REQUIRED',
+		SetupRequired: 'SETUP_REQUIRED',
+		Unavailable: 'UNAVAILABLE'
+	},
 	DriveBackupStatusValue: {
 		Ready: 'READY',
 		ReconnectRequired: 'RECONNECT_REQUIRED',
@@ -78,6 +98,9 @@ describe('/app/account page', () => {
 		vi.clearAllMocks();
 		sessionStorage.clear();
 		webEnvMock.PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED = 'true';
+		webEnvMock.PUBLIC_GOOGLE_PICKER_API_KEY = 'picker-key';
+		webEnvMock.PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER = '1234';
+		publishMock.createToken.mockResolvedValue('picker-token');
 		statusMock.info = {
 			status: 'SETUP_REQUIRED',
 			hasGoogleAccount: false,
@@ -836,6 +859,7 @@ describe('/app/account page', () => {
 			screen.queryByRole('button', { name: 'Enable Drive backup access' })
 		).not.toBeInTheDocument();
 		expect(statusMock.get).not.toHaveBeenCalled();
+		expect(screen.queryByText('Archive publishing')).not.toBeInTheDocument();
 		// Identity-only linking stays available with the gate off.
 		expect(screen.getByRole('button', { name: 'Connect Google' })).toBeInTheDocument();
 	});
@@ -1060,5 +1084,242 @@ describe('/app/account page', () => {
 		await vi.waitFor(() => {
 			expect(screen.getByText('Google account connected.')).toBeInTheDocument();
 		});
+	});
+
+	describe('archive publishing', () => {
+		const bothScopes = [
+			'https://www.googleapis.com/auth/drive.readonly',
+			'https://www.googleapis.com/auth/drive.file'
+		];
+
+		const publisher = (overrides: Record<string, unknown> = {}) => ({
+			status: 'READY',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'google-row-1',
+			backupRootFolderId: 'root-1',
+			backupRootFolderName: 'Backup Root',
+			hasDriveFileScope: true,
+			publishFolderId: null,
+			publishFolderName: null,
+			publishStatus: 'FOLDER_REQUIRED',
+			...overrides
+		});
+
+		const expectConsentForBothScopes = () =>
+			vi.waitFor(() => {
+				expect(authClientMock.linkSocial).toHaveBeenCalledWith(
+					expect.objectContaining({
+						scopes: bothScopes,
+						additionalParams: { prompt: 'consent' }
+					})
+				);
+			});
+
+		beforeEach(() => {
+			authClientMock.listAccounts.mockResolvedValue({
+				data: [{ id: 'google-row-1', providerId: 'google', accountId: 'subject-1' }],
+				error: null
+			});
+		});
+
+		it('asks for both scopes when publishing permission is needed', async () => {
+			statusMock.info = publisher({
+				hasDriveFileScope: false,
+				publishStatus: 'PERMISSION_REQUIRED'
+			});
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.click(await screen.findByRole('button', { name: 'Enable publishing' }));
+
+			expect(screen.getByText(/Publishing permission needed/)).toBeInTheDocument();
+			// Backup linking stays usable without the publishing scope.
+			expect(screen.getByText('Drive backup access is enabled')).toBeInTheDocument();
+			await expectConsentForBothScopes();
+		});
+
+		it.each([
+			['drive.file is stored', { hasDriveFileScope: true }],
+			['a destination is saved', { hasDriveFileScope: false, publishFolderId: 'pub-1' }]
+		])('reconnects with both scopes when %s', async (_name, overrides) => {
+			statusMock.info = publisher({
+				status: 'RECONNECT_REQUIRED',
+				publishStatus: 'RECONNECT_REQUIRED',
+				...overrides
+			});
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.click(
+				await screen.findByRole('button', { name: 'Reconnect Drive backup access' })
+			);
+
+			await expectConsentForBothScopes();
+		});
+
+		it('offers a publishing reconnect that asks for both scopes', async () => {
+			statusMock.info = publisher({
+				status: 'RECONNECT_REQUIRED',
+				hasDriveFileScope: false,
+				publishStatus: 'RECONNECT_REQUIRED'
+			});
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.click(
+				await screen.findByRole('button', { name: 'Reconnect publishing access' })
+			);
+
+			await expectConsentForBothScopes();
+		});
+
+		it('disables Reconnect while Drive access is still being checked', async () => {
+			let finishCheck: (info: unknown) => void = () => {};
+			statusMock.get.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						finishCheck = resolve;
+					})
+			);
+			render(AccountPage, { props: makeData() });
+
+			const reconnect = await screen.findByRole('button', {
+				name: 'Reconnect Drive backup access'
+			});
+			expect(screen.getByText('Checking Drive backup access...')).toBeInTheDocument();
+			expect(reconnect).toBeDisabled();
+
+			finishCheck(publisher({ hasDriveFileScope: true }));
+			await vi.waitFor(() => {
+				expect(reconnect).toBeEnabled();
+			});
+		});
+
+		it('requests both scopes when the status request fails', async () => {
+			statusMock.get.mockRejectedValueOnce(new Error('Drive status unavailable'));
+			render(AccountPage, { props: makeData() });
+
+			const reconnect = await screen.findByRole('button', {
+				name: 'Reconnect Drive backup access'
+			});
+			await vi.waitFor(() => {
+				expect(reconnect).toBeEnabled();
+			});
+			await fireEvent.click(reconnect);
+
+			await expectConsentForBothScopes();
+		});
+
+		it('keeps the readonly-only request for a verified backup with no publishing grant or destination', async () => {
+			statusMock.info = publisher({ hasDriveFileScope: false, publishFolderId: null });
+			render(AccountPage, { props: makeData() });
+
+			const reconnect = await screen.findByRole('button', {
+				name: 'Reconnect Drive backup access'
+			});
+			await vi.waitFor(() => {
+				expect(reconnect).toBeEnabled();
+			});
+			await fireEvent.click(reconnect);
+
+			await vi.waitFor(() => {
+				expect(authClientMock.linkSocial).toHaveBeenCalledWith(
+					expect.objectContaining({
+						scopes: ['https://www.googleapis.com/auth/drive.readonly']
+					})
+				);
+			});
+		});
+
+		it('saves the folder chosen in Picker and shows the destination', async () => {
+			statusMock.info = publisher();
+			publishMock.pickFolder.mockResolvedValue('pub-1');
+			publishMock.setFolder.mockResolvedValue(
+				publisher({
+					publishFolderId: 'pub-1',
+					publishFolderName: 'Public ZIPs',
+					publishStatus: 'READY'
+				})
+			);
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.click(await screen.findByRole('button', { name: 'Choose folder' }));
+
+			await vi.waitFor(() => {
+				expect(screen.getByText('Publish folder: Public ZIPs')).toBeInTheDocument();
+			});
+			expect(screen.getByText('Publish folder saved.')).toBeInTheDocument();
+			expect(publishMock.createToken).toHaveBeenCalledWith('google-row-1');
+			expect(publishMock.pickFolder).toHaveBeenCalledWith({
+				accessToken: 'picker-token',
+				apiKey: 'picker-key',
+				appId: '1234'
+			});
+			expect(publishMock.setFolder).toHaveBeenCalledWith('google-row-1', 'pub-1');
+		});
+
+		it('keeps the saved destination when Picker is cancelled', async () => {
+			statusMock.info = publisher({
+				publishFolderId: 'pub-1',
+				publishFolderName: 'Public ZIPs',
+				publishStatus: 'READY'
+			});
+			publishMock.pickFolder.mockResolvedValue(null);
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.click(await screen.findByRole('button', { name: 'Change folder' }));
+
+			await vi.waitFor(() => expect(publishMock.pickFolder).toHaveBeenCalled());
+			expect(publishMock.setFolder).not.toHaveBeenCalled();
+			expect(screen.getByText('Publish folder: Public ZIPs')).toBeInTheDocument();
+		});
+
+		it('explains the folder requirements when the choice is rejected', async () => {
+			statusMock.info = publisher({
+				publishFolderId: 'pub-old',
+				publishStatus: 'FOLDER_INVALID'
+			});
+			publishMock.pickFolder.mockResolvedValue('private-folder');
+			publishMock.setFolder.mockRejectedValue(new Error('BAD_USER_INPUT'));
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.click(await screen.findByRole('button', { name: 'Choose folder' }));
+
+			await vi.waitFor(() => {
+				expect(screen.getByRole('alert')).toHaveTextContent(
+					/publish folder could not be saved.*Anyone with the link/
+				);
+			});
+		});
+
+		it('rechecks the status when Picker cannot be opened', async () => {
+			statusMock.info = publisher();
+			publishMock.createToken.mockRejectedValue(new Error('RECONNECT_REQUIRED'));
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.click(await screen.findByRole('button', { name: 'Choose folder' }));
+
+			await vi.waitFor(() => expect(statusMock.get).toHaveBeenCalledTimes(2));
+			expect(screen.getByRole('alert')).toHaveTextContent(/could not be opened/);
+			expect(publishMock.pickFolder).not.toHaveBeenCalled();
+		});
+
+		it.each(['PUBLIC_GOOGLE_PICKER_API_KEY', 'PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER'] as const)(
+			'reports folder selection as unavailable without %s',
+			async (name) => {
+				webEnvMock[name] = '';
+				statusMock.info = publisher();
+				render(AccountPage, { props: makeData() });
+
+				await vi.waitFor(() => {
+					expect(
+						screen.getByText('Folder selection is not available in this environment.')
+					).toBeInTheDocument();
+				});
+				expect(
+					screen.queryByRole('button', { name: 'Choose folder' })
+				).not.toBeInTheDocument();
+			}
+		);
 	});
 });

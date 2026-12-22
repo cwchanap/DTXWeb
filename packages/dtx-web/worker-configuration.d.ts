@@ -8,6 +8,8 @@ interface __BaseEnv_CloudflareBindings {
 		| 'https://api.pre-prod.dtx.hapadona.com'
 		| 'http://localhost:8787';
 	PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED: 'false';
+	PUBLIC_GOOGLE_PICKER_API_KEY: '';
+	PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER: '333977657035';
 	API?: Fetcher /* dtx-api */ | Fetcher /* dtx-api-pre-prod */;
 }
 declare namespace Cloudflare {
@@ -15,12 +17,16 @@ declare namespace Cloudflare {
 		ASSETS: Fetcher;
 		PUBLIC_DTX_API_URL: 'https://api.dtx.hapadona.com';
 		PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED: 'false';
+		PUBLIC_GOOGLE_PICKER_API_KEY: '';
+		PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER: '333977657035';
 		API: Fetcher /* dtx-api */;
 	}
 	interface PreProdEnv {
 		ASSETS: Fetcher;
 		PUBLIC_DTX_API_URL: 'https://api.pre-prod.dtx.hapadona.com';
 		PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED: 'false';
+		PUBLIC_GOOGLE_PICKER_API_KEY: '';
+		PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER: '333977657035';
 		API: Fetcher /* dtx-api-pre-prod */;
 	}
 	interface Env extends __BaseEnv_CloudflareBindings {}

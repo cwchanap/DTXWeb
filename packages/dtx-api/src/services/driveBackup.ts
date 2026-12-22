@@ -1,9 +1,12 @@
 /**
  * Minimal read-only Google Drive client (Task 0 gate helpers, expanded in
  * Task 1 with folder metadata, Drive URL/ID parsing, and the pure backup
- * path resolver). Tokens are supplied by trusted Worker code only and
- * never logged or returned.
+ * path resolver), and the source ancestry and publish destination checks.
+ * Tokens are supplied by trusted Worker code only and never logged or
+ * returned.
  */
+import type { DriveOpResult } from '../auth/driveToken';
+
 export type DriveValidation = 'ok' | 'authorization-rejected' | 'unauthorized' | 'unavailable';
 
 export type DriveFetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -113,7 +116,12 @@ export const listAllDriveChildFolders = async (
 export const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
 export const DRIVE_SHORTCUT_MIME = 'application/vnd.google-apps.shortcut';
 
-export type DriveFolderSummary = DriveFileSummary & { parents?: string[] };
+export type DriveFolderSummary = DriveFileSummary & {
+	parents?: string[];
+	/** True when this app created the file or the user picked it (drive.file). */
+	isAppAuthorized: boolean;
+	canAddChildren: boolean;
+};
 
 export type DriveFolderResult =
 	| { kind: 'ok'; folder: DriveFolderSummary }
@@ -127,9 +135,10 @@ export const isDriveFolder = (file: Pick<DriveFileSummary, 'mimeType' | 'trashed
 
 /**
  * Fetch one file's metadata (`getFolder`): id, name, MIME type, trashed
- * flag and parents — enough for root validation and ancestry walks. A 404
- * is its own `not-found` kind (moved/deleted/foreign id) rather than a
- * transient failure; everything else keeps the shared classification.
+ * flag, parents, app authorization and `canAddChildren` — enough for root
+ * validation, ancestry walks and destination checks. A 404 is its own
+ * `not-found` kind (moved/deleted/foreign id) rather than a transient
+ * failure; everything else keeps the shared classification.
  */
 export const getDriveFolder = async (
 	accessToken: string,
@@ -138,7 +147,9 @@ export const getDriveFolder = async (
 ): Promise<DriveFolderResult> => {
 	let response: Response;
 	try {
-		const params = new URLSearchParams({ fields: 'id,name,mimeType,trashed,parents' });
+		const params = new URLSearchParams({
+			fields: 'id,name,mimeType,trashed,parents,isAppAuthorized,capabilities(canAddChildren)'
+		});
 		response = await fetchImpl(
 			`${DRIVE_FILES_URL}/${encodeURIComponent(fileId)}?${params.toString()}`,
 			{ headers: { Authorization: `Bearer ${accessToken}` } }
@@ -149,7 +160,8 @@ export const getDriveFolder = async (
 	if (response.status === 404) return { kind: 'not-found' };
 	const classification = await classifyErrorResponse(response);
 	if (classification !== 'ok') return { kind: classification };
-	const body = (await response.json().catch(() => null)) as DriveFolderSummary | null;
+	const body = (await response.json().catch(() => null)) as
+		(DriveFolderSummary & { capabilities?: { canAddChildren?: boolean } }) | null;
 	if (!body || typeof body.id !== 'string' || !body.id) return { kind: 'unavailable' };
 	return {
 		kind: 'ok',
@@ -160,7 +172,9 @@ export const getDriveFolder = async (
 			trashed: body.trashed === true,
 			parents: Array.isArray(body.parents)
 				? body.parents.filter((parent): parent is string => typeof parent === 'string')
-				: undefined
+				: undefined,
+			isAppAuthorized: body.isAppAuthorized === true,
+			canAddChildren: body.capabilities?.canAddChildren === true
 		}
 	};
 };
@@ -336,4 +350,205 @@ export const validateDriveAccess = async (
 		return 'unavailable';
 	}
 	return classifyErrorResponse(response);
+};
+
+/** Proves a folder is list-readable; an incomplete first page still proves readability. */
+export const folderIsReadable = async (
+	accessToken: string,
+	folderId: string,
+	fetchImpl: DriveFetch = fetch
+) => {
+	const listed = await listAllDriveChildFolders(accessToken, folderId, fetchImpl, 1);
+	if (listed.kind === 'ok' || listed.kind === 'incomplete') return { kind: 'ok' as const };
+	return { kind: listed.kind };
+};
+
+/** Bound on parent walks: legit nesting is shallow, and each step is one Drive request. */
+const MAX_ANCESTORS = 100;
+
+/**
+ * Live ancestry check for a persisted source folder: the folder itself and
+ * every ancestor up to (and including) the configured root must be
+ * readable, untrashed folders. A folder that moved out of the root, was
+ * trashed, or no longer resolves is invalid (STALE), never linked.
+ */
+export const checkSourceAncestry = async (
+	accessToken: string,
+	sourceFolderId: string,
+	rootFolderId: string,
+	fetchImpl: DriveFetch = fetch
+): Promise<DriveOpResult<{ valid: boolean; folderName: string | null }>> => {
+	const first = await getDriveFolder(accessToken, sourceFolderId, fetchImpl);
+	if (first.kind === 'not-found')
+		return { kind: 'ok', value: { valid: false, folderName: null } };
+	if (first.kind !== 'ok') return { kind: first.kind };
+	const folderName = first.folder.name || null;
+	if (!isDriveFolder(first.folder)) {
+		return { kind: 'ok', value: { valid: false, folderName } };
+	}
+	// The backup root itself is never a song folder: linking it would
+	// claim every song under the root as one simfile's source.
+	if (first.folder.id === rootFolderId) {
+		return { kind: 'ok', value: { valid: false, folderName } };
+	}
+	const atRoot = async (): Promise<
+		DriveOpResult<{ valid: boolean; folderName: string | null }>
+	> => {
+		const root = await getDriveFolder(accessToken, rootFolderId, fetchImpl);
+		if (root.kind === 'not-found') return { kind: 'ok', value: { valid: false, folderName } };
+		if (root.kind !== 'ok') return { kind: root.kind };
+		return { kind: 'ok', value: { valid: isDriveFolder(root.folder), folderName } };
+	};
+	const visited = new Set<string>([first.folder.id]);
+	let current: DriveFolderSummary = first.folder;
+	for (let depth = 0; depth < MAX_ANCESTORS; depth += 1) {
+		const parents = current.parents ?? [];
+		if (parents.length === 0) return { kind: 'ok', value: { valid: false, folderName } };
+		const parentId = parents[0];
+		if (parentId === rootFolderId) return atRoot();
+		if (visited.has(parentId)) return { kind: 'ok', value: { valid: false, folderName } };
+		visited.add(parentId);
+		const parent = await getDriveFolder(accessToken, parentId, fetchImpl);
+		if (parent.kind === 'not-found') return { kind: 'ok', value: { valid: false, folderName } };
+		if (parent.kind !== 'ok') return { kind: parent.kind };
+		if (!isDriveFolder(parent.folder)) {
+			return { kind: 'ok', value: { valid: false, folderName } };
+		}
+		current = parent.folder;
+	}
+	return { kind: 'ok', value: { valid: false, folderName } };
+};
+
+type DrivePermission = { type?: string; role?: string; view?: string };
+
+const PUBLIC_ROLES = new Set(['reader', 'commenter', 'writer']);
+
+/**
+ * A plain "anyone with the link" grant, as the native
+ * `Permission::is_public` rule: `view` is only set on publish-to-web and
+ * folder-metadata permissions, which do not open the file.
+ */
+const isPublicPermission = (permission: DrivePermission): boolean =>
+	permission.type === 'anyone' && !permission.view && PUBLIC_ROLES.has(permission.role ?? '');
+
+/** Whether anyone with the link can read the file; follows permission pagination. */
+export const isPubliclyReadable = async (
+	accessToken: string,
+	fileId: string,
+	fetchImpl: DriveFetch = fetch,
+	maxPages = 100
+): Promise<DriveOpResult<boolean>> => {
+	let pageToken: string | undefined;
+	for (let page = 0; page < maxPages; page += 1) {
+		const params = new URLSearchParams({
+			pageSize: '100',
+			fields: 'nextPageToken,permissions(type,role,view)'
+		});
+		if (pageToken) params.set('pageToken', pageToken);
+		let response: Response;
+		try {
+			response = await fetchImpl(
+				`${DRIVE_FILES_URL}/${encodeURIComponent(fileId)}/permissions?${params.toString()}`,
+				{ headers: { Authorization: `Bearer ${accessToken}` } }
+			);
+		} catch {
+			return { kind: 'unavailable' };
+		}
+		const classification = await classifyErrorResponse(response);
+		if (classification !== 'ok') return { kind: classification };
+		const body = (await response.json().catch(() => null)) as {
+			permissions?: DrivePermission[];
+			nextPageToken?: string;
+		} | null;
+		if (!body) return { kind: 'unavailable' };
+		if ((body.permissions ?? []).some(isPublicPermission)) return { kind: 'ok', value: true };
+		pageToken = body.nextPageToken;
+		if (!pageToken) return { kind: 'ok', value: false };
+	}
+	return { kind: 'incomplete' };
+};
+
+/** Whether `ancestorId` is anywhere above `folder` in its parent chain. */
+const hasAncestor = async (
+	accessToken: string,
+	folder: DriveFolderSummary,
+	ancestorId: string,
+	fetchImpl: DriveFetch
+): Promise<DriveOpResult<boolean>> => {
+	let parentId = folder.parents?.[0];
+	for (let depth = 0; depth < MAX_ANCESTORS; depth += 1) {
+		if (!parentId) return { kind: 'ok', value: false };
+		if (parentId === ancestorId) return { kind: 'ok', value: true };
+		const parent = await getDriveFolder(accessToken, parentId, fetchImpl);
+		// A parent the account cannot see ends the visible chain.
+		if (parent.kind === 'not-found') return { kind: 'ok', value: false };
+		if (parent.kind !== 'ok') return { kind: parent.kind };
+		parentId = parent.folder.parents?.[0];
+	}
+	return { kind: 'incomplete' };
+};
+
+export type PublishFolderRejection =
+	| 'not-found'
+	| 'not-folder'
+	| 'trashed'
+	| 'overlaps-backup'
+	| 'not-authorized'
+	| 'not-writable'
+	| 'not-public';
+
+export type PublishFolderCheck = {
+	folderId: string;
+	folderName: string | null;
+	/** Null when published ZIPs may be written to this folder. */
+	rejection: PublishFolderRejection | null;
+};
+
+/**
+ * Live check of a publish destination: an untrashed folder the app is
+ * authorized for and may add to, readable by anyone with the link, and not
+ * the backup root, an ancestor of it or a descendant of it (a public folder
+ * around or inside the backup would expose private files). Nothing is
+ * written and permissions are never changed.
+ */
+export const validatePublishFolder = async (
+	accessToken: string,
+	folderId: string,
+	backupRootFolderId: string,
+	fetchImpl: DriveFetch = fetch
+): Promise<DriveOpResult<PublishFolderCheck>> => {
+	const found = await getDriveFolder(accessToken, folderId, fetchImpl);
+	if (found.kind === 'not-found') {
+		return { kind: 'ok', value: { folderId, folderName: null, rejection: 'not-found' } };
+	}
+	if (found.kind !== 'ok') return { kind: found.kind };
+	const { folder } = found;
+	const result = (
+		rejection: PublishFolderRejection | null
+	): DriveOpResult<PublishFolderCheck> => ({
+		kind: 'ok',
+		value: { folderId: folder.id, folderName: folder.name || null, rejection }
+	});
+	if (folder.mimeType !== DRIVE_FOLDER_MIME) return result('not-folder');
+	if (folder.trashed) return result('trashed');
+
+	if (folder.id === backupRootFolderId) return result('overlaps-backup');
+	const inside = await hasAncestor(accessToken, folder, backupRootFolderId, fetchImpl);
+	if (inside.kind !== 'ok') return { kind: inside.kind };
+	if (inside.value) return result('overlaps-backup');
+	const root = await getDriveFolder(accessToken, backupRootFolderId, fetchImpl);
+	// A missing root cannot be inside anything; its own status reports it.
+	if (root.kind === 'ok') {
+		const around = await hasAncestor(accessToken, root.folder, folder.id, fetchImpl);
+		if (around.kind !== 'ok') return { kind: around.kind };
+		if (around.value) return result('overlaps-backup');
+	} else if (root.kind !== 'not-found') {
+		return { kind: root.kind };
+	}
+
+	if (!folder.isAppAuthorized) return result('not-authorized');
+	if (!folder.canAddChildren) return result('not-writable');
+	const isPublic = await isPubliclyReadable(accessToken, folder.id, fetchImpl);
+	if (isPublic.kind !== 'ok') return { kind: isPublic.kind };
+	return result(isPublic.value ? null : 'not-public');
 };

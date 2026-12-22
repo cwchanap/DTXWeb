@@ -21,7 +21,8 @@ const publishedDir = join(packageDir, 'd1-migrations');
  */
 export const MIGRATION_MAPPING: { generatedPrefix: string; publishedFile: string }[] = [
 	{ generatedPrefix: '0001_', publishedFile: '0009_simfile_inventory.sql' },
-	{ generatedPrefix: '0002_', publishedFile: '0010_drive_backup_linkage.sql' }
+	{ generatedPrefix: '0002_', publishedFile: '0010_drive_backup_linkage.sql' },
+	{ generatedPrefix: '0003_', publishedFile: '0011_drive_publications.sql' }
 ];
 
 /**

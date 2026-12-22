@@ -68,10 +68,14 @@ type DriveBackupStatus {
   backupRootFolderId: ID
   backupRootFolderName: String
   googleAccountRowId: ID
+  hasDriveFileScope: Boolean!
   hasDriveReadonlyScope: Boolean!
   hasGoogleAccount: Boolean!
   hasRefreshToken: Boolean!
   hasUsableAccessToken: Boolean!
+  publishFolderId: ID
+  publishFolderName: String
+  publishStatus: DrivePublishStatus!
   status: DriveBackupStatusValue!
 }
 
@@ -88,6 +92,16 @@ type DriveFolderCandidate {
   folderId: ID!
   folderName: String!
   linkedSimfileId: ID
+}
+
+enum DrivePublishStatus {
+  FOLDER_INVALID
+  FOLDER_REQUIRED
+  PERMISSION_REQUIRED
+  READY
+  RECONNECT_REQUIRED
+  SETUP_REQUIRED
+  UNAVAILABLE
 }
 
 type DtxFile {
@@ -112,11 +126,13 @@ enum FileEncoding {
 }
 
 type Mutation {
+  createDrivePickerToken(accountId: ID!): String!
   createLinkedDraft(artist: String, bpm: Float!, displayId: Int, dtxFiles: [DtxFileInput!], folderId: String!, title: String): Simfile!
   createSimfile(input: CreateSimfileInput!): Simfile!
   deleteSimfile(id: ID!): DeleteResult!
   linkBackupFolder(folderId: String!, replace: Boolean!, simfileId: ID!): SimfileDriveBackup!
   setDriveBackupRoot(accountId: ID!, folderIdOrUrl: String!): DriveBackupStatus!
+  setDrivePublishFolder(accountId: ID!, folderId: String!): DriveBackupStatus!
   unlinkBackupFolder(simfileId: ID!): SimfileDriveBackup
   updateSimfile(id: ID!, input: UpdateSimfileInput!): Simfile!
   updateSimfileDriveFile(downloadUrl: String!, googleDriveFileId: String!, id: ID!): Simfile!

@@ -679,6 +679,18 @@ const isUniqueViolation = (error: unknown): boolean => {
 };
 
 /**
+ * SET clause for a settings change. The publish destination survives only
+ * when account and root are unchanged (SQLite evaluates the CASE against
+ * the pre-update row), so a stale destination is never used with a new
+ * source.
+ */
+const settingsChange = (data: { googleAccountRowId: string; backupRootFolderId: string }) => ({
+	googleAccountRowId: data.googleAccountRowId,
+	backupRootFolderId: data.backupRootFolderId,
+	publishFolderId: sql`CASE WHEN ${driveBackupSettings.googleAccountRowId} = ${data.googleAccountRowId} AND ${driveBackupSettings.backupRootFolderId} = ${data.backupRootFolderId} THEN ${driveBackupSettings.publishFolderId} END`
+});
+
+/**
  * Atomic settings write: the account row id and backup root always land
  * together. When `credentialSnapshot` is supplied (production root-save),
  * BOTH the update and the first insert carry the full credential predicate
@@ -719,10 +731,7 @@ export const upsertDriveBackupSettings = async (
 			if (existing) {
 				const [updated] = await orm
 					.update(driveBackupSettings)
-					.set({
-						googleAccountRowId: data.googleAccountRowId,
-						backupRootFolderId: data.backupRootFolderId
-					})
+					.set(settingsChange(data))
 					.where(
 						and(
 							eq(driveBackupSettings.userId, data.userId),
@@ -741,10 +750,7 @@ export const upsertDriveBackupSettings = async (
 			const expected = data.expectedSettings;
 			const [updated] = await orm
 				.update(driveBackupSettings)
-				.set({
-					googleAccountRowId: data.googleAccountRowId,
-					backupRootFolderId: data.backupRootFolderId
-				})
+				.set(settingsChange(data))
 				.where(
 					and(
 						eq(driveBackupSettings.userId, data.userId),
@@ -771,7 +777,9 @@ export const upsertDriveBackupSettings = async (
 							),
 							backupRootFolderId: sql`${data.backupRootFolderId}`.as(
 								'backup_root_folder_id'
-							)
+							),
+							// A first save never has a publish destination.
+							publishFolderId: sql`NULL`.as('publish_folder_id')
 						})
 						.from(authAccount)
 						.where(credentialSnapshotCondition(credentials))
@@ -798,14 +806,37 @@ export const upsertDriveBackupSettings = async (
 		})
 		.onConflictDoUpdate({
 			target: driveBackupSettings.userId,
-			set: {
-				googleAccountRowId: sql`excluded.google_account_row_id`,
-				backupRootFolderId: sql`excluded.backup_root_folder_id`
-			}
+			set: settingsChange(data)
 		})
 		.returning();
 	if (!result) throw new Error('Failed to save Drive backup settings');
 	return result;
+};
+
+/**
+ * Saves the publish destination only while the settings still hold the
+ * account and root the folder was checked against, under the same grant.
+ */
+export const setDrivePublishFolderId = async (
+	db: D1Database,
+	publishFolderId: string,
+	guard: DriveBackupSettingsGuard
+): Promise<void> => {
+	const [updated] = await createDrizzleDb(db)
+		.update(driveBackupSettings)
+		.set({ publishFolderId })
+		.where(
+			and(
+				eq(driveBackupSettings.userId, guard.userId),
+				eq(driveBackupSettings.googleAccountRowId, guard.googleAccountRowId),
+				eq(driveBackupSettings.backupRootFolderId, guard.backupRootFolderId),
+				guard.credentialSnapshot
+					? credentialSnapshotExists(guard.credentialSnapshot)
+					: undefined
+			)
+		)
+		.returning();
+	if (!updated) throw new Error('Drive backup configuration changed');
 };
 
 /**

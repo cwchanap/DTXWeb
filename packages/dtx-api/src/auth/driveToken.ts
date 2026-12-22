@@ -211,10 +211,9 @@ const eqOrNull = (column: Column, value: unknown): SQL => {
  * treated as transient, never as a usable grant. The one exception is
  * a concurrent refresh of the same grant winning the conditional
  * update first: the winner's persisted token is re-read and reused
- * only when its scope is unchanged or narrowed to this call's list, its
- * id-token is unchanged, and its refresh token is unchanged or rotated to
- * this call's minted token. Tokens are handled in-memory only and never
- * logged.
+ * only when its scope matches the list this call computed, its id-token is
+ * unchanged, and its refresh token is unchanged or rotated to this call's
+ * minted token. Tokens are handled in-memory only and never logged.
  */
 const attemptDirectRefresh = async (
 	env: Env,
@@ -303,8 +302,8 @@ const attemptDirectRefresh = async (
 			// refresh of the SAME grant won the update first, or a
 			// reset/reconnect superseded the grant mid-refresh. Re-read
 			// the row: only reuse the winner's token when the row still
-			// belongs to this grant — scope unchanged or narrowed to the list
-			// this call computed, id-token unchanged, and the refresh token
+			// belongs to this grant — scope matching the list this call
+			// computed, id-token unchanged, and the refresh token
 			// unchanged (or rotated to the token this call minted). A reset
 			// clears/replaces those fields and a reconnect rewrites the scope
 			// and id-token, so both stay transient and never restore or
@@ -313,7 +312,7 @@ const attemptDirectRefresh = async (
 				const current = await selectOwnedGoogleAccount(env, row.userId, row.id);
 				if (!current?.accessToken || !current.refreshToken) return { kind: 'transient' };
 				if (
-					(current.scope !== row.scope && current.scope !== scope) ||
+					current.scope !== scope ||
 					current.idToken !== row.idToken ||
 					!hasDriveReadonlyScope(current.scope)
 				) {

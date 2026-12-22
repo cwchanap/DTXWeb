@@ -386,6 +386,19 @@ describe('ChartListItem Component Logic', () => {
 			);
 		});
 
+		it('omits Preview and Open in Editor for an owner Drive-only song with no uploaded files', () => {
+			render(ChartListItem, {
+				props: { ...renderProps, item: { ...mockItem, hasUploadedFiles: false } }
+			});
+			expect(
+				screen.queryByRole('menuitem', { name: 'preview.open' })
+			).not.toBeInTheDocument();
+			expect(
+				screen.queryByRole('button', { name: 'chart_list.open_in_editor' })
+			).not.toBeInTheDocument();
+			expect(screen.getByRole('menuitem', { name: 'Edit details' })).toBeInTheDocument();
+		});
+
 		it('offers Preview from the blog menu for a previewable card', () => {
 			render(ChartListItem, { props: { ...renderProps, isBlog: true } });
 			expect(screen.getByRole('menuitem', { name: 'preview.open' })).toHaveAttribute(

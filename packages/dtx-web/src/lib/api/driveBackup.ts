@@ -1,15 +1,21 @@
 import {
 	CreateDrivePickerTokenDocument,
 	DriveBackupStatusDocument,
+	PublishArchiveSimfileDocument,
 	SetDriveBackupRootDocument,
 	SetDrivePublishFolderDocument,
 	type DriveBackupStatusQuery,
+	type PublishArchiveSimfileQuery,
 	type SetDriveBackupRootMutation,
 	type SetDrivePublishFolderMutation
 } from './generated/graphql';
 import { getClient, type ClientCtx } from './client';
 
 export type DriveBackupStatusInfo = DriveBackupStatusQuery['driveBackupStatus'];
+export type PublishArchiveSimfile = NonNullable<PublishArchiveSimfileQuery['simfile']> & {
+	/** Set only when the song's last publication stopped with ARCHIVE_NOT_AUTHORIZED. */
+	archiveFileId: string | null;
+};
 
 export { DriveBackupStatusValue, DrivePublishStatus } from './generated/graphql';
 
@@ -71,4 +77,22 @@ export const setDrivePublishFolder = async (
 	const client = await getClient(ctx);
 	const result = await client.request(SetDrivePublishFolderDocument, { accountId, folderId });
 	return result.setDrivePublishFolder;
+};
+
+/**
+ * The owned song's title and the ZIP that needs this app's authorization, for the
+ * exact-file Picker. The server returns both only to the owner, and the file ID
+ * comes from this record, never from a URL.
+ */
+export const getPublishArchiveSimfile = async (
+	simfileId: string,
+	ctx?: ClientCtx
+): Promise<PublishArchiveSimfile | null> => {
+	const client = await getClient(ctx);
+	const result = await client.request(PublishArchiveSimfileDocument, { id: simfileId });
+	if (!result.simfile) return null;
+	return {
+		...result.simfile,
+		archiveFileId: result.simfilePublication?.archiveFileId ?? null
+	};
 };

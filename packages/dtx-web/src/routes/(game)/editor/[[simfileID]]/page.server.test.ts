@@ -77,7 +77,7 @@ describe('editor/[[simfileID]]/+page.server load', () => {
 		expect(fetchSpy).not.toHaveBeenCalled();
 	});
 
-	it('throws 404 when dtx-api returns 404', async () => {
+	it('throws 404 when set.def is missing, as for a Drive-only song with no R2 assets', async () => {
 		const fetchSpy = vi.fn().mockResolvedValue({ status: 404, ok: false } as Response);
 		await expect(callLoad('123', fetchSpy as unknown as typeof fetch)).rejects.toMatchObject({
 			status: 404

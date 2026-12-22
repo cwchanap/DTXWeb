@@ -6,6 +6,7 @@
 	import { _ } from 'svelte-i18n';
 	import type { SimFile, DTXFile, SimfileModel } from '@dtx/common';
 	import { UploadedAssetFiles, ChartDetail } from '@dtx/common/components';
+	import { isPreviewable } from '$lib/components/ChartList.helpers';
 	import toastStore from '$lib/toaster';
 	import { PUBLIC_SIMFILE_BUCKET_URL } from '$env/static/public';
 	import { getSimfile, updateSimfile } from '$lib/api';
@@ -97,7 +98,7 @@
 	{:else if error}
 		<p class="text-red-500">Error: {error}</p>
 	{:else if simfile}
-		{#if simfile.isPublished}
+		{#if isPreviewable(simfile)}
 			<div class="mb-4">
 				<a
 					class="rounded-sm bg-blue-600 px-4 py-2 text-white hover:bg-blue-700"
@@ -111,6 +112,7 @@
 		{/if}
 		<ChartDetail
 			{simfile}
+			showEditor={simfile.hasUploadedFiles === true}
 			on:onSave={(e) =>
 				handleUpdateSimfile(
 					e.detail.displayId,

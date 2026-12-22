@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 const options = { accessToken: 'token-1', apiKey: 'key-1', appId: '1234' };
 
@@ -19,7 +19,8 @@ const installGoogle = (
 	const view = {
 		setIncludeFolders: vi.fn().mockReturnThis(),
 		setSelectFolderEnabled: vi.fn().mockReturnThis(),
-		setMimeTypes: vi.fn().mockReturnThis()
+		setMimeTypes: vi.fn().mockReturnThis(),
+		setFileIds: vi.fn().mockReturnThis()
 	};
 	const picker = { setVisible: vi.fn(), dispose: vi.fn() };
 	const builder = {
@@ -43,14 +44,22 @@ const installGoogle = (
 				DocsView: vi.fn(function () {
 					return view;
 				}),
-				ViewId: { FOLDERS: 'folders' },
+				ViewId: { FOLDERS: 'folders', DOCS: 'docs' },
 				Action: { PICKED: 'picked', CANCEL: 'cancel', ERROR: 'error' },
 				Response: { ACTION: 'action', DOCUMENTS: 'docs' },
 				Document: { ID: 'id' }
 			}
 		}
 	});
-	return { view, picker, builder, emit: (data: Record<string, unknown>) => emit(data) };
+	const docsView = (window as unknown as { google: { picker: { DocsView: Mock } } }).google.picker
+		.DocsView;
+	return {
+		view,
+		docsView,
+		picker,
+		builder,
+		emit: (data: Record<string, unknown>) => emit(data)
+	};
 };
 
 describe('pickDriveFolder', () => {
@@ -113,7 +122,7 @@ describe('pickDriveFolder', () => {
 
 		google.emit({ action: 'picked', docs: [] });
 
-		await expect(picked).rejects.toThrow('Google Picker did not return a folder ID');
+		await expect(picked).rejects.toThrow('Google Picker did not return an ID');
 		expect(google.picker.dispose).toHaveBeenCalledOnce();
 	});
 
@@ -155,5 +164,48 @@ describe('pickDriveFolder', () => {
 
 		expect(scripts()).toHaveLength(1);
 		expect(scripts()[0]).not.toBe(failed);
+	});
+});
+
+describe('pickDriveFile', () => {
+	beforeEach(() => {
+		vi.resetModules();
+		document.head.innerHTML = '';
+	});
+
+	afterEach(() => {
+		Reflect.deleteProperty(window, 'gapi');
+		Reflect.deleteProperty(window, 'google');
+	});
+
+	it('shows Picker on the one file and resolves the picked file ID', async () => {
+		const { pickDriveFile } = await import('./googlePicker');
+		const picked = pickDriveFile({ ...options, fileId: 'zip-1' });
+		const google = installGoogle();
+		scripts()[0].dispatchEvent(new Event('load'));
+		await vi.waitFor(() => expect(google.picker.setVisible).toHaveBeenCalledWith(true));
+
+		expect(google.docsView).toHaveBeenCalledWith('docs');
+		expect(google.view.setFileIds).toHaveBeenCalledWith('zip-1');
+		expect(google.view.setIncludeFolders).not.toHaveBeenCalled();
+		expect(google.builder.setOAuthToken).toHaveBeenCalledWith('token-1');
+		expect(google.builder.setDeveloperKey).toHaveBeenCalledWith('key-1');
+		expect(google.builder.setAppId).toHaveBeenCalledWith('1234');
+
+		google.emit({ action: 'picked', docs: [{ id: 'zip-1' }] });
+		await expect(picked).resolves.toBe('zip-1');
+		expect(google.picker.dispose).toHaveBeenCalledOnce();
+	});
+
+	it('resolves null and disposes the picker when it is closed', async () => {
+		const { pickDriveFile } = await import('./googlePicker');
+		const picked = pickDriveFile({ ...options, fileId: 'zip-1' });
+		const google = installGoogle();
+		scripts()[0].dispatchEvent(new Event('load'));
+		await vi.waitFor(() => expect(google.picker.setVisible).toHaveBeenCalled());
+
+		google.emit({ action: 'cancel' });
+		await expect(picked).resolves.toBeNull();
+		expect(google.picker.dispose).toHaveBeenCalledOnce();
 	});
 });

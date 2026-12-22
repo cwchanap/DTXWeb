@@ -12,7 +12,7 @@ import {
 	type DriveBackupSettingsRow
 } from '../db/queries';
 import { createSimfileWithDtx } from '../services/createSimfile';
-import { DtxFileInput, SimfileRef } from './simfile';
+import { assertValidPublishDate, DtxFileInput, SimfileRef, submittedDownloadUrl } from './simfile';
 import {
 	hasDriveFileScope,
 	hasDriveReadonlyScope,
@@ -1301,7 +1301,10 @@ builder.mutationField('createLinkedDraft', (t) =>
 			bpm: t.arg.float({ required: true }),
 			folderId: t.arg.string({ required: true }),
 			displayId: t.arg.int({ required: false }),
-			dtxFiles: t.arg({ type: [DtxFileInput], required: false })
+			dtxFiles: t.arg({ type: [DtxFileInput], required: false }),
+			publishDate: t.arg.string({ required: false }),
+			downloadUrl: t.arg.string({ required: false }),
+			videoPreviewUrl: t.arg.string({ required: false })
 		},
 		authScopes: { user: true },
 		resolve: async (_root, args, ctx) => {
@@ -1315,6 +1318,12 @@ builder.mutationField('createLinkedDraft', (t) =>
 			if (!Number.isFinite(args.bpm)) {
 				throw driveOpError('Invalid bpm', 'BAD_USER_INPUT');
 			}
+			// The same checks updateSimfile applies, before any Drive read.
+			if (args.publishDate != null) assertValidPublishDate(args.publishDate);
+			const downloadUrl = submittedDownloadUrl(
+				args.downloadUrl,
+				ctx.env.PUBLIC_SIMFILE_BUCKET_URL
+			);
 			const userId = ctx.user!.id;
 			const { settingsGuard } = await validateLinkedSourceFolder(ctx, userId, folderId);
 			let created: Awaited<ReturnType<typeof createSimfileWithDtx>>;
@@ -1324,12 +1333,13 @@ builder.mutationField('createLinkedDraft', (t) =>
 					title: args.title ?? '',
 					artist: args.artist ?? '',
 					bpm: args.bpm,
-					// Pure metadata-only draft: never published, no public URLs.
+					// Never published. Preview uploads are not part of creation.
 					isPublished: false,
 					displayId: args.displayId ?? null,
-					downloadUrl: null,
+					downloadUrl,
 					previewUrl: null,
-					videoPreviewUrl: null,
+					videoPreviewUrl: args.videoPreviewUrl ?? null,
+					publishDate: args.publishDate ?? undefined,
 					// Fix round 1: the initial insert only lands while the
 					// validated settings snapshot is still current.
 					driveBackupSettingsGuard: settingsGuard,

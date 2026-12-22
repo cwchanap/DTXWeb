@@ -2187,6 +2187,75 @@ describe('publish destination lifetime', () => {
 	});
 });
 
+describe('createLinkedDraft publish fields', () => {
+	const BUCKET = 'https://chart.example.com';
+	const createWithFields = (ctx: Ctx, variables: Record<string, unknown>) =>
+		runQuery(ctx, {
+			query: `mutation($bpm: Float!, $folderId: String!, $publishDate: String, $downloadUrl: String, $videoPreviewUrl: String) {
+				createLinkedDraft(bpm: $bpm, folderId: $folderId, publishDate: $publishDate, downloadUrl: $downloadUrl, videoPreviewUrl: $videoPreviewUrl) {
+					id isPublished downloadUrl videoPreviewUrl publishDate
+				}
+			}`,
+			variables: { bpm: 140, folderId: 'song-2', ...variables }
+		});
+	const bucketCtx = (): Ctx => ({
+		...ctxFor(OWNER_ID),
+		env: { ...env, PUBLIC_SIMFILE_BUCKET_URL: BUCKET }
+	});
+
+	beforeEach(async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+	});
+
+	it('stores the optional publish date, download link and video preview on an unpublished draft', async () => {
+		const result = await createWithFields(ctxFor(OWNER_ID), {
+			publishDate: '2026-01-15T00:00:00.000Z',
+			downloadUrl: 'https://www.dropbox.com/s/abc/song.zip',
+			videoPreviewUrl: 'https://www.youtube.com/watch?v=abc'
+		});
+		expect(result.errors).toBeUndefined();
+		expect(result.data?.createLinkedDraft).toMatchObject({
+			isPublished: false,
+			downloadUrl: 'https://www.dropbox.com/s/abc/song.zip',
+			videoPreviewUrl: 'https://www.youtube.com/watch?v=abc',
+			publishDate: '2026-01-15T00:00:00.000Z'
+		});
+		const row = await simfileDbRow(
+			Number((result.data?.createLinkedDraft as { id: string }).id)
+		);
+		expect(row).toMatchObject({
+			is_published: 0,
+			download_url: 'https://www.dropbox.com/s/abc/song.zip',
+			video_preview_url: 'https://www.youtube.com/watch?v=abc',
+			publish_date: '2026-01-15T00:00:00.000Z'
+		});
+	});
+
+	it('refuses a publish date that does not parse before any Drive read, and creates nothing', async () => {
+		let driveRequests = 0;
+		driveFetchHook = async () => {
+			driveRequests += 1;
+		};
+		const before = await simfileCount();
+		const result = await createWithFields(ctxFor(OWNER_ID), { publishDate: 'not a date' });
+		expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+		expect(result.errors?.[0]?.message).toBe('Invalid publishDate');
+		expect(driveRequests).toBe(0);
+		await expect(simfileCount()).resolves.toBe(before);
+	});
+
+	it.each(['javascript:alert(1)', `${BUCKET}/12/bass.ogg`])(
+		'refuses the download link %s the way updateSimfile does, and creates nothing',
+		async (downloadUrl) => {
+			const before = await simfileCount();
+			const result = await createWithFields(bucketCtx(), { downloadUrl });
+			expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+			expect(result.errors?.[0]?.message).toBe('Invalid downloadUrl');
+			await expect(simfileCount()).resolves.toBe(before);
+		}
+	);
+});
+
 describe('createDrivePickerToken', () => {
 	const pickerToken = (ctx: Ctx, accountId = PUBLISH_ROW) =>
 		runQuery(ctx, {

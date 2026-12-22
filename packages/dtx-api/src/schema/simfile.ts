@@ -71,7 +71,7 @@ const nonBlank = (value: string | null | undefined): string | null =>
  *
  * Genuine external HTTP(S) links (Google Drive, etc.) are preserved.
  */
-const filterDownloadUrl = (
+export const filterDownloadUrl = (
 	value: string | null | undefined,
 	bucketUrl: string | undefined
 ): string | null => {
@@ -93,6 +93,29 @@ const filterDownloadUrl = (
 		}
 	}
 	return url;
+};
+
+/**
+ * A download URL the owner submits, validated the same way for updateSimfile and
+ * createLinkedDraft: blank clears it, and a non-blank value that filterDownloadUrl
+ * refuses is BAD_USER_INPUT.
+ */
+export const submittedDownloadUrl = (
+	value: string | null | undefined,
+	bucketUrl: string | undefined
+): string | null => {
+	const downloadUrl = filterDownloadUrl(value, bucketUrl);
+	if (nonBlank(value) != null && downloadUrl == null) {
+		throw new GraphQLError('Invalid downloadUrl', { extensions: { code: 'BAD_USER_INPUT' } });
+	}
+	return downloadUrl;
+};
+
+/** A publish date that does not parse is BAD_USER_INPUT, for every mutation that accepts one. */
+export const assertValidPublishDate = (value: string): void => {
+	if (Number.isNaN(Date.parse(value))) {
+		throw new GraphQLError('Invalid publishDate', { extensions: { code: 'BAD_USER_INPUT' } });
+	}
 };
 
 const badDriveInput = (message: string): never => {
@@ -142,8 +165,8 @@ type ChartObject = { r2Key: string; size: number };
 /**
  * Hydrates the chart through the shared request chart loader, which uses the
  * existing exact-key/same-song LEFT JOIN. A declared key without an inventory
- * match (or a legacy row without a key) stays unmatched, so fileUrl is null
- * and the size/encoding fields report INTERNAL.
+ * match (or a legacy row without a key) stays unmatched, so fileUrl,
+ * fileSizeBytes and fileEncoding are all null.
  */
 const findChartObject = async (file: DtxFileParent, ctx: Ctx): Promise<ChartObject | undefined> => {
 	const rows = await ctx.chartLoader.load(file.simfile.id);
@@ -154,27 +177,6 @@ const findChartObject = async (file: DtxFileParent, ctx: Ctx): Promise<ChartObje
 
 const chartFileUrl = (object: ChartObject | undefined, ctx: Ctx): string | null =>
 	object ? toPublicR2Url(ctx.env.PUBLIC_SIMFILE_BUCKET_URL, object.r2Key) : null;
-
-/**
- * Returns the chart's inventory row, or throws an INTERNAL GraphQLError if the
- * declared key has no uploaded object. fileUrl stays nullable so the preview
- * query can drop one missing level instead of null-propagating the whole
- * chart; fileSizeBytes/fileEncoding keep the existing missing-chart error.
- */
-const requireChartObject = async (file: DtxFileParent, ctx: Ctx): Promise<ChartObject> => {
-	const object = await findChartObject(file, ctx);
-	if (!object) {
-		ctx.logger.error('DTX chart file missing in R2', {
-			simfileId: file.simfile.id,
-			label: file.label,
-			level: file.level
-		});
-		throw new GraphQLError('DTX chart file not found in R2', {
-			extensions: { code: 'INTERNAL' }
-		});
-	}
-	return object;
-};
 
 type R2FileEntry = { key: string; size: number; uploaded: string };
 
@@ -201,11 +203,9 @@ const DtxFile = builder.objectRef<DtxFileParent>('DtxFile').implement({
 		}),
 		level: t.exposeFloat('level'),
 		label: t.exposeString('label'),
-		// Nullable + non-throwing: a declared key without an uploaded object
-		// returns null instead of an INTERNAL error, so the /preview query (the
-		// only consumer that selects fileUrl) can filter that level out rather
-		// than null-propagating and killing the entire chart. fileSizeBytes/
-		// fileEncoding still throw (they are not selected by the preview query).
+		// Nullable + non-throwing: a declared key without an uploaded object, and
+		// a Drive-only song with no R2 chart, return null. The /preview query
+		// filters a null fileUrl out so one missing level does not hide the chart.
 		fileUrl: t.string({
 			nullable: true,
 			resolve: async (file, _args, ctx) => {
@@ -222,17 +222,16 @@ const DtxFile = builder.objectRef<DtxFileParent>('DtxFile').implement({
 			}
 		}),
 		fileSizeBytes: t.int({
-			resolve: async (file, _args, ctx) => (await requireChartObject(file, ctx)).size
+			nullable: true,
+			resolve: async (file, _args, ctx) => (await findChartObject(file, ctx))?.size ?? null
 		}),
 		fileEncoding: t.field({
 			type: FileEncodingEnum,
-			resolve: async (file, _args, ctx) => {
-				// Presence check keeps the existing missing-chart INTERNAL error;
-				// encoding is always SHIFT_JIS because the parser treats absence
-				// that way.
-				await requireChartObject(file, ctx);
-				return 'SHIFT_JIS' as const;
-			}
+			nullable: true,
+			// Encoding is always SHIFT_JIS for an uploaded chart because the parser
+			// treats absence that way; a chart with no object has none.
+			resolve: async (file, _args, ctx) =>
+				(await findChartObject(file, ctx)) ? ('SHIFT_JIS' as const) : null
 		})
 	})
 });
@@ -534,11 +533,7 @@ builder.mutationField('createSimfile', (t) =>
 			if (!Number.isFinite(input.bpm)) {
 				throw new GraphQLError('Invalid bpm', { extensions: { code: 'BAD_USER_INPUT' } });
 			}
-			if (input.publishDate != null && Number.isNaN(Date.parse(input.publishDate))) {
-				throw new GraphQLError('Invalid publishDate', {
-					extensions: { code: 'BAD_USER_INPUT' }
-				});
-			}
+			if (input.publishDate != null) assertValidPublishDate(input.publishDate);
 
 			const { simfile, dtxFiles } = await createSimfileWithDtx(ctx.db, {
 				userId: ctx.user!.id,
@@ -762,26 +757,16 @@ builder.mutationField('updateSimfile', (t) =>
 			// switch to a manually managed URL must go through an explicit
 			// operation that atomically clears google_drive_file_id.
 			if (input.downloadUrl !== undefined && !existing.googleDriveFileId) {
-				const downloadUrl = filterDownloadUrl(
+				updateData.downloadUrl = submittedDownloadUrl(
 					input.downloadUrl,
 					ctx.env.PUBLIC_SIMFILE_BUCKET_URL
 				);
-				if (nonBlank(input.downloadUrl) != null && downloadUrl == null) {
-					throw new GraphQLError('Invalid downloadUrl', {
-						extensions: { code: 'BAD_USER_INPUT' }
-					});
-				}
-				updateData.downloadUrl = downloadUrl;
 			}
 			if (input.previewUrl !== undefined) updateData.previewUrl = input.previewUrl;
 			if (input.videoPreviewUrl !== undefined)
 				updateData.videoPreviewUrl = input.videoPreviewUrl;
 			if (input.publishDate != null) {
-				if (Number.isNaN(Date.parse(input.publishDate))) {
-					throw new GraphQLError('Invalid publishDate', {
-						extensions: { code: 'BAD_USER_INPUT' }
-					});
-				}
+				assertValidPublishDate(input.publishDate);
 				updateData.publishDate = input.publishDate;
 			}
 

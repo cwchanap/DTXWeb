@@ -17,6 +17,7 @@ vi.mock('./transport', () => ({
 import {
 	listSimfiles,
 	getSimfile,
+	getPreviewSimfile,
 	updateSimfile,
 	updateSimfileDriveFile,
 	deleteSimfile
@@ -107,6 +108,28 @@ describe('getSimfile', () => {
 	it('throws "Simfile not found" when result.simfile is null', async () => {
 		requestMock.mockResolvedValue({ simfile: null });
 		await expect(getSimfile('999')).rejects.toThrow('Simfile not found');
+	});
+});
+
+describe('getPreviewSimfile', () => {
+	it('returns no levels for a Drive-only song whose charts have no file URL', async () => {
+		requestMock.mockResolvedValue({
+			simfile: {
+				id: '7',
+				title: 'Drive only',
+				artist: 'Artist',
+				dtxFiles: [
+					{ level: 3, label: 'BSC', fileUrl: null },
+					{ level: 5, label: 'ADV', fileUrl: null }
+				]
+			}
+		});
+		await expect(getPreviewSimfile('7')).resolves.toEqual({
+			id: 7,
+			title: 'Drive only',
+			artist: 'Artist',
+			levels: []
+		});
 	});
 });
 

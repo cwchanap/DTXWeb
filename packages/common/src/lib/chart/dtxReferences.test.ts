@@ -20,6 +20,12 @@ describe('parseDtxPathWav', () => {
 		}
 	);
 
+	it('matches the command in any case, as DTXMania does', () => {
+		expect(parseDtxFileReferences(['#path_wav: drums', '#WAV01: kick.wav'])).toEqual([
+			'drums/kick.wav'
+		]);
+	});
+
 	it('ignores longer directives that share the prefix', () => {
 		expect(parseDtxPathWav(['#PATH_WAV_EXTRA: other', '#PATH_WAV2: other'])).toBeUndefined();
 	});

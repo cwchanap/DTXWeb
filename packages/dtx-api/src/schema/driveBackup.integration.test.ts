@@ -1954,6 +1954,24 @@ describe('archive publishing status', () => {
 		});
 		await expect(savedPublishFolder()).resolves.toBe('share-1');
 	});
+
+	it('still asks to reconnect after a failed root save when no destination is saved', async () => {
+		await seedPublisher();
+		await db
+			.prepare('UPDATE account SET refresh_token = NULL WHERE id = ?')
+			.bind(PUBLISH_ROW)
+			.run();
+
+		const result = await runQuery(ctxFor(PUBLISH_ID), {
+			query: `mutation { setDriveBackupRoot(accountId: "${PUBLISH_ROW}", folderIdOrUrl: "root-2") { ${PUBLISH_FIELDS} } }`
+		});
+
+		expect(result.data?.setDriveBackupRoot).toMatchObject({
+			status: 'RECONNECT_REQUIRED',
+			publishStatus: 'RECONNECT_REQUIRED',
+			publishFolderId: null
+		});
+	});
 });
 
 describe('setDrivePublishFolder', () => {

@@ -551,8 +551,8 @@ builder.mutationField('setDriveBackupRoot', (t) =>
 					};
 				}
 			);
-			// A failed save writes nothing, so the destination still saved for
-			// this account at request start stays in effect.
+			// A failed save writes nothing, so the root and destination still
+			// saved for this account at request start stay in effect.
 			const failure = (status: DriveBackupStatusValue): DriveBackupStatusInfo => ({
 				status,
 				hasGoogleAccount: true,
@@ -560,7 +560,8 @@ builder.mutationField('setDriveBackupRoot', (t) =>
 				hasRefreshToken: Boolean(rowAtStart.refreshToken),
 				hasUsableAccessToken: false,
 				googleAccountRowId: rowAtStart.id,
-				backupRootFolderId: null,
+				backupRootFolderId:
+					settingsForRow(settingsAtStart, rowAtStart.id)?.backupRootFolderId ?? null,
 				backupRootFolderName: null,
 				hasDriveFileScope: hasDriveFileScope(rowAtStart.scope),
 				publishFolderId:

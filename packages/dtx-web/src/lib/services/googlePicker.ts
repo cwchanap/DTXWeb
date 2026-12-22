@@ -59,7 +59,8 @@ const loadPickerApi = (): Promise<PickerApi> => {
 		script.src = PICKER_SCRIPT_URL;
 		script.onload = () => {
 			const loaded = window as PickerWindow;
-			loaded.gapi!.load('picker', {
+			if (!loaded.gapi) return fail();
+			loaded.gapi.load('picker', {
 				callback: () => {
 					const picker = loaded.google?.picker;
 					if (picker) resolve(picker);

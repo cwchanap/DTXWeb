@@ -199,3 +199,29 @@ export function decodeArrayBufferWithBomDetection(
 	}
 	return text;
 }
+
+/**
+ * Decodes chart or SET.def bytes for server-side matching. A byte-order mark
+ * is authoritative: malformed bytes after one return null rather than being
+ * reinterpreted. Without a mark, strict UTF-16/UTF-8 detection runs first
+ * (see {@link decodeArrayBufferWithBomDetection}), and Shift_JIS is the last
+ * resort, since many DTX charts are Shift_JIS. Returns null when no encoding
+ * decodes the bytes strictly.
+ */
+export function decodeChartText(buffer: ArrayBuffer): string | null {
+	const uint8 = new Uint8Array(buffer);
+	const hasBom =
+		(uint8[0] === 0xff && uint8[1] === 0xfe) ||
+		(uint8[0] === 0xfe && uint8[1] === 0xff) ||
+		(uint8[0] === 0xef && uint8[1] === 0xbb && uint8[2] === 0xbf);
+	try {
+		return decodeArrayBufferWithBomDetection(buffer, { fatal: true });
+	} catch {
+		if (hasBom) return null;
+	}
+	try {
+		return new TextDecoder('shift_jis', { fatal: true }).decode(buffer);
+	} catch {
+		return null;
+	}
+}

@@ -5,13 +5,17 @@
 export {
 	decodeFileWithEncodingDetection,
 	decodeFileWithSpecificEncoding,
-	decodeArrayBufferWithBomDetection
+	decodeArrayBufferWithBomDetection,
+	decodeChartText
 } from './chart/encoding-utils';
 export {
 	parseSetDef,
 	parseSetDefDocumentLevels,
+	listSetDefFileReferences,
 	normalizeSetDefFileName,
 	type ParsedSetDef,
+	type SetDefFileReference,
 	type SetDefLevel
 } from './chart/setDef';
+export { parseDtxFileReferences } from './chart/dtxReferences';
 export { normalizeLevel } from './utils/level';

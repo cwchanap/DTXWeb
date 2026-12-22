@@ -1,5 +1,6 @@
 import { LaneMeasureNote } from './note';
 import { decodeFileWithEncodingDetection, decodeFileWithSpecificEncoding } from './encoding-utils';
+import { containedPathWavDirectory, parseDtxDirective, parseDtxPathWav } from './dtxReferences';
 
 /**
  * Optional controls for {@link DTXFile.toDtxText}. Editor save omits them so
@@ -197,14 +198,7 @@ export class DTXFile {
 		this.preview = remove_prefix('#PREIMAGE');
 		this.soundPreview = remove_prefix('#PREVIEW');
 
-		// #PATH_WAV accepts both `#PATH_WAV: dir` and `#PATH_WAV dir`. The
-		// delimiter check keeps longer directives like #PATH_WAV_EXTRA or
-		// #PATH_WAV2 from prefix-matching and shadowing the real line.
-		const pathWavLine = lines.find((line) => /^#PATH_WAV(?:[:\s]|$)/.test(line));
-		this.pathWav = pathWavLine
-			?.slice('#PATH_WAV'.length)
-			.replace(/^[:\s]+/, '')
-			.trim();
+		this.pathWav = parseDtxPathWav(lines);
 
 		this.lines = lines;
 	}
@@ -214,36 +208,20 @@ export class DTXFile {
 		// Only a #PATH_WAV that stays inside the song folder prefixes local
 		// samples. Absolute author-machine paths and `..` escapes are ignored
 		// so bare file names next to the .dtx keep resolving.
-		const localWavDir = (pathWav?: string): string | undefined => {
-			if (!pathWav) return undefined;
-			const normalized = pathWav.replaceAll('\\', '/');
-			if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) return undefined;
-			const segments: string[] = [];
-			for (const segment of normalized.split('/')) {
-				if (!segment || segment === '.') continue;
-				if (segment === '..') {
-					if (segments.length === 0) return undefined;
-					segments.pop();
-					continue;
-				}
-				segments.push(segment);
-			}
-			return segments.length > 0 ? segments.join('/') : undefined;
-		};
-		const dir = localPaths ? localWavDir(this.pathWav) : undefined;
+		const dir = localPaths ? containedPathWavDirectory(this.pathWav) : undefined;
 
-		// Extract the value after the first colon, trimming whitespace. Tolerates
-		// both `: ` (standard DTX) and `:` (no-space, e.g. `#WAV01:kick.wav`),
-		// matching parseNotes' colon handling. The strict `': '` split left
-		// soundFile undefined for the no-space form, crashing the SoundChip
-		// constructor on `undefined.toLowerCase()`.
+		// Value after the first colon of a #VOLUME or #POSITION line. Tolerates
+		// both `: ` (standard DTX) and `:` (no-space, e.g. `#VOLUME01:80`).
 		const valueAfterColon = (line: string): string => {
 			const idx = line.indexOf(':');
 			return idx === -1 ? '' : line.slice(idx + 1).trim();
 		};
 
 		this.soundChips = wavLines.map((line) => {
-			const id = line.split('#WAV')[1].split(':')[0];
+			// The command carries the ID (#WAV01, #WAVA1). The value is read the way
+			// DTXMania reads it: after a colon or a space, ending at a `;` comment.
+			const { command, value: soundFile } = parseDtxDirective(line);
+			const id = command.slice('WAV'.length);
 			// `startsWith('#VOLUME${id}:')` (colon, no trailing space) matches both
 			// `#VOLUME01: 80` and `#VOLUME01:80`; the colon delimits the id so it
 			// won't prefix-match a longer id like `#VOLUME012:`.
@@ -251,7 +229,6 @@ export class DTXFile {
 			const volume = volumeLine ? parseInt(valueAfterColon(volumeLine)) : 100;
 			const positionLine = this.lines.find((l) => l.startsWith(`#POSITION${id}:`));
 			const position = positionLine ? parseInt(valueAfterColon(positionLine)) : 0;
-			const soundFile = valueAfterColon(line);
 			const chip = new SoundChip('', parseInt(id, 36), volume, position, soundFile);
 			// Remote sample keys are lowercase. On disk keep the original spelling
 			// and resolve #PATH_WAV inside the local provider's containment checks.

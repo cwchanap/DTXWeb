@@ -557,3 +557,138 @@ export const validatePublishFolder = async (
 	if (isPublic.kind !== 'ok') return { kind: isPublic.kind };
 	return result(isPublic.value ? null : 'not-public');
 };
+
+/**
+ * One Drive file or folder from {@link listDriveTree}. Names are kept exactly
+ * as Drive returned them; `path` holds one segment per level, so a name that
+ * contains `/` stays a single segment for the manifest to reject.
+ */
+export type DriveTreeEntry = {
+	id: string;
+	name: string;
+	mimeType: string;
+	/** ID of the folder this entry was listed from. */
+	parentId: string;
+	/** Segments from the listed root to this entry, inclusive. */
+	path: string[];
+	/** Byte size of a binary file; Drive reports it as a string. */
+	size: number | null;
+	md5: string | null;
+	version: string | null;
+	modifiedTime: string | null;
+};
+
+type DriveChildRecord = {
+	id?: unknown;
+	name?: unknown;
+	mimeType?: unknown;
+	size?: unknown;
+	md5Checksum?: unknown;
+	version?: unknown;
+	modifiedTime?: unknown;
+};
+
+const CHILD_FIELDS = 'nextPageToken,files(id,name,mimeType,size,md5Checksum,version,modifiedTime)';
+
+const listChildrenPage = (
+	accessToken: string,
+	folderId: string,
+	pageToken: string | undefined,
+	fetchImpl: DriveFetch
+): Promise<Response> => {
+	const params = new URLSearchParams({
+		pageSize: '1000',
+		fields: CHILD_FIELDS,
+		q: `'${escapeQueryLiteral(folderId)}' in parents and trashed = false`
+	});
+	if (pageToken) params.set('pageToken', pageToken);
+	return fetchImpl(`${DRIVE_FILES_URL}?${params.toString()}`, {
+		headers: { Authorization: `Bearer ${accessToken}` }
+	});
+};
+
+/** Every direct, untrashed child of one folder. Hitting `maxPages` is `incomplete`, never a partial list. */
+const listChildren = async (
+	accessToken: string,
+	folderId: string,
+	fetchImpl: DriveFetch,
+	maxPages: number
+): Promise<DriveOpResult<DriveChildRecord[]>> => {
+	const records: DriveChildRecord[] = [];
+	let pageToken: string | undefined;
+	for (let page = 0; page < maxPages; page += 1) {
+		let response: Response;
+		try {
+			response = await listChildrenPage(accessToken, folderId, pageToken, fetchImpl);
+		} catch {
+			return { kind: 'unavailable' };
+		}
+		const classification = await classifyErrorResponse(response);
+		if (classification !== 'ok') return { kind: classification };
+		const body = (await response.json().catch(() => null)) as {
+			files?: unknown;
+			nextPageToken?: unknown;
+		} | null;
+		if (!body || (body.files !== undefined && !Array.isArray(body.files))) {
+			return { kind: 'unavailable' };
+		}
+		records.push(...((body.files ?? []) as DriveChildRecord[]));
+		pageToken = typeof body.nextPageToken === 'string' ? body.nextPageToken : undefined;
+		if (!pageToken) return { kind: 'ok', value: records };
+	}
+	return { kind: 'incomplete' };
+};
+
+const toTreeEntry = (
+	record: DriveChildRecord,
+	parentId: string,
+	parentPath: string[]
+): DriveTreeEntry | null => {
+	if (typeof record.id !== 'string' || !record.id) return null;
+	if (typeof record.name !== 'string' || typeof record.mimeType !== 'string') return null;
+	const size =
+		typeof record.size === 'string' && /^\d+$/.test(record.size) ? Number(record.size) : null;
+	return {
+		id: record.id,
+		name: record.name,
+		mimeType: record.mimeType,
+		parentId,
+		path: [...parentPath, record.name],
+		size,
+		md5: typeof record.md5Checksum === 'string' ? record.md5Checksum : null,
+		version: typeof record.version === 'string' ? record.version : null,
+		modifiedTime: typeof record.modifiedTime === 'string' ? record.modifiedTime : null
+	};
+};
+
+/**
+ * Recursive, fully paginated listing of a folder's contents for the publish
+ * manifest. Every direct child is returned; sub-folders are descended into,
+ * and shortcuts are returned as entries but never followed. Trashed items are
+ * never requested. Any page failure, or a page cap reached with more pages
+ * pending, fails the whole listing: a partial tree must never be published.
+ */
+export const listDriveTree = async (
+	accessToken: string,
+	rootFolderId: string,
+	fetchImpl: DriveFetch = fetch,
+	maxPages = 100
+): Promise<DriveOpResult<DriveTreeEntry[]>> => {
+	const entries: DriveTreeEntry[] = [];
+	const visited = new Set<string>([rootFolderId]);
+	const pending: { folderId: string; path: string[] }[] = [{ folderId: rootFolderId, path: [] }];
+	for (let next = pending.shift(); next; next = pending.shift()) {
+		const children = await listChildren(accessToken, next.folderId, fetchImpl, maxPages);
+		if (children.kind !== 'ok') return children;
+		for (const record of children.value) {
+			const entry = toTreeEntry(record, next.folderId, next.path);
+			if (!entry) return { kind: 'unavailable' };
+			entries.push(entry);
+			if (entry.mimeType === DRIVE_FOLDER_MIME && !visited.has(entry.id)) {
+				visited.add(entry.id);
+				pending.push({ folderId: entry.id, path: entry.path });
+			}
+		}
+	}
+	return { kind: 'ok', value: entries };
+};

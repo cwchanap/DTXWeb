@@ -141,6 +141,7 @@ const computePublishState = async (
 		validatePublishFolder(token, publishFolderId, backupRootFolderId)
 	);
 	if (run.kind === 'ok') {
+		if (!isPublishingAllowed(run.grantSnapshot)) return state('PERMISSION_REQUIRED');
 		return state(run.value.rejection ? 'FOLDER_INVALID' : 'READY', run.value.folderName);
 	}
 	if (run.kind === 'reconnect-required') return state('RECONNECT_REQUIRED');
@@ -426,6 +427,7 @@ const computeDriveBackupStatus = async (
 			...base,
 			status: run.value.state === 'valid' ? 'READY' : 'ROOT_INVALID',
 			hasUsableAccessToken: true,
+			hasDriveFileScope: hasDriveFileScope(run.grantSnapshot.scope),
 			backupRootFolderId: configured.backupRootFolderId,
 			backupRootFolderName: run.value.folderName
 		};
@@ -630,13 +632,18 @@ builder.mutationField('setDriveBackupRoot', (t) =>
 
 // --- Mutation.setDrivePublishFolder / createDrivePickerToken (HPA-1046) ---
 
+/** Throws unless the grant may publish (see `isPublishingAllowed`). */
+const requirePublishingGrant = (grant: GoogleAccountRow): void => {
+	if (!isPublishingAllowed(grant)) {
+		throw driveOpError('Google Drive publishing permission is needed', 'RECONNECT_REQUIRED');
+	}
+};
+
 /** The caller's Google row when it may publish; no fallback to another row. */
 const requirePublishingAccount = async (ctx: Ctx, accountId: string): Promise<GoogleAccountRow> => {
 	const row = await selectOwnedGoogleAccount(ctx.env, ctx.user!.id, accountId);
 	if (!row) throw driveOpError('Drive backup account is not connected', 'SETUP_REQUIRED');
-	if (!isPublishingAllowed(row)) {
-		throw driveOpError('Google Drive publishing permission is needed', 'RECONNECT_REQUIRED');
-	}
+	requirePublishingGrant(row);
 	return row;
 };
 
@@ -684,6 +691,7 @@ builder.mutationField('setDrivePublishFolder', (t) =>
 			);
 			if (run.kind !== 'ok') return throwForRunFailure(run.kind, 'folder check');
 			const { value: check, grantSnapshot } = run;
+			requirePublishingGrant(grantSnapshot);
 			if (check.rejection) {
 				throw driveOpError(PUBLISH_FOLDER_REJECTIONS[check.rejection], 'BAD_USER_INPUT');
 			}
@@ -738,7 +746,9 @@ builder.mutationField('createDrivePickerToken', (t) =>
 						: { kind: validation };
 				}
 			);
-			return run.kind === 'ok' ? run.value : throwForRunFailure(run.kind, 'folder selection');
+			if (run.kind !== 'ok') return throwForRunFailure(run.kind, 'folder selection');
+			requirePublishingGrant(run.grantSnapshot);
+			return run.value;
 		}
 	})
 );

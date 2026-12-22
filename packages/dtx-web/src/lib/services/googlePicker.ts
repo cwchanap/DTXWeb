@@ -1,7 +1,7 @@
 /**
- * Google Picker for choosing a Drive folder. Its script is loaded on first
- * use only. The access token goes straight to the Picker, which is disposed
- * when it closes.
+ * Google Picker for choosing a Drive folder or one existing Drive file. Its
+ * script is loaded on first use only. The access token goes straight to the
+ * Picker, which is disposed when it closes.
  */
 
 const PICKER_SCRIPT_URL = 'https://apis.google.com/js/api.js';
@@ -13,6 +13,8 @@ type DocsView = {
 	setIncludeFolders: (include: boolean) => DocsView;
 	setSelectFolderEnabled: (enabled: boolean) => DocsView;
 	setMimeTypes: (mimeTypes: string) => DocsView;
+	/** Shows only these file IDs, as one comma-separated string. */
+	setFileIds: (fileIds: string) => DocsView;
 };
 type Picker = { setVisible: (visible: boolean) => void; dispose: () => void };
 type PickerBuilder = {
@@ -26,7 +28,7 @@ type PickerBuilder = {
 type PickerApi = {
 	PickerBuilder: new () => PickerBuilder;
 	DocsView: new (viewId: string) => DocsView;
-	ViewId: { FOLDERS: string };
+	ViewId: { FOLDERS: string; DOCS: string };
 	Action: { PICKED: string; CANCEL: string; ERROR: string };
 	Response: { ACTION: string; DOCUMENTS: string };
 	Document: { ID: string };
@@ -85,18 +87,18 @@ export type DriveFolderPickerOptions = {
 	appId: string;
 };
 
-/** Opens Picker on folders. Resolves the chosen folder ID, or null if closed. */
-export const pickDriveFolder = async ({
-	accessToken,
-	apiKey,
-	appId
-}: DriveFolderPickerOptions): Promise<string | null> => {
-	const api = await loadPickerApi();
-	return new Promise((resolve, reject) => {
-		const view = new api.DocsView(api.ViewId.FOLDERS)
-			.setIncludeFolders(true)
-			.setSelectFolderEnabled(true)
-			.setMimeTypes(FOLDER_MIME_TYPE);
+export type DriveFilePickerOptions = DriveFolderPickerOptions & {
+	/** The only file Picker shows. */
+	fileId: string;
+};
+
+/** Shows Picker with one view. Resolves the first picked document ID, or null if closed. */
+const showPicker = (
+	api: PickerApi,
+	{ accessToken, apiKey, appId }: DriveFolderPickerOptions,
+	view: DocsView
+): Promise<string | null> =>
+	new Promise((resolve, reject) => {
 		const picker: Picker = new api.PickerBuilder()
 			.addView(view)
 			.setOAuthToken(accessToken)
@@ -110,7 +112,7 @@ export const pickDriveFolder = async ({
 					const id = docs?.[0]?.[api.Document.ID];
 					picker.dispose();
 					if (id) resolve(id);
-					else reject(new Error('Google Picker did not return a folder ID'));
+					else reject(new Error('Google Picker did not return an ID'));
 				} else if (action === api.Action.CANCEL) {
 					picker.dispose();
 					resolve(null);
@@ -122,4 +124,28 @@ export const pickDriveFolder = async ({
 			.build();
 		picker.setVisible(true);
 	});
+
+/** Opens Picker on folders. Resolves the chosen folder ID, or null if closed. */
+export const pickDriveFolder = async (
+	options: DriveFolderPickerOptions
+): Promise<string | null> => {
+	const api = await loadPickerApi();
+	const view = new api.DocsView(api.ViewId.FOLDERS)
+		.setIncludeFolders(true)
+		.setSelectFolderEnabled(true)
+		.setMimeTypes(FOLDER_MIME_TYPE);
+	return showPicker(api, options, view);
+};
+
+/**
+ * Opens Picker on one existing file, so the app is granted access to that file
+ * alone. Resolves the picked file ID, or null if closed.
+ */
+export const pickDriveFile = async ({
+	fileId,
+	...options
+}: DriveFilePickerOptions): Promise<string | null> => {
+	const api = await loadPickerApi();
+	const view = new api.DocsView(api.ViewId.DOCS).setFileIds(fileId);
+	return showPicker(api, options, view);
 };

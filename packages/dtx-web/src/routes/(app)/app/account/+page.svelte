@@ -12,11 +12,13 @@
 		DriveBackupStatusValue,
 		DrivePublishStatus,
 		getDriveBackupStatus,
+		getPublishArchiveSimfile,
 		setDriveBackupRoot,
 		setDrivePublishFolder,
-		type DriveBackupStatusInfo
+		type DriveBackupStatusInfo,
+		type PublishArchiveSimfile
 	} from '$lib/api/driveBackup';
-	import { pickDriveFolder } from '$lib/services/googlePicker';
+	import { pickDriveFile, pickDriveFolder } from '$lib/services/googlePicker';
 
 	type ListAccountsResult = Awaited<ReturnType<typeof authClient.listAccounts>>;
 	type LinkedAccount = NonNullable<ListAccountsResult['data']>[number];
@@ -74,6 +76,12 @@
 	let isConnecting = $state(false);
 	let isSavingRoot = $state(false);
 	let isChoosingFolder = $state(false);
+	// The desktop app links here with ?authorizeArchive=<song id> to authorize
+	// that one song's existing ZIP. The song is read from the owner's account.
+	let authorizeSimfileId = $state<string | null>(null);
+	let archiveSong = $state<PublishArchiveSimfile | null>(null);
+	let archiveSongMissing = $state(false);
+	let isChoosingFile = $state(false);
 	let backupRootInput = $state('');
 	let error = $state('');
 	let message = $state('');
@@ -319,6 +327,48 @@
 		}
 	};
 
+	const loadArchiveSong = async (simfileId: string): Promise<void> => {
+		try {
+			archiveSong = await getPublishArchiveSimfile(simfileId);
+			archiveSongMissing = archiveSong === null;
+		} catch {
+			archiveSong = null;
+			archiveSongMissing = true;
+		}
+	};
+
+	// Picker shows only the one bound ZIP, so the app is granted that file and no other.
+	const handleAuthorizeArchive = async (): Promise<void> => {
+		const accountId = rootAccountId;
+		const fileId = archiveSong?.archiveFileId;
+		if (!accountId || !fileId || !pickerApiKey || !cloudProjectNumber || isChoosingFile) return;
+		isChoosingFile = true;
+		error = '';
+		message = '';
+		try {
+			// The Picker token is passed straight through, never kept.
+			const pickedId = await pickDriveFile({
+				accessToken: await createDrivePickerToken(accountId),
+				apiKey: pickerApiKey,
+				appId: cloudProjectNumber,
+				fileId
+			});
+			if (!pickedId || rootAccountId !== accountId) return;
+			if (pickedId !== fileId) {
+				error = 'Choose the ZIP named on this page.';
+				return;
+			}
+			message = 'ZIP authorized. Publish the song again from the desktop app.';
+		} catch {
+			if (rootAccountId !== accountId) return;
+			error = 'Google Drive file selection could not be opened. Please try again.';
+			// An expired or revoked grant shows up as Reconnect.
+			void loadDriveStatus(false);
+		} finally {
+			isChoosingFile = false;
+		}
+	};
+
 	// Identity-only linking (original behavior): no Drive scope, no consent
 	// prompt, no login hint — available whenever no Google account is
 	// linked, independent of the Drive consent flag. The server allowlist
@@ -393,10 +443,13 @@
 				// so the callback can attribute success to that exact row
 				// (the server status query verifies it; the hint alone
 				// proves nothing).
+				// The archive link (?authorizeArchive=<song id>) survives the round trip, so the
+				// page opens the Picker for that song's ZIP after consent.
 				callbackURL: accountCallbackUrl(
-					rootAccountId
+					(rootAccountId
 						? `/app/account?linked=google&driveAccountId=${encodeURIComponent(rootAccountId)}`
-						: '/app/account?linked=google'
+						: '/app/account?linked=google') +
+						(authorizeSimfileId ? `&authorizeArchive=${authorizeSimfileId}` : '')
 				),
 				errorCallbackURL: accountCallbackUrl('/app/account')
 			});
@@ -451,6 +504,13 @@
 		const hintedAccountId = params.get('driveAccountId');
 		if (hintedAccountId) {
 			selectedDriveAccountId = hintedAccountId;
+		}
+
+		// Only a numeric song ID is taken; the file ID is read from that owned song.
+		const archiveParam = params.get('authorizeArchive');
+		if (driveConsentEnabled && archiveParam && /^\d+$/.test(archiveParam)) {
+			authorizeSimfileId = archiveParam;
+			void loadArchiveSong(archiveParam);
 		}
 
 		if (
@@ -735,6 +795,40 @@
 							<p class="text-sm text-slate-400">
 								Folder selection is not available in this environment.
 							</p>
+						{/if}
+						{#if authorizeSimfileId}
+							<div class="mt-4 border-t border-slate-700 pt-4">
+								<h3 class="mb-2 font-semibold">Authorize a song's ZIP</h3>
+								{#if archiveSongMissing}
+									<p class="text-sm text-amber-300">
+										This song was not found in your account.
+									</p>
+								{:else if archiveSong?.archiveFileId}
+									<p class="mb-3 text-sm text-slate-300">
+										Choose the existing ZIP of {archiveSong.title ||
+											'this song'} so publishing can update it. Picker shows only
+										that file.
+									</p>
+									{#if pickerApiKey && cloudProjectNumber}
+										<button
+											type="button"
+											onclick={handleAuthorizeArchive}
+											disabled={isChoosingFile}
+											class="connect-google-btn"
+										>
+											Choose ZIP
+										</button>
+									{:else}
+										<p class="text-sm text-slate-400">
+											File selection is not available in this environment.
+										</p>
+									{/if}
+								{:else if archiveSong}
+									<p class="text-sm text-slate-400">
+										This song has no linked ZIP to authorize.
+									</p>
+								{/if}
+							</div>
 						{/if}
 					{:else}
 						<p class="text-sm text-slate-300">

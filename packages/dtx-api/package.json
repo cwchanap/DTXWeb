@@ -21,6 +21,7 @@
 		"test:drive-zip-publisher": "bun --cwd container/drive-zip-publisher test",
 		"smoke:drive-zip-publisher": "bash container/drive-zip-publisher/smoke.sh",
 		"derive:drive-zip-e2e-config": "bun container/drive-zip-publisher/deriveE2eWranglerConfig.ts",
+		"e2e:drive-zip": "bun src/scripts/driveZipPublisherE2e.ts",
 		"cf-typegen": "wrangler types --env-interface CloudflareBindings",
 		"cf-typegen:preprod": "wrangler types --env pre-prod --env-interface CloudflareBindings",
 		"gen-schema": "bun run src/scripts/gen-schema.ts",

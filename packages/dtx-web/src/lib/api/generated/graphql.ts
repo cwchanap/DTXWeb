@@ -110,6 +110,55 @@ export type SchemaDriveFolderCandidate = {
   linkedSimfileId?: Maybe<Scalars['ID']['output']>;
 };
 
+export enum SchemaDrivePublicationErrorCode {
+  ArchiveConflict = 'ARCHIVE_CONFLICT',
+  ArchiveGone = 'ARCHIVE_GONE',
+  ArchiveMismatch = 'ARCHIVE_MISMATCH',
+  ArchiveNotAuthorized = 'ARCHIVE_NOT_AUTHORIZED',
+  ArchiveNotFound = 'ARCHIVE_NOT_FOUND',
+  ArchiveNotPublic = 'ARCHIVE_NOT_PUBLIC',
+  ArchiveNotZip = 'ARCHIVE_NOT_ZIP',
+  ArchiveOutsideDestination = 'ARCHIVE_OUTSIDE_DESTINATION',
+  CatalogMismatch = 'CATALOG_MISMATCH',
+  ChartEncodingUnsupported = 'CHART_ENCODING_UNSUPPORTED',
+  ChartTextTooLarge = 'CHART_TEXT_TOO_LARGE',
+  ContainerUnavailable = 'CONTAINER_UNAVAILABLE',
+  DeadlineExceeded = 'DEADLINE_EXCEEDED',
+  DestinationInvalid = 'DESTINATION_INVALID',
+  DriveConflict = 'DRIVE_CONFLICT',
+  DriveRequestRejected = 'DRIVE_REQUEST_REJECTED',
+  DriveStorageQuotaExceeded = 'DRIVE_STORAGE_QUOTA_EXCEEDED',
+  DriveUnavailable = 'DRIVE_UNAVAILABLE',
+  DuplicatePath = 'DUPLICATE_PATH',
+  InternalError = 'INTERNAL_ERROR',
+  InvalidReference = 'INVALID_REFERENCE',
+  InvalidRequest = 'INVALID_REQUEST',
+  JobLost = 'JOB_LOST',
+  NoChartFiles = 'NO_CHART_FILES',
+  PermissionRequired = 'PERMISSION_REQUIRED',
+  ReconnectRequired = 'RECONNECT_REQUIRED',
+  SetupRequired = 'SETUP_REQUIRED',
+  SourceChanged = 'SOURCE_CHANGED',
+  SourceTooLarge = 'SOURCE_TOO_LARGE',
+  TargetChanged = 'TARGET_CHANGED',
+  TooManyFiles = 'TOO_MANY_FILES',
+  UnsafePath = 'UNSAFE_PATH',
+  UploadInterrupted = 'UPLOAD_INTERRUPTED',
+  WorkflowUnavailable = 'WORKFLOW_UNAVAILABLE'
+}
+
+export enum SchemaDrivePublicationStatus {
+  Failed = 'FAILED',
+  Preparing = 'PREPARING',
+  Published = 'PUBLISHED',
+  Uploading = 'UPLOADING'
+}
+
+export enum SchemaDrivePublishArchive {
+  CreateNew = 'CREATE_NEW',
+  ReplaceLinked = 'REPLACE_LINKED'
+}
+
 export enum SchemaDrivePublishStatus {
   FolderInvalid = 'FOLDER_INVALID',
   FolderRequired = 'FOLDER_REQUIRED',
@@ -121,8 +170,8 @@ export enum SchemaDrivePublishStatus {
 }
 
 export type SchemaDtxFile = {
-  fileEncoding: SchemaFileEncoding;
-  fileSizeBytes: Scalars['Int']['output'];
+  fileEncoding?: Maybe<SchemaFileEncoding>;
+  fileSizeBytes?: Maybe<Scalars['Int']['output']>;
   fileUrl?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
   label: Scalars['String']['output'];
@@ -147,6 +196,7 @@ export type SchemaMutation = {
   createSimfile: SchemaSimfile;
   deleteSimfile: SchemaDeleteResult;
   linkBackupFolder: SchemaSimfileDriveBackup;
+  publishSimfile: SchemaSimfilePublication;
   setDriveBackupRoot: SchemaDriveBackupStatus;
   setDrivePublishFolder: SchemaDriveBackupStatus;
   unlinkBackupFolder?: Maybe<SchemaSimfileDriveBackup>;
@@ -167,9 +217,12 @@ export type SchemaMutationCreateLinkedDraftArgs = {
   artist?: InputMaybe<Scalars['String']['input']>;
   bpm: Scalars['Float']['input'];
   displayId?: InputMaybe<Scalars['Int']['input']>;
+  downloadUrl?: InputMaybe<Scalars['String']['input']>;
   dtxFiles?: InputMaybe<Array<SchemaDtxFileInput>>;
   folderId: Scalars['String']['input'];
+  publishDate?: InputMaybe<Scalars['String']['input']>;
   title?: InputMaybe<Scalars['String']['input']>;
+  videoPreviewUrl?: InputMaybe<Scalars['String']['input']>;
 };
 
 
@@ -187,6 +240,13 @@ export type SchemaMutationLinkBackupFolderArgs = {
   folderId: Scalars['String']['input'];
   replace: Scalars['Boolean']['input'];
   simfileId: Scalars['ID']['input'];
+};
+
+
+export type SchemaMutationPublishSimfileArgs = {
+  archive?: InputMaybe<SchemaDrivePublishArchive>;
+  expectedDownloadUrl?: InputMaybe<Scalars['String']['input']>;
+  id: Scalars['ID']['input'];
 };
 
 
@@ -247,6 +307,7 @@ export type SchemaQuery = {
   nextDisplayId: Scalars['Int']['output'];
   simfile?: Maybe<SchemaSimfile>;
   simfileDriveBackup?: Maybe<SchemaSimfileDriveBackup>;
+  simfilePublication?: Maybe<SchemaSimfilePublication>;
   simfileSearch: Array<SchemaSimfileSearchResult>;
   simfiles: SchemaSimfileConnection;
 };
@@ -275,6 +336,11 @@ export type SchemaQuerySimfileArgs = {
 
 export type SchemaQuerySimfileDriveBackupArgs = {
   simfileId: Scalars['ID']['input'];
+};
+
+
+export type SchemaQuerySimfilePublicationArgs = {
+  id: Scalars['ID']['input'];
 };
 
 
@@ -371,6 +437,17 @@ export enum SchemaSimfileDriveBackupStatus {
   Stale = 'STALE',
   Unavailable = 'UNAVAILABLE'
 }
+
+export type SchemaSimfilePublication = {
+  archiveFileId?: Maybe<Scalars['String']['output']>;
+  canPublish: Scalars['Boolean']['output'];
+  errorCode?: Maybe<SchemaDrivePublicationErrorCode>;
+  errorPathCount: Scalars['Int']['output'];
+  errorPaths: Array<Scalars['String']['output']>;
+  isRepublish: Scalars['Boolean']['output'];
+  publishedAt?: Maybe<Scalars['String']['output']>;
+  status?: Maybe<SchemaDrivePublicationStatus>;
+};
 
 export enum SchemaSimfileScope {
   Mine = 'MINE',
@@ -576,6 +653,13 @@ export type CreateDrivePickerTokenMutationVariables = Exact<{
 
 export type CreateDrivePickerTokenMutation = { createDrivePickerToken: string };
 
+export type PublishArchiveSimfileQueryVariables = Exact<{
+  id: string;
+}>;
+
+
+export type PublishArchiveSimfileQuery = { simfile: { id: string, title: string } | null, simfilePublication: { archiveFileId: string | null } | null };
+
 export type MyScoredSimfilesQueryVariables = Exact<{
   page?: number | null | undefined;
   pageSize?: number | null | undefined;
@@ -615,6 +699,7 @@ export const DriveBackupStatusDocument = {"kind":"Document","definitions":[{"kin
 export const SetDriveBackupRootDocument = {"kind":"Document","definitions":[{"kind":"OperationDefinition","operation":"mutation","name":{"kind":"Name","value":"SetDriveBackupRoot"},"variableDefinitions":[{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"accountId"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"ID"}}}},{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"folderIdOrUrl"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"String"}}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"setDriveBackupRoot"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"accountId"},"value":{"kind":"Variable","name":{"kind":"Name","value":"accountId"}}},{"kind":"Argument","name":{"kind":"Name","value":"folderIdOrUrl"},"value":{"kind":"Variable","name":{"kind":"Name","value":"folderIdOrUrl"}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"status"}},{"kind":"Field","name":{"kind":"Name","value":"hasGoogleAccount"}},{"kind":"Field","name":{"kind":"Name","value":"hasDriveReadonlyScope"}},{"kind":"Field","name":{"kind":"Name","value":"hasRefreshToken"}},{"kind":"Field","name":{"kind":"Name","value":"hasUsableAccessToken"}},{"kind":"Field","name":{"kind":"Name","value":"googleAccountRowId"}},{"kind":"Field","name":{"kind":"Name","value":"backupRootFolderId"}},{"kind":"Field","name":{"kind":"Name","value":"backupRootFolderName"}},{"kind":"Field","name":{"kind":"Name","value":"hasDriveFileScope"}},{"kind":"Field","name":{"kind":"Name","value":"publishFolderId"}},{"kind":"Field","name":{"kind":"Name","value":"publishFolderName"}},{"kind":"Field","name":{"kind":"Name","value":"publishStatus"}}]}}]}}]} as unknown as DocumentNode<SetDriveBackupRootMutation, SetDriveBackupRootMutationVariables>;
 export const SetDrivePublishFolderDocument = {"kind":"Document","definitions":[{"kind":"OperationDefinition","operation":"mutation","name":{"kind":"Name","value":"SetDrivePublishFolder"},"variableDefinitions":[{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"accountId"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"ID"}}}},{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"folderId"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"String"}}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"setDrivePublishFolder"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"accountId"},"value":{"kind":"Variable","name":{"kind":"Name","value":"accountId"}}},{"kind":"Argument","name":{"kind":"Name","value":"folderId"},"value":{"kind":"Variable","name":{"kind":"Name","value":"folderId"}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"status"}},{"kind":"Field","name":{"kind":"Name","value":"hasGoogleAccount"}},{"kind":"Field","name":{"kind":"Name","value":"hasDriveReadonlyScope"}},{"kind":"Field","name":{"kind":"Name","value":"hasRefreshToken"}},{"kind":"Field","name":{"kind":"Name","value":"hasUsableAccessToken"}},{"kind":"Field","name":{"kind":"Name","value":"googleAccountRowId"}},{"kind":"Field","name":{"kind":"Name","value":"backupRootFolderId"}},{"kind":"Field","name":{"kind":"Name","value":"backupRootFolderName"}},{"kind":"Field","name":{"kind":"Name","value":"hasDriveFileScope"}},{"kind":"Field","name":{"kind":"Name","value":"publishFolderId"}},{"kind":"Field","name":{"kind":"Name","value":"publishFolderName"}},{"kind":"Field","name":{"kind":"Name","value":"publishStatus"}}]}}]}}]} as unknown as DocumentNode<SetDrivePublishFolderMutation, SetDrivePublishFolderMutationVariables>;
 export const CreateDrivePickerTokenDocument = {"kind":"Document","definitions":[{"kind":"OperationDefinition","operation":"mutation","name":{"kind":"Name","value":"CreateDrivePickerToken"},"variableDefinitions":[{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"accountId"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"ID"}}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"createDrivePickerToken"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"accountId"},"value":{"kind":"Variable","name":{"kind":"Name","value":"accountId"}}}]}]}}]} as unknown as DocumentNode<CreateDrivePickerTokenMutation, CreateDrivePickerTokenMutationVariables>;
+export const PublishArchiveSimfileDocument = {"kind":"Document","definitions":[{"kind":"OperationDefinition","operation":"query","name":{"kind":"Name","value":"PublishArchiveSimfile"},"variableDefinitions":[{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"id"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"ID"}}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"simfile"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"id"},"value":{"kind":"Variable","name":{"kind":"Name","value":"id"}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"id"}},{"kind":"Field","name":{"kind":"Name","value":"title"}}]}},{"kind":"Field","name":{"kind":"Name","value":"simfilePublication"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"id"},"value":{"kind":"Variable","name":{"kind":"Name","value":"id"}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"archiveFileId"}}]}}]}}]} as unknown as DocumentNode<PublishArchiveSimfileQuery, PublishArchiveSimfileQueryVariables>;
 export const MyScoredSimfilesDocument = {"kind":"Document","definitions":[{"kind":"OperationDefinition","operation":"query","name":{"kind":"Name","value":"MyScoredSimfiles"},"variableDefinitions":[{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"page"}},"type":{"kind":"NamedType","name":{"kind":"Name","value":"Int"}}},{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"pageSize"}},"type":{"kind":"NamedType","name":{"kind":"Name","value":"Int"}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"myScoredSimfiles"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"page"},"value":{"kind":"Variable","name":{"kind":"Name","value":"page"}}},{"kind":"Argument","name":{"kind":"Name","value":"pageSize"},"value":{"kind":"Variable","name":{"kind":"Name","value":"pageSize"}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"count"}},{"kind":"Field","name":{"kind":"Name","value":"data"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"id"}},{"kind":"Field","name":{"kind":"Name","value":"title"}},{"kind":"Field","name":{"kind":"Name","value":"artist"}},{"kind":"Field","name":{"kind":"Name","value":"dtxFiles"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"id"}},{"kind":"Field","name":{"kind":"Name","value":"label"}},{"kind":"Field","name":{"kind":"Name","value":"level"}},{"kind":"Field","name":{"kind":"Name","value":"myChartScore"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"playCount"}},{"kind":"Field","name":{"kind":"Name","value":"clearCount"}},{"kind":"Field","name":{"kind":"Name","value":"fullCombo"}},{"kind":"Field","name":{"kind":"Name","value":"maxCombo"}},{"kind":"Field","name":{"kind":"Name","value":"bestAchievementRate"}},{"kind":"Field","name":{"kind":"Name","value":"bestRankLabel"}},{"kind":"Field","name":{"kind":"Name","value":"lastPlayedAt"}},{"kind":"Field","name":{"kind":"Name","value":"scores"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"id"}},{"kind":"Field","name":{"kind":"Name","value":"isBest"}},{"kind":"Field","name":{"kind":"Name","value":"score"}},{"kind":"Field","name":{"kind":"Name","value":"achievementRate"}},{"kind":"Field","name":{"kind":"Name","value":"rankLabel"}},{"kind":"Field","name":{"kind":"Name","value":"cleared"}},{"kind":"Field","name":{"kind":"Name","value":"perfect"}},{"kind":"Field","name":{"kind":"Name","value":"great"}},{"kind":"Field","name":{"kind":"Name","value":"good"}},{"kind":"Field","name":{"kind":"Name","value":"poor"}},{"kind":"Field","name":{"kind":"Name","value":"miss"}},{"kind":"Field","name":{"kind":"Name","value":"performedAt"}},{"kind":"Field","name":{"kind":"Name","value":"displayOrder"}}]}}]}}]}}]}}]}}]}}]} as unknown as DocumentNode<MyScoredSimfilesQuery, MyScoredSimfilesQueryVariables>;
 export const UploadScoresDocument = {"kind":"Document","definitions":[{"kind":"OperationDefinition","operation":"mutation","name":{"kind":"Name","value":"UploadScores"},"variableDefinitions":[{"kind":"VariableDefinition","variable":{"kind":"Variable","name":{"kind":"Name","value":"input"}},"type":{"kind":"NonNullType","type":{"kind":"NamedType","name":{"kind":"Name","value":"UploadScoresInput"}}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"uploadScores"},"arguments":[{"kind":"Argument","name":{"kind":"Name","value":"input"},"value":{"kind":"Variable","name":{"kind":"Name","value":"input"}}}],"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"updatedCharts"}},{"kind":"Field","name":{"kind":"Name","value":"insertedScores"}},{"kind":"Field","name":{"kind":"Name","value":"skipped"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"chartId"}},{"kind":"Field","name":{"kind":"Name","value":"reason"}}]}}]}}]}}]} as unknown as DocumentNode<UploadScoresMutation, UploadScoresMutationVariables>;
 export const MeDocument = {"kind":"Document","definitions":[{"kind":"OperationDefinition","operation":"query","name":{"kind":"Name","value":"Me"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"me"},"selectionSet":{"kind":"SelectionSet","selections":[{"kind":"Field","name":{"kind":"Name","value":"userId"}},{"kind":"Field","name":{"kind":"Name","value":"username"}}]}}]}}]} as unknown as DocumentNode<MeQuery, MeQueryVariables>;

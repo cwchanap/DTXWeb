@@ -730,7 +730,7 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 		expect(mockedListObjects).not.toHaveBeenCalled();
 	});
 
-	it('returns null fileUrl and INTERNAL size/encoding when the declared key has no inventory row', async () => {
+	it('returns null fileUrl, fileSizeBytes and fileEncoding when the declared key has no inventory row', async () => {
 		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
@@ -763,16 +763,14 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 		const sizeResult = await runQuery(makeCtx(), {
 			query: '{ simfile(id: "42") { dtxFiles { fileSizeBytes } } }'
 		});
-		expect(sizeResult.errors?.[0]?.message).toBe('DTX chart file not found in R2');
-		expect(sizeResult.errors?.[0]?.extensions?.code).toBe('INTERNAL');
-		// A non-null field error null-propagates to the simfile, as before.
-		expect(sizeResult.data?.simfile).toBeNull();
+		expect(sizeResult.errors).toBeUndefined();
+		expect(sizeResult.data?.simfile).toEqual({ dtxFiles: [{ fileSizeBytes: null }] });
 
 		const encodingResult = await runQuery(makeCtx(), {
 			query: '{ simfile(id: "42") { dtxFiles { fileEncoding } } }'
 		});
-		expect(encodingResult.errors?.[0]?.message).toBe('DTX chart file not found in R2');
-		expect(encodingResult.errors?.[0]?.extensions?.code).toBe('INTERNAL');
+		expect(encodingResult.errors).toBeUndefined();
+		expect(encodingResult.data?.simfile).toEqual({ dtxFiles: [{ fileEncoding: null }] });
 	});
 
 	it('keeps a legacy row without a declared key unmatched even when inventory exists', async () => {
@@ -794,15 +792,79 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 		]);
 
 		const result = await runQuery(makeCtx(), {
-			query: '{ simfile(id: "42") { dtxFiles { fileUrl } } }'
+			query: '{ simfile(id: "42") { dtxFiles { fileUrl fileSizeBytes fileEncoding } } }'
 		});
 		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfile).toEqual({ dtxFiles: [{ fileUrl: null }] });
-
-		const sizeResult = await runQuery(makeCtx(), {
-			query: '{ simfile(id: "42") { dtxFiles { fileSizeBytes } } }'
+		expect(result.data?.simfile).toEqual({
+			dtxFiles: [{ fileUrl: null, fileSizeBytes: null, fileEncoding: null }]
 		});
-		expect(sizeResult.errors?.[0]?.extensions?.code).toBe('INTERNAL');
+	});
+
+	it('returns null chart URL, size and encoding for a Drive-only song and a metadata-only draft', async () => {
+		// Drive-only: published with an external link and no R2 chart objects.
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+		mockedGetSimfile.mockResolvedValue(publishedSimfile);
+		const chartFields = 'dtxFiles { label level fileUrl fileSizeBytes fileEncoding }';
+		const driveOnlyDetail = await runQuery(makeCtx(), {
+			query: `{ simfile(id: "42") { hasUploadedFiles ${chartFields} } }`
+		});
+		expect(driveOnlyDetail.errors).toBeUndefined();
+		expect(driveOnlyDetail.data?.simfile).toEqual({
+			hasUploadedFiles: false,
+			dtxFiles: [
+				{ label: 'BSC', level: 7.5, fileUrl: null, fileSizeBytes: null, fileEncoding: null }
+			]
+		});
+
+		// Metadata-only draft: unpublished, owner-only, no uploads at all.
+		const draft = {
+			...publishedSimfile,
+			id: 43,
+			isPublished: 0 as const,
+			downloadUrl: null
+		};
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue(draft);
+		const owner = makeCtx({ user: { id: 'u1' } as Ctx['user'] });
+		const draftDetail = await runQuery(owner, {
+			query: `{ simfile(id: "43") { isPublished hasUploadedFiles ${chartFields} } }`
+		});
+		expect(draftDetail.errors).toBeUndefined();
+		expect(draftDetail.data?.simfile).toEqual({
+			isPublished: false,
+			hasUploadedFiles: false,
+			dtxFiles: [
+				{ label: 'BSC', level: 7.5, fileUrl: null, fileSizeBytes: null, fileEncoding: null }
+			]
+		});
+	});
+
+	it('lists a Drive-only song publicly and a metadata-only draft to its owner with null chart fields', async () => {
+		const chartFields = 'dtxFiles { fileUrl fileSizeBytes fileEncoding }';
+		const nullCharts = {
+			dtxFiles: [{ fileUrl: null, fileSizeBytes: null, fileEncoding: null }]
+		};
+
+		mockedList.mockResolvedValueOnce({ data: [publishedSimfile], count: 1 });
+		const published = await runQuery(makeCtx(), {
+			query: `{ simfiles(scope: PUBLISHED) { count data { id hasUploadedFiles ${chartFields} } } }`
+		});
+		expect(published.errors).toBeUndefined();
+		expect(published.data?.simfiles).toEqual({
+			count: 1,
+			data: [{ id: '42', hasUploadedFiles: false, ...nullCharts }]
+		});
+
+		const draft = { ...publishedSimfile, id: 43, isPublished: 0 as const, downloadUrl: null };
+		mockedList.mockResolvedValueOnce({ data: [draft], count: 1 });
+		const mine = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
+			query: `{ simfiles(scope: MINE) { count data { id ${chartFields} } } }`
+		});
+		expect(mine.errors).toBeUndefined();
+		expect(mine.data?.simfiles).toEqual({
+			count: 1,
+			data: [{ id: '43', ...nullCharts }]
+		});
 	});
 
 	it('serves the explicit preview_url override, then the stored preview key, else null', async () => {

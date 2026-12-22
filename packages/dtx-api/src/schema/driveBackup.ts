@@ -123,12 +123,16 @@ const computePublishState = async (
 		status: DrivePublishStatusValue,
 		folderName: string | null = null
 	): PublishState => ({ status, folderName });
+	const { googleAccountRowId, backupRootFolderId, publishFolderId } = info;
+	// Nothing to reconnect for publishing until a backup root or destination exists.
+	if (!googleAccountRowId || (!backupRootFolderId && !publishFolderId)) {
+		return state('SETUP_REQUIRED');
+	}
 	if (info.status === 'RECONNECT_REQUIRED' || info.status === 'UNAVAILABLE') {
 		return state(info.status);
 	}
 	// Publishing packages the backup, so a saved and valid root comes first.
-	const { googleAccountRowId, backupRootFolderId, publishFolderId } = info;
-	if (info.status !== 'READY' || !googleAccountRowId || !backupRootFolderId) {
+	if (info.status !== 'READY' || !backupRootFolderId) {
 		return state('SETUP_REQUIRED');
 	}
 	if (!info.hasDriveFileScope) return state('PERMISSION_REQUIRED');

@@ -539,6 +539,25 @@ describe('validatePublishFolder', () => {
 			validatePublishFolder('token', 'share', 'backup', serverError)
 		).resolves.toEqual({ kind: 'unavailable' });
 	});
+
+	it('reports a parent cycle as incomplete, fetching each folder once', async () => {
+		const cyclic = driveWith(
+			[
+				folderEntry('share', ['loop-a']),
+				folderEntry('loop-a', ['loop-b']),
+				folderEntry('loop-b', ['loop-a'])
+			],
+			{ share: [ANYONE_READER] }
+		);
+		const requested: string[] = [];
+		const recording: DriveFetch = async (input, init) => {
+			requested.push(new URL(input).pathname.split('/').pop() ?? '');
+			return cyclic(input, init);
+		};
+		const result = await validatePublishFolder('token', 'share', 'backup', recording);
+		expect(result).toEqual({ kind: 'incomplete' });
+		expect(requested).toEqual(['share', 'loop-a', 'loop-b']);
+	});
 });
 
 describe('checkSourceAncestry', () => {

@@ -82,6 +82,12 @@ vi.mock('@lucide/svelte');
 
 import AccountPage from './+page.svelte';
 
+/** A GraphQL failure shaped like graphql-request's ClientError. */
+const graphQlError = (code: string) =>
+	Object.assign(new Error('GraphQL request failed'), {
+		response: { errors: [{ message: code, extensions: { code } }] }
+	});
+
 const makeData = (
 	user: App.PageData['user'] = { id: 'user-1', email: 'owner@example.com' }
 ): { data: App.PageData } => ({
@@ -1280,7 +1286,7 @@ describe('/app/account page', () => {
 				publishStatus: 'FOLDER_INVALID'
 			});
 			publishMock.pickFolder.mockResolvedValue('private-folder');
-			publishMock.setFolder.mockRejectedValue(new Error('BAD_USER_INPUT'));
+			publishMock.setFolder.mockRejectedValue(graphQlError('BAD_USER_INPUT'));
 			render(AccountPage, { props: makeData() });
 
 			await fireEvent.click(await screen.findByRole('button', { name: 'Choose folder' }));
@@ -1290,6 +1296,78 @@ describe('/app/account page', () => {
 					/publish folder could not be saved.*Anyone with the link/
 				);
 			});
+			await vi.waitFor(() => expect(statusMock.get).toHaveBeenCalledTimes(2));
+		});
+
+		it('asks to try again and reloads the status when the save fails otherwise', async () => {
+			statusMock.info = publisher();
+			publishMock.pickFolder.mockResolvedValue('pub-1');
+			publishMock.setFolder.mockRejectedValue(graphQlError('CONFLICT'));
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.click(await screen.findByRole('button', { name: 'Choose folder' }));
+
+			await vi.waitFor(() => {
+				expect(screen.getByRole('alert')).toHaveTextContent(
+					'The publish folder could not be saved. Please try again.'
+				);
+			});
+			expect(screen.getByRole('alert')).not.toHaveTextContent('Anyone with the link');
+			await vi.waitFor(() => expect(statusMock.get).toHaveBeenCalledTimes(2));
+		});
+
+		it('keeps the backup root save disabled while a folder is being chosen', async () => {
+			statusMock.info = publisher();
+			let closePicker: (folderId: string | null) => void = () => {};
+			publishMock.pickFolder.mockImplementation(
+				() =>
+					new Promise<string | null>((resolve) => {
+						closePicker = resolve;
+					})
+			);
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.input(await screen.findByLabelText('Backup root folder ID or URL'), {
+				target: { value: 'root-2' }
+			});
+			await fireEvent.click(await screen.findByRole('button', { name: 'Choose folder' }));
+			await vi.waitFor(() => expect(publishMock.pickFolder).toHaveBeenCalled());
+
+			const save = screen.getByRole('button', { name: 'Save backup root' });
+			expect(save).toBeDisabled();
+			await fireEvent.click(save);
+			expect(statusMock.setRoot).not.toHaveBeenCalled();
+
+			closePicker(null);
+			await vi.waitFor(() => expect(save).toBeEnabled());
+		});
+
+		it('keeps folder choice disabled while the backup root is being saved', async () => {
+			statusMock.info = publisher();
+			let finishSave: (info: unknown) => void = () => {};
+			statusMock.setRoot.mockImplementation(
+				() =>
+					new Promise((resolve) => {
+						finishSave = resolve;
+					})
+			);
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.input(await screen.findByLabelText('Backup root folder ID or URL'), {
+				target: { value: 'root-2' }
+			});
+			await fireEvent.click(screen.getByRole('button', { name: 'Save backup root' }));
+			await vi.waitFor(() =>
+				expect(statusMock.setRoot).toHaveBeenCalledWith('google-row-1', 'root-2')
+			);
+
+			const choose = screen.getByRole('button', { name: 'Choose folder' });
+			expect(choose).toBeDisabled();
+			await fireEvent.click(choose);
+			expect(publishMock.createToken).not.toHaveBeenCalled();
+
+			finishSave(publisher());
+			await vi.waitFor(() => expect(choose).toBeEnabled());
 		});
 
 		it('rechecks the status when Picker cannot be opened', async () => {

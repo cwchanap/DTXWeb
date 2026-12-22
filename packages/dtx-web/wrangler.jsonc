@@ -26,7 +26,6 @@
 			"vars": {
 				"PUBLIC_DTX_API_URL": "https://api.dtx.hapadona.com",
 				"PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED": "false",
-				"PUBLIC_GOOGLE_PICKER_API_KEY": "",
 				"PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER": "333977657035"
 			},
 			"services": [{ "binding": "API", "service": "dtx-api" }]
@@ -37,7 +36,6 @@
 			"vars": {
 				"PUBLIC_DTX_API_URL": "https://api.pre-prod.dtx.hapadona.com",
 				"PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED": "false",
-				"PUBLIC_GOOGLE_PICKER_API_KEY": "",
 				"PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER": "333977657035"
 			},
 			"services": [{ "binding": "API", "service": "dtx-api-pre-prod" }]

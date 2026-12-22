@@ -31,27 +31,46 @@ type PickerApi = {
 	Response: { ACTION: string; DOCUMENTS: string };
 	Document: { ID: string };
 };
+/** Config form of `gapi.load`: the module callback plus its failure paths. */
+type GapiLoadConfig = {
+	callback: () => void;
+	onerror: () => void;
+	timeout: number;
+	ontimeout: () => void;
+};
 type PickerWindow = Window & {
-	gapi?: { load: (name: string, callback: () => void) => void };
+	gapi?: { load: (name: string, config: GapiLoadConfig) => void };
 	google?: { picker: PickerApi };
 };
+
+const PICKER_LOAD_TIMEOUT_MS = 10_000;
 
 let pickerApi: Promise<PickerApi> | null = null;
 
 const loadPickerApi = (): Promise<PickerApi> => {
 	pickerApi ??= new Promise<PickerApi>((resolve, reject) => {
 		const script = document.createElement('script');
-		script.src = PICKER_SCRIPT_URL;
-		script.onload = () => {
-			const loaded = window as PickerWindow;
-			loaded.gapi!.load('picker', () => resolve(loaded.google!.picker));
-		};
-		script.onerror = () => {
+		const fail = (): void => {
 			// Forget the failed attempt so the next click tries again.
 			script.remove();
 			pickerApi = null;
 			reject(new Error('Google Picker failed to load'));
 		};
+		script.src = PICKER_SCRIPT_URL;
+		script.onload = () => {
+			const loaded = window as PickerWindow;
+			loaded.gapi!.load('picker', {
+				callback: () => {
+					const picker = loaded.google?.picker;
+					if (picker) resolve(picker);
+					else fail();
+				},
+				onerror: fail,
+				timeout: PICKER_LOAD_TIMEOUT_MS,
+				ontimeout: fail
+			});
+		};
+		script.onerror = fail;
 		document.head.appendChild(script);
 	});
 	return pickerApi;
@@ -85,9 +104,12 @@ export const pickDriveFolder = async ({
 			.setCallback((data) => {
 				const action = data[api.Response.ACTION];
 				if (action === api.Action.PICKED) {
-					const [folder] = data[api.Response.DOCUMENTS] as Record<string, string>[];
+					const docs = data[api.Response.DOCUMENTS] as
+						Record<string, string>[] | undefined;
+					const id = docs?.[0]?.[api.Document.ID];
 					picker.dispose();
-					resolve(folder[api.Document.ID]);
+					if (id) resolve(id);
+					else reject(new Error('Google Picker did not return a folder ID'));
 				} else if (action === api.Action.CANCEL) {
 					picker.dispose();
 					resolve(null);

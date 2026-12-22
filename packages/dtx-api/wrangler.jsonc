@@ -47,6 +47,11 @@
 			"name": "dtx-api-bgm-m4a",
 			"binding": "BGM_M4A_WORKFLOW",
 			"class_name": "GenerateBgmM4aWorkflow"
+		},
+		{
+			"name": "dtx-api-publish-drive-zip",
+			"binding": "PUBLISH_DRIVE_ZIP_WORKFLOW",
+			"class_name": "PublishDriveZipWorkflow"
 		}
 	],
 	"containers": [
@@ -127,6 +132,11 @@
 					"name": "dtx-api-bgm-m4a",
 					"binding": "BGM_M4A_WORKFLOW",
 					"class_name": "GenerateBgmM4aWorkflow"
+				},
+				{
+					"name": "dtx-api-publish-drive-zip",
+					"binding": "PUBLISH_DRIVE_ZIP_WORKFLOW",
+					"class_name": "PublishDriveZipWorkflow"
 				}
 			],
 			"containers": [
@@ -209,6 +219,11 @@
 					"name": "dtx-api-bgm-m4a-preprod",
 					"binding": "BGM_M4A_WORKFLOW",
 					"class_name": "GenerateBgmM4aWorkflow"
+				},
+				{
+					"name": "dtx-api-publish-drive-zip-preprod",
+					"binding": "PUBLISH_DRIVE_ZIP_WORKFLOW",
+					"class_name": "PublishDriveZipWorkflow"
 				}
 			],
 			"containers": [

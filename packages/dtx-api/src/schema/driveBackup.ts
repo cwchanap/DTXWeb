@@ -37,6 +37,7 @@ import {
 	type DriveFileSummary,
 	type PublishFolderRejection
 } from '../services/driveBackup';
+import { reconcileDrivePublicationJob } from '../services/drivePublication';
 import { builder } from './builder';
 import type { Ctx } from '../context';
 
@@ -1160,6 +1161,8 @@ builder.mutationField('linkBackupFolder', (t) =>
 				);
 			}
 			const userId = ctx.user!.id;
+			// A publication whose Workflow was lost releases the song before this write is refused.
+			await reconcileDrivePublicationJob(ctx.env, numeric);
 			const owned = await requireOwnedSimfileSource(ctx, numeric, userId);
 			const currentSource = owned.googleDriveSourceFolderId;
 
@@ -1219,6 +1222,12 @@ builder.mutationField('linkBackupFolder', (t) =>
 						'Simfile backup link changed during link; reload and retry'
 					);
 				}
+				if (isGuardFailure(error, 'Simfile publication is active')) {
+					throw driveOpError(
+						'A Drive publication is running for this song; wait for it to finish',
+						'CONFLICT'
+					);
+				}
 				if (isDriveSourceUniqueViolation(error)) {
 					// Lost a concurrent link race: name the owned holder if any.
 					const holders = await findSimfileIdsByDriveSourceFolderIds(ctx.db, userId, [
@@ -1251,6 +1260,8 @@ builder.mutationField('unlinkBackupFolder', (t) =>
 				throw driveOpError('Invalid simfile id', 'BAD_USER_INPUT');
 			}
 			const userId = ctx.user!.id;
+			// A publication whose Workflow was lost releases the song before this write is refused.
+			await reconcileDrivePublicationJob(ctx.env, numeric);
 			// Ownership is the only gate: unlink must stay possible even when
 			// the folder moved, was trashed, or the root/account changed.
 			// Clearing the source is idempotent and touches nothing else;
@@ -1266,6 +1277,12 @@ builder.mutationField('unlinkBackupFolder', (t) =>
 				if (isGuardFailure(error, 'Drive backup source changed')) {
 					throw sourceConflictError(
 						'Simfile backup link changed during unlink; reload and retry'
+					);
+				}
+				if (isGuardFailure(error, 'Simfile publication is active')) {
+					throw driveOpError(
+						'A Drive publication is running for this song; wait for it to finish',
+						'CONFLICT'
 					);
 				}
 				throw error;

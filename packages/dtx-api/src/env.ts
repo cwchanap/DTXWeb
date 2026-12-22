@@ -1,5 +1,6 @@
 import type { D1Database, R2Bucket, KVNamespace, Workflow } from '@cloudflare/workers-types';
 import type { GenerateBgmM4aPayload } from './services/bgmM4a';
+import type { PublishDriveZipPayload } from './services/drivePublication';
 
 export type Env = {
 	DB: D1Database;
@@ -28,6 +29,7 @@ export type Env = {
 	BGM_M4A_WORKFLOW?: Workflow<GenerateBgmM4aPayload>;
 	BGM_TRANSCODER?: DurableObjectNamespace;
 	DRIVE_ZIP_PUBLISHER?: DurableObjectNamespace;
+	PUBLISH_DRIVE_ZIP_WORKFLOW?: Workflow<PublishDriveZipPayload>;
 	// Local and E2E configuration only: points the publisher container at a Drive fixture.
 	// Unset everywhere else, so the container calls Google's API.
 	DRIVE_ZIP_PUBLISHER_DRIVE_ORIGIN?: string;

@@ -484,8 +484,9 @@ const hasAncestor = async (
 		if (visited.has(parentId)) return { kind: 'incomplete' };
 		visited.add(parentId);
 		const parent = await getDriveFolder(accessToken, parentId, fetchImpl);
-		// A parent the account cannot see ends the visible chain.
-		if (parent.kind === 'not-found') return { kind: 'ok', value: false };
+		// Drive answers 404 for a folder the account may not open, so the chain
+		// above a known parent ID is unknown: not the top of the tree.
+		if (parent.kind === 'not-found') return { kind: 'incomplete' };
 		if (parent.kind !== 'ok') return { kind: parent.kind };
 		parentId = parent.folder.parents?.[0];
 	}

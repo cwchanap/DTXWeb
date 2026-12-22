@@ -120,6 +120,8 @@ let driveEntries = new Map<string, DriveEntry>();
 /** Folder ids readable by anyone with the link. */
 let publicIds = new Set<string>();
 let driveFetchHook: ((url: string) => Promise<void>) | null = null;
+/** Scope list the token endpoint returns on refresh; null omits the field. */
+let refreshGrantedScope: string | null = null;
 let linkedSongId = 0;
 let unlinkedSongId = 0;
 let movedSongId = 0;
@@ -132,7 +134,11 @@ const FOLDER = 'application/vnd.google-apps.folder';
 const driveFetch = async (input: string): Promise<Response> => {
 	const url = String(input);
 	if (url.startsWith('https://oauth2.googleapis.com/token')) {
-		return Response.json({ access_token: 'refreshed-dummy-access', expires_in: 3600 });
+		return Response.json({
+			access_token: 'refreshed-dummy-access',
+			expires_in: 3600,
+			...(refreshGrantedScope ? { scope: refreshGrantedScope } : {})
+		});
 	}
 	if (driveFetchHook) await driveFetchHook(url);
 	const parsed = new URL(url);
@@ -336,6 +342,7 @@ const insertSimfile = async (
 
 const seedAll = async (): Promise<void> => {
 	driveFetchHook = null;
+	refreshGrantedScope = null;
 	publicIds = new Set();
 	chartInsertHook.hook = null;
 	ownerLookupHook.failNext = false;
@@ -1861,6 +1868,18 @@ const seedPublisher = async (scope = BOTH_SCOPES): Promise<void> => {
 	addPickedFolder('share-1');
 };
 
+/**
+ * Expires the publisher's access token so the next Drive call refreshes it,
+ * and makes Google's refresh grant only drive.readonly.
+ */
+const narrowGrantOnRefresh = async (): Promise<void> => {
+	await db
+		.prepare('UPDATE account SET access_token_expires_at = ? WHERE id = ?')
+		.bind(Date.now() - 60_000, PUBLISH_ROW)
+		.run();
+	refreshGrantedScope = DRIVE_READONLY_SCOPE;
+};
+
 describe('archive publishing status', () => {
 	it('asks for Drive backup setup before anything else', async () => {
 		await insertUser(PUBLISH_ID, 'publisher@example.com');
@@ -1955,6 +1974,19 @@ describe('archive publishing status', () => {
 		await expect(savedPublishFolder()).resolves.toBe('share-1');
 	});
 
+	it('keeps backup READY but needs permission once a refresh narrows the grant', async () => {
+		await seedPublisher();
+		await narrowGrantOnRefresh();
+
+		await expect(publishStatus(ctxFor(PUBLISH_ID))).resolves.toMatchObject({
+			status: 'READY',
+			hasDriveFileScope: false,
+			publishStatus: 'PERMISSION_REQUIRED'
+		});
+		const row = await selectOwnedGoogleAccount(env, PUBLISH_ID, PUBLISH_ROW);
+		expect(row?.scope).not.toContain(DRIVE_FILE_SCOPE);
+	});
+
 	it('still asks to reconnect after a failed root save when no destination is saved', async () => {
 		await seedPublisher();
 		await db
@@ -1999,6 +2031,16 @@ describe('setDrivePublishFolder', () => {
 		const result = await setPublishFolder(ctxFor(PUBLISH_ID), folderId);
 
 		expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+		await expect(savedPublishFolder()).resolves.toBeNull();
+	});
+
+	it('saves nothing when a refresh narrows the grant to read-only', async () => {
+		await seedPublisher();
+		await narrowGrantOnRefresh();
+
+		const result = await setPublishFolder(ctxFor(PUBLISH_ID), 'share-1');
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('RECONNECT_REQUIRED');
 		await expect(savedPublishFolder()).resolves.toBeNull();
 	});
 
@@ -2134,6 +2176,17 @@ describe('createDrivePickerToken', () => {
 			expect(JSON.stringify(result)).not.toContain(DUMMY_ACCESS);
 		}
 	);
+
+	it('refuses the token when a refresh narrows the grant to read-only', async () => {
+		await seedPublisher();
+		await narrowGrantOnRefresh();
+
+		const result = await pickerToken(ctxWithHeaders({ cookie: 'session=1' }));
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('RECONNECT_REQUIRED');
+		expect(result.data?.createDrivePickerToken ?? null).toBeNull();
+		expect(JSON.stringify(result)).not.toContain('refreshed-dummy-access');
+	});
 
 	it("rejects another user's account", async () => {
 		await seedPublisher();

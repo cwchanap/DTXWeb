@@ -806,6 +806,85 @@ describe('Task 0 dummy-provider OAuth slice (real D1 + adapter)', () => {
 		expect(hasDriveFileScope(after!.scope as string)).toBe(true);
 	});
 
+	it('persists a narrower scope list from a refresh and drops the Drive scopes it no longer names', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		tokenResponse = {
+			...tokenResponse,
+			scope: `openid email profile ${DRIVE_READONLY_SCOPE} ${DRIVE_FILE_SCOPE}`
+		};
+		await linkGoogleWithDriveScope(cookie, [DRIVE_READONLY_SCOPE, DRIVE_FILE_SCOPE]);
+		await db
+			.prepare('UPDATE account SET access_token_expires_at = ? WHERE user_id = ?')
+			.bind(Date.now() - 60_000, OWNER_ID)
+			.run();
+		const before = await googleRow(OWNER_ID);
+		// Google now grants only read-only: drive.file is no longer part of the grant.
+		tokenResponse = {
+			access_token: DUMMY_ACCESS_2,
+			expires_in: 3600,
+			scope: `openid email profile ${DRIVE_READONLY_SCOPE}`
+		};
+
+		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({ status: 'ready' });
+
+		const after = await googleRow(OWNER_ID);
+		expect(after!.access_token).not.toBe(before!.access_token);
+		expect(after!.refresh_token).toBe(before!.refresh_token);
+		expect(parseStoredScopes(after!.scope as string)).toEqual([
+			'openid',
+			'email',
+			'profile',
+			DRIVE_READONLY_SCOPE
+		]);
+		expect(hasDriveFileScope(after!.scope as string)).toBe(false);
+	});
+
+	it('keeps the stored scope list when a refresh response omits scope', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		tokenResponse = {
+			...tokenResponse,
+			scope: `openid email profile ${DRIVE_READONLY_SCOPE} ${DRIVE_FILE_SCOPE}`
+		};
+		await linkGoogleWithDriveScope(cookie, [DRIVE_READONLY_SCOPE, DRIVE_FILE_SCOPE]);
+		await db
+			.prepare('UPDATE account SET access_token_expires_at = ? WHERE user_id = ?')
+			.bind(Date.now() - 60_000, OWNER_ID)
+			.run();
+		const before = await googleRow(OWNER_ID);
+		tokenResponse = { access_token: DUMMY_ACCESS_2, expires_in: 3600 };
+
+		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({ status: 'ready' });
+
+		const after = await googleRow(OWNER_ID);
+		expect(after!.access_token).not.toBe(before!.access_token);
+		expect(after!.scope).toBe(before!.scope);
+	});
+
+	it('requires reconnect when a refresh no longer grants drive.readonly', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		tokenResponse = {
+			...tokenResponse,
+			scope: `openid email profile ${DRIVE_READONLY_SCOPE} ${DRIVE_FILE_SCOPE}`
+		};
+		await linkGoogleWithDriveScope(cookie, [DRIVE_READONLY_SCOPE, DRIVE_FILE_SCOPE]);
+		await db
+			.prepare('UPDATE account SET access_token_expires_at = ? WHERE user_id = ?')
+			.bind(Date.now() - 60_000, OWNER_ID)
+			.run();
+		tokenResponse = {
+			access_token: DUMMY_ACCESS_2,
+			expires_in: 3600,
+			scope: `openid email profile ${DRIVE_FILE_SCOPE}`
+		};
+
+		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({
+			status: 'reconnect-required',
+			hasUsableAccessToken: false
+		});
+		const after = await googleRow(OWNER_ID);
+		expect(parseStoredScopes(after!.scope as string)).not.toContain(DRIVE_READONLY_SCOPE);
+	});
+
 	it('rejects returned Drive scopes at the callback while the consent gate is off', async () => {
 		const previousAuth = auth;
 		auth = makeTestAuth(false);

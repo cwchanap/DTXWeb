@@ -558,6 +558,27 @@ describe('validatePublishFolder', () => {
 		expect(result).toEqual({ kind: 'incomplete' });
 		expect(requested).toEqual(['share', 'loop-a', 'loop-b']);
 	});
+
+	it('reports a known parent that Drive answers 404 for as incomplete, above the chosen folder', async () => {
+		// Drive answers 404 for folders the account may not open, so the chain
+		// above a known parent ID is unknown, not the top of the tree.
+		const hidden = driveWith([folderEntry('share', ['hidden-parent'])], {
+			share: [ANYONE_READER]
+		});
+		await expect(validatePublishFolder('token', 'share', 'backup', hidden)).resolves.toEqual({
+			kind: 'incomplete'
+		});
+	});
+
+	it('reports a known parent that Drive answers 404 for as incomplete, above the backup root', async () => {
+		const hidden = driveWith(
+			[folderEntry('backup', ['hidden-parent']), folderEntry('share', [])],
+			{ share: [ANYONE_READER] }
+		);
+		await expect(validatePublishFolder('token', 'share', 'backup', hidden)).resolves.toEqual({
+			kind: 'incomplete'
+		});
+	});
 });
 
 describe('checkSourceAncestry', () => {

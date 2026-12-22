@@ -348,6 +348,15 @@ const throwForRunFailure = (kind: string, context: string): never => {
 	}
 };
 
+/**
+ * Whether the stored grant still has drive.file. Read this after a Drive
+ * check, because a refresh during the check can narrow the grant.
+ */
+const storedFileScope = async (ctx: Ctx, accountRowId: string): Promise<boolean> => {
+	const row = await selectOwnedGoogleAccount(ctx.env, ctx.user!.id, accountRowId);
+	return hasDriveFileScope(row?.scope);
+};
+
 // --- Query.driveBackupStatus ---
 
 const computeDriveBackupStatus = async (
@@ -384,14 +393,6 @@ const computeDriveBackupStatus = async (
 		};
 	}
 	const configured = settingsForRow(settings, row.id);
-	const base = {
-		hasGoogleAccount: true,
-		hasDriveReadonlyScope: hasDriveReadonlyScope(row.scope),
-		hasRefreshToken: Boolean(row.refreshToken),
-		googleAccountRowId: row.id,
-		hasDriveFileScope: hasDriveFileScope(row.scope),
-		publishFolderId: configured?.publishFolderId ?? null
-	};
 
 	if (!configured) {
 		// Pre-root (or a differently-selected account): live-validate the
@@ -414,7 +415,7 @@ const computeDriveBackupStatus = async (
 			googleAccountRowId: row.id,
 			backupRootFolderId: null,
 			backupRootFolderName: null,
-			hasDriveFileScope: base.hasDriveFileScope,
+			hasDriveFileScope: await storedFileScope(ctx, row.id),
 			publishFolderId: null
 		};
 	}
@@ -422,12 +423,19 @@ const computeDriveBackupStatus = async (
 	const run = await runWithDriveToken(ctx.env, userId, row.id, {}, (token) =>
 		checkConfiguredRoot(token, configured.backupRootFolderId)
 	);
+	const base = {
+		hasGoogleAccount: true,
+		hasDriveReadonlyScope: hasDriveReadonlyScope(row.scope),
+		hasRefreshToken: Boolean(row.refreshToken),
+		googleAccountRowId: row.id,
+		hasDriveFileScope: await storedFileScope(ctx, row.id),
+		publishFolderId: configured.publishFolderId
+	};
 	if (run.kind === 'ok') {
 		return {
 			...base,
 			status: run.value.state === 'valid' ? 'READY' : 'ROOT_INVALID',
 			hasUsableAccessToken: true,
-			hasDriveFileScope: hasDriveFileScope(run.grantSnapshot.scope),
 			backupRootFolderId: configured.backupRootFolderId,
 			backupRootFolderName: run.value.folderName
 		};
@@ -555,17 +563,22 @@ builder.mutationField('setDriveBackupRoot', (t) =>
 			);
 			// A failed save writes nothing, so the root and destination still
 			// saved for this account at request start stay in effect.
-			const failure = (status: DriveBackupStatusValue): DriveBackupStatusInfo => ({
+			const failure = async (
+				status: DriveBackupStatusValue
+			): Promise<DriveBackupStatusInfo> => ({
 				status,
 				hasGoogleAccount: true,
-				hasDriveReadonlyScope: hasDriveReadonlyScope(rowAtStart.scope),
+				hasDriveReadonlyScope:
+					run.kind === 'reconnect-required'
+						? run.hasDriveReadonlyScope
+						: hasDriveReadonlyScope(rowAtStart.scope),
 				hasRefreshToken: Boolean(rowAtStart.refreshToken),
 				hasUsableAccessToken: false,
 				googleAccountRowId: rowAtStart.id,
 				backupRootFolderId:
 					settingsForRow(settingsAtStart, rowAtStart.id)?.backupRootFolderId ?? null,
 				backupRootFolderName: null,
-				hasDriveFileScope: hasDriveFileScope(rowAtStart.scope),
+				hasDriveFileScope: await storedFileScope(ctx, rowAtStart.id),
 				publishFolderId:
 					settingsForRow(settingsAtStart, rowAtStart.id)?.publishFolderId ?? null
 			});

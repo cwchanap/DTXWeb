@@ -774,6 +774,35 @@ describe('Drive failures', () => {
 		expect(archiveFiles(world.fixture)).toHaveLength(0);
 	});
 
+	it('a refresh that drops drive.file stops the job before packaging', async () => {
+		const world = await makeWorld();
+		const simfileId = await seedSong();
+		const { ref } = await startJob(world, simfileId);
+		await db
+			.prepare('UPDATE account SET access_token_expires_at = ? WHERE id = ?')
+			.bind(Date.now() - 1000, ACCOUNT)
+			.run();
+		const fetchDrive = world.deps.fetchImpl!;
+		world.deps.fetchImpl = async (input, init) =>
+			new URL(input).hostname === TOKEN_HOST
+				? Response.json({
+						access_token: world.fixture.accessToken,
+						expires_in: 3600,
+						scope: 'https://www.googleapis.com/auth/drive.readonly'
+					})
+				: fetchDrive(input, init);
+		let packaged = false;
+		world.container.hooks.beforePackage = async () => {
+			packaged = true;
+		};
+
+		const failure = await failureOf(prepareAndUpload(world.deps, ref));
+
+		expect(failure.code).toBe('PERMISSION_REQUIRED');
+		expect(packaged).toBe(false);
+		expect(driveWrites(world.fixture)).toEqual([]);
+	});
+
 	it('a revoked grant stops the job with RECONNECT_REQUIRED', async () => {
 		const world = await makeWorld();
 		const simfileId = await seedSong();

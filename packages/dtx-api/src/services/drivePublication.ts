@@ -599,6 +599,8 @@ export const prepareAndUpload = async (
 			prepareRead(deps, row, catalog, target, accessToken)
 		);
 		grant = prepared.snapshot;
+		// A refresh in that pass may have narrowed the grant: stop before any container work.
+		if (!isPublishingAllowed(grant)) throw failure('PERMISSION_REQUIRED');
 		await assertTargetCurrent(deps, ref, grant);
 		const read = prepared.value;
 		if (!read.sourceValid) throw failure('SOURCE_CHANGED');

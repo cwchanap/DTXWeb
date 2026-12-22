@@ -23,7 +23,9 @@ export const parseDtxDirective = (line: string): { command: string; value: strin
 export const parseDtxPathWav = (lines: readonly string[]): string | undefined => {
 	// The command must match exactly, so #PATH_WAV_EXTRA or #PATH_WAV2 cannot
 	// shadow the real line.
-	const pathWavLine = lines.find((line) => parseDtxDirective(line).command === 'PATH_WAV');
+	const pathWavLine = lines.find(
+		(line) => parseDtxDirective(line).command.toUpperCase() === 'PATH_WAV'
+	);
 	return pathWavLine === undefined ? undefined : parseDtxDirective(pathWavLine).value;
 };
 

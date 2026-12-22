@@ -1877,6 +1877,14 @@ describe('archive publishing status', () => {
 		});
 	});
 
+	it('asks for Drive backup setup, not reconnect, for an identity-only Google account', async () => {
+		await expect(publishStatus(ctxFor(NOSCOPE_ID))).resolves.toMatchObject({
+			status: 'RECONNECT_REQUIRED',
+			hasDriveFileScope: false,
+			publishStatus: 'SETUP_REQUIRED'
+		});
+	});
+
 	it('reports a missing drive.file as needed permission and keeps backup READY', async () => {
 		await seedPublisher(`openid ${DRIVE_READONLY_SCOPE}`);
 		await expect(publishStatus(ctxFor(PUBLISH_ID))).resolves.toMatchObject({

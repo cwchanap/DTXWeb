@@ -475,10 +475,14 @@ const hasAncestor = async (
 	ancestorId: string,
 	fetchImpl: DriveFetch
 ): Promise<DriveOpResult<boolean>> => {
+	const visited = new Set<string>([folder.id]);
 	let parentId = folder.parents?.[0];
 	for (let depth = 0; depth < MAX_ANCESTORS; depth += 1) {
 		if (!parentId) return { kind: 'ok', value: false };
 		if (parentId === ancestorId) return { kind: 'ok', value: true };
+		// A parent cycle never ends the chain: report it incomplete, without refetching.
+		if (visited.has(parentId)) return { kind: 'incomplete' };
+		visited.add(parentId);
 		const parent = await getDriveFolder(accessToken, parentId, fetchImpl);
 		// A parent the account cannot see ends the visible chain.
 		if (parent.kind === 'not-found') return { kind: 'ok', value: false };

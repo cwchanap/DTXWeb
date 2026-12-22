@@ -3,6 +3,7 @@
 	import { page } from '$app/stores';
 	import { replaceState } from '$app/navigation';
 	import { AlertCircle, CheckCircle2, Loader } from '@lucide/svelte';
+	import type { ClientError } from 'graphql-request';
 	import { env } from '$env/dynamic/public';
 	import { authClient } from '$lib/auth/client';
 	import { safeAppRedirectPath, sanitizeGoogleAuthError } from '$lib/auth/google';
@@ -236,7 +237,7 @@
 	const handleSaveBackupRoot = async (): Promise<void> => {
 		const accountId = rootAccountId;
 		const folderIdOrUrl = backupRootInput.trim();
-		if (!accountId || !folderIdOrUrl || isSavingRoot) return;
+		if (!accountId || !folderIdOrUrl || isSavingRoot || isChoosingFolder) return;
 		isSavingRoot = true;
 		error = '';
 		message = '';
@@ -273,7 +274,8 @@
 
 	const handleChoosePublishFolder = async (): Promise<void> => {
 		const accountId = rootAccountId;
-		if (!accountId || !pickerApiKey || !cloudProjectNumber || isChoosingFolder) return;
+		if (!accountId || !pickerApiKey || !cloudProjectNumber || isChoosingFolder || isSavingRoot)
+			return;
 		isChoosingFolder = true;
 		error = '';
 		message = '';
@@ -297,16 +299,21 @@
 			isCheckingDrive = false;
 			statusInfo = saved;
 			message = 'Publish folder saved.';
-		} catch {
+		} catch (caughtError) {
 			if (rootAccountId !== accountId) return;
 			if (folderId) {
-				error =
-					'The publish folder could not be saved. Choose a folder you can add files to, shared as "Anyone with the link", that is separate from the backup folder.';
+				const rejected = (caughtError as ClientError).response?.errors?.some(
+					(e) => e.extensions?.code === 'BAD_USER_INPUT'
+				);
+				error = rejected
+					? 'The publish folder could not be saved. Choose a folder you can add files to, shared as "Anyone with the link", that is separate from the backup folder.'
+					: 'The publish folder could not be saved. Please try again.';
 			} else {
 				error = 'Google Drive folder selection could not be opened. Please try again.';
-				// An expired or revoked grant shows up as Reconnect.
-				void loadDriveStatus(false);
 			}
+			// An expired or revoked grant shows up as Reconnect, so reload the
+			// status after either kind of failure.
+			void loadDriveStatus(false);
 		} finally {
 			isChoosingFolder = false;
 		}
@@ -625,6 +632,7 @@
 									<button
 										type="submit"
 										disabled={isSavingRoot ||
+											isChoosingFolder ||
 											backupRootInput.trim().length === 0}
 										class="connect-google-btn"
 									>
@@ -716,7 +724,7 @@
 							<button
 								type="button"
 								onclick={handleChoosePublishFolder}
-								disabled={isChoosingFolder}
+								disabled={isChoosingFolder || isSavingRoot}
 								class="connect-google-btn"
 							>
 								{statusInfo.publishStatus === DrivePublishStatus.Ready

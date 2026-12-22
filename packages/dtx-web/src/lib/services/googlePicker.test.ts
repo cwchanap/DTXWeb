@@ -5,8 +5,16 @@ const options = { accessToken: 'token-1', apiKey: 'key-1', appId: '1234' };
 const scripts = (): HTMLScriptElement[] =>
 	Array.from(document.querySelectorAll('script[src="https://apis.google.com/js/api.js"]'));
 
-/** Stands in for the two globals that api.js defines once it has loaded. */
-const installGoogle = () => {
+/** The config form of gapi.load that the module passes in. */
+type LoadConfig = { callback: () => void; onerror: () => void; ontimeout: () => void };
+
+/**
+ * Stands in for the two globals that api.js defines once it has loaded.
+ * `loadPicker` decides how the module load settles; by default it succeeds.
+ */
+const installGoogle = (
+	loadPicker: (config: LoadConfig) => void = (config) => config.callback()
+) => {
 	let emit: (data: Record<string, unknown>) => void = () => {};
 	const view = {
 		setIncludeFolders: vi.fn().mockReturnThis(),
@@ -26,7 +34,7 @@ const installGoogle = () => {
 		build: vi.fn(() => picker)
 	};
 	Object.assign(window, {
-		gapi: { load: (_name: string, callback: () => void) => callback() },
+		gapi: { load: (_name: string, config: LoadConfig) => loadPicker(config) },
 		google: {
 			picker: {
 				PickerBuilder: vi.fn(function () {
@@ -94,6 +102,46 @@ describe('pickDriveFolder', () => {
 		if (failure) await expect(picked).rejects.toThrow(failure);
 		else await expect(picked).resolves.toBeNull();
 		expect(google.picker.dispose).toHaveBeenCalledOnce();
+	});
+
+	it('rejects a pick that returns no folder and disposes the picker', async () => {
+		const { pickDriveFolder } = await import('./googlePicker');
+		const picked = pickDriveFolder(options);
+		const google = installGoogle();
+		scripts()[0].dispatchEvent(new Event('load'));
+		await vi.waitFor(() => expect(google.picker.setVisible).toHaveBeenCalled());
+
+		google.emit({ action: 'picked', docs: [] });
+
+		await expect(picked).rejects.toThrow('Google Picker did not return a folder ID');
+		expect(google.picker.dispose).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		['reports an error', (config: LoadConfig) => config.onerror()],
+		['times out', (config: LoadConfig) => config.ontimeout()],
+		[
+			'loads without the Picker namespace',
+			(config: LoadConfig) => {
+				Reflect.deleteProperty(window, 'google');
+				config.callback();
+			}
+		]
+	])('rejects when the module %s, then loads again on retry', async (_label, loadPicker) => {
+		const { pickDriveFolder } = await import('./googlePicker');
+		const first = pickDriveFolder(options);
+		installGoogle(loadPicker);
+		scripts()[0].dispatchEvent(new Event('load'));
+		await expect(first).rejects.toThrow('Google Picker failed to load');
+		expect(scripts()).toHaveLength(0);
+
+		const second = pickDriveFolder(options);
+		const google = installGoogle();
+		expect(scripts()).toHaveLength(1);
+		scripts()[0].dispatchEvent(new Event('load'));
+		await vi.waitFor(() => expect(google.picker.setVisible).toHaveBeenCalledWith(true));
+		google.emit({ action: 'picked', docs: [{ id: 'folder-2' }] });
+		await expect(second).resolves.toBe('folder-2');
 	});
 
 	it('retries the script after it failed to load', async () => {

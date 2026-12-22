@@ -76,7 +76,8 @@ type TokenResolution =
 			 */
 			row: GoogleAccountRow;
 	  }
-	| { kind: 'authorization-rejected' }
+	// False when the refresh succeeded but no longer grants drive.readonly.
+	| { kind: 'authorization-rejected'; hasDriveReadonlyScope: boolean }
 	| { kind: 'unexpected-scopes' }
 	| { kind: 'transient' };
 
@@ -352,7 +353,9 @@ const attemptDirectRefresh = async (
 				fresh.scope === scope &&
 				fresh.idToken === row.idToken;
 			if (!boundToPersistedSnapshot) return { kind: 'transient' };
-			if (!hasDriveReadonlyScope(scope)) return { kind: 'authorization-rejected' };
+			if (!hasDriveReadonlyScope(scope)) {
+				return { kind: 'authorization-rejected', hasDriveReadonlyScope: false };
+			}
 			return { kind: 'token', accessToken: data.access_token, row: fresh };
 		}
 		const error = await response
@@ -361,7 +364,7 @@ const attemptDirectRefresh = async (
 			.then((body: unknown) => (body as { error?: string })?.error)
 			.catch(() => undefined);
 		return error === 'invalid_grant'
-			? { kind: 'authorization-rejected' }
+			? { kind: 'authorization-rejected', hasDriveReadonlyScope: true }
 			: { kind: 'transient' };
 	} catch {
 		return { kind: 'transient' };
@@ -474,7 +477,7 @@ export const runWithDriveToken = async <T>(
 	if (resolution.kind === 'authorization-rejected') {
 		return {
 			kind: 'reconnect-required',
-			hasDriveReadonlyScope: true,
+			hasDriveReadonlyScope: resolution.hasDriveReadonlyScope,
 			hasRefreshToken: true
 		};
 	}
@@ -527,7 +530,7 @@ export const runWithDriveToken = async <T>(
 	if (refreshed.kind === 'authorization-rejected') {
 		return {
 			kind: 'reconnect-required',
-			hasDriveReadonlyScope: true,
+			hasDriveReadonlyScope: refreshed.hasDriveReadonlyScope,
 			hasRefreshToken: true
 		};
 	}

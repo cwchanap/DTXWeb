@@ -879,10 +879,31 @@ describe('Task 0 dummy-provider OAuth slice (real D1 + adapter)', () => {
 
 		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({
 			status: 'reconnect-required',
+			hasDriveReadonlyScope: false,
 			hasUsableAccessToken: false
 		});
 		const after = await googleRow(OWNER_ID);
 		expect(parseStoredScopes(after!.scope as string)).not.toContain(DRIVE_READONLY_SCOPE);
+	});
+
+	it('reports drive.readonly as lost when the refresh after a 401 drops it', async () => {
+		const cookie = await signIn(OWNER_EMAIL);
+		tokenResponse = {
+			...tokenResponse,
+			scope: `openid email profile ${DRIVE_READONLY_SCOPE} ${DRIVE_FILE_SCOPE}`
+		};
+		await linkGoogleWithDriveScope(cookie, [DRIVE_READONLY_SCOPE, DRIVE_FILE_SCOPE]);
+		tokenResponse = {
+			access_token: DUMMY_ACCESS_2,
+			expires_in: 3600,
+			scope: `openid email profile ${DRIVE_FILE_SCOPE}`
+		};
+		driveStatusQueue = [401];
+
+		await expect(probeDriveGrant(env, OWNER_ID)).resolves.toMatchObject({
+			status: 'reconnect-required',
+			hasDriveReadonlyScope: false
+		});
 	});
 
 	it('rejects returned Drive scopes at the callback while the consent gate is off', async () => {

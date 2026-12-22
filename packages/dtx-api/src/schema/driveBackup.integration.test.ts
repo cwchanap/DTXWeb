@@ -1822,7 +1822,7 @@ const PUBLISH_ID = 'publisher-1';
 const PUBLISH_ROW = 'google-row-publisher';
 const BOTH_SCOPES = `openid ${DRIVE_READONLY_SCOPE} ${DRIVE_FILE_SCOPE}`;
 const PUBLISH_FIELDS =
-	'status hasDriveFileScope publishFolderId publishFolderName publishStatus backupRootFolderId googleAccountRowId';
+	'status hasDriveReadonlyScope hasDriveFileScope publishFolderId publishFolderName publishStatus backupRootFolderId googleAccountRowId';
 
 /** Folder picked through Picker: app-authorized, writable and public. */
 const addPickedFolder = (
@@ -1985,6 +1985,45 @@ describe('archive publishing status', () => {
 		});
 		const row = await selectOwnedGoogleAccount(env, PUBLISH_ID, PUBLISH_ROW);
 		expect(row?.scope).not.toContain(DRIVE_FILE_SCOPE);
+	});
+
+	it('reports the narrowed grant on the pre-root request that refreshes it', async () => {
+		await seedPublisher();
+		await db.prepare('DELETE FROM drive_backup_settings').run();
+		await narrowGrantOnRefresh();
+
+		await expect(publishStatus(ctxFor(PUBLISH_ID))).resolves.toMatchObject({
+			status: 'ROOT_REQUIRED',
+			hasDriveFileScope: false
+		});
+	});
+
+	it('reports both scopes as lost on the status request that drops them', async () => {
+		await seedPublisher();
+		await narrowGrantOnRefresh();
+		refreshGrantedScope = 'openid';
+
+		await expect(publishStatus(ctxFor(PUBLISH_ID))).resolves.toMatchObject({
+			status: 'RECONNECT_REQUIRED',
+			hasDriveReadonlyScope: false,
+			hasDriveFileScope: false
+		});
+	});
+
+	it('reports both scopes as lost on the root save that drops them', async () => {
+		await seedPublisher();
+		await narrowGrantOnRefresh();
+		refreshGrantedScope = 'openid';
+
+		const result = await runQuery(ctxFor(PUBLISH_ID), {
+			query: `mutation { setDriveBackupRoot(accountId: "${PUBLISH_ROW}", folderIdOrUrl: "root-2") { ${PUBLISH_FIELDS} } }`
+		});
+
+		expect(result.data?.setDriveBackupRoot).toMatchObject({
+			status: 'RECONNECT_REQUIRED',
+			hasDriveReadonlyScope: false,
+			hasDriveFileScope: false
+		});
 	});
 
 	it('still asks to reconnect after a failed root save when no destination is saved', async () => {

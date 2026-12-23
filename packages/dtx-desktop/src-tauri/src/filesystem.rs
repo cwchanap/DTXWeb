@@ -377,16 +377,17 @@ async fn resolve_writable_path(file_path: &Path, canonical_root: &Path) -> Resul
             Err(error) => return Err(error.into()),
         }
     };
-    if !canonical_ancestor.starts_with(canonical_root) {
-        return Err(DesktopError::Message(
-            "Path is outside the workspace".to_string(),
-        ));
-    }
     let mut resolved = canonical_ancestor;
     while let Some(component) = missing_tail.pop() {
         resolved.push(component);
     }
     resolved.push(final_name);
+    // Accepted limit: a directory swapped for a symlink AFTER validation by a process that already has write access to the workspace is followed by the std path-based file operations; closing that needs descriptor-relative opens (openat2/RESOLVE_BENEATH or cap-std) — separate ticket.
+    if !resolved.starts_with(canonical_root) {
+        return Err(DesktopError::Message(
+            "Path is outside the workspace".to_string(),
+        ));
+    }
     Ok(simplify_canonical_path(resolved))
 }
 

@@ -69,21 +69,6 @@ export async function decodeFileWithEncodingDetectionLegacy(
 }
 
 /**
- * Decodes file content with a specific encoding
- * @param file - The file to decode
- * @param encoding - The encoding to use
- * @returns Decoded file content as string
- */
-export async function decodeFileWithSpecificEncoding(
-	file: File,
-	encoding: string
-): Promise<string> {
-	const arrayBuffer = await file.arrayBuffer();
-	const decoder = new TextDecoder(encoding);
-	return decoder.decode(arrayBuffer);
-}
-
-/**
  * Detects BOM (UTF-16LE, UTF-16BE or UTF-8) in an ArrayBuffer and decodes
  * accordingly, stripping the BOM character from the result. When no BOM is
  * present, UTF-16 is still detected from the zero-byte parity of the first
@@ -200,6 +185,14 @@ export function decodeArrayBufferWithBomDetection(
 	return text;
 }
 
+/** Byte-order-mark lengths the reader recognizes, checked at offset 0. */
+const bomLength = (uint8: Uint8Array): number => {
+	if (uint8[0] === 0xef && uint8[1] === 0xbb && uint8[2] === 0xbf) return 3;
+	if ((uint8[0] === 0xff && uint8[1] === 0xfe) || (uint8[0] === 0xfe && uint8[1] === 0xff))
+		return 2;
+	return 0;
+};
+
 /**
  * The single chart reader every `.dtx` source goes through: byte order mark
  * first, then strict UTF-8/UTF-16, then strict Shift-JIS (all via
@@ -211,7 +204,13 @@ export function decodeArrayBufferWithBomDetection(
 export function readChartText(buffer: ArrayBuffer): { text: string; damaged: boolean } {
 	const strict = decodeChartText(buffer);
 	if (strict !== null) return { text: strict, damaged: false };
-	return { text: new TextDecoder('shift-jis').decode(buffer), damaged: true };
+	// A damaged chart keeps its byte order mark out of the text: decoding it
+	// as Shift-JIS would prepend mojibake to the first directive line and the
+	// exact-command parser would lose the chart's first header.
+	const uint8 = new Uint8Array(buffer);
+	const skip = bomLength(uint8);
+	const body = skip ? uint8.subarray(skip) : uint8;
+	return { text: new TextDecoder('shift-jis').decode(body), damaged: true };
 }
 
 /**

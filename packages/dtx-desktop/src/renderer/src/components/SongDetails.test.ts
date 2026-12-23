@@ -53,7 +53,6 @@ const { mockDesktopHost, mockHostInvoke } = vi.hoisted(() => {
 			updateSimfileRecord: vi.fn((params: unknown) =>
 				hostInvoke('update-simfile-record', params)
 			),
-			exportSongToZip: vi.fn((params: unknown) => hostInvoke('export-song-to-zip', params)),
 			parseDtxFiles: vi.fn((folderPath: string) => hostInvoke('parse-dtx-files', folderPath)),
 			uploadFile: vi.fn(
 				(
@@ -63,9 +62,6 @@ const { mockDesktopHost, mockHostInvoke } = vi.hoisted(() => {
 					targetFileName?: string
 				) => hostInvoke('upload-file', fileName, songFolderPath, simfileId, targetFileName)
 			),
-			uploadSongZipToGoogleDrive: vi.fn(),
-			cancelGoogleDriveUpload: vi.fn(),
-			onGoogleDriveUploadProgress: vi.fn(),
 			simfileDriveBackup: vi.fn().mockResolvedValue(null),
 			createLinkedDraft: vi.fn(),
 			linkBackupFolder: vi.fn(),
@@ -77,7 +73,6 @@ const { mockDesktopHost, mockHostInvoke } = vi.hoisted(() => {
 			readWorkspaceSongLinks: vi.fn().mockResolvedValue({}),
 			openAccountDriveSettings: vi.fn().mockResolvedValue(undefined),
 			openExternalUrl: vi.fn().mockResolvedValue(undefined),
-			getDriveBackupStatus: vi.fn(),
 			simfilePublication: vi.fn((simfileId: string, ownerId: string) =>
 				hostInvoke('simfile-publication', simfileId, ownerId)
 			),
@@ -120,7 +115,6 @@ vi.mock('../stores/workspaceStore', () => ({
 		}),
 		closeSongDetails: vi.fn(),
 		linkSimFileToFolder: vi.fn(),
-		mergeGoogleDriveFields: vi.fn(),
 		updateTreeNode: vi.fn(),
 		setLinkedSimFileModel: vi.fn(),
 		unlinkSimFileFromFolder: vi.fn(),
@@ -134,15 +128,6 @@ vi.mock('../stores/workspaceStore', () => ({
 				driveLinkMutationSeq: (workspaceState.driveLinkMutationSeq ?? 0) + 1
 			};
 			workspaceListeners.forEach((cb) => cb(workspaceState));
-		})
-	}
-}));
-
-vi.mock('../stores/settingsStore', () => ({
-	settingsStore: {
-		subscribe: vi.fn((cb: (s: { exportDirectory: string }) => void) => {
-			cb({ exportDirectory: '~/Downloads' });
-			return () => {};
 		})
 	}
 }));
@@ -185,7 +170,6 @@ import { pendingDeviceLinkStore } from '../stores/pendingDeviceLinkStore';
 import { editorMappingStore } from '../stores/editorMappingStore';
 import { tryBeginLinkOperation, captureScopeGeneration } from '../services/linkingService';
 import { ChartDetail, UploadedAssetFiles } from '@dtx/common/components';
-import { googleDriveStore } from '../stores/googleDriveStore';
 
 const makeNode = (
 	name: string,
@@ -278,15 +262,11 @@ describe('SongDetails', () => {
 		vi.stubGlobal('crypto', {
 			randomUUID: vi.fn(() => 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8')
 		});
-		googleDriveStore.reset();
 		mockHostInvoke.mockResolvedValue({ files: [] });
-		mockDesktopHost.onGoogleDriveUploadProgress.mockResolvedValue(vi.fn());
 		mockDesktopHost.setWorkspaceSongLink.mockReset().mockResolvedValue(undefined);
 		mockDesktopHost.setWorkspaceSongLinkIfCurrent.mockReset().mockResolvedValue('set');
 		mockDesktopHost.setWorkspaceSongLinkIfValue.mockReset().mockResolvedValue('set');
 		mockDesktopHost.readWorkspaceSongLinks.mockReset().mockResolvedValue({});
-		mockDesktopHost.uploadSongZipToGoogleDrive.mockResolvedValue({ success: true });
-		mockDesktopHost.cancelGoogleDriveUpload.mockResolvedValue(true);
 	});
 
 	afterEach(() => {
@@ -398,13 +378,6 @@ describe('SongDetails', () => {
 			const song = makeNode('TestSong');
 			render(SongDetails, { props: { song } });
 			expect(authStore.subscribe).toHaveBeenCalled();
-		});
-
-		it('subscribes to settingsStore on render', async () => {
-			const { settingsStore } = await import('../stores/settingsStore');
-			const song = makeNode('TestSong');
-			render(SongDetails, { props: { song } });
-			expect(settingsStore.subscribe).toHaveBeenCalled();
 		});
 	});
 
@@ -1811,7 +1784,6 @@ describe('SongDetails', () => {
 				'/test/TestSong',
 				expect.anything()
 			);
-			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
 		});
 
 		it('freezes update data before the device-prior await so a switched song parse cannot leak in', async () => {
@@ -1919,10 +1891,6 @@ describe('SongDetails', () => {
 		beforeEach(() => {
 			authState = { ...authState, isAuthenticated: true, user: { id: 'user-1' } as never };
 			workspaceState = { ...workspaceState, path: '/test' };
-			googleDriveStore.setConnection({
-				connected: true,
-				folder: { id: 'folder-id', name: 'Exports' }
-			});
 		});
 
 		const stubSaveHost = (channels: Record<string, unknown> = {}): void => {
@@ -2008,7 +1976,6 @@ describe('SongDetails', () => {
 			]);
 			expect(payload).toMatchObject({ title: 'TestSong', artist: 'Artist', bpm: 120 });
 			expect(mockDesktopHost.createLinkedDraft).not.toHaveBeenCalled();
-			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
 		});
 
 		it('sends the form publish fields with a catalog-only create', async () => {
@@ -2062,7 +2029,6 @@ describe('SongDetails', () => {
 			expect(draft).not.toHaveProperty('isPublished');
 			expect(draft).not.toHaveProperty('songPath');
 			expect(mockDesktopHost.createSimfileRecord).not.toHaveBeenCalled();
-			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
 		});
 
 		const SAVED_FOLDER_MESSAGE =
@@ -2181,7 +2147,6 @@ describe('SongDetails', () => {
 				displayId: 5,
 				downloadUrl: 'https://example.com/song.zip'
 			});
-			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
 		});
 
 		it('omits downloadUrl from an update when a Drive archive is bound', async () => {
@@ -2230,7 +2195,6 @@ describe('SongDetails', () => {
 
 			await waitFor(() => expect(status.container.textContent).toContain('Database error'));
 			expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalled();
-			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
 			expect(view.container.textContent).not.toContain('Song saved successfully.');
 		});
 
@@ -2370,7 +2334,6 @@ describe('SongDetails', () => {
 					updateData: { isPublished: false }
 				})
 			);
-			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
 			await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
 		});
 
@@ -3165,7 +3128,6 @@ describe('SongDetails', () => {
 		beforeEach(() => {
 			authState = { ...authState, isAuthenticated: true };
 			workspaceState = { ...workspaceState, path: '/test' };
-			googleDriveStore.setConnection({ connected: false });
 			vi.mocked(ChartDetail).mockImplementation(((
 				anchor: Node,
 				props: ChartDetailTestProps
@@ -3247,7 +3209,7 @@ describe('SongDetails', () => {
 			await view.rerender({ props: { song: unlinkedSong } });
 			await view.rerender({ props: { song: songB } });
 			expect(screen.queryByText('Update failed: Song A update failed')).toBeNull();
-			expect(screen.getByRole('button', { name: 'Upload ZIP to Drive' })).toBeInTheDocument();
+			expect(screen.getByText(en.googleDrive.publication.heading)).toBeInTheDocument();
 		});
 
 		it('does not let song A timeout clear song B newer create error', async () => {
@@ -3286,331 +3248,10 @@ describe('SongDetails', () => {
 		});
 	});
 
-	describe('manual Google Drive upload', () => {
-		beforeEach(() => {
-			authState = { ...authState, isAuthenticated: true };
+	describe('saved message localization', () => {
+		it('localizes the saved message in Japanese', async () => {
+			authState = { ...authState, isAuthenticated: true, user: { id: 'user-1' } as never };
 			workspaceState = { ...workspaceState, path: '/test' };
-			googleDriveStore.setConnection({
-				connected: true,
-				folder: { id: 'folder-id', name: 'Exports' }
-			});
-			mockHostInvoke.mockImplementation(async (channel: string) => {
-				if (channel === 'list-files') return { files: [] };
-				return { files: [] };
-			});
-		});
-
-		it('uploads directly without metadata save and offers reconnect plus explicit replacement', async () => {
-			const uuid = vi.mocked(crypto.randomUUID);
-			uuid.mockReturnValueOnce('11111111-1111-4111-8111-111111111111').mockReturnValueOnce(
-				'22222222-2222-4222-8222-222222222222'
-			);
-			mockDesktopHost.uploadSongZipToGoogleDrive
-				.mockResolvedValueOnce({ success: false, errorCode: 'FILE_NOT_FOUND' })
-				.mockResolvedValueOnce({
-					success: true,
-					fileId: 'replacement-id',
-					downloadUrl: 'https://drive.google.com/uc?id=replacement-id'
-				});
-			const song = makeNode('TestSong', '/test/TestSong', {
-				linkedSimFile: {
-					...makeLinkedSimFile(),
-					googleDriveFileId: 'drive-old',
-					downloadUrl: 'https://example.com/manual.zip'
-				},
-				linkedSimFileId: '42',
-				containsDtxFiles: true
-			});
-			render(SongDetails, { props: { song } });
-
-			await fireEvent.click(
-				await screen.findByRole('button', { name: 'Re-upload ZIP to Drive' })
-			);
-			expect(mockDesktopHost.createSimfileRecord).not.toHaveBeenCalled();
-			expect(mockDesktopHost.updateSimfileRecord).not.toHaveBeenCalled();
-			expect(
-				await screen.findByRole('button', { name: 'Reconnect Google Drive' })
-			).toBeInTheDocument();
-
-			await fireEvent.click(
-				screen.getByRole('button', { name: 'Create a replacement upload' })
-			);
-			await waitFor(() =>
-				expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenCalledTimes(2)
-			);
-
-			expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenNthCalledWith(1, {
-				operationId: '11111111-1111-4111-8111-111111111111',
-				simfileId: '42',
-				songRelativePath: 'TestSong',
-				workspacePath: '/test'
-			});
-			expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenNthCalledWith(2, {
-				operationId: '22222222-2222-4222-8222-222222222222',
-				simfileId: '42',
-				songRelativePath: 'TestSong',
-				workspacePath: '/test',
-				forceCreateReplacement: true
-			});
-			expect(mockDesktopHost.createSimfileRecord).not.toHaveBeenCalled();
-			expect(mockDesktopHost.updateSimfileRecord).not.toHaveBeenCalled();
-			await waitFor(() => {
-				expect(workspaceStore.mergeGoogleDriveFields).toHaveBeenCalledWith(
-					'/test/TestSong',
-					'42',
-					{
-						googleDriveFileId: 'replacement-id',
-						downloadUrl: 'https://drive.google.com/uc?id=replacement-id'
-					}
-				);
-			});
-		});
-
-		it('warns that manual URL edits do not unlink the Drive file', async () => {
-			const song = makeNode('TestSong', '/test/TestSong', {
-				linkedSimFile: {
-					...makeLinkedSimFile(),
-					googleDriveFileId: 'drive-old',
-					downloadUrl: 'https://example.com/manual.zip'
-				},
-				linkedSimFileId: '42',
-				containsDtxFiles: true
-			});
-			render(SongDetails, { props: { song } });
-
-			expect(
-				await screen.findByText(
-					/next successful Drive upload will replace the download URL/
-				)
-			).toBeInTheDocument();
-			expect(song.linkedSimFile?.googleDriveFileId).toBe('drive-old');
-			// No unlink affordance for the legacy published Drive file; the
-			// separate Drive *backup* unlink (source folder) is a different
-			// association and may be present.
-			expect(
-				screen.queryByRole('button', { name: /delete associated|unlink.*(file|download)/i })
-			).toBeNull();
-
-			googleDriveStore.setConnection({ connected: false });
-			mockHostInvoke.mockImplementation(async (channel: string) => {
-				if (channel === 'list-files') return { files: [] };
-				if (channel === 'update-simfile-record') {
-					return {
-						success: true,
-						data: {
-							googleDriveFileId: 'drive-old',
-							downloadUrl: ''
-						}
-					};
-				}
-				return { files: [] };
-			});
-			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			await props?.$$events?.onSave?.({
-				detail: {
-					displayId: 5,
-					publishDate: '2024-06-15',
-					isPublished: true,
-					downloadUrl: '',
-					videoPreviewUrl: ''
-				}
-			});
-
-			await waitFor(() => {
-				expect(song.linkedSimFile?.googleDriveFileId).toBe('drive-old');
-				expect(song.linkedSimFile?.downloadUrl).toBe('');
-			});
-			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
-		});
-
-		it('lets a native upload finish after the details component unmounts', async () => {
-			let resolveUpload!: (result: {
-				success: boolean;
-				fileId: string;
-				downloadUrl: string;
-			}) => void;
-			const unlisten = vi.fn();
-			mockDesktopHost.onGoogleDriveUploadProgress.mockResolvedValue(unlisten);
-			mockDesktopHost.uploadSongZipToGoogleDrive.mockReturnValue(
-				new Promise((resolve) => {
-					resolveUpload = resolve;
-				})
-			);
-			const song = makeNode('TestSong', '/test/TestSong', {
-				linkedSimFile: makeLinkedSimFile(),
-				linkedSimFileId: '42',
-				containsDtxFiles: true
-			});
-			const view = render(SongDetails, { props: { song } });
-
-			await fireEvent.click(
-				await screen.findByRole('button', { name: 'Upload ZIP to Drive' })
-			);
-			await waitFor(() =>
-				expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenCalledOnce()
-			);
-			view.unmount();
-			resolveUpload({
-				success: true,
-				fileId: 'drive-finished',
-				downloadUrl: 'https://drive.google.com/uc?id=drive-finished'
-			});
-
-			await waitFor(() => {
-				expect(workspaceStore.mergeGoogleDriveFields).toHaveBeenCalledWith(
-					'/test/TestSong',
-					'42',
-					{
-						googleDriveFileId: 'drive-finished',
-						downloadUrl: 'https://drive.google.com/uc?id=drive-finished'
-					}
-				);
-			});
-			expect(mockDesktopHost.cancelGoogleDriveUpload).not.toHaveBeenCalled();
-			expect(unlisten).toHaveBeenCalledOnce();
-		});
-
-		it('suppresses a stale failure and remediation after switching songs', async () => {
-			let resolveUpload!: (result: { success: boolean; errorCode: string }) => void;
-			mockDesktopHost.uploadSongZipToGoogleDrive.mockReturnValue(
-				new Promise((resolve) => {
-					resolveUpload = resolve;
-				})
-			);
-			const songA = makeNode('SongA', '/test/SongA', {
-				linkedSimFile: { ...makeLinkedSimFile(), id: 41 },
-				linkedSimFileId: '41',
-				containsDtxFiles: true
-			});
-			const songB = makeNode('SongB', '/test/SongB', {
-				linkedSimFile: { ...makeLinkedSimFile(), id: 42 },
-				linkedSimFileId: '42',
-				containsDtxFiles: true
-			});
-			const view = render(SongDetails, { props: { song: songA } });
-
-			await fireEvent.click(screen.getByRole('button', { name: 'Upload ZIP to Drive' }));
-			await waitFor(() =>
-				expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenCalledOnce()
-			);
-			await view.rerender({ props: { song: songB } });
-			resolveUpload({ success: false, errorCode: 'FILE_NOT_FOUND' });
-			await waitFor(() => {
-				expect(
-					Object.values(get(googleDriveStore).operations).some(
-						(operation) => operation.errorCode === 'FILE_NOT_FOUND'
-					)
-				).toBe(true);
-			});
-			await tick();
-
-			expect(
-				screen.queryByText(
-					'The previously linked Google Drive file is no longer available.'
-				)
-			).toBeNull();
-			expect(screen.queryByRole('button', { name: 'Reconnect Google Drive' })).toBeNull();
-			expect(
-				screen.queryByRole('button', { name: 'Create a replacement upload' })
-			).toBeNull();
-		});
-
-		it('isolates manual Drive locks and hides song A failure while song B is pending', async () => {
-			const uploadA = deferred<{ success: boolean; errorCode: string }>();
-			const uploadB = deferred<{ success: boolean }>();
-			vi.mocked(crypto.randomUUID)
-				.mockReturnValueOnce('11111111-1111-4111-8111-111111111111')
-				.mockReturnValueOnce('22222222-2222-4222-8222-222222222222');
-			mockDesktopHost.uploadSongZipToGoogleDrive.mockImplementation(({ simfileId }) =>
-				simfileId === '41' ? uploadA.promise : uploadB.promise
-			);
-			const songA = makeNode('SongA', '/test/SongA', {
-				linkedSimFile: { ...makeLinkedSimFile(), id: 41 },
-				linkedSimFileId: '41',
-				containsDtxFiles: true
-			});
-			const songB = makeNode('SongB', '/test/SongB', {
-				linkedSimFile: { ...makeLinkedSimFile(), id: 42 },
-				linkedSimFileId: '42',
-				containsDtxFiles: true
-			});
-			const view = render(SongDetails, { props: { song: songA } });
-
-			await fireEvent.click(screen.getByRole('button', { name: 'Upload ZIP to Drive' }));
-			await waitFor(() =>
-				expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenCalledWith(
-					expect.objectContaining({ simfileId: '41' })
-				)
-			);
-
-			await view.rerender({ props: { song: songB } });
-			await fireEvent.click(screen.getByRole('button', { name: 'Upload ZIP to Drive' }));
-			await waitFor(() =>
-				expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenCalledWith(
-					expect.objectContaining({ simfileId: '42' })
-				)
-			);
-
-			uploadA.resolve({ success: false, errorCode: 'FILE_NOT_FOUND' });
-			await waitFor(() => {
-				expect(
-					Object.values(get(googleDriveStore).operations).some(
-						(operation) =>
-							operation.simfileId === '41' && operation.errorCode === 'FILE_NOT_FOUND'
-					)
-				).toBe(true);
-			});
-			expect(
-				screen.queryByText(
-					'The previously linked Google Drive file is no longer available.'
-				)
-			).toBeNull();
-			expect(screen.queryByRole('button', { name: 'Reconnect Google Drive' })).toBeNull();
-			expect(
-				screen.queryByRole('button', { name: 'Create a replacement upload' })
-			).toBeNull();
-
-			uploadB.resolve({ success: true });
-			await waitFor(() =>
-				expect(
-					get(googleDriveStore).operations['22222222-2222-4222-8222-222222222222']?.stage
-				).toBe('upload-complete')
-			);
-		});
-
-		it.each([
-			{
-				name: 'English',
-				locale: en,
-				upload: 'Re-upload ZIP to Drive',
-				warning:
-					"This song is linked to a Google Drive file. The next successful Drive upload will replace the download URL with Google's current download link."
-			},
-			{
-				name: 'Japanese',
-				locale: jp,
-				upload: 'ZIP を Google Drive に再アップロード',
-				warning:
-					'この楽曲は Google Drive ファイルにリンクされています。次回の Drive アップロードが成功すると、ダウンロード URL は Google の最新のダウンロードリンクに置き換えられます。'
-			}
-		])('localizes every Task 13 action and warning in $name', ({ locale, upload, warning }) => {
-			messages = locale;
-			const song = makeNode('TestSong', '/test/TestSong', {
-				linkedSimFile: {
-					...makeLinkedSimFile(),
-					googleDriveFileId: 'drive-old'
-				},
-				linkedSimFileId: '42',
-				containsDtxFiles: true
-			});
-			const { container } = render(SongDetails, { props: { song } });
-
-			expect(screen.getByRole('button', { name: upload })).toBeInTheDocument();
-			expect(screen.getByText(warning)).toBeInTheDocument();
-			expect(container.textContent).not.toMatch(/googleDrive\./);
-		});
-
-		it('localizes the saved message in Japanese and does not upload to Drive on Save', async () => {
 			messages = jp;
 			mockHostInvoke.mockImplementation(async (channel: string) => {
 				if (channel === 'list-files') return { files: [] };
@@ -3640,7 +3281,6 @@ describe('SongDetails', () => {
 			await waitFor(() => {
 				expect(screen.getByText(jp.googleDrive.songDetails.saved)).toBeInTheDocument();
 			});
-			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
 			expect(container.textContent).not.toContain('Song saved successfully.');
 			expect(container.textContent).not.toMatch(/googleDrive\./);
 		});
@@ -3932,91 +3572,6 @@ describe('SongDetails', () => {
 
 			await waitFor(() => {
 				expect(mockHostInvoke).toHaveBeenCalledWith('fetch-cloud-song', '77');
-			});
-		});
-	});
-
-	describe('handleExportToZip', () => {
-		it('wires export-song-to-zip IPC through desktopHost', async () => {
-			authState = { ...authState, isAuthenticated: true };
-			const invokeMock = mockHostInvoke;
-			if (vi.isMockFunction(invokeMock)) {
-				invokeMock.mockImplementation(async (channel: string) => {
-					if (channel === 'list-files') return { files: [] };
-					if (channel === 'parse-dtx-files') {
-						return { bpm: 120, artist: 'Artist', levels: [] };
-					}
-					if (channel === 'export-song-to-zip') {
-						return {
-							success: true,
-							zipPath: '/home/user/Downloads/song.zip',
-							filesCount: 5
-						};
-					}
-					return { files: [] };
-				});
-			}
-			const song = makeNode('TestSong', '/test/TestSong', {
-				linkedSimFile: makeLinkedSimFile(),
-				linkedSimFileId: '1',
-				containsDtxFiles: true
-			});
-			render(SongDetails, { props: { song } });
-
-			// Verify the export IPC is wired correctly through the desktopHost abstraction.
-			// The export button is inside a ChartDetail snippet which isn't rendered by the
-			// mock, so we verify the IPC mapping directly.
-			await mockDesktopHost.exportSongToZip({
-				songPath: '/test/TestSong',
-				songTitle: 'TestSong',
-				exportDirectory: '~/Downloads'
-			});
-
-			expect(mockHostInvoke).toHaveBeenCalledWith('export-song-to-zip', {
-				songPath: '/test/TestSong',
-				songTitle: 'TestSong',
-				exportDirectory: '~/Downloads'
-			});
-		});
-
-		it('surfaces export-song-to-zip failure error from the backend', async () => {
-			// The Rust backend returns success=false on export errors (e.g.
-			// destination not writable, no valid files). The desktopHost
-			// surfaces the raw response — the renderer's handleExportToZip
-			// reads result.success and result.error to decide whether to
-			// show the success banner or the error banner.
-			authState = { ...authState, isAuthenticated: true };
-			const invokeMock = mockHostInvoke;
-			if (vi.isMockFunction(invokeMock)) {
-				invokeMock.mockImplementation(async (channel: string) => {
-					if (channel === 'list-files') return { files: [] };
-					if (channel === 'export-song-to-zip') {
-						return {
-							success: false,
-							error: 'No valid files found to export'
-						};
-					}
-					return { files: [] };
-				});
-			}
-			const song = makeNode('TestSong', '/test/TestSong', {
-				linkedSimFile: makeLinkedSimFile(),
-				linkedSimFileId: '1',
-				containsDtxFiles: true
-			});
-			render(SongDetails, { props: { song } });
-
-			// desktopHost passes the backend response through verbatim; the
-			// renderer is responsible for branching on success/error.
-			const result = await mockDesktopHost.exportSongToZip({
-				songPath: '/test/TestSong',
-				songTitle: 'TestSong',
-				exportDirectory: '~/Downloads'
-			});
-
-			expect(result).toEqual({
-				success: false,
-				error: 'No valid files found to export'
 			});
 		});
 	});
@@ -4725,9 +4280,12 @@ describe('SongDetails – Drive backup panel', () => {
 			success: true,
 			cloudSongData: { ...makeLinkedSimFile(), id: 1, title: 'Restored Song' }
 		});
+		await waitFor(() =>
+			expect(screen.queryByText(/Loading linked song details/i)).not.toBeInTheDocument()
+		);
 		expect(
-			await screen.findByRole('button', { name: /Upload ZIP to Drive/i })
-		).toBeInTheDocument();
+			screen.queryByText(/Could not load the linked song details/i)
+		).not.toBeInTheDocument();
 	});
 
 	it('uploadSong ignores save events for a song with a linked id but no loaded model', async () => {
@@ -4793,9 +4351,9 @@ describe('SongDetails – Drive backup panel', () => {
 		await waitFor(() => {
 			expect(mockDesktopHost.fetchCloudSong).toHaveBeenCalledTimes(2);
 		});
-		expect(
-			await screen.findByRole('button', { name: /Upload ZIP to Drive/i })
-		).toBeInTheDocument();
+		await waitFor(() =>
+			expect(screen.queryByText(/Loading linked song details/i)).not.toBeInTheDocument()
+		);
 		expect(
 			screen.queryByText(/Could not load the linked song details/i)
 		).not.toBeInTheDocument();

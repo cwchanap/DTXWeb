@@ -15,8 +15,6 @@ pub enum DesktopError {
     Url(#[from] url::ParseError),
     #[error("Tauri error: {0}")]
     Tauri(#[from] tauri::Error),
-    #[error("Zip error: {0}")]
-    Zip(#[from] zip::result::ZipError),
     #[error("SQLite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("Dialog plugin closed unexpectedly")]

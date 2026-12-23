@@ -6,7 +6,6 @@ import {
 	beginLocalSongAction,
 	finishLocalSongAction,
 	isSelectionCurrent,
-	computeDriveFieldMerge,
 	getCachedDisplayId,
 	planManualFolderLink,
 	shouldSkipAutoPopulate,
@@ -117,7 +116,7 @@ describe('finishLocalSongAction', () => {
 		const actions = new Map<string, LocalSongAction>();
 		const staleBegun = beginLocalSongAction(actions, 'song-a', 'update')!;
 		const finished = finishLocalSongAction(staleBegun.actions, 'song-a', staleBegun.action);
-		const newerBegun = beginLocalSongAction(finished, 'song-a', 'drive')!;
+		const newerBegun = beginLocalSongAction(finished, 'song-a', 'link')!;
 
 		const staleFinishResult = finishLocalSongAction(
 			newerBegun.actions,
@@ -168,39 +167,6 @@ describe('isSelectionCurrent', () => {
 				targetPath: '/ws/song'
 			})
 		).toBe(false);
-	});
-});
-
-describe('computeDriveFieldMerge', () => {
-	it('returns null when the upload failed', () => {
-		expect(computeDriveFieldMerge({ status: 'failed', errorCode: 'NETWORK' })).toBeNull();
-	});
-
-	it('returns null when skipped', () => {
-		expect(computeDriveFieldMerge({ status: 'skipped' })).toBeNull();
-	});
-
-	it('returns null on success with no relevant fields present', () => {
-		expect(computeDriveFieldMerge({ status: 'success' })).toBeNull();
-	});
-
-	it('returns only the defined fields on success', () => {
-		expect(
-			computeDriveFieldMerge({
-				status: 'success',
-				fileId: 'drive-id',
-				downloadUrl: 'https://drive.example/file'
-			})
-		).toEqual({
-			googleDriveFileId: 'drive-id',
-			downloadUrl: 'https://drive.example/file'
-		});
-	});
-
-	it('omits an undefined downloadUrl while keeping the fileId', () => {
-		expect(computeDriveFieldMerge({ status: 'success', fileId: 'drive-id' })).toEqual({
-			googleDriveFileId: 'drive-id'
-		});
 	});
 });
 

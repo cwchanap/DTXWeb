@@ -1,14 +1,10 @@
 use super::*;
 use crate::api_contracts::DesktopAuthUser;
-use crate::google_drive::credential_store::InMemoryGoogleDriveCredentialStore;
-use crate::google_drive::settings::GoogleDriveSettingsStore;
-use crate::google_drive::{GoogleDriveState, UnavailableDriveMetadataClient};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc, Mutex,
 };
 use std::time::Duration;
-use tempfile::tempdir;
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -73,35 +69,6 @@ fn app_with_auth_state(state: AuthState) -> tauri::App<tauri::test::MockRuntime>
     let app = tauri::test::mock_app();
     app.manage(state);
     app
-}
-
-#[tokio::test]
-async fn auth_state_preserves_user_epoch_and_generation_across_session_changes() {
-    let state = AuthState::default();
-    assert!(state.current_session_epoch().await.is_none());
-
-    state
-        .set_current_session(Some(serde_json::json!({
-            "sessionToken": "opaque-token-1",
-            "user": { "id": "user-1" }
-        })))
-        .await;
-    let first = state.current_session_epoch().await.expect("first epoch");
-    assert_eq!(first.user_id(), "user-1");
-    assert_eq!(
-        state.current_session_token().await.unwrap(),
-        "opaque-token-1"
-    );
-
-    assert!(state.matches_session_epoch(&first).await);
-    state
-        .set_current_session(Some(serde_json::json!({
-            "sessionToken": "opaque-token-2",
-            "user": { "id": "user-2" }
-        })))
-        .await;
-    assert!(!state.matches_session_epoch(&first).await);
-    assert_eq!(state.current_user_id().await.as_deref(), Some("user-2"));
 }
 
 #[tokio::test]
@@ -313,18 +280,8 @@ async fn logout_invalidates_native_state_before_delayed_remote_revocation_finish
         })))
         .await;
     let initial_attempt_generation = state.pending_device.lock().await.generation;
-    let data_dir = tempdir().expect("Drive test data directory");
-    let drive = GoogleDriveState::with_adapters(
-        Arc::new(InMemoryGoogleDriveCredentialStore::default()),
-        Arc::new(UnavailableDriveMetadataClient),
-        Arc::new(GoogleDriveSettingsStore::new(data_dir.path().to_path_buf())),
-    );
-    drive
-        .cache_access_token("delayed-logout-user", "cached-drive-token")
-        .await;
     let app = tauri::test::mock_app();
     app.manage(state.clone());
-    app.manage(drive);
 
     let logout = tokio::spawn(logout_session_impl(app.handle().clone()));
     for _ in 0..50 {
@@ -340,11 +297,6 @@ async fn logout_invalidates_native_state_before_delayed_remote_revocation_finish
 
     assert!(state.current_session().await.is_none());
     assert!(state.pending_device.lock().await.generation > initial_attempt_generation);
-    assert!(app
-        .state::<GoogleDriveState>()
-        .cached_access_token("delayed-logout-user")
-        .await
-        .is_none());
     assert!(logout.await.expect("logout task should join").is_ok());
 }
 
@@ -641,7 +593,7 @@ async fn poll_reports_unmapped_server_failures_as_errors_and_keeps_the_attempt()
 }
 
 #[tokio::test]
-async fn approved_poll_stores_the_session_and_starts_drive_reconciliation() {
+async fn approved_poll_stores_the_session() {
     let (app, server, _env) = device_flow_app(None).await;
     Mock::given(method("POST"))
         .and(path("/api/auth/device/token"))
@@ -660,13 +612,6 @@ async fn approved_poll_stores_the_session_and_starts_drive_reconciliation() {
         })))
         .mount(&server)
         .await;
-    let data_dir = tempdir().expect("Drive test data directory");
-    let drive = GoogleDriveState::with_adapters(
-        Arc::new(InMemoryGoogleDriveCredentialStore::default()),
-        Arc::new(UnavailableDriveMetadataClient),
-        Arc::new(GoogleDriveSettingsStore::new(data_dir.path().to_path_buf())),
-    );
-    app.manage(drive);
 
     begin_device_authorization_impl(app.handle().clone())
         .await
@@ -688,6 +633,128 @@ async fn approved_poll_stores_the_session_and_starts_drive_reconciliation() {
     );
 }
 
+#[derive(Default)]
+struct FailingLegacyKeychain {
+    calls: Mutex<Vec<(String, String)>>,
+}
+
+impl crate::legacy_drive_cleanup::LegacyKeychain for FailingLegacyKeychain {
+    fn delete_entry(
+        &self,
+        service: &str,
+        account: &str,
+    ) -> std::result::Result<(), crate::legacy_drive_cleanup::KeychainUnavailable> {
+        self.calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((service.to_string(), account.to_string()));
+        Err(crate::legacy_drive_cleanup::KeychainUnavailable)
+    }
+}
+
+#[tokio::test]
+async fn approved_poll_still_signs_in_when_legacy_keychain_cleanup_fails() {
+    let (app, server, _env) = device_flow_app(None).await;
+    Mock::given(method("POST"))
+        .and(path("/api/auth/device/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "approved-session-token",
+            "token_type": "Bearer",
+            "expires_in": 3600
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/auth/get-session"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "session": { "token": "approved-session-token" },
+            "user": { "id": "approved-user" }
+        })))
+        .mount(&server)
+        .await;
+    let keychain = Arc::new(FailingLegacyKeychain::default());
+    app.manage(crate::legacy_drive_cleanup::LegacyDriveCleanup::new(
+        None,
+        None,
+        keychain.clone(),
+    ));
+
+    begin_device_authorization_impl(app.handle().clone())
+        .await
+        .expect("device begin");
+    let poll = poll_device_authorization_impl(app.handle().clone())
+        .await
+        .expect("approval poll");
+
+    assert!(matches!(poll, DeviceAuthorizationPoll::Approved { .. }));
+    assert_eq!(
+        app.state::<AuthState>()
+            .current_session_token()
+            .await
+            .unwrap(),
+        "approved-session-token"
+    );
+    // Cleanup runs on a blocking worker, so wait for its keychain call.
+    for _ in 0..100 {
+        if !keychain
+            .calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        keychain
+            .calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone(),
+        vec![(
+            "com.hapadona.drumery".to_string(),
+            "google-drive:approved-user".to_string()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn captured_session_generation_is_invalidated_by_an_account_switch() {
+    let state = AuthState::default();
+    state
+        .set_current_session(Some(serde_json::json!({
+            "sessionToken": "opaque-token-1",
+            "user": { "id": "user-1" }
+        })))
+        .await;
+    let (token, generation) = state
+        .current_session_token_and_generation()
+        .await
+        .expect("first snapshot");
+    assert_eq!(token, "opaque-token-1");
+    assert!(state.matches_generation(generation));
+
+    state
+        .set_current_session(Some(serde_json::json!({
+            "sessionToken": "opaque-token-2",
+            "user": { "id": "user-2" }
+        })))
+        .await;
+    assert!(!state.matches_generation(generation));
+
+    let (token, next_generation) = state
+        .current_session_token_and_generation()
+        .await
+        .expect("second snapshot");
+    assert_eq!(token, "opaque-token-2");
+    assert_ne!(next_generation, generation);
+    assert!(state.matches_generation(next_generation));
+
+    state.set_current_session(None).await;
+    assert!(state.current_session_token_and_generation().await.is_err());
+}
+
 #[tokio::test]
 async fn device_attempt_generation_helpers_replace_only_the_current_attempt() {
     let (app, _server, _env) = device_flow_app(None).await;
@@ -707,19 +774,6 @@ async fn device_attempt_generation_helpers_replace_only_the_current_attempt() {
             .await
     );
     assert!(!state.is_current_device_attempt(generation + 7).await);
-}
-
-#[tokio::test]
-async fn current_session_epoch_is_none_for_a_blank_user_id() {
-    let state = AuthState::default();
-    state
-        .set_current_session(Some(serde_json::json!({
-            "sessionToken": "opaque-token",
-            "user": { "id": "   " }
-        })))
-        .await;
-
-    assert!(state.current_session_epoch().await.is_none());
 }
 
 #[tokio::test]
@@ -917,163 +971,6 @@ fn e2e_validation_requires_expected_user_and_one_opaque_session_token() {
         user: matching.user.clone(),
     };
     assert!(!e2e_session_matches_user(&missing_token, "fixed-e2e-user"));
-}
-
-#[tokio::test]
-async fn drive_metadata_wrappers_require_configuration_and_authentication() {
-    use crate::api::{fetch_owner_drive_simfile, update_drive_file};
-    use crate::google_drive::DriveMetadataError;
-
-    let _lock = logout_env_lock()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let server = MockServer::start().await;
-    let state = AuthState::default();
-    let app = app_with_auth_state(state.clone());
-    let handle = app.handle().clone();
-
-    let blank_api_url = LogoutApiUrlGuard::replace("");
-    assert_eq!(
-        fetch_owner_drive_simfile(&state, &handle, "42")
-            .await
-            .expect_err("missing configuration"),
-        DriveMetadataError::LocalState
-    );
-    assert_eq!(
-        update_drive_file(
-            &state,
-            &handle,
-            "42",
-            "drive-file-42",
-            "https://drive.example.test/uc?id=drive-file-42",
-            None,
-        )
-        .await
-        .expect_err("missing configuration"),
-        DriveMetadataError::LocalState
-    );
-    drop(blank_api_url);
-
-    let _api_url = LogoutApiUrlGuard::replace(&server.uri());
-    assert_eq!(
-        fetch_owner_drive_simfile(&state, &handle, "42")
-            .await
-            .expect_err("unauthenticated"),
-        DriveMetadataError::Authentication
-    );
-    assert_eq!(
-        update_drive_file(
-            &state,
-            &handle,
-            "42",
-            "drive-file-42",
-            "https://drive.example.test/uc?id=drive-file-42",
-            None,
-        )
-        .await
-        .expect_err("unauthenticated"),
-        DriveMetadataError::Authentication
-    );
-    assert!(server
-        .received_requests()
-        .await
-        .is_some_and(|requests| requests.is_empty()));
-}
-
-#[tokio::test]
-async fn drive_metadata_wrappers_pass_the_session_to_the_graphql_service() {
-    use crate::api::{fetch_owner_drive_simfile, update_drive_file};
-    use crate::google_drive::DriveMetadataError;
-
-    let _lock = logout_env_lock()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let state = AuthState::default();
-    state
-        .set_current_session(Some(serde_json::json!({
-            "sessionToken": "wrapper-session-token",
-            "user": { "id": "wrapper-user" }
-        })))
-        .await;
-    let app = app_with_auth_state(state.clone());
-    let handle = app.handle().clone();
-
-    let fetch_server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/graphql"))
-        .and(header("authorization", "Bearer wrapper-session-token"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "data": { "simfile": {
-                "id": "42",
-                "title": "Song",
-                "userId": "wrapper-user",
-                "googleDriveFileId": "drive-file-42",
-                "downloadUrl": "https://drive.example.test/uc?id=drive-file-42"
-            }}
-        })))
-        .mount(&fetch_server)
-        .await;
-    let fetch_env = LogoutApiUrlGuard::replace(&fetch_server.uri());
-    let fetched = fetch_owner_drive_simfile(&state, &handle, "42")
-        .await
-        .expect("authenticated fetch");
-    assert_eq!(fetched.id, "42");
-    drop(fetch_env);
-
-    let update_server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/graphql"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "data": { "updateSimfileDriveFileGuarded": {
-                "id": "42",
-                "title": "Song",
-                "userId": "wrapper-user",
-                "googleDriveFileId": "drive-file-42",
-                "downloadUrl": "https://drive.example.test/uc?id=drive-file-42"
-            }}
-        })))
-        .mount(&update_server)
-        .await;
-    let update_env = LogoutApiUrlGuard::replace(&update_server.uri());
-    let updated = update_drive_file(
-        &state,
-        &handle,
-        "42",
-        "drive-file-42",
-        "https://drive.example.test/uc?id=drive-file-42",
-        None,
-    )
-    .await
-    .expect("authenticated update");
-    assert_eq!(
-        updated.google_drive_file_id.as_deref(),
-        Some("drive-file-42")
-    );
-    drop(update_env);
-
-    let invalid_server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/graphql"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "data": { "unexpected": null }
-        })))
-        .mount(&invalid_server)
-        .await;
-    let invalid_env = LogoutApiUrlGuard::replace(&invalid_server.uri());
-    assert_eq!(
-        update_drive_file(
-            &state,
-            &handle,
-            "42",
-            "drive-file-42",
-            "https://drive.example.test/uc?id=drive-file-42",
-            None,
-        )
-        .await
-        .expect_err("responses without the guarded mutation are invalid"),
-        DriveMetadataError::InvalidResponse
-    );
-    drop(invalid_env);
 }
 
 #[cfg(not(all(feature = "e2e", debug_assertions)))]

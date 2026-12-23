@@ -71,18 +71,6 @@ mutation UpdateSimfile($id: ID!, $input: UpdateSimfileInput!) {
 	}
 }
 
-mutation UpdateSimfileDriveFile($id: ID!, $googleDriveFileId: String!, $downloadUrl: String!) {
-	updateSimfileDriveFile(
-		id: $id
-		googleDriveFileId: $googleDriveFileId
-		downloadUrl: $downloadUrl
-	) {
-		id
-		googleDriveFileId
-		downloadUrl
-	}
-}
-
 mutation DeleteSimfile($id: ID!) {
 	deleteSimfile(id: $id) {
 		id

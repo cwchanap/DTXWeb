@@ -6,7 +6,6 @@ import {
 	listUserScoredSimfiles,
 	searchSimfiles,
 	updateSimfile,
-	updateSimfileDriveFile,
 	deleteSimfile,
 	hasActiveDrivePublication,
 	listUserChartScores,
@@ -116,48 +115,6 @@ export const assertValidPublishDate = (value: string): void => {
 	if (Number.isNaN(Date.parse(value))) {
 		throw new GraphQLError('Invalid publishDate', { extensions: { code: 'BAD_USER_INPUT' } });
 	}
-};
-
-const badDriveInput = (message: string): never => {
-	throw new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
-};
-
-const normalizeGoogleDriveFileId = (value: string): string => {
-	const trimmed = value.trim();
-	if (!trimmed) badDriveInput('Google Drive file ID is required');
-	if (trimmed.length > 256) badDriveInput('Google Drive file ID is too long');
-	return trimmed;
-};
-
-const normalizeGoogleDriveDownloadUrl = (value: string, bucketUrl: string | undefined): string => {
-	const trimmed = value.trim();
-	if (!trimmed) badDriveInput('Download URL is required');
-	if (trimmed.length > 2048) badDriveInput('Download URL is too long');
-	let parsed: URL;
-	try {
-		parsed = new URL(trimmed);
-	} catch {
-		throw new GraphQLError('Download URL must be a valid HTTPS URL', {
-			extensions: { code: 'BAD_USER_INPUT' }
-		});
-	}
-	if (parsed.protocol !== 'https:') {
-		badDriveInput('Download URL must use HTTPS');
-	}
-	// Restrict to known Google Drive download hosts so a malicious owner
-	// cannot publish an arbitrary HTTPS URL as the simfile download target.
-	// `drive.google.com` covers the /uc?id=… redirect form;
-	// `drive.usercontent.google.com` covers the direct download endpoint.
-	if (
-		parsed.hostname !== 'drive.google.com' &&
-		parsed.hostname !== 'drive.usercontent.google.com'
-	) {
-		badDriveInput('Download URL must point to Google Drive');
-	}
-	if (filterDownloadUrl(trimmed, bucketUrl) == null) {
-		badDriveInput('Download URL must not point to the simfile bucket');
-	}
-	return trimmed;
 };
 
 type ChartObject = { r2Key: string; size: number };
@@ -569,135 +526,6 @@ builder.mutationField('createSimfile', (t) =>
 	})
 );
 
-// --- Mutation.updateSimfileDriveFile ---
-
-const resolveUpdateSimfileDriveFile = async (
-	ctx: Ctx,
-	id: string,
-	googleDriveFileId: string,
-	downloadUrl: string,
-	guards?: { expectedPreviousDriveFileId?: string; expectNoExistingDriveFile?: boolean }
-): Promise<SimfileWithDtxFiles> => {
-	const numeric = Number(id);
-	if (!Number.isSafeInteger(numeric)) {
-		throw new GraphQLError('Invalid simfile id', {
-			extensions: { code: 'BAD_USER_INPUT' }
-		});
-	}
-
-	const existing = await getSimfile(ctx.db, numeric);
-	if (!existing) {
-		throw new GraphQLError('Simfile not found', {
-			extensions: { code: 'NOT_FOUND' }
-		});
-	}
-	if (existing.userId !== ctx.user!.id) {
-		throw new GraphQLError('Forbidden', { extensions: { code: 'FORBIDDEN' } });
-	}
-
-	const normalizedDriveFileId = normalizeGoogleDriveFileId(googleDriveFileId);
-	const normalizedDownloadUrl = normalizeGoogleDriveDownloadUrl(
-		downloadUrl,
-		ctx.env.PUBLIC_SIMFILE_BUCKET_URL
-	);
-
-	try {
-		await updateSimfileDriveFile(ctx.db, numeric, ctx.user!.id, {
-			googleDriveFileId: normalizedDriveFileId,
-			downloadUrl: normalizedDownloadUrl,
-			expectedPreviousDriveFileId: guards?.expectedPreviousDriveFileId,
-			expectNoExistingDriveFile: guards?.expectNoExistingDriveFile
-		});
-	} catch (error) {
-		if (guards && error instanceof Error && error.message.includes('Drive binding mismatch')) {
-			throw new GraphQLError(
-				'Simfile Drive binding changed since the expected previous value',
-				{ extensions: { code: 'DRIVE_BINDING_MISMATCH' } }
-			);
-		}
-		if (error instanceof Error && error.message.includes('not found')) {
-			throw new GraphQLError('Simfile not found', {
-				extensions: { code: 'NOT_FOUND' }
-			});
-		}
-		throw error;
-	}
-
-	const full = await getSimfile(ctx.db, numeric);
-	if (!full) {
-		throw new GraphQLError('Simfile not found', {
-			extensions: { code: 'NOT_FOUND' }
-		});
-	}
-	ctx.inventoryLoader.clear(numeric);
-	ctx.inventoryExistenceLoader.clear(numeric);
-	ctx.chartLoader.clear(numeric);
-	return full;
-};
-
-builder.mutationField('updateSimfileDriveFile', (t) =>
-	t.field({
-		type: SimfileRef,
-		args: {
-			id: t.arg.id({ required: true }),
-			googleDriveFileId: t.arg.string({ required: true }),
-			downloadUrl: t.arg.string({ required: true })
-		},
-		authScopes: (_root, args) => ({ owner: { simfileId: String(args.id) } }),
-		resolve: async (_root, { id, googleDriveFileId, downloadUrl }, ctx) =>
-			resolveUpdateSimfileDriveFile(ctx, String(id), googleDriveFileId, downloadUrl)
-	})
-);
-
-// --- Mutation.updateSimfileDriveFileGuarded ---
-//
-// Desktop-only variant of `updateSimfileDriveFile` that adds
-// optimistic-concurrency guard arguments (`expectedPreviousDriveFileId` /
-// `expectNoExistingDriveFile`). The desktop Tauri client uses these to
-// prevent a TOCTOU race where a concurrent replacement on another device
-// could be silently overwritten. The web client does not participate in
-// Drive binding ownership and therefore calls the base
-// `updateSimfileDriveFile` mutation instead. Splitting the two keeps the
-// guard surface out of the public web schema while keeping it in the shared
-// API service for the desktop client.
-
-builder.mutationField('updateSimfileDriveFileGuarded', (t) =>
-	t.field({
-		type: SimfileRef,
-		args: {
-			id: t.arg.id({ required: true }),
-			googleDriveFileId: t.arg.string({ required: true }),
-			downloadUrl: t.arg.string({ required: true }),
-			expectedPreviousDriveFileId: t.arg.string({ required: false }),
-			expectNoExistingDriveFile: t.arg.boolean({ required: false })
-		},
-		authScopes: (_root, args) => ({ owner: { simfileId: String(args.id) } }),
-		resolve: async (
-			_root,
-			{
-				id,
-				googleDriveFileId,
-				downloadUrl,
-				expectedPreviousDriveFileId,
-				expectNoExistingDriveFile
-			},
-			ctx
-		) =>
-			resolveUpdateSimfileDriveFile(
-				ctx,
-				String(id),
-				googleDriveFileId,
-				downloadUrl,
-				expectedPreviousDriveFileId != null || expectNoExistingDriveFile != null
-					? {
-							expectedPreviousDriveFileId: expectedPreviousDriveFileId ?? undefined,
-							expectNoExistingDriveFile: expectNoExistingDriveFile ?? undefined
-						}
-					: undefined
-			)
-	})
-);
-
 // --- Mutation.updateSimfile ---
 
 builder.mutationField('updateSimfile', (t) =>
@@ -745,9 +573,8 @@ builder.mutationField('updateSimfile', (t) =>
 			if (input.isPublished != null) updateData.isPublished = input.isPublished;
 			if (input.displayId !== undefined) updateData.displayId = input.displayId;
 			// When the row is Drive-bound (google_drive_file_id is set), the
-			// download_url is owned by the `updateSimfileDriveFile` mutation,
-			// which atomically updates both fields with optimistic-concurrency
-			// guards.  Allowing a generic `updateSimfile` call to independently
+			// download_url is owned by the Drive publication bind, which sets
+			// both fields together.  Allowing a generic `updateSimfile` call to independently
 			// overwrite download_url would break the invariant
 			// (file_id <-> url) and reintroduce the cross-device race where a
 			// stale cached URL overwrites a newer binding URL without

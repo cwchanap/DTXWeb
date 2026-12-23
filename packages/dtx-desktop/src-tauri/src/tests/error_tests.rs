@@ -64,24 +64,6 @@ fn json_variant_converts_from_serde_json_error() {
 }
 
 #[test]
-fn zip_variant_converts_from_zip_error() {
-    // The export-to-zip path uses `?` over `zip::result::ZipError`. This
-    // conversion must work for both archive-write and archive-read paths.
-    let zip_error = zip::result::ZipError::FileNotFound;
-    let error: DesktopError = zip_error.into();
-
-    let serialized = serde_json::to_value(error)
-        .unwrap()
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert!(
-        serialized.starts_with("Zip error:"),
-        "expected Zip prefix, got: {serialized}"
-    );
-}
-
-#[test]
 fn dialog_plugin_variant_serializes_to_a_distinct_message() {
     // A dropped oneshot sender (dialog plugin panic) must surface as a
     // typed error, not a generic Message, so the renderer can distinguish

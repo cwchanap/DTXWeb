@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Music, X, Link, Search, Upload } from '@lucide/svelte';
+	import { Music, X, Link, Search } from '@lucide/svelte';
 	import { _ } from 'svelte-i18n';
 	import { get } from 'svelte/store';
 	import { workspaceStore, type TreeNode } from '$lib/stores/workspaceStore';
@@ -7,7 +7,6 @@
 		pendingDeviceLinkStore,
 		pendingDeviceLinkKey
 	} from '$lib/stores/pendingDeviceLinkStore';
-	import { settingsStore } from '$lib/stores/settingsStore';
 	import { editorMappingStore } from '$lib/stores/editorMappingStore';
 	import { authStore } from '$lib/stores/authStore';
 	import { simFileStore } from '$lib/stores/simFileStore';
@@ -34,12 +33,6 @@
 		tryBeginLinkOperation
 	} from '$lib/services/linkingService';
 	import { workspaceService } from '$lib/services/workspaceService';
-	import { googleDriveService, type DriveUploadOutcome } from '$lib/services/googleDriveService';
-	import {
-		getActiveGoogleDriveOperationForSimfile,
-		googleDriveStore
-	} from '$lib/stores/googleDriveStore';
-	import GoogleDriveUploadStatus from '$lib/components/GoogleDriveUploadStatus.svelte';
 	import SimfilePublicationPanel from '$lib/components/SimfilePublicationPanel.svelte';
 	import LocalAssetFilesSection from '$lib/components/LocalAssetFilesSection.svelte';
 	import {
@@ -49,7 +42,6 @@
 		beginLocalSongAction as beginLocalSongActionInMap,
 		finishLocalSongAction as finishLocalSongActionInMap,
 		isSelectionCurrent,
-		computeDriveFieldMerge,
 		getCachedDisplayId,
 		planManualFolderLink,
 		shouldSkipAutoPopulate,
@@ -71,18 +63,6 @@
 		artist: string;
 		bpm?: number;
 		isPublished: boolean;
-	};
-
-	type ExportSongResult = {
-		success: boolean;
-		zipPath?: string;
-		filesCount?: number;
-		error?: string;
-	};
-
-	type KeyedDriveOutcome = {
-		simfileId: string;
-		result: DriveUploadOutcome;
 	};
 
 	type PrimarySaveSuccess = {
@@ -226,13 +206,7 @@
 	// Update state
 	let updateErrorsBySong = $state<Map<string, TimedPrimaryError>>(new Map());
 
-	// Export state
-	let isExporting = $state(false);
-	let exportError = $state<string | null>(null);
-	let exportSuccess = $state(false);
-	let exportedFilePath = $state<string | null>(null);
 	let localSongActions = $state<Map<string, LocalSongAction>>(new Map());
-	let driveOutcome = $state<KeyedDriveOutcome | undefined>();
 	let primarySaveSuccess = $state<PrimarySaveSuccess | undefined>();
 	let selectedSongPath = $state('');
 	let selectionGeneration = 0;
@@ -271,16 +245,7 @@
 	const isUploading = $derived(currentLocalSongAction?.kind === 'create');
 	const isUpdating = $derived(currentLocalSongAction?.kind === 'update');
 	const isBackupActionInProgress = $derived(currentLocalSongAction?.kind === 'backup');
-	const isDriveActionInProgress = $derived(currentLocalSongAction?.kind === 'drive');
-	const currentDriveOperation = $derived(
-		getActiveGoogleDriveOperationForSimfile($googleDriveStore, currentSimfileId)
-	);
-	const visibilityDisabled = $derived(
-		isUpdating || isDriveActionInProgress || !!currentDriveOperation
-	);
-	const currentDriveOutcome = $derived(
-		driveOutcome?.simfileId === currentSimfileId ? driveOutcome : undefined
-	);
+	const visibilityDisabled = $derived(isUpdating);
 	const currentPrimarySaveSuccess = $derived(
 		primarySaveSuccess?.simfileId === currentSimfileId ? primarySaveSuccess : undefined
 	);
@@ -297,24 +262,6 @@
 
 	const finishLocalSongAction = (key: string, action: LocalSongAction): void => {
 		localSongActions = finishLocalSongActionInMap(localSongActions, key, action);
-	};
-
-	const mergeSuccessfulDriveFields = (
-		targetSong: TreeNode,
-		targetPath: string,
-		simfileId: string,
-		outcome: DriveUploadOutcome
-	): void => {
-		const fields = computeDriveFieldMerge(outcome);
-		if (!fields) return;
-
-		if (targetSong.linkedSimFile && targetSong.linkedSimFileId === simfileId) {
-			targetSong.linkedSimFile = {
-				...targetSong.linkedSimFile,
-				...fields
-			};
-		}
-		workspaceStore.mergeGoogleDriveFields(targetPath, simfileId, fields);
 	};
 
 	// Drive backup (source-folder) state. The server association is read by
@@ -1282,13 +1229,6 @@
 		return () => window.removeEventListener('focus', onFocus);
 	});
 
-	// Settings store subscription for export directory
-	let currentSettings = $state({ exportDirectory: '~/Downloads' });
-	const unsubscribeSettings = settingsStore.subscribe((settings) => {
-		currentSettings = settings;
-	});
-	onDestroy(unsubscribeSettings);
-
 	// Get all linked song IDs from workspace to exclude from search
 	const getLinkedSongIds = $derived(() => {
 		const workspaceState = $workspaceStore;
@@ -1379,7 +1319,6 @@
 		if (!localAction) return;
 		const selectionToken = selectionGeneration;
 		uploadErrorsBySong = withoutMapKey(uploadErrorsBySong, primaryOutcomeKey);
-		driveOutcome = undefined;
 		primarySaveSuccess = undefined;
 
 		try {
@@ -1700,7 +1639,6 @@
 			linkingService.isGenerationCurrent(linkingGeneration);
 		const localActionKey = getLocalSongActionKey(targetSong, workspacePath, ownerAtStart);
 		const primaryOutcomeKey = getPrimaryOutcomeKey(targetSong, workspacePath, ownerAtStart);
-		if (currentDriveOperation) return null;
 		const localAction = beginLocalSongAction(localActionKey, 'update');
 		if (!localAction) return null;
 		const selectionToken = selectionGeneration;
@@ -1940,7 +1878,6 @@
 		const workspaceAtStart = currentWorkspacePath;
 		const localActionKey = getLocalSongActionKey(targetSong, workspacePath, ownerAtStart);
 		const primaryOutcomeKey = getPrimaryOutcomeKey(targetSong, workspacePath, ownerAtStart);
-		if (currentDriveOperation) return;
 		const localAction = beginLocalSongAction(localActionKey, 'update');
 		if (!localAction) return;
 		updateErrorsBySong = withoutMapKey(updateErrorsBySong, primaryOutcomeKey);
@@ -1980,120 +1917,6 @@
 		} finally {
 			finishLocalSongAction(localActionKey, localAction);
 		}
-	};
-
-	// Handle exporting song to zip
-	const handleExportToZip = async () => {
-		if (!song.path) {
-			console.error('No song path available for export');
-			return;
-		}
-
-		isExporting = true;
-		exportError = null;
-		exportSuccess = false;
-		exportedFilePath = null;
-
-		try {
-			const zipFileName = song.name || 'song';
-			const result = await desktopHost.exportSongToZip<ExportSongResult>({
-				songPath: song.path,
-				songTitle: zipFileName,
-				exportDirectory: currentSettings.exportDirectory
-			});
-
-			if (result.success) {
-				exportSuccess = true;
-				exportedFilePath = result.zipPath;
-				console.log(
-					`Export successful: ${result.filesCount} files exported to ${result.zipPath}`
-				);
-
-				// Hide success message after 8 seconds
-				setTimeout(() => {
-					exportSuccess = false;
-					exportedFilePath = null;
-				}, 8000);
-			} else {
-				throw new Error(result.error || 'Failed to export song');
-			}
-		} catch (error) {
-			console.error('Error exporting song:', error);
-			exportError = error instanceof Error ? error.message : 'Failed to export song';
-
-			// Clear error message after 10 seconds
-			setTimeout(() => {
-				exportError = null;
-			}, 10000);
-		} finally {
-			isExporting = false;
-		}
-	};
-
-	const handleDriveUpload = async (forceCreateReplacement = false): Promise<void> => {
-		if (
-			currentDriveOperation ||
-			!song.path ||
-			!song.linkedSimFileId ||
-			!$workspaceStore.path ||
-			!$googleDriveStore.connection?.connected
-		) {
-			return;
-		}
-
-		const targetSong = song;
-		const targetPath = song.path;
-		const simfileId = song.linkedSimFileId;
-		const workspacePath = $workspaceStore.path || '';
-		const ownerAtStart = currentOwnerId;
-		const localActionKey = getLocalSongActionKey(targetSong, workspacePath, ownerAtStart);
-		const localAction = beginLocalSongAction(localActionKey, 'drive');
-		if (!localAction) return;
-		const selectionToken = selectionGeneration;
-		driveOutcome = undefined;
-		try {
-			const outcome = await googleDriveService.uploadSongZip({
-				simfileId,
-				workspacePath,
-				songPath: targetPath,
-				...(forceCreateReplacement ? { forceCreateReplacement: true } : {}),
-				// Re-evaluated inside uploadSongZip after the progress-listener
-				// await, immediately before the native invoke: an account or
-				// workspace switch during listener setup must not push bytes
-				// for a record the user no longer owns here.
-				isCurrent: () => isScopeLive(ownerAtStart, workspacePath)
-			});
-			if (
-				isScopeLive(ownerAtStart, workspacePath) &&
-				isSelectionCurrent({
-					generation: selectionGeneration,
-					token: selectionToken,
-					currentPath: song.path,
-					targetPath
-				}) &&
-				song.linkedSimFileId === simfileId
-			) {
-				driveOutcome = {
-					simfileId,
-					result: outcome
-				};
-			}
-			if (isScopeLive(ownerAtStart, workspacePath)) {
-				mergeSuccessfulDriveFields(targetSong, targetPath, simfileId, outcome);
-			}
-		} finally {
-			finishLocalSongAction(localActionKey, localAction);
-		}
-	};
-
-	const handleRetryDriveUpload = (): void => {
-		if (!currentDriveOutcome || currentDriveOutcome.simfileId !== song.linkedSimFileId) return;
-		void handleDriveUpload(false);
-	};
-
-	const handleCreateReplacementDriveFile = (): void => {
-		if (!currentDriveOutcome || currentDriveOutcome.simfileId !== song.linkedSimFileId) return;
-		void handleDriveUpload(true);
 	};
 
 	const applyParsedResult = (path: string, result: DtxParseResult): void => {
@@ -2314,7 +2137,6 @@
 		selectedSongPath = song.path;
 		selectionGeneration += 1;
 		primarySaveSuccess = undefined;
-		driveOutcome = undefined;
 	});
 </script>
 
@@ -2322,15 +2144,6 @@
 	<p class="border-green/40 bg-green/10 text-green m-4 rounded-lg border p-3 text-sm">
 		{$_('googleDrive.songDetails.saved')}
 	</p>
-{/if}
-
-{#if currentSimfileId}
-	<GoogleDriveUploadStatus
-		simfileId={currentSimfileId}
-		outcome={currentDriveOutcome}
-		onRetry={handleRetryDriveUpload}
-		onCreateReplacement={handleCreateReplacementDriveFile}
-	/>
 {/if}
 
 {#if $authStore.isAuthenticated && (song.path || song.linkedSimFileId)}
@@ -2700,62 +2513,16 @@
 			>
 				<Music size={16} /> Open Editor
 			</button>
-			<button
-				class="bg-surface-2 hover:bg-surface-3 text-hi flex h-9 flex-1 items-center justify-center gap-2 rounded-lg px-3 whitespace-nowrap transition-colors disabled:opacity-60"
-				onclick={handleExportToZip}
-				disabled={isExporting}
-				aria-label="Export to ZIP"
-			>
-				{#if isExporting}
-					<span
-						class="border-cyan size-4 animate-spin rounded-full border-2 border-t-transparent"
-					></span>
-					Exporting…
-				{:else}
-					<Upload size={16} /> Export to ZIP
-				{/if}
-			</button>
-			{#if song.linkedSimFile}
-				<button
-					class="bg-surface-2 hover:bg-surface-3 text-cyan flex min-h-9 grow items-center justify-center gap-2 rounded-lg px-3 transition-colors disabled:cursor-not-allowed disabled:opacity-60"
-					onclick={() => handleDriveUpload(false)}
-					disabled={isDriveActionInProgress ||
-						isUpdating ||
-						currentDriveOperation !== undefined ||
-						!$googleDriveStore.connection?.connected}
-					aria-label={$_(
-						song.linkedSimFile.googleDriveFileId
-							? 'googleDrive.songDetails.reupload'
-							: 'googleDrive.songDetails.upload'
-					)}
-				>
-					<Upload size={16} />
-					{$_(
-						song.linkedSimFile.googleDriveFileId
-							? 'googleDrive.songDetails.reupload'
-							: 'googleDrive.songDetails.upload'
-					)}
-				</button>
-			{/if}
 		</div>
 	</header>
 	{#key songPath}
 		{#if song.linkedSimFile}
-			{#if song.linkedSimFile.googleDriveFileId}
-				<p class="border-amber/40 bg-amber/10 text-amber m-4 rounded-lg border p-3 text-sm">
-					{$_('googleDrive.songDetails.linkedWarning')}
-				</p>
-			{/if}
-
 			<ChartDetail
 				folder_upload={folderInfo}
 				local_files={localFilesSection}
 				simfile={simfileData()}
 				showEditor={false}
-				showPublishingControls={$authStore.isAuthenticated &&
-					!isUpdating &&
-					!isDriveActionInProgress &&
-					!currentDriveOperation}
+				showPublishingControls={$authStore.isAuthenticated && !isUpdating}
 				showPublishedToggle={false}
 				saveButtonText={$authStore.isAuthenticated
 					? $_('googleDrive.songDetails.save')
@@ -2828,9 +2595,7 @@
 							workspacePath={currentWorkspacePath}
 							backupFolderId={driveBackup?.folderId ?? null}
 							isVisible={song.linkedSimFile.isPublished}
-							disabled={isUpdating ||
-								isDriveActionInProgress ||
-								!!currentDriveOperation}
+							disabled={isUpdating}
 							saveEdits={savePendingEdits}
 							onRecordChanged={refreshLinkedRecord}
 						/>
@@ -2854,43 +2619,6 @@
 								<span class="text-red text-sm">
 									Update failed: {updateError}
 								</span>
-							</div>
-						</div>
-					{/if}
-
-					<!-- Export Status Messages -->
-					{#if isExporting}
-						<div class="border-cyan/40 bg-cyan/10 rounded-lg border p-3">
-							<div class="flex items-center gap-2">
-								<div
-									class="border-cyan h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"
-								></div>
-								<span class="text-cyan text-sm"> Exporting song to ZIP... </span>
-							</div>
-						</div>
-					{/if}
-
-					{#if exportError}
-						<div class="border-red/40 bg-red/10 rounded-lg border p-3">
-							<div class="flex items-center gap-2">
-								<span class="text-red text-sm">
-									Export failed: {exportError}
-								</span>
-							</div>
-						</div>
-					{/if}
-
-					{#if exportSuccess}
-						<div class="border-green/40 bg-green/10 rounded-lg border p-3">
-							<div class="flex flex-col gap-1">
-								<span class="text-green text-sm font-medium">
-									Song exported to ZIP successfully!
-								</span>
-								{#if exportedFilePath}
-									<span class="text-green font-mono text-xs break-all">
-										Saved to: {exportedFilePath}
-									</span>
-								{/if}
 							</div>
 						</div>
 					{/if}
@@ -3010,43 +2738,6 @@
 								<span class="text-red text-sm">
 									Save failed: {uploadError}
 								</span>
-							</div>
-						</div>
-					{/if}
-
-					<!-- Export Status Messages -->
-					{#if isExporting}
-						<div class="border-cyan/40 bg-cyan/10 rounded-lg border p-3">
-							<div class="flex items-center gap-2">
-								<div
-									class="border-cyan h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"
-								></div>
-								<span class="text-cyan text-sm"> Exporting song to ZIP... </span>
-							</div>
-						</div>
-					{/if}
-
-					{#if exportError}
-						<div class="border-red/40 bg-red/10 rounded-lg border p-3">
-							<div class="flex items-center gap-2">
-								<span class="text-red text-sm">
-									Export failed: {exportError}
-								</span>
-							</div>
-						</div>
-					{/if}
-
-					{#if exportSuccess}
-						<div class="border-green/40 bg-green/10 rounded-lg border p-3">
-							<div class="flex flex-col gap-1">
-								<span class="text-green text-sm font-medium">
-									Song exported to ZIP successfully!
-								</span>
-								{#if exportedFilePath}
-									<span class="text-green font-mono text-xs break-all">
-										Saved to: {exportedFilePath}
-									</span>
-								{/if}
 							</div>
 						</div>
 					{/if}

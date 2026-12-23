@@ -14,14 +14,7 @@ vi.mock('./transport', () => ({
 	makeServiceBindingClient: () => ({ request: requestMock })
 }));
 
-import {
-	listSimfiles,
-	getSimfile,
-	getPreviewSimfile,
-	updateSimfile,
-	updateSimfileDriveFile,
-	deleteSimfile
-} from './chart';
+import { listSimfiles, getSimfile, getPreviewSimfile, updateSimfile, deleteSimfile } from './chart';
 
 beforeEach(() => {
 	requestMock.mockReset();
@@ -148,73 +141,6 @@ describe('updateSimfile', () => {
 		expect(result.files).toHaveLength(1);
 		expect(result.files?.[0]?.key).toBe('charts/test.zip');
 		expect(result.hasUploadedFiles).toBe(true);
-	});
-});
-
-describe('updateSimfileDriveFile', () => {
-	it('sends the Drive URL query, resource key, and fragment unchanged', async () => {
-		const downloadUrl =
-			'https://drive.google.com/uc?export=download&resourcekey=abc123#section';
-		requestMock.mockResolvedValue({
-			updateSimfileDriveFile: {
-				id: '9',
-				googleDriveFileId: 'drive-file-123',
-				downloadUrl
-			}
-		});
-
-		const result = await updateSimfileDriveFile('9', 'drive-file-123', downloadUrl);
-
-		expect(requestMock).toHaveBeenCalledWith(expect.anything(), {
-			id: '9',
-			googleDriveFileId: 'drive-file-123',
-			downloadUrl
-		});
-		expect(result).toEqual({
-			id: 9,
-			googleDriveFileId: 'drive-file-123',
-			downloadUrl
-		});
-	});
-
-	it('rejects a non-numeric server id with "Invalid simfile id"', async () => {
-		requestMock.mockResolvedValue({
-			updateSimfileDriveFile: {
-				id: 'abc',
-				googleDriveFileId: 'drive-file-123',
-				downloadUrl: 'https://drive.google.com/uc?id=drive-file-123'
-			}
-		});
-
-		await expect(
-			updateSimfileDriveFile(
-				'abc',
-				'drive-file-123',
-				'https://drive.google.com/uc?id=drive-file-123'
-			)
-		).rejects.toThrow('Invalid simfile id: abc');
-	});
-
-	it('maps null googleDriveFileId/downloadUrl to null fields', async () => {
-		requestMock.mockResolvedValue({
-			updateSimfileDriveFile: {
-				id: '9',
-				googleDriveFileId: null,
-				downloadUrl: null
-			}
-		});
-
-		const result = await updateSimfileDriveFile(
-			'9',
-			'drive-file-123',
-			'https://drive.google.com/uc?id=drive-file-123'
-		);
-
-		expect(result).toEqual({
-			id: 9,
-			googleDriveFileId: null,
-			downloadUrl: null
-		});
 	});
 });
 

@@ -330,25 +330,6 @@ pub struct CreateSimfileRecordResult {
     pub error: Option<String>,
 }
 
-/// HPA-1191 owner-only Drive backup status, as returned by the
-/// `driveBackupStatus` GraphQL operation. Contains no credentials.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(
-    export,
-    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
-)]
-pub struct DriveBackupStatusInfo {
-    pub status: String,
-    pub has_google_account: bool,
-    pub has_drive_readonly_scope: bool,
-    pub has_refresh_token: bool,
-    pub has_usable_access_token: bool,
-    pub google_account_row_id: Option<String>,
-    pub backup_root_folder_id: Option<String>,
-    pub backup_root_folder_name: Option<String>,
-}
-
 /// One ambiguous Drive folder candidate from backup discovery.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

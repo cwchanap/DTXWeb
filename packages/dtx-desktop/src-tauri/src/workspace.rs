@@ -555,14 +555,6 @@ pub(crate) mod test_support {
             before_operation_lock_hook: Mutex::new(None),
         }
     }
-
-    pub(crate) fn clear_root_in_memory(state: &WorkspaceRootState) {
-        let _operation = state.lock_operation();
-        *state
-            .root
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-    }
 }
 
 #[cfg(test)]

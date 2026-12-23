@@ -66,11 +66,6 @@ vi.mock('./simFileService', () => ({
 	simFileService: { clearCache: vi.fn(), invalidateInFlightFetches: vi.fn() }
 }));
 
-const mockGoogleDriveStore = vi.hoisted(() => ({ reset: vi.fn() }));
-const mockGoogleDriveService = vi.hoisted(() => ({ refreshConnection: vi.fn() }));
-vi.mock('../stores/googleDriveStore', () => ({ googleDriveStore: mockGoogleDriveStore }));
-vi.mock('./googleDriveService', () => ({ googleDriveService: mockGoogleDriveService }));
-
 vi.mock('../stores/simFileStore', () => ({
 	simFileStore: { reset: vi.fn() }
 }));
@@ -104,9 +99,6 @@ describe('authService', () => {
 		host.openExternalUrl.mockResolvedValue(undefined);
 		host.cancelDeviceAuthorization.mockResolvedValue(true);
 		host.logoutSession.mockResolvedValue(true);
-		mockGoogleDriveStore.reset.mockReset();
-		mockGoogleDriveService.refreshConnection.mockReset();
-		mockGoogleDriveService.refreshConnection.mockResolvedValue(null);
 		mockWorkspaceSubscribeFn.mockImplementation((callback: (state: any) => void) => {
 			callback({ treeStructure: [], path: null });
 			return vi.fn();
@@ -395,7 +387,6 @@ describe('authService', () => {
 				email: user.email,
 				name: user.name
 			});
-			expect(mockGoogleDriveService.refreshConnection).toHaveBeenCalledOnce();
 		});
 
 		it('clears invalid sessions and leaves the auth store signed out', async () => {
@@ -458,19 +449,17 @@ describe('authService', () => {
 			const logout = authService.logout();
 			await vi.waitFor(() => expect(host.logoutSession).toHaveBeenCalledOnce());
 			expect(clearStoredSessionData).toHaveBeenCalledOnce();
-			expect(mockGoogleDriveStore.reset).toHaveBeenCalledOnce();
 
 			resolveLogout(true);
 			await logout;
 		});
 
-		it('clears the native session, neutral storage, cache, and Drive state', async () => {
+		it('clears the native session, neutral storage and cache', async () => {
 			await authService.logout();
 
 			expect(authStore.logout).toHaveBeenCalledOnce();
 			expect(host.logoutSession).toHaveBeenCalledOnce();
 			expect(clearStoredSessionData).toHaveBeenCalledOnce();
-			expect(mockGoogleDriveStore.reset).toHaveBeenCalledOnce();
 			expect(simFileService.invalidateInFlightFetches).toHaveBeenCalledOnce();
 			expect(simFileService.clearCache).toHaveBeenCalledOnce();
 		});

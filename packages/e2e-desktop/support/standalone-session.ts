@@ -4,14 +4,13 @@
  *
  * Why not use `@wdio/tauri-service`'s standalone API here?
  *
- * The crash-recovery and relaunch-smoke scripts need to start, stop, and
- * re-start the Tauri binary multiple times within a single test run, and they
- * must prove that each WDIO `remote()` session is driving the *exact* binary
- * they spawned (not a stale instance from a previous iteration). The
- * `@wdio/tauri-service` standalone exports do not expose a per-session
- * ownership handshake: they spawn the binary and return a browser handle, but
- * there is no round-trip nonce or port-reservation mechanism that ties the
- * WDIO session to a specific PID.
+ * The relaunch-smoke script needs to start, stop, and re-start the Tauri binary
+ * multiple times within a single test run, and it must prove that each WDIO
+ * `remote()` session is driving the *exact* binary it spawned (not a stale
+ * instance from a previous iteration). The `@wdio/tauri-service` standalone
+ * exports do not expose a per-session ownership handshake: they spawn the
+ * binary and return a browser handle, but there is no round-trip nonce or
+ * port-reservation mechanism that ties the WDIO session to a specific PID.
  *
  * This module fills that gap by:
  * 1. Reserving a free TCP port and writing an ownership record (PID + nonce)
@@ -20,8 +19,8 @@
  * 3. Connecting a WDIO `remote()` session to the WebDriver endpoint on that
  *    port and round-tripping the nonce through the app's devtools protocol to
  *    confirm the session drives the freshly-spawned binary, not a leftover.
- * 4. Exposing `terminateStandaloneTauriSession` / `waitForStandaloneTauriSessionExit`
- *    so callers can drive controlled crash/relaunch sequences.
+ * 4. Exposing `terminateStandaloneTauriSession` so callers can drive controlled
+ *    relaunch sequences.
  *
  * The deviation is deliberate and documented here so future readers do not
  * "simplify" this back to the service's standalone exports and silently lose
@@ -733,21 +732,4 @@ export const terminateStandaloneTauriSession = async (
 	const session = activeSessions.get(browser);
 	if (!session) throw new Error('Standalone Tauri session is not owned by this harness');
 	await closeOwnedSession(session, code, true);
-};
-
-export const waitForStandaloneTauriSessionExit = async (
-	browser: WebdriverIO.Browser,
-	expectedCode: number,
-	timeoutMilliseconds = 20_000
-): Promise<void> => {
-	const session = activeSessions.get(browser);
-	if (!session) throw new Error('Standalone Tauri session is not owned by this harness');
-	if (!(await waitForChildExit(session.child, session.exitPromise, timeoutMilliseconds))) {
-		throw new Error('Standalone Tauri app did not exit at the expected crash boundary');
-	}
-	if (session.child.exitCode !== expectedCode) {
-		throw new Error(
-			`Standalone Tauri app exited with ${session.child.exitCode ?? session.child.signalCode}, expected ${expectedCode}`
-		);
-	}
 };

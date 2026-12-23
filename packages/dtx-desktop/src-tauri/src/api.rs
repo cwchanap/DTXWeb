@@ -1,17 +1,16 @@
 use crate::api_contracts::{
     CreateLinkedDraftInput, CreateLinkedDraftResult, DriveBackupDiscoveryResult,
-    DriveBackupStatusInfo, DriveFolderCandidate, DrivePublishArchive, LinkBackupFolderResult,
-    SimfileDriveBackupInfo, SimfilePublicationInfo, SimfilePublicationResult,
+    DriveFolderCandidate, DrivePublishArchive, LinkBackupFolderResult, SimfileDriveBackupInfo,
+    SimfilePublicationInfo, SimfilePublicationResult,
 };
 use crate::auth::AuthState;
 pub(crate) use crate::device_auth::api_base_url_from_values;
 use crate::error::{DesktopError, Result};
-use crate::google_drive::{DriveMetadataError, ExpectedPreviousDriveFile, OwnerDriveSimfile};
 use crate::workspace::WorkspaceRootState;
 use reqwest::multipart::{Form, Part};
 use serde_json::{json, Value};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, Runtime, State};
+use tauri::{AppHandle, Manager, State};
 use tokio::fs;
 
 const API_REQUEST_TIMEOUT_MS: u64 = 30_000;
@@ -43,36 +42,6 @@ query SimfileSearch($query: String!, $excludeIds: [ID!], $limit: Int) {
 }
 "#;
 
-const OWNER_DRIVE_SIMFILE_QUERY: &str = r#"
-query OwnerDriveSimfile($id: ID!) {
-  simfile(id: $id) {
-    id
-    title
-    userId
-    googleDriveFileId
-    downloadUrl
-  }
-}
-"#;
-
-const UPDATE_SIMFILE_DRIVE_FILE_MUTATION: &str = r#"
-mutation UpdateSimfileDriveFileGuarded($id: ID!, $googleDriveFileId: String!, $downloadUrl: String!, $expectedPreviousDriveFileId: String, $expectNoExistingDriveFile: Boolean) {
-  updateSimfileDriveFileGuarded(
-    id: $id
-    googleDriveFileId: $googleDriveFileId
-    downloadUrl: $downloadUrl
-    expectedPreviousDriveFileId: $expectedPreviousDriveFileId
-    expectNoExistingDriveFile: $expectNoExistingDriveFile
-  ) {
-    id
-    title
-    userId
-    googleDriveFileId
-    downloadUrl
-  }
-}
-"#;
-
 const SIMFILE_CHARTS_QUERY: &str = r#"
 query SimfileCharts($id: ID!) {
   simfile(id: $id) {
@@ -97,9 +66,6 @@ mutation UploadScores($input: UploadScoresInput!) {
   }
 }
 "#;
-
-const DRIVE_BACKUP_STATUS_QUERY: &str =
-    include_str!("../graphql/drive-backup/drive-backup-status.graphql");
 
 const DISCOVER_BACKUP_FOLDERS_QUERY: &str =
     include_str!("../graphql/drive-backup/discover-backup-folders.graphql");
@@ -311,236 +277,6 @@ async fn run_graphql_value_with_client(
     ApiResultValue::Success {
         data: body.get("data").cloned().unwrap_or(Value::Null),
     }
-}
-
-fn owner_drive_simfile_from_graphql(
-    simfile: &Value,
-    expected_simfile_id: &str,
-    authenticated_user_id: &str,
-) -> std::result::Result<OwnerDriveSimfile, DriveMetadataError> {
-    let id = simfile
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or(DriveMetadataError::InvalidResponse)?;
-    let title = simfile
-        .get("title")
-        .and_then(Value::as_str)
-        .ok_or(DriveMetadataError::InvalidResponse)?;
-    let owner_id = simfile
-        .get("userId")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or(DriveMetadataError::InvalidResponse)?;
-    let google_drive_file_id = required_nullable_owner_string(simfile, "googleDriveFileId")?;
-    let download_url = required_nullable_owner_string(simfile, "downloadUrl")?;
-
-    if id != expected_simfile_id {
-        return Err(DriveMetadataError::InvalidResponse);
-    }
-    if owner_id != authenticated_user_id {
-        return Err(DriveMetadataError::DefinitiveUnavailable);
-    }
-
-    Ok(OwnerDriveSimfile {
-        id: id.to_string(),
-        title: title.to_string(),
-        google_drive_file_id,
-        download_url,
-    })
-}
-
-fn required_nullable_owner_string(
-    simfile: &Value,
-    field: &str,
-) -> std::result::Result<Option<String>, DriveMetadataError> {
-    match simfile.get(field) {
-        Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value.clone())),
-        Some(_) | None => Err(DriveMetadataError::InvalidResponse),
-    }
-}
-
-pub(crate) async fn fetch_owner_drive_simfile_impl(
-    base_url: &str,
-    token: &str,
-    simfile_id: &str,
-    authenticated_user_id: &str,
-) -> std::result::Result<OwnerDriveSimfile, DriveMetadataError> {
-    let data = drive_metadata_graphql_data(
-        base_url,
-        token,
-        OWNER_DRIVE_SIMFILE_QUERY,
-        json!({ "id": simfile_id }),
-    )
-    .await?;
-    let simfile = data
-        .get("simfile")
-        .ok_or(DriveMetadataError::InvalidResponse)?;
-    if simfile.is_null() {
-        return Err(DriveMetadataError::DefinitiveUnavailable);
-    }
-    owner_drive_simfile_from_graphql(simfile, simfile_id, authenticated_user_id)
-}
-
-pub(crate) async fn update_drive_file_impl(
-    base_url: &str,
-    token: &str,
-    simfile_id: &str,
-    drive_file_id: &str,
-    download_url: &str,
-    authenticated_user_id: &str,
-    expected_previous: Option<&ExpectedPreviousDriveFile>,
-) -> std::result::Result<OwnerDriveSimfile, DriveMetadataError> {
-    let (expected_previous_drive_file_id, expect_no_existing_drive_file) = match expected_previous {
-        Some(ExpectedPreviousDriveFile::None) => (None, Some(true)),
-        Some(ExpectedPreviousDriveFile::DriveFile(id)) => (Some(id.as_str()), None),
-        None => (None, None),
-    };
-    let data = drive_metadata_graphql_data(
-        base_url,
-        token,
-        UPDATE_SIMFILE_DRIVE_FILE_MUTATION,
-        json!({
-            "id": simfile_id,
-            "googleDriveFileId": drive_file_id,
-            "downloadUrl": download_url,
-            "expectedPreviousDriveFileId": expected_previous_drive_file_id,
-            "expectNoExistingDriveFile": expect_no_existing_drive_file,
-        }),
-    )
-    .await?;
-    let value = data
-        .get("updateSimfileDriveFileGuarded")
-        .ok_or(DriveMetadataError::InvalidResponse)?;
-    if value.is_null() {
-        return Err(DriveMetadataError::DefinitiveUnavailable);
-    }
-    let simfile = owner_drive_simfile_from_graphql(value, simfile_id, authenticated_user_id)?;
-
-    if simfile.id != simfile_id
-        || simfile.google_drive_file_id.as_deref() != Some(drive_file_id)
-        || simfile.download_url.as_deref() != Some(download_url)
-    {
-        return Err(DriveMetadataError::InvalidResponse);
-    }
-
-    Ok(simfile)
-}
-
-async fn authenticated_user_id(
-    auth: &AuthState,
-) -> std::result::Result<String, DriveMetadataError> {
-    auth.current_user_id()
-        .await
-        .filter(|user_id| !user_id.is_empty())
-        .ok_or(DriveMetadataError::Authentication)
-}
-
-pub(crate) async fn fetch_owner_drive_simfile<R: Runtime>(
-    auth: &AuthState,
-    _app: &AppHandle<R>,
-    simfile_id: &str,
-) -> std::result::Result<OwnerDriveSimfile, DriveMetadataError> {
-    let base_url = api_base_url_from_env().map_err(|_| DriveMetadataError::LocalState)?;
-    let token = current_session_token(auth)
-        .await
-        .map_err(classify_metadata_auth_error)?;
-    let user_id = authenticated_user_id(auth).await?;
-    fetch_owner_drive_simfile_impl(&base_url, &token, simfile_id, &user_id).await
-}
-
-pub(crate) async fn update_drive_file<R: Runtime>(
-    auth: &AuthState,
-    _app: &AppHandle<R>,
-    simfile_id: &str,
-    drive_file_id: &str,
-    download_url: &str,
-    expected_previous: Option<&ExpectedPreviousDriveFile>,
-) -> std::result::Result<OwnerDriveSimfile, DriveMetadataError> {
-    let base_url = api_base_url_from_env().map_err(|_| DriveMetadataError::LocalState)?;
-    let token = current_session_token(auth)
-        .await
-        .map_err(classify_metadata_auth_error)?;
-    let user_id = authenticated_user_id(auth).await?;
-    update_drive_file_impl(
-        &base_url,
-        &token,
-        simfile_id,
-        drive_file_id,
-        download_url,
-        &user_id,
-        expected_previous,
-    )
-    .await
-}
-
-fn classify_metadata_auth_error(error: DesktopError) -> DriveMetadataError {
-    let message = error.to_string().to_ascii_lowercase();
-    if message.contains("network") || message.contains("timed out") || message.contains("timeout") {
-        DriveMetadataError::Network
-    } else {
-        DriveMetadataError::Authentication
-    }
-}
-
-async fn drive_metadata_graphql_data(
-    base_url: &str,
-    token: &str,
-    query: &str,
-    variables: Value,
-) -> std::result::Result<Value, DriveMetadataError> {
-    let client = reqwest_client().map_err(|_| DriveMetadataError::LocalState)?;
-    let endpoint = format!("{}/graphql", base_url.trim_end_matches('/'));
-    let response = client
-        .post(endpoint)
-        .bearer_auth(token)
-        .header(reqwest::header::USER_AGENT, "DTXDesktopApp")
-        .header("X-Requested-With", "DTXDesktopApp")
-        .json(&json!({ "query": query, "variables": variables }))
-        .send()
-        .await
-        .map_err(|_| DriveMetadataError::Network)?;
-    let status = response.status();
-    if matches!(status.as_u16(), 401 | 403) {
-        return Err(DriveMetadataError::Authentication);
-    }
-    if status.is_server_error() {
-        return Err(DriveMetadataError::ServiceUnavailable);
-    }
-    if matches!(status.as_u16(), 429 | 408) {
-        return Err(DriveMetadataError::ServiceUnavailable);
-    }
-    if !status.is_success() {
-        return Err(DriveMetadataError::InvalidResponse);
-    }
-    let body = response
-        .json::<Value>()
-        .await
-        .map_err(|_| DriveMetadataError::InvalidResponse)?;
-    if let Some(error) = body
-        .get("errors")
-        .and_then(Value::as_array)
-        .and_then(|errors| errors.first())
-    {
-        let code = error
-            .pointer("/extensions/code")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        return Err(match code {
-            "NOT_FOUND" => DriveMetadataError::DefinitiveUnavailable,
-            "DRIVE_BINDING_MISMATCH" => DriveMetadataError::BindingMismatch,
-            "FORBIDDEN" | "UNAUTHENTICATED" => DriveMetadataError::Authentication,
-            "INTERNAL_SERVER_ERROR" | "SERVICE_UNAVAILABLE" => {
-                DriveMetadataError::ServiceUnavailable
-            }
-            _ => DriveMetadataError::InvalidResponse,
-        });
-    }
-    body.get("data")
-        .cloned()
-        .filter(Value::is_object)
-        .ok_or(DriveMetadataError::InvalidResponse)
 }
 
 pub(crate) async fn graphql_data_with_url(
@@ -858,19 +594,6 @@ fn drive_required_bool(value: &Value, field: &str) -> Result<bool> {
         .ok_or_else(|| drive_field_error(value, field))
 }
 
-pub(crate) fn drive_backup_status_from_graphql(value: &Value) -> Result<DriveBackupStatusInfo> {
-    Ok(DriveBackupStatusInfo {
-        status: drive_required_string(value, "status")?,
-        has_google_account: drive_required_bool(value, "hasGoogleAccount")?,
-        has_drive_readonly_scope: drive_required_bool(value, "hasDriveReadonlyScope")?,
-        has_refresh_token: drive_required_bool(value, "hasRefreshToken")?,
-        has_usable_access_token: drive_required_bool(value, "hasUsableAccessToken")?,
-        google_account_row_id: drive_nullable_string(value, "googleAccountRowId")?,
-        backup_root_folder_id: drive_nullable_string(value, "backupRootFolderId")?,
-        backup_root_folder_name: drive_nullable_string(value, "backupRootFolderName")?,
-    })
-}
-
 pub(crate) fn simfile_drive_backup_from_graphql(value: &Value) -> Result<SimfileDriveBackupInfo> {
     Ok(SimfileDriveBackupInfo {
         simfile_id: drive_required_string(value, "simfileId")?,
@@ -902,37 +625,6 @@ fn discovery_result_from_graphql(value: &Value) -> Result<DriveBackupDiscoveryRe
         linked_simfile_id: drive_nullable_string(value, "linkedSimfileId")?,
         candidates,
     })
-}
-
-pub(crate) async fn drive_backup_status_impl(
-    base_url: &str,
-    token: &str,
-    account_id: Option<String>,
-) -> Result<DriveBackupStatusInfo> {
-    let data = graphql_data_with_url(
-        base_url,
-        token,
-        DRIVE_BACKUP_STATUS_QUERY,
-        json!({ "accountId": account_id }),
-    )
-    .await?;
-    let status = data
-        .get("driveBackupStatus")
-        .filter(|status| !status.is_null())
-        .ok_or_else(|| {
-            DesktopError::Message("Invalid driveBackupStatus in API response".to_string())
-        })?;
-    drive_backup_status_from_graphql(status)
-}
-
-#[tauri::command]
-pub async fn drive_backup_status(
-    app: AppHandle,
-    account_id: Option<String>,
-) -> Result<DriveBackupStatusInfo> {
-    let base_url = api_base_url_from_env()?;
-    let token = current_session_token(&app.state::<AuthState>()).await?;
-    drive_backup_status_impl(&base_url, &token, account_id).await
 }
 
 pub(crate) async fn simfile_drive_backup_impl(
@@ -1157,8 +849,7 @@ pub async fn discover_backup_folders(
     // One locked snapshot binds the whole batch: token owner/generation
     // plus this trusted root. Re-checked before every chunk below.
     let auth_state = app.state::<AuthState>();
-    let (token, epoch) = auth_state.current_session_token_and_epoch().await?;
-    let generation = epoch.generation();
+    let (token, generation) = auth_state.current_session_token_and_generation().await?;
     let auth_snapshot = (*auth_state).clone();
     let workspace_snapshot: &WorkspaceRootState = &state;
     let root_snapshot = workspace_root.clone();

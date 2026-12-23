@@ -2306,4 +2306,34 @@ describe('relink and unlink while a Drive publication is running', () => {
 			env = liveEnv;
 		}
 	});
+
+	it('a non-owner gets FORBIDDEN and the running publication is never reconciled', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		await holdPublication(linkedSongId);
+		const liveEnv = env;
+		const workflowGet = vi.fn(async () => ({ status: async () => ({ status: 'errored' }) }));
+		env = {
+			...liveEnv,
+			PUBLISH_DRIVE_ZIP_WORKFLOW: {
+				get: workflowGet
+			} as unknown as Env['PUBLISH_DRIVE_ZIP_WORKFLOW']
+		};
+		try {
+			const unlinked = await unlinkFolder(ctxFor(OTHER_ID), linkedSongId);
+			const replaced = await linkFolder(ctxFor(OTHER_ID), linkedSongId, 'dup-nfd', true);
+
+			expect(unlinked.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
+			expect(replaced.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
+			expect(workflowGet).not.toHaveBeenCalled();
+			expect(
+				await db
+					.prepare('SELECT status FROM drive_publications WHERE simfile_id = ?')
+					.bind(linkedSongId)
+					.first()
+			).toEqual({ status: 'UPLOADING' });
+			expect((await simfileDbRow(linkedSongId)).google_drive_source_folder_id).toBe('song-1');
+		} finally {
+			env = liveEnv;
+		}
+	});
 });

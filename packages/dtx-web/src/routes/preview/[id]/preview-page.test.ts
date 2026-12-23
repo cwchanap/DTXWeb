@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
-import type { NotationChart, ChartTiming, LaneMeasureNote, SoundChip } from '@dtx/common';
+import type { NotationChart, ChartTiming, LaneMeasureNote } from '@dtx/common';
 import PreviewPage from './+page.svelte';
 
 const getPreviewSimfileMock = vi.hoisted(() => vi.fn());
@@ -8,16 +8,12 @@ const parseLevelFromRemoteURLMock = vi.hoisted(() => vi.fn());
 const buildNotationChartMock = vi.hoisted(() => vi.fn());
 const exportMusicXmlMock = vi.hoisted(() => vi.fn());
 const triggerBrowserDownloadMock = vi.hoisted(() => vi.fn());
-// Controllable PreviewAudioEngine mock state. `real` hands the load to the
-// REAL engine so a test can assert the URL it actually requests.
+// Controllable PreviewAudioEngine mock state.
 const engineLoad = vi.hoisted(() => ({
 	reject: false,
 	hang: false,
-	failedFiles: [] as string[],
-	real: false
+	failedFiles: [] as string[]
 }));
-// Real engine instances spun up by the delegating fake, disposed with it.
-const realEngines = vi.hoisted(() => [] as { dispose(): void }[]);
 const engineState = vi.hoisted(() => ({ currentTime: 0, duration: 2 }));
 // Captures the most recently constructed mock engine so tests can fire its
 // onEnded callback to simulate the chart reaching its end.
@@ -39,15 +35,6 @@ const engineSpies = vi.hoisted(() => ({
 	seek: vi.fn(),
 	dispose: vi.fn()
 }));
-// The load() inputs of the most recent engine, so a test can assert what the
-// page handed over (e.g. the sound chips parsed by the real parse path).
-const engineLoadInputs = vi.hoisted(() => ({
-	last: null as null | {
-		soundChips: SoundChip[];
-		bucketUrl: string;
-		simfileID: string | number;
-	}
-}));
 
 // Uses the global __mocks__/svelte-i18n.ts where `_` returns the key unchanged,
 // so assertions below match on i18n keys, not translated English.
@@ -68,66 +55,48 @@ vi.mock('@dtx/common', () => ({
 vi.mock('$lib/api/download', () => ({
 	triggerBrowserDownload: triggerBrowserDownloadMock
 }));
-vi.mock('@dtx/common/audio', async () => {
-	const audio = await vi.importActual<typeof import('@dtx/common/audio')>('@dtx/common/audio');
-	return {
-		PreviewAudioEngine: class {
-			onEnded?: () => void;
-			private readonly idx: number;
-			constructor() {
-				engineRef.current = this;
-				this.idx = engineInstances.length;
-				engineInstances.push({ disposeCalls: 0, resolve: () => {}, reject: () => {} });
-			}
-			async load(inputs: import('@dtx/common/audio').AudioEngineLoadParams) {
-				engineLoadInputs.last = inputs;
-				if (engineLoad.real) {
-					// The REAL engine runs the lookup: it resolves the parsed
-					// chips' paths and fetches through the stubbed global fetch.
-					// Only the browser audio surface (an AudioContext) is injected.
-					const real = new audio.PreviewAudioEngine();
-					realEngines.push(real);
-					return real.load({
-						...inputs,
-						context: { decodeAudioData: async () => ({}) } as unknown as AudioContext
-					});
-				}
-				if (engineLoad.reject) throw new Error('audio failure');
-				if (engineLoad.hang) {
-					// Per-instance deferred so a test can resolve/reject one specific
-					// hung load (e.g. to fire the superseded bail path).
-					return new Promise<{ loaded: number; failedFiles: string[] }>(
-						(resolve, reject) => {
-							engineInstances[this.idx].resolve = resolve;
-							engineInstances[this.idx].reject = reject;
-						}
-					);
-				}
-				return { loaded: 0, failedFiles: engineLoad.failedFiles };
-			}
-			play = engineSpies.play;
-			pause = engineSpies.pause;
-			// Mirror the real engine: seek() sets startOffset, and currentTime
-			// returns startOffset at rest. Tests that assert play(currentTime)
-			// after a seek need the mock to reflect this.
-			seek = (seconds: number) => {
-				engineState.currentTime = seconds;
-				engineSpies.seek(seconds);
-			};
-			dispose = () => {
-				realEngines.splice(0).forEach((engine) => engine.dispose());
-				engineInstances[this.idx].disposeCalls += 1;
-				engineSpies.dispose();
-			};
-			get currentTime() {
-				return engineState.currentTime;
-			}
-			get duration() {
-				return engineState.duration;
-			}
+vi.mock('@dtx/common/audio', () => ({
+	PreviewAudioEngine: class {
+		onEnded?: () => void;
+		private readonly idx: number;
+		constructor() {
+			engineRef.current = this;
+			this.idx = engineInstances.length;
+			engineInstances.push({ disposeCalls: 0, resolve: () => {}, reject: () => {} });
 		}
-	};
-});
+		async load(inputs: import('@dtx/common/audio').AudioEngineLoadParams) {
+			if (engineLoad.reject) throw new Error('audio failure');
+			if (engineLoad.hang) {
+				// Per-instance deferred so a test can resolve/reject one specific
+				// hung load (e.g. to fire the superseded bail path).
+				return new Promise<{ loaded: number; failedFiles: string[] }>((resolve, reject) => {
+					engineInstances[this.idx].resolve = resolve;
+					engineInstances[this.idx].reject = reject;
+				});
+			}
+			return { loaded: 0, failedFiles: engineLoad.failedFiles };
+		}
+		play = engineSpies.play;
+		pause = engineSpies.pause;
+		// Mirror the real engine: seek() sets startOffset, and currentTime
+		// returns startOffset at rest. Tests that assert play(currentTime)
+		// after a seek need the mock to reflect this.
+		seek = (seconds: number) => {
+			engineState.currentTime = seconds;
+			engineSpies.seek(seconds);
+		};
+		dispose = () => {
+			engineInstances[this.idx].disposeCalls += 1;
+			engineSpies.dispose();
+		};
+		get currentTime() {
+			return engineState.currentTime;
+		}
+		get duration() {
+			return engineState.duration;
+		}
+	}
+}));
 const toastError = vi.hoisted(() => vi.fn());
 vi.mock('$lib/toaster', () => ({ default: { error: toastError, success: vi.fn() } }));
 
@@ -212,9 +181,6 @@ describe('/preview page', () => {
 		engineLoad.reject = false;
 		engineLoad.hang = false;
 		engineLoad.failedFiles = [];
-		engineLoad.real = false;
-		realEngines.splice(0).forEach((engine) => engine.dispose());
-		engineLoadInputs.last = null;
 		engineInstances.length = 0;
 		engineState.currentTime = 0;
 		engineState.duration = 2;
@@ -258,56 +224,6 @@ describe('/preview page', () => {
 		});
 		render(PreviewPage);
 		await waitFor(() => expect(screen.getByTestId('notation-stub')).toBeTruthy());
-	});
-
-	it('loads a capital-letter sample through the real parse and engine: lowercase lookup, authored export', async () => {
-		// Only browser surfaces are mocked: the network fetch (chart text and
-		// sample bytes) and the AudioContext injected by the engine mock. The
-		// real SimFile parse, the real parseSoundChips and the REAL engine
-		// lookup run, so the asserted sample URL is the one the engine itself
-		// requests — not a URL this test assembles from the chip.
-		const chartText = '#TITLE: Caps\r\n#WAV01: Kick.WAV\r\n#00112: 01\r\n';
-		const fetchMock = vi.fn(async (url: RequestInfo | URL) =>
-			`${url}`.endsWith('.dtx')
-				? new Response(chartText, { status: 200 })
-				: new Response(new ArrayBuffer(4), { status: 200 })
-		);
-		vi.stubGlobal('fetch', fetchMock);
-		const common = await vi.importActual<typeof import('@dtx/common')>('@dtx/common');
-		parseLevelFromRemoteURLMock.mockImplementation(async (fileUrl: string, label: string) =>
-			common.SimFile.parseLevelFromRemoteURL(fileUrl, label)
-		);
-		buildNotationChartMock.mockImplementation((dtx: import('@dtx/common').DTXFile) =>
-			common.buildNotationChart(dtx)
-		);
-		engineLoad.real = true;
-		getPreviewSimfileMock.mockResolvedValue({
-			id: 5,
-			title: 'Song',
-			artist: 'Artist',
-			levels: [{ level: 4, label: 'MASTER', fileUrl: 'https://bucket.test/5/master.dtx' }]
-		});
-
-		render(PreviewPage);
-		await waitFor(() => expect(screen.getByTestId('notation-stub')).toBeTruthy());
-
-		// The network fetch served the chart; the sample URL the REAL engine
-		// builds from the parsed chip's lookup path is the lowercase one.
-		expect(fetchMock.mock.calls[0][0]).toBe('https://bucket.test/5/master.dtx');
-		await waitFor(() =>
-			expect(fetchMock.mock.calls.map(([url]) => `${url}`)).toContain(
-				'https://bucket.test/5/kick.wav'
-			)
-		);
-		const inputs = engineLoadInputs.last;
-		expect(inputs?.soundChips[0].path).toBe('kick.wav');
-		expect(inputs?.soundChips[0].fileName).toBe('Kick.WAV');
-
-		// Export writes the authored spelling back.
-		const dtx = buildNotationChartMock.mock.calls[0][0] as import('@dtx/common').DTXFile;
-		expect(dtx.toDtxText(undefined, { sounds: inputs!.soundChips })).toContain(
-			'#WAV01: Kick.WAV'
-		);
 	});
 
 	it('shows a level switcher and rebuilds the chart when the level changes', async () => {

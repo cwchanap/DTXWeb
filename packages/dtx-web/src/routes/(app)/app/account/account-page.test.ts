@@ -1499,20 +1499,126 @@ describe('/app/account page', () => {
 				).not.toBeInTheDocument();
 			});
 
-			it.each([
-				['is not in the account', () => archiveMock.get.mockResolvedValue(null)],
-				['cannot be read', () => archiveMock.get.mockRejectedValue(new Error('FORBIDDEN'))]
-			])('says the song was not found when it %s', async (_name, arrange) => {
-				arrange();
+			it('says the song was not found when it is not in the account', async () => {
+				archiveMock.get.mockResolvedValue(null);
 				render(AccountPage, { props: makeData() });
 
 				expect(
 					await screen.findByText('This song was not found in your account.')
 				).toBeInTheDocument();
 				expect(
+					screen.queryByText('Could not load this song. Please try again.')
+				).not.toBeInTheDocument();
+				expect(
 					screen.queryByRole('button', { name: 'Choose ZIP' })
 				).not.toBeInTheDocument();
 				expect(publishMock.pickFile).not.toHaveBeenCalled();
+			});
+
+			it('offers Try again instead of "not found" when the song cannot be loaded', async () => {
+				archiveMock.get.mockRejectedValue(new Error('FORBIDDEN'));
+				render(AccountPage, { props: makeData() });
+
+				expect(
+					await screen.findByText('Could not load this song. Please try again.')
+				).toBeInTheDocument();
+				expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+				expect(
+					screen.queryByText('This song was not found in your account.')
+				).not.toBeInTheDocument();
+				expect(
+					screen.queryByRole('button', { name: 'Choose ZIP' })
+				).not.toBeInTheDocument();
+				expect(publishMock.pickFile).not.toHaveBeenCalled();
+			});
+
+			it('loads the song again when Try again is pressed and then offers the ZIP', async () => {
+				archiveMock.get.mockRejectedValueOnce(new Error('FORBIDDEN'));
+				render(AccountPage, { props: makeData() });
+
+				await fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+
+				expect(
+					await screen.findByRole('button', { name: 'Choose ZIP' })
+				).toBeInTheDocument();
+				expect(archiveMock.get).toHaveBeenCalledTimes(2);
+				expect(archiveMock.get).toHaveBeenLastCalledWith('7');
+				expect(
+					screen.queryByText('Could not load this song. Please try again.')
+				).not.toBeInTheDocument();
+			});
+
+			it('keeps folder change and the backup root save disabled while the ZIP is being chosen', async () => {
+				let closePicker: (fileId: string | null) => void = () => {};
+				publishMock.pickFile.mockImplementation(
+					() =>
+						new Promise<string | null>((resolve) => {
+							closePicker = resolve;
+						})
+				);
+				render(AccountPage, { props: makeData() });
+
+				await fireEvent.input(
+					await screen.findByLabelText('Backup root folder ID or URL'),
+					{
+						target: { value: 'root-2' }
+					}
+				);
+				await fireEvent.click(await screen.findByRole('button', { name: 'Choose ZIP' }));
+				await vi.waitFor(() => expect(publishMock.pickFile).toHaveBeenCalled());
+
+				const save = screen.getByRole('button', { name: 'Save backup root' });
+				const changeFolder = screen.getByRole('button', { name: 'Change folder' });
+				expect(save).toBeDisabled();
+				expect(changeFolder).toBeDisabled();
+				await fireEvent.click(save);
+				await fireEvent.click(changeFolder);
+				expect(statusMock.setRoot).not.toHaveBeenCalled();
+				expect(publishMock.pickFolder).not.toHaveBeenCalled();
+
+				closePicker(null);
+				await vi.waitFor(() => expect(save).toBeEnabled());
+				expect(changeFolder).toBeEnabled();
+			});
+
+			it('says a publish folder is still needed once the ZIP is authorized', async () => {
+				statusMock.info = publisher({
+					publishFolderId: null,
+					publishStatus: 'FOLDER_REQUIRED'
+				});
+				publishMock.pickFile.mockResolvedValue('zip-7');
+				render(AccountPage, { props: makeData() });
+
+				await fireEvent.click(await screen.findByRole('button', { name: 'Choose ZIP' }));
+
+				expect(
+					await screen.findByText(
+						'ZIP authorized. Choose a publish folder, then publish the song again from the desktop app.'
+					)
+				).toBeInTheDocument();
+			});
+
+			it('shows that the song is loading directly under the authorization heading', async () => {
+				let finishLoad: (song: unknown) => void = () => {};
+				archiveMock.get.mockImplementationOnce(
+					() =>
+						new Promise((resolve) => {
+							finishLoad = resolve;
+						})
+				);
+				render(AccountPage, { props: makeData() });
+
+				const loading = await screen.findByText('Loading song…');
+				expect(
+					screen.getByRole('heading', { name: "Authorize a song's ZIP" })
+						.nextElementSibling
+				).toBe(loading);
+
+				finishLoad(linkedZip);
+				expect(
+					await screen.findByRole('button', { name: 'Choose ZIP' })
+				).toBeInTheDocument();
+				expect(screen.queryByText('Loading song…')).not.toBeInTheDocument();
 			});
 
 			it('keeps the song link through the Google consent round trip', async () => {

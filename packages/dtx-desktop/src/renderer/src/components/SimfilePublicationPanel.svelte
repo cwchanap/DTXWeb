@@ -64,15 +64,19 @@
 	// The ZIP choice the owner made in this panel. The server does not remember it, and
 	// it is dropped once the link it was made for stops being the one that is shown.
 	let archiveChoice = $state<DrivePublishArchive | null>(null);
+	// The download link the last publish request was sent with. A ZIP choice is for that link.
+	let lastRequestedLink: string | null = null;
 	// Bumped after every answer that applies, so the poll re-arms even after a failed read.
 	let revision = $state(0);
 	// A new owner, workspace or song starts a new generation. Answers from an older
 	// generation are dropped, and so is any answer after the panel is destroyed.
 	let generation = 0;
-	// Reads are numbered as they are sent. A publish answer is newer than every read sent
-	// before it, so the answer to such a read is dropped.
+	// Reads are numbered as they are sent. An answer applies only if its read is newer than the
+	// newest read already answered. A failed read does not count, so an older good answer still
+	// applies. A publish answer counts for every read sent before it, since those may show the
+	// job before it started.
 	let readsSent = 0;
-	let publishAnsweredAfterRead = 0;
+	let newestAnsweredRead = 0;
 	// Record reloads in flight. Nothing is shown as published or hidden until they settle,
 	// because the song's visibility may come from a record that is about to be replaced.
 	let reloads = $state(0);
@@ -198,12 +202,12 @@
 		const gen = generation;
 		const key = scopeKey();
 		const readNumber = ++readsSent;
-		const answerApplies = (): boolean =>
-			isCurrent(gen, key) && readNumber > publishAnsweredAfterRead;
+		const answerApplies = (): boolean => isCurrent(gen, key) && readNumber > newestAnsweredRead;
 		try {
 			const result = await desktopHost.simfilePublication(simfileId, ownerId);
 			if (!answerApplies()) return;
 			if (result.success && result.data) {
+				newestAnsweredRead = readNumber;
 				applyPublication(result.data);
 			} else {
 				readFailed = true;
@@ -244,7 +248,6 @@
 		if (!canStartPublish) return;
 		const gen = generation;
 		const key = scopeKey();
-		const archive = archiveOverride ?? archiveChoice ?? undefined;
 		publishing = true;
 		refusal = null;
 		saveFailed = false;
@@ -257,15 +260,20 @@
 				saveFailed = true;
 				return;
 			}
+			const expectedDownloadUrl = saved.downloadUrl || null;
+			// A ZIP choice is for the link it was made for. Another link goes without it.
+			if (expectedDownloadUrl !== lastRequestedLink) archiveChoice = null;
+			lastRequestedLink = expectedDownloadUrl;
+			const archive = archiveOverride ?? archiveChoice ?? undefined;
 			const result = await desktopHost.publishSimfile({
 				simfileId,
-				expectedDownloadUrl: saved.downloadUrl || null,
+				expectedDownloadUrl,
 				archive,
 				expectedOwnerId: ownerId
 			});
 			if (!isCurrent(gen, key)) return;
 			// Every read sent so far may show the job before it started. Their answers are older.
-			publishAnsweredAfterRead = readsSent;
+			newestAnsweredRead = readsSent;
 			applyPublishResult(result);
 		} catch (error) {
 			if (!isCurrent(gen, key)) return;

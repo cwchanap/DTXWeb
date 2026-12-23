@@ -277,6 +277,36 @@ describe('lossless writer (patching)', () => {
 		expect(dtx.toDtxText(notes, { sounds })).toBe('#TITLE: t\n\r\n');
 	});
 
+	it('strips the terminator a bare CR does not hide: an unterminated source stays unterminated', async () => {
+		// The reader splits on LF/CRLF only, so `#TITLE: t\r` is ONE line whose
+		// text ends in a bare CR — not a blank line. Its `\r\n` terminator goes
+		// with the deleted note line, leaving the output unterminated like the
+		// source.
+		const source = '#TITLE: t\r\r\n#00111: 01';
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const notes = groupByLane(dtx);
+		const sounds = dtx.parseSoundChips();
+		delete notes['11'];
+
+		expect(dtx.toDtxText(notes, { sounds })).toBe('#TITLE: t\r');
+	});
+
+	it('stays unterminated when the final note goes and a header is edited on a bare-CR line', async () => {
+		// Same chart with the title rewritten: only the title value changes; the
+		// source ends without a newline and so must the output. Asserting the
+		// whole text covers every untouched byte.
+		const source = '#TITLE: t\r\r\n#00111: 01';
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		dtx.title = 'New';
+		const notes = groupByLane(dtx);
+		const sounds = dtx.parseSoundChips();
+		delete notes['11'];
+
+		expect(dtx.toDtxText(notes, { sounds })).toBe('#TITLE: New');
+	});
+
 	it('treats a bare CR as line content, like the reader, on an unrelated edit', async () => {
 		// The reader splits only on LF/CRLF, so `01\r02` is ONE line of the
 		// shown lane 11 with the CR as content — the writer must not see two

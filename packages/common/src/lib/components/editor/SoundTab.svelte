@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { ChevronDown, Play, Plus } from '@lucide/svelte';
-	import { store } from '@dtx/common';
+	import { store, editorSession } from '@dtx/common';
 	import { SoundChip, type SimFile } from '@dtx/common';
 	import { XAaudioContext } from '../../browser/audioDecoder';
 	import { getFileProvider } from '../../services/fileProvider';
@@ -55,6 +55,11 @@
 	onDestroy(store.currentSoundChip.subscribe((value) => (soundChips = value)));
 	onDestroy(store.currentSimfile.subscribe((value) => (simfile = value)));
 	onDestroy(store.activeNote.subscribe((value) => (activeNote = value)));
+
+	// The desktop app can only read back the four supported sound types and
+	// up to the 10 MB its write command accepts.
+	const SOUND_FILE_EXTENSIONS = ['.wav', '.ogg', '.mp3', '.xa'];
+	const MAX_SOUND_FILE_BYTES = 10 * 1024 * 1024;
 
 	// Blob URLs backing in-flight audition playback; revoked on ended/error
 	// or when this tab is destroyed, never as soon as play() starts.
@@ -130,6 +135,20 @@
 	}
 
 	function changeFile(chip: SoundChip, file: File) {
+		const extension = SOUND_FILE_EXTENSIONS.find((ext) =>
+			file.name.toLowerCase().endsWith(ext)
+		);
+		if (!extension) {
+			showToastMessage(
+				`"${file.name}" is not a supported sound file. Use .wav, .ogg, .mp3 or .xa`,
+				'error'
+			);
+			return;
+		}
+		if (file.size > MAX_SOUND_FILE_BYTES) {
+			showToastMessage(`"${file.name}" is larger than 10 MB and cannot be used`, 'error');
+			return;
+		}
 		const nextFileName = file.name;
 		const updated = new SoundChip(
 			chip.label,
@@ -153,6 +172,7 @@
 				: chip.path;
 		}
 		store.currentSoundChip.set(soundChips.map((c) => (c.id === chip.id ? updated : c)));
+		editorSession.markUnsaved();
 	}
 
 	function removeFile(chip: SoundChip) {
@@ -164,7 +184,62 @@
 				c.id === chip.id ? new SoundChip(chip.label, chip.id, chip.volume, chip.pan, '') : c
 			)
 		);
+		editorSession.markUnsaved();
 	}
+
+	const handleNewSound = () => {
+		// The first free number from 01 to ZZ; when all are used, say so and
+		// add nothing.
+		const used = new Set(soundChips.map((chip) => chip.id));
+		let nextId: number | null = null;
+		for (let id = 1; id < 36 * 36; id++) {
+			if (!used.has(id)) {
+				nextId = id;
+				break;
+			}
+		}
+		if (nextId === null) {
+			showToastMessage('All sound numbers from 01 to ZZ are already in use', 'warning');
+			return;
+		}
+		store.currentSoundChip.set([...soundChips, new SoundChip('', nextId, 100, 0, '')]);
+		editorSession.markUnsaved();
+		if (compact) expandedChip = nextId;
+	};
+
+	// Explicit edit handlers: the tab changed label, volume and pan in place
+	// without telling the store, so the session never heard the edit.
+	const editChip = (chip: SoundChip, edit: (updated: SoundChip) => void): void => {
+		const updated = new SoundChip(
+			chip.label,
+			chip.id,
+			chip.volume,
+			chip.pan,
+			chip.fileName,
+			chip.file
+		);
+		updated.path = chip.path;
+		edit(updated);
+		store.currentSoundChip.set(soundChips.map((c) => (c.id === chip.id ? updated : c)));
+		editorSession.markUnsaved();
+	};
+
+	const handleLabelChange = (chip: SoundChip, event: Event): void => {
+		const value = (event.currentTarget as HTMLInputElement).value;
+		editChip(chip, (updated) => (updated.label = value));
+	};
+
+	const handleVolumeChange = (chip: SoundChip, event: Event): void => {
+		const value = parseInt((event.currentTarget as HTMLInputElement).value);
+		editChip(chip, (updated) => (updated.volume = value));
+	};
+
+	const handlePanChange = (chip: SoundChip, event: Event): void => {
+		// Pan clamps to -100..100 here; the writer never clamps.
+		const parsed = parseInt((event.currentTarget as HTMLInputElement).value);
+		const clamped = Number.isNaN(parsed) ? 0 : Math.max(-100, Math.min(100, parsed));
+		editChip(chip, (updated) => (updated.pan = clamped));
+	};
 
 	function selectActiveNote(noteId: string) {
 		store.activeNote.set(noteId);
@@ -219,17 +294,7 @@
 <div class="flex flex-col space-y-2">
 	{#if !(simfileID && hasSimfile)}
 		<!-- Only show "New Sound" button for local charts -->
-		<button
-			class="music-btn-primary w-1/5"
-			onclick={() => {
-				// Generate next available ID (find the highest ID and add 1)
-				const nextId =
-					soundChips.length > 0 ? Math.max(...soundChips.map((chip) => chip.id)) + 1 : 1;
-
-				store.currentSoundChip.set([...soundChips, new SoundChip('', nextId, 100, 0, '')]);
-				if (compact) expandedChip = nextId;
-			}}
-		>
+		<button class="music-btn-primary w-1/5" onclick={handleNewSound}>
 			{#if compact}<Plus size={15} />{/if} New Sound
 		</button>
 	{/if}
@@ -275,7 +340,8 @@
 								Label<input
 									class="music-input"
 									type="text"
-									bind:value={chip.label}
+									value={chip.label}
+									onchange={(event) => handleLabelChange(chip, event)}
 								/>
 							</label>
 							<label>
@@ -284,11 +350,19 @@
 									type="number"
 									min="0"
 									max="100"
-									bind:value={chip.volume}
+									value={chip.volume}
+									onchange={(event) => handleVolumeChange(chip, event)}
 								/>
 							</label>
 							<label>
-								Pan<input class="music-input" type="number" bind:value={chip.pan} />
+								Pan<input
+									class="music-input"
+									type="number"
+									min="-100"
+									max="100"
+									value={chip.pan}
+									onchange={(event) => handlePanChange(chip, event)}
+								/>
 							</label>
 							<label>
 								Key binding<input
@@ -310,7 +384,7 @@
 								<input
 									type="file"
 									aria-label={`Choose sound ${id} file`}
-									accept="audio/*"
+									accept=".wav,.ogg,.mp3,.xa"
 									onchange={(event) => {
 										const file = event.currentTarget.files?.[0];
 										if (file) changeFile(chip, file);
@@ -375,10 +449,7 @@
 								<input
 									type="text"
 									value={chip.label}
-									onchange={(e) => {
-										const target = e.target as HTMLInputElement;
-										chip.label = target.value;
-									}}
+									onchange={(e) => handleLabelChange(chip, e)}
 									class="w-full text-center {classes.input}"
 								/>
 							</td>
@@ -389,10 +460,7 @@
 								<input
 									type="number"
 									value={chip.volume}
-									onchange={(e) => {
-										const target = e.target as HTMLInputElement;
-										chip.volume = parseInt(target.value);
-									}}
+									onchange={(e) => handleVolumeChange(chip, e)}
 									min="0"
 									max="100"
 									class="w-full text-center {classes.input}"
@@ -402,10 +470,9 @@
 								<input
 									type="number"
 									value={chip.pan}
-									onchange={(e) => {
-										const target = e.target as HTMLInputElement;
-										chip.pan = parseInt(target.value);
-									}}
+									onchange={(e) => handlePanChange(chip, e)}
+									min="-100"
+									max="100"
 									class="w-full text-center {classes.input}"
 								/>
 							</td>
@@ -462,7 +529,7 @@
 								{:else}
 									<input
 										type="file"
-										accept="audio/*"
+										accept=".wav,.ogg,.mp3,.xa"
 										onchange={(e) => {
 											const target = e.target as HTMLInputElement;
 											if (target.files?.[0]) {

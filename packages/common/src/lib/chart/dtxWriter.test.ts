@@ -411,7 +411,7 @@ describe('lossless writer (patching)', () => {
 		// The 1/13 hit already lives in the source; the 1/64 hit is added next
 		// to it, so the existing line is patched, not a new bar built.
 		const at1Of13 = new LaneMeasureNote(3, '11', [
-			{ noteID: '11', position: 3 / 13 }
+			{ noteID: '11', position: 1 / 13 }
 		]).toPattern();
 		const source = RICH_SOURCE.replace(
 			'#00411: 0100 ; crash ride',
@@ -424,7 +424,7 @@ describe('lossless writer (patching)', () => {
 		notes['11'] = notes['11'].filter((group) => group.measure !== 3);
 		notes['11'].push(
 			new LaneMeasureNote(3, '11', [
-				{ noteID: '11', position: 3 / 13 },
+				{ noteID: '11', position: 1 / 13 },
 				{ noteID: '12', position: 5 / 64 }
 			])
 		);
@@ -444,10 +444,10 @@ describe('lossless writer (patching)', () => {
 			.flatMap((note) => note.notes)
 			.sort((a, b) => a.position - b.position);
 		// Expected positions built through the same canonicalizing parse path:
-		// a 13-cell pattern with '11' at index 3, a 64-cell one with '12' at 5.
-		// Sorted by position, the 5/64 hit comes first.
-		const at1Of13ReadBack = LaneMeasureNote.parseFromPattern('000000' + '11' + '0'.repeat(18));
-		expect(readBack).toEqual([{ noteID: '12', position: 5 / 64 }, ...at1Of13ReadBack]);
+		// a 13-cell pattern with '11' at index 1, a 64-cell one with '12' at 5.
+		// Sorted by position, the 1/13 hit comes first.
+		const at1Of13ReadBack = LaneMeasureNote.parseFromPattern('00' + '11' + '0'.repeat(22));
+		expect(readBack).toEqual([...at1Of13ReadBack, { noteID: '12', position: 5 / 64 }]);
 	});
 
 	it('throws before writing anything when a note fits no pattern line', async () => {

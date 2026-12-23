@@ -1,6 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
-import type { NotationChart, ChartTiming, LaneMeasureNote } from '@dtx/common';
+import type { NotationChart, ChartTiming, LaneMeasureNote, SoundChip } from '@dtx/common';
 import PreviewPage from './+page.svelte';
 
 const getPreviewSimfileMock = vi.hoisted(() => vi.fn());
@@ -31,6 +31,15 @@ const engineSpies = vi.hoisted(() => ({
 	seek: vi.fn(),
 	dispose: vi.fn()
 }));
+// The load() inputs of the most recent engine, so a test can assert what the
+// page handed over (e.g. the sound chips parsed by the real parse path).
+const engineLoadInputs = vi.hoisted(() => ({
+	last: null as null | {
+		soundChips: SoundChip[];
+		bucketUrl: string;
+		simfileID: string | number;
+	}
+}));
 
 // Uses the global __mocks__/svelte-i18n.ts where `_` returns the key unchanged,
 // so assertions below match on i18n keys, not translated English.
@@ -60,7 +69,8 @@ vi.mock('@dtx/common/audio', () => ({
 			this.idx = engineInstances.length;
 			engineInstances.push({ disposeCalls: 0, resolve: () => {}, reject: () => {} });
 		}
-		async load() {
+		async load(inputs: NonNullable<typeof engineLoadInputs.last>) {
+			engineLoadInputs.last = inputs;
 			if (engineLoad.reject) throw new Error('audio failure');
 			if (engineLoad.hang) {
 				// Per-instance deferred so a test can resolve/reject one specific
@@ -177,6 +187,7 @@ describe('/preview page', () => {
 		engineLoad.reject = false;
 		engineLoad.hang = false;
 		engineLoad.failedFiles = [];
+		engineLoadInputs.last = null;
 		engineInstances.length = 0;
 		engineState.currentTime = 0;
 		engineState.duration = 2;
@@ -185,6 +196,10 @@ describe('/preview page', () => {
 		engineSpies.seek.mockClear();
 		engineSpies.dispose.mockClear();
 		toastError.mockClear();
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
 	});
 
 	it('shows the loading state before the simfile resolves', () => {
@@ -216,6 +231,46 @@ describe('/preview page', () => {
 		});
 		render(PreviewPage);
 		await waitFor(() => expect(screen.getByTestId('notation-stub')).toBeTruthy());
+	});
+
+	it('loads a capital-letter sample through the real parse: lowercase lookup, authored export', async () => {
+		// Only the network is mocked: the chart text is served to the real
+		// SimFile.parseLevelFromRemoteURL, so the DTXFile the page parses and
+		// the chips it hands the engine come from the real parse path.
+		const chartText = '#TITLE: Caps\r\n#WAV01: Kick.WAV\r\n#00112: 01\r\n';
+		const fetchMock = vi.fn(
+			async (url: RequestInfo | URL) => new Response(chartText, { status: 200 })
+		);
+		vi.stubGlobal('fetch', fetchMock);
+		parseLevelFromRemoteURLMock.mockImplementation(async (fileUrl: string, label: string) => {
+			const actual = await vi.importActual<typeof import('@dtx/common')>('@dtx/common');
+			return actual.SimFile.parseLevelFromRemoteURL(fileUrl, label);
+		});
+		getPreviewSimfileMock.mockResolvedValue({
+			id: 5,
+			title: 'Song',
+			artist: 'Artist',
+			levels: [{ level: 4, label: 'MASTER', fileUrl: 'https://bucket.test/5/master.dtx' }]
+		});
+
+		render(PreviewPage);
+		await waitFor(() => expect(screen.getByTestId('notation-stub')).toBeTruthy());
+
+		// The network fetch served the chart; the sample URL the engine builds
+		// from the parsed chips is the lowercase lookup.
+		expect(fetchMock.mock.calls[0][0]).toBe('https://bucket.test/5/master.dtx');
+		const inputs = engineLoadInputs.last;
+		expect(inputs?.soundChips[0].path).toBe('kick.wav');
+		expect(inputs?.soundChips[0].fileName).toBe('Kick.WAV');
+		expect(`${inputs?.bucketUrl}/${inputs?.simfileID}/${inputs?.soundChips[0].path}`).toBe(
+			'https://bucket.test/5/kick.wav'
+		);
+
+		// Export writes the authored spelling back.
+		const dtx = buildNotationChartMock.mock.calls[0][0] as import('@dtx/common').DTXFile;
+		expect(dtx.toDtxText(undefined, { sounds: inputs!.soundChips })).toContain(
+			'#WAV01: Kick.WAV'
+		);
 	});
 
 	it('shows a level switcher and rebuilds the chart when the level changes', async () => {

@@ -143,6 +143,28 @@ describe('parseDtxFileReferences', () => {
 		]);
 	});
 
+	it.each([
+		['#PREMOVIE: preview.avi', 'preview.avi'],
+		['#premovie: preview.avi', 'preview.avi'],
+		['#BACKGROUND_GR: grass.png', 'grass.png'],
+		['#BMPTEX0A: texture.png', 'texture.png'],
+		['#BMPTEXZZ texture.png', 'texture.png']
+	])('reads the file in "%s" as a reference', (line, expected) => {
+		expect(parseDtxFileReferences([line])).toEqual([expected]);
+	});
+
+	it.each(['', '_SS', '_S', '_A', '_B', '_C', '_D', '_E'])(
+		'reads RESULTIMAGE and RESULTMOVIE with the rank suffix %j',
+		(suffix) => {
+			expect(
+				parseDtxFileReferences([
+					`#RESULTIMAGE${suffix}: rank.png`,
+					`#RESULTMOVIE${suffix}: rank.mp4`
+				])
+			).toEqual(['rank.png', 'rank.mp4']);
+		}
+	);
+
 	it('does not treat other directives as references', () => {
 		expect(
 			parseDtxFileReferences([
@@ -153,6 +175,24 @@ describe('parseDtxFileReferences', () => {
 				'#WAVE: nope.wav',
 				'#AVIPAN01: 10',
 				'#001011: 0011'
+			])
+		).toEqual([]);
+	});
+
+	it('ignores near misses of the new headers, sound headers and MIDIFILE', () => {
+		expect(
+			parseDtxFileReferences([
+				'#BMPTEX: nope.png',
+				'#BMPTEX1: nope.png',
+				'#BMPTEX001: nope.png',
+				'#PREMOVIE2: nope.avi',
+				'#BACKGROUND_GR2: nope.png',
+				'#RESULTIMAGE_F: nope.png',
+				'#RESULTIMAGE_: nope.png',
+				'#RESULTMOVIE_SSS: nope.mp4',
+				'#RESULTSOUND_SS: nope.ogg',
+				'#MIDIFILE: nope.mid',
+				'#AVIPAN01: clip.avi'
 			])
 		).toEqual([]);
 	});

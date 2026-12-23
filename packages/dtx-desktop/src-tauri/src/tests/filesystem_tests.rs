@@ -909,6 +909,66 @@ async fn write_file_reports_an_existing_sound_and_leaves_it_alone() {
     assert_eq!(fs::read(&file).await.expect("bytes"), original);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn write_file_refuses_a_dangling_symlink_at_the_target_and_creates_nothing_outside() {
+    use std::os::unix::fs::symlink;
+    let root = tempdir().expect("tempdir");
+    let outside = tempdir().expect("outside");
+    // A dangling symlink at the target path points outside the workspace.
+    let outside_target = outside.path().join("escape.dtx");
+    symlink(&outside_target, root.path().join("new.dtx")).expect("symlink");
+    let state = managed_workspace_state(root.path());
+
+    let result = write_file_with_workspace_state(
+        &state,
+        root.path().join("new.dtx").to_string_lossy().into_owned(),
+        b"#TITLE: New".to_vec(),
+        true,
+    )
+    .await;
+
+    assert!(result
+        .expect_err("refused")
+        .to_string()
+        .contains("outside the workspace"));
+    assert!(!outside_target.exists(), "nothing may be created outside");
+    assert!(root.path().join("new.dtx").symlink_metadata().is_ok());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn write_file_refuses_a_symlink_at_the_target_even_when_it_points_inside() {
+    use std::os::unix::fs::symlink;
+    let root = tempdir().expect("tempdir");
+    let original = b"#TITLE: Old";
+    let chart = root.path().join("song.dtx");
+    fs::write(&chart, original).await.expect("seed");
+    symlink(&chart, root.path().join("link.dtx")).expect("symlink");
+    let state = managed_workspace_state(root.path());
+
+    let result = write_file_with_workspace_state(
+        &state,
+        root.path().join("link.dtx").to_string_lossy().into_owned(),
+        b"#TITLE: New".to_vec(),
+        true,
+    )
+    .await;
+
+    assert!(result
+        .expect_err("refused")
+        .to_string()
+        .contains("outside the workspace"));
+    assert_eq!(fs::read(&chart).await.expect("bytes"), original);
+    assert!(root
+        .path()
+        .join("link.dtx")
+        .symlink_metadata()
+        .expect("link")
+        .file_type()
+        .is_symlink());
+}
+
 #[tokio::test]
 async fn write_file_creates_a_missing_path_wav_folder() {
     let root = tempdir().expect("tempdir");

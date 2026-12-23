@@ -117,6 +117,9 @@ interface SaveRequest {
 	levelId: string | null;
 	dtx: DTXFile | null;
 	levels: ChartLevel[];
+	// Assigned when this request's attempt starts; settles with that
+	// attempt's own outcome, success or failure.
+	settled?: Promise<void>;
 }
 
 const state = writable<EditorSessionState>({
@@ -130,6 +133,11 @@ const state = writable<EditorSessionState>({
 let levels: ChartLevel[] = [];
 let current: string | null = null;
 let loading = false;
+// Bumped by every apply — applyLoaded (open/switchDifficulty), a remount
+// re-apply's applyLevel, reset and the disconnect path. A remount re-apply
+// waiting on its chart's save captures the number and applies only if it
+// still matches, so any later apply supersedes the waiter.
+let applySeq = 0;
 // Bumped by open/switchDifficulty/reset/disconnect; a load that finishes
 // after the number changed is dropped so a late caller writes nothing.
 // Save completion never reads it — completion is bound to chart identity
@@ -159,18 +167,11 @@ let saveQueued: {
 	promise: Promise<void>;
 	handoff: (attempt: Promise<void>) => void;
 } | null = null;
-// The attempt currently running, so a remount's re-apply can wait for
-// in-flight save work (including a queued follow-up) to settle before it
-// applies the stored copy the save may be about to replace.
-let saveAttempt: Promise<void> | null = null;
-// The chart the running attempt captured: a remount re-apply defers only
-// for a save bound to its own chart, never for a foreign one.
+// The running attempt's request: a remount re-apply defers only for a
+// save bound to its own chart — the level id and level list it captured —
+// and waits on that request's own settled promise, never on a follow-up
+// queued behind it.
 let saveRequest: SaveRequest | null = null;
-// Level ids with a remount re-apply deferred until that chart's own
-// in-flight save settles. A repeated remount while deferred is covered by
-// the pending one; each entry is removed when its waiter applies or drops,
-// so none can outlive the wait and swallow a later remount.
-const reapplyDeferred = new Set<string>();
 let pendingImport: PendingImport | null = null;
 // Selected for dispatch: ready:false has been published but NOTE_IMPORT has
 // not been emitted yet. A reset/disconnect (importSeq bump) or a newer
@@ -403,49 +404,48 @@ const reapplyCommittedChart = () => {
 	// chart being re-applied — the level identity and level list the save
 	// captured. A remount of a different chart applies immediately and never
 	// waits on a foreign save.
-	const saveHoldsThisChart =
-		saveRunning && saveRequest?.levelId === levelId && saveRequest.levels === chart.levels;
-	if (!saveHoldsThisChart) {
+	const request = saveRunning ? saveRequest : null;
+	const settled = request?.settled;
+	if (!request || request.levelId !== levelId || request.levels !== chart.levels || !settled) {
 		applyLevel(level, level.dtx, chart);
 		return;
 	}
 	// This chart's own save may be about to replace the stored copy this
 	// re-apply would show (its written text lands in level.dtx). Wait for
-	// the save chain to settle — success or failure — before applying, so
-	// the fresh editor shows exactly what the file now holds.
-	if (reapplyDeferred.has(levelId)) return;
-	reapplyDeferred.add(levelId);
+	// THAT request to settle — success or failure — before applying, so the
+	// fresh editor shows exactly what the file now holds. A follow-up queued
+	// behind it is not waited on: it snapshots the re-applied content at its
+	// own start, which is the newest state after a remount.
+	const seq = applySeq;
 	void (async () => {
 		try {
-			while (saveRunning && saveAttempt) {
-				try {
-					await saveAttempt;
-				} catch {
-					// A failed save still leaves the stored copy to re-apply.
-				}
-			}
-			// A load, reset, newer chart or disconnect took over while waiting:
-			// its own import fills the fresh scene instead. The deferred
-			// re-apply belongs to this chart only — a chart change drops it
-			// without side effects (the switch already applied the new chart).
-			if (
-				loading ||
-				sessionChart !== chart ||
-				current !== levelId ||
-				pendingImport !== null ||
-				reservedImport !== null ||
-				!editorLoaded
-			) {
-				return;
-			}
-			// Read now, not at capture time: a save that settled during the
-			// wait contributed its written copy to level.dtx.
-			const appliedDtx = level.dtx;
-			if (!appliedDtx) return;
-			applyLevel(level, appliedDtx, chart);
-		} finally {
-			reapplyDeferred.delete(levelId);
+			await settled;
+		} catch {
+			// A failed save still leaves the stored copy to re-apply.
 		}
+		// A later apply — a load, a reset, the fresh scene's own re-apply,
+		// a disconnect — superseded this waiter: drop it silently, there is
+		// no state to clean up.
+		if (seq !== applySeq) return;
+		// A load, reset, newer chart or disconnect took over while waiting:
+		// its own import fills the fresh scene instead. The deferred
+		// re-apply belongs to this chart only — a chart change drops it
+		// without side effects (the switch already applied the new chart).
+		if (
+			loading ||
+			sessionChart !== chart ||
+			current !== levelId ||
+			pendingImport !== null ||
+			reservedImport !== null ||
+			!editorLoaded
+		) {
+			return;
+		}
+		// Read now, not at capture time: a save that settled during the
+		// wait contributed its written copy to level.dtx.
+		const appliedDtx = level.dtx;
+		if (!appliedDtx) return;
+		applyLevel(level, appliedDtx, chart);
 	})();
 };
 
@@ -560,6 +560,8 @@ const applyLevel = (
 	// not a consistent rollback target. Anchor to the chart that queued import
 	// itself would have rolled back to — the last chart actually delivered.
 	const rollback = pendingImport?.transaction?.rollback ?? captureChartSnapshot();
+	// Every apply supersedes remount re-apply waiters captured earlier.
+	applySeq++;
 	// The new chart starts clean; the rollback snapshot above keeps the
 	// previous chart's counts so a failed import restores its unsaved state.
 	editCount = 0;
@@ -640,11 +642,13 @@ const connect = (): (() => void) => {
 		disconnected = true;
 		connections--;
 		// Every disconnect invalidates the session work started under it: bump
-		// both sequences so late loads resolve silently and any not-yet-emitted
-		// import is cancelled at its next re-check, drop queued and reserved
-		// imports and clear loading so nothing stale applies or gets inherited.
+		// the sequences so late loads resolve silently, remount re-apply
+		// waiters drop, and any not-yet-emitted import is cancelled at its
+		// next re-check, drop queued and reserved imports and clear loading
+		// so nothing stale applies or gets inherited.
 		loadSeq++;
 		importSeq++;
+		applySeq++;
 		cancelImport(pendingImport);
 		rollbackCanceledImport(pendingImport);
 		cancelImport(reservedImport);
@@ -720,6 +724,7 @@ const switchDifficulty = async (id: string): Promise<void> => {
 const reset = (dtx?: DTXFile, difficulty?: string | null): void => {
 	loadSeq++;
 	importSeq++;
+	applySeq++;
 	// The blank chart is committed state like any other: keep a level-less
 	// sessionChart so a remount re-applies the empty import and draft edits
 	// cannot survive into a scene that never saw them.
@@ -896,7 +901,7 @@ const runAttempt = (request: SaveRequest): Promise<void> => {
 			}
 		}
 	})();
-	saveAttempt = attempt;
+	request.settled = attempt;
 	saveRequest = request;
 	return attempt;
 };

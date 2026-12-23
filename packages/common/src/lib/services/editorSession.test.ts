@@ -2168,6 +2168,36 @@ describe('editorSession', () => {
 			expect(state().hasUnsavedChanges).toBe(true);
 		});
 
+		it('a note edit landing during a held save does not change the written text', async () => {
+			await openChart('bas', ['#00011: 01000000']);
+			editorSession.markUnsaved();
+
+			const heldCopy = deferred();
+			const target = makeTarget({
+				copyAddedSounds: vi.fn(async () => {
+					// The editor mutates the store's note objects in place
+					// (addNote/removeNote on the shared LaneMeasureNote groups),
+					// so this edit lands while the save's copy step is in flight.
+					const notes = get(store.editorNotes);
+					const lane = Object.keys(notes)[0];
+					notes[lane][0].removeNote(notes[lane][0].notes[0].position);
+					// The real edit path reports itself, like any note edit.
+					editorSession.markUnsaved();
+					await heldCopy.promise;
+					return new Map<number, string>();
+				})
+			});
+			const saving = editorSession.save(target);
+			heldCopy.resolve();
+			await saving;
+
+			// The written text uses the snapshot taken at the start: the note
+			// the user removed afterwards is still in the file, and stays
+			// unsaved in the editor.
+			expect(vi.mocked(target.writeChart).mock.calls[0][1]).toContain('#00011: 01000000');
+			expect(state().hasUnsavedChanges).toBe(true);
+		});
+
 		it('a Save pressed during a save runs once more right after it and the file ends with the newest version', async () => {
 			await openChart('bas');
 			const dtx = get(store.currentDtxFile)!;

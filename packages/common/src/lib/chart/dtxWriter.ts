@@ -118,8 +118,8 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 	const directives = lines.map((line) => parseDtxDirective(line.text));
 	const edits = new Map<number, string>();
 	const deletions = new Set<number>();
-	/** Complete lines (with their terminator) placed after an anchor line. */
-	const insertsAfter = new Map<number, string[]>();
+	/** Lines placed after an anchor line, each carrying its own terminator. */
+	const insertsAfter = new Map<number, SourceLine[]>();
 	const prefixLines: string[] = [];
 	/** The terminator for lines inserted after `anchor`: the anchor's own
 	 * ending, or CRLF when the anchor is an unterminated final line. */
@@ -127,10 +127,19 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 	const appendInserts = (anchor: number, added: string[]): void => {
 		if (added.length === 0 || anchor < 0) return;
 		const eol = insertEol(anchor);
-		insertsAfter.set(anchor, [
-			...(insertsAfter.get(anchor) ?? []),
-			...added.map((line) => line + eol)
-		]);
+		const existing = insertsAfter.get(anchor) ?? [];
+		const appended = added.map((line) => ({ text: line, eol }));
+		// The line model decides every terminator here, at build time: after
+		// an unterminated anchor — the source's final line — only the LAST
+		// inserted line stays bare, so the output keeps the source's
+		// final-newline state. A later batch terminates the previous last line
+		// and bares its own.
+		if (lines[anchor].eol === '') {
+			const prior = existing[existing.length - 1];
+			if (prior) prior.eol = eol;
+			appended[appended.length - 1].eol = '';
+		}
+		insertsAfter.set(anchor, [...existing, ...appended]);
 	};
 
 	// --- Headers: rewritten only when the value differs; defaults never add. ---
@@ -388,19 +397,14 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 	const sourceUnterminated = lines.length > 0 && lines[lines.length - 1].eol === '';
 	for (let i = 0; i < lines.length; i++) {
 		const inserted = insertsAfter.get(i);
-		// The source's last line may have no terminator: separate it from the
-		// inserts with a newline and keep the final insert bare, so the output
-		// preserves the source's final-newline state.
-		const unterminated = inserted !== undefined && lines[i].eol === '';
 		if (!deletions.has(i)) {
-			out.push((edits.get(i) ?? lines[i].text) + (unterminated ? '\r\n' : lines[i].eol));
+			// The source's last line may have no terminator: separate it from
+			// its inserts with a newline — the inserted lines carry their own
+			// terminators, the last one bare (decided in appendInserts).
+			const eol = inserted && lines[i].eol === '' ? '\r\n' : lines[i].eol;
+			out.push((edits.get(i) ?? lines[i].text) + eol);
 		}
-		if (inserted) {
-			if (unterminated) {
-				inserted[inserted.length - 1] = inserted[inserted.length - 1].replace(/\r\n$/, '');
-			}
-			out.push(...inserted);
-		}
+		if (inserted) out.push(...inserted.map((line) => line.text + line.eol));
 	}
 	let result = out.join('');
 	if (sourceUnterminated) {

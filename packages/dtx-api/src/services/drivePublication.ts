@@ -707,20 +707,39 @@ export const prepareAndUpload = async (
 				deps.fetchImpl
 			);
 			if (ancestry.kind !== 'ok') return ancestry;
+			const destination = await validatePublishFolder(
+				accessToken,
+				row.destinationFolderId,
+				row.backupRootFolderId,
+				deps.fetchImpl
+			);
+			if (destination.kind !== 'ok') return destination;
 			if (operation === 'update') {
 				const found = await getDriveArchiveFile(accessToken, archiveFileId, deps.fetchImpl);
 				if (found.kind !== 'ok') return found;
 				return {
 					kind: 'ok' as const,
-					value: { valid: ancestry.value.valid, archive: found.value }
+					value: {
+						valid: ancestry.value.valid,
+						destinationValid: destination.value.rejection === null,
+						archive: found.value
+					}
 				};
 			}
-			return { kind: 'ok' as const, value: { valid: ancestry.value.valid, archive: null } };
+			return {
+				kind: 'ok' as const,
+				value: {
+					valid: ancestry.value.valid,
+					destinationValid: destination.value.rejection === null,
+					archive: null
+				}
+			};
 		});
 		grant = await assertTargetCurrent(deps, ref, row, preUpload.snapshot);
 		// Right before the upload: a refresh after packaging may have dropped drive.file.
 		if (!isPublishingAllowed(grant)) throw failure('PERMISSION_REQUIRED');
 		if (!preUpload.value.valid) throw failure('SOURCE_CHANGED');
+		if (!preUpload.value.destinationValid) throw failure('DESTINATION_INVALID');
 		if (operation === 'update' && target.kind === 'existing') {
 			const archive = preUpload.value.archive;
 			// A missing reserved ID is a conflict, so it is not reused.

@@ -797,6 +797,42 @@ describe('publish settings changed after packaging', () => {
 		expect(driveWrites(world.fixture)).toEqual([]);
 		expect(archiveFiles(world.fixture)).toHaveLength(0);
 	});
+
+	it('DESTINATION_INVALID when the publish folder moves under the backup root before a create, with zero Drive writes', async () => {
+		const world = await makeWorld();
+		const simfileId = await seedSong();
+		const { ref } = await startJob(world, simfileId);
+		world.container.hooks.afterPackage = async () => {
+			world.fixture.patch(DEST, { parents: [ROOT] });
+		};
+
+		const failure = await failureOf(prepareAndUpload(world.deps, ref));
+
+		expect(failure.code).toBe('DESTINATION_INVALID');
+		expect(driveWrites(world.fixture)).toEqual([]);
+		expect(await publicationOf(simfileId)).toMatchObject({ status: 'PREPARING' });
+	});
+
+	it('DESTINATION_INVALID when the publish folder moves under the backup root before an update, with zero Drive writes', async () => {
+		const world = await makeWorld();
+		const simfileId = await seedSong();
+		await runJob(world, (await startJob(world, simfileId)).ref);
+		const published = await simfileRow(simfileId);
+		world.fixture.setBytes(CHART, chartV2);
+		const { ref } = await startJob(world, simfileId, {
+			expectedDownloadUrl: published!.download_url
+		});
+		world.container.hooks.afterPackage = async () => {
+			world.fixture.patch(DEST, { parents: [ROOT] });
+		};
+		const writesBefore = driveWrites(world.fixture).length;
+
+		const failure = await failureOf(prepareAndUpload(world.deps, ref));
+
+		expect(failure.code).toBe('DESTINATION_INVALID');
+		expect(driveWrites(world.fixture)).toHaveLength(writesBefore);
+		expect(await publicationOf(simfileId)).toMatchObject({ status: 'PREPARING' });
+	});
 });
 
 describe('Drive failures', () => {

@@ -118,9 +118,10 @@ const state = writable<EditorSessionState>({
 let levels: ChartLevel[] = [];
 let current: string | null = null;
 let loading = false;
-// Bumped by open/switchDifficulty/reset/disconnect and by a remount's
-// committed-chart re-application; a load that finishes after the number
-// changed is dropped so a late caller writes nothing.
+// Bumped by open/switchDifficulty/reset/disconnect; a load that finishes
+// after the number changed is dropped so a late caller writes nothing.
+// Save completion never reads it — completion is bound to chart identity
+// (the working instance the save started from).
 let loadSeq = 0;
 let sessionChart: SessionChart | null = null;
 // Set once a chart commits to the stores this browser session — applyLevel
@@ -146,6 +147,13 @@ let saveQueued: {
 	promise: Promise<void>;
 	handoff: (attempt: Promise<void>) => void;
 } | null = null;
+// The attempt currently running, so a remount's re-apply can wait for
+// in-flight save work (including a queued follow-up) to settle before it
+// applies the stored copy the save may be about to replace.
+let saveAttempt: Promise<void> | null = null;
+// A remount re-apply deferred until the in-flight save settles; further
+// remount signals while it waits are covered by the pending one.
+let reapplyDeferred = false;
 let pendingImport: PendingImport | null = null;
 // Selected for dispatch: ready:false has been published but NOTE_IMPORT has
 // not been emitted yet. A reset/disconnect (importSeq bump) or a newer
@@ -359,10 +367,6 @@ const queueImport = (imp: PendingImport) => {
 // also restores the cached metadata, matching the pre-session behavior where
 // a remount rebuilt the scene from the committed file.
 const reapplyCommittedChart = () => {
-	// A re-application resets the counts for its own chart, so in-flight
-	// work bound to the previous application — a late save completion —
-	// must not mark across it.
-	loadSeq++;
 	if (sessionChart !== null && sessionChart.levels.length === 0) {
 		store.currentDtxFile.set(sessionChart.blank?.dtx?.clone() ?? null);
 		store.currentDifficulty.set(sessionChart.blank?.difficulty ?? null);
@@ -375,9 +379,45 @@ const reapplyCommittedChart = () => {
 		return;
 	}
 	const chart = sessionChart;
-	const level = chart?.levels.find((candidate) => candidate.id === current);
+	const levelId = current;
+	const level = chart?.levels.find((candidate) => candidate.id === levelId);
 	if (!chart || !level?.dtx) return;
-	applyLevel(level, level.dtx, chart);
+	if (!saveRunning || !saveAttempt) {
+		applyLevel(level, level.dtx, chart);
+		return;
+	}
+	// A level chart: an in-flight save may be about to replace the stored
+	// copy this re-apply would show (its written text lands in level.dtx).
+	// Wait for the save chain to settle — success or failure — before
+	// applying, so the fresh editor shows exactly what the file now holds.
+	if (reapplyDeferred) return;
+	reapplyDeferred = true;
+	void (async () => {
+		try {
+			while (saveRunning && saveAttempt) {
+				try {
+					await saveAttempt;
+				} catch {
+					// A failed save still leaves the stored copy to re-apply.
+				}
+			}
+			// A load, reset, newer chart or disconnect took over while waiting:
+			// its own import fills the fresh scene instead.
+			if (
+				loading ||
+				sessionChart !== chart ||
+				current !== levelId ||
+				pendingImport !== null ||
+				reservedImport !== null ||
+				!editorLoaded
+			) {
+				return;
+			}
+			applyLevel(level, level.dtx, chart);
+		} finally {
+			reapplyDeferred = false;
+		}
+	})();
 };
 
 const handleEditorLoaded = (scene?: object) => {
@@ -749,7 +789,6 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 	}
 	// The save works on a copy of the fields, notes and sounds taken when it
 	// starts; edits made meanwhile stay live and stay unsaved.
-	const seqAtStart = loadSeq;
 	const editCountAtStart = editCount;
 	const snapshot = liveDtx.clone();
 	const notes = copyNotes(get(store.editorNotes));
@@ -765,12 +804,18 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 	}
 	const text = snapshot.toDtxText(notes, { sounds });
 	await target.writeChart(level.fileName, text);
-	// Step 3 uses exactly the text that was written: the level's cached
-	// source is replaced so a later switch or remount restores the saved
-	// version, and the working chart patches that text from now on.
+	// Step 3 uses exactly the text that was written: the stored copy of the
+	// chart that was saved is now exactly that text — whether or not the
+	// chart is still the active one — so a later switch or remount restores
+	// the saved version.
 	const saved = new DTXFile(undefined, level.label);
 	await saved.parseFromText(text);
 	level.dtx = saved;
+	// The live refresh and the saved mark belong to the working instance
+	// the save started from: identity, not the load sequence, decides. A
+	// disconnect or a failed open moves the load sequence without replacing
+	// the chart, while a load or a remount re-apply exposes a different
+	// instance whose counts are not this save's business.
 	if (get(store.currentDtxFile) === liveDtx) {
 		liveDtx.sourceText = text;
 		liveDtx.lines = [...saved.lines];
@@ -790,13 +835,8 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 			liveRenamed = true;
 		}
 		if (liveRenamed) store.currentSoundChip.set([...get(store.currentSoundChip)]);
-	}
-	// An edit made during the save bumped the count past editCountAtStart
-	// and keeps the chart unsaved. The mark belongs to the chart this save
-	// started for: a load that replaced the active chart resets the counts
-	// for its own chart, so a late completion must not mark the newer chart
-	// saved.
-	if (loadSeq === seqAtStart) {
+		// An edit made during the save bumped the count past editCountAtStart
+		// and keeps the chart unsaved.
 		savedEditCount = editCountAtStart;
 	}
 	publish();
@@ -821,6 +861,7 @@ const runAttempt = (target: ChartSaveTarget): Promise<void> => {
 			}
 		}
 	})();
+	saveAttempt = attempt;
 	return attempt;
 };
 

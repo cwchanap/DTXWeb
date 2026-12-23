@@ -9,24 +9,26 @@ const { mockStore, MockSoundChip, mockXAaudioContext } = vi.hoisted(() => {
 		label: string;
 		id: number;
 		volume: number;
-		position: number;
+		pan: number;
 		fileName: string;
-		path?: string;
+		path: string;
 		file?: File;
 
 		constructor(
 			label: string,
 			id: number,
 			volume: number,
-			position: number,
+			pan: number,
 			fileName: string,
 			file?: File
 		) {
 			this.label = label;
 			this.id = id;
 			this.volume = volume;
-			this.position = position;
-			this.fileName = (fileName || '').toLowerCase();
+			this.pan = pan;
+			this.fileName = fileName || '';
+			// The web lookup path is lowercase (parseSoundChips sets it).
+			this.path = (fileName || '').toLowerCase();
 			this.file = file;
 		}
 	}
@@ -234,7 +236,7 @@ describe('SoundTab component', () => {
 		expect(screen.getByText('Label')).toBeInTheDocument();
 		expect(screen.getByText('ID')).toBeInTheDocument();
 		expect(screen.getByText('Volume')).toBeInTheDocument();
-		expect(screen.getByText('Position')).toBeInTheDocument();
+		expect(screen.getByText('Pan')).toBeInTheDocument();
 		expect(screen.getByText('Key Binding')).toBeInTheDocument();
 		expect(screen.getByText('File')).toBeInTheDocument();
 	});
@@ -579,7 +581,12 @@ describe('SoundTab component', () => {
 		await fireEvent.change(fileInput, { target: { files: [newFile] } });
 		expect(mockStore.currentSoundChip.set).toHaveBeenCalledWith(
 			expect.arrayContaining([
-				expect.objectContaining({ file: newFile, fileName: 'newkick.wav' })
+				// The authored name keeps its case; the lookup path is lowercase.
+				expect.objectContaining({
+					file: newFile,
+					fileName: 'NewKick.WAV',
+					path: 'newkick.wav'
+				})
 			])
 		);
 	});
@@ -728,13 +735,13 @@ describe('SoundTab key binding', () => {
 		expect(chip.volume).toBe(90);
 	});
 
-	it('updates chip position via input change', async () => {
+	it('updates chip pan via input change', async () => {
 		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav');
 		setCurrentSoundChips([chip]);
 		render(SoundTab);
 		const inputs = document.querySelectorAll('input[type="number"]');
 		await fireEvent.change(inputs[1], { target: { value: '5' } });
-		expect(chip.position).toBe(5);
+		expect(chip.pan).toBe(5);
 	});
 
 	it('plays a remote chip file held in memory without a provider lookup', async () => {

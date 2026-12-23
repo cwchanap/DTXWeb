@@ -27,6 +27,7 @@ class FakeContext {
 	destination = {};
 	state = 'running';
 	sources: FakeSource[] = [];
+	panners: { pan: { value: number }; connect: ReturnType<typeof vi.fn> }[] = [];
 	/** Duration reported by decoded buffers; tunable per test. */
 	bufferDuration = 1;
 	createBufferSource() {
@@ -38,7 +39,9 @@ class FakeContext {
 		return new FakeGain();
 	}
 	createStereoPanner() {
-		return { pan: { value: 0 }, connect: vi.fn() };
+		const panner = { pan: { value: 0 }, connect: vi.fn() };
+		this.panners.push(panner);
+		return panner;
 	}
 	resume = vi.fn(async () => {});
 	close = vi.fn(async () => {});
@@ -55,7 +58,12 @@ const timing: ChartTiming = {
 	timeToPosition: () => ({ measure: 0, fraction: 0 })
 };
 
-const makeChip = (id: number, fileName: string) => new SoundChip('', id, 100, 0, fileName);
+const makeChip = (id: number, fileName: string) => {
+	const chip = new SoundChip('', id, 100, 0, fileName);
+	// parseSoundChips sets the lookup path; tests mirror the web's lowercase key.
+	chip.path = fileName.toLowerCase();
+	return chip;
+};
 
 describe('PreviewAudioEngine', () => {
 	let ctx: FakeContext;
@@ -509,16 +517,16 @@ describe('PreviewAudioEngine coverage', () => {
 		expect(ctx.decodeAudioData).toHaveBeenCalledTimes(1);
 	});
 
-	it('skips non-audio lanes (bpm/measure-length), "00" notes, and chips missing a fileName', async () => {
+	it('skips non-audio lanes (bpm/measure-length), "00" notes, and chips missing a lookup path', async () => {
 		// '08' = bpm, '02' = measure length -> not in AUDIO_LANES whitelist.
-		// '12' has a '00' note (skipped) and an '01' note whose chip has no file.
+		// '12' has a '00' note (skipped) and an '01' note whose chip has no path.
 		const bpm = new LaneMeasureNote(0, '08', [{ noteID: 'AA', position: 0 }]);
 		const meas = new LaneMeasureNote(0, '02', [{ noteID: '01', position: 0 }]);
 		const snare = new LaneMeasureNote(0, '12', [
 			{ noteID: '00', position: 0 },
 			{ noteID: '01', position: 0 }
 		]);
-		// Chip id 1 (noteID '01') with an empty fileName -> skipped.
+		// Chip id 1 (noteID '01') with no lookup path -> skipped.
 		const chipNoFile = new SoundChip('', 1, 100, 0, '');
 		const res = await load({ '08': [bpm], '02': [meas], '12': [snare] }, [chipNoFile]);
 		expect(res.loaded).toBe(0); // no playable events -> nothing fetched
@@ -556,7 +564,41 @@ describe('PreviewAudioEngine coverage', () => {
 		expect(fetchFn).not.toHaveBeenCalledWith(expect.stringContaining('bga-collision.wav'));
 	});
 
-	it('defaults chip volume/position to 100/0 when undefined', async () => {
+	it('fetches a capital-letter sample by its lowercase lookup path', async () => {
+		// The chart says `#WAV02: Kick.WAV`: the authored name keeps its
+		// spelling, but the web lookup path is lowercase.
+		const kick = new LaneMeasureNote(0, '12', [{ noteID: '02', position: 0 }]);
+		const chip = new SoundChip('', 2, 100, 0, 'Kick.WAV');
+		chip.path = 'kick.wav';
+		const res = await load({ '12': [kick] }, [chip]);
+		expect(res.loaded).toBe(1);
+		expect(fetchFn).toHaveBeenCalledWith('https://b.test/5/kick.wav');
+	});
+
+	it('feeds chip.pan into the stereo panner', async () => {
+		const kick = new LaneMeasureNote(0, '12', [{ noteID: '02', position: 0 }]);
+		const engine = new PreviewAudioEngine();
+		await engine.load({
+			simfileID: '5',
+			bucketUrl: 'https://b.test',
+			soundChips: [Object.assign(makeChip(2, 'kick.wav'), { pan: -50 })],
+			notesByLane: { '12': [kick] },
+			timing,
+			fetchFn: fetchFn as unknown as typeof fetch,
+			context: ctx as unknown as never
+		});
+		vi.useFakeTimers();
+		try {
+			engine.play(0);
+			// pan -50/100 = -0.5 lands on the panner node.
+			expect(ctx.panners[0].pan.value).toBe(-0.5);
+		} finally {
+			engine.dispose();
+			vi.useRealTimers();
+		}
+	});
+
+	it('defaults chip volume/pan to 100/0 when undefined', async () => {
 		const snare = new LaneMeasureNote(0, '12', [{ noteID: '02', position: 0 }]);
 		const chip = new SoundChip(
 			'',
@@ -565,6 +607,7 @@ describe('PreviewAudioEngine coverage', () => {
 			undefined as unknown as number,
 			'snare.wav'
 		);
+		chip.path = 'snare.wav';
 		const res = await load({ '12': [snare] }, [chip]);
 		expect(res.loaded).toBe(1);
 	});

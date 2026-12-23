@@ -1,0 +1,297 @@
+import { describe, it, expect } from 'vitest';
+import { DTXFile, SoundChip } from './dtx';
+import { LaneMeasureNote } from './note';
+
+// The patching writer keeps every source line it was not asked to change, so
+// most tests assert the whole output text — a changed line elsewhere fails.
+
+const L = (text: string, eol = '\r\n'): string => text + eol;
+
+const RICH_SOURCE =
+	L('; a full-line comment stays') +
+	L('#TITLE: Round Trip') +
+	L('#ARTIST: Tester') +
+	L('#BPM: 145.5') +
+	L('#BPM01: 200') +
+	L('#DLEVEL: 55') +
+	L('#PATH_WAV: samples') +
+	L('#DTXC_GENRE: 5') +
+	L('#WAV01: Kick.WAV ; Kick Drum') +
+	L('#VOLUME01: 80') +
+	L('#PAN01: -30') +
+	L('#WAV02: crash.wav') +
+	L('#00002: 0.75') +
+	L('#00104: 00010000') +
+	L('#00111: 01000100 ; snare line') +
+	L('#00111: 00000001') +
+	// One LF-terminated line in a CRLF chart: rewrites must keep their own EOL.
+	L('#00108: 0100', '\n') +
+	L('#00120: 0101') +
+	L('#00411: 0100 ; crash ride') +
+	L('#00211: 0100');
+
+const groupByLane = (dtx: DTXFile): Record<string, LaneMeasureNote[]> => {
+	const notes: Record<string, LaneMeasureNote[]> = {};
+	for (const note of dtx.parseNotes()) {
+		(notes[note.laneID] ??= []).push(note);
+	}
+	return notes;
+};
+
+const parsedRich = async (): Promise<DTXFile> => {
+	const dtx = new DTXFile(RICH_SOURCE);
+	await dtx.parse();
+	return dtx;
+};
+
+const richWithEdits = async (
+	edit: (dtx: DTXFile, sounds: SoundChip[]) => void
+): Promise<string> => {
+	const dtx = await parsedRich();
+	const notes = groupByLane(dtx);
+	const sounds = dtx.parseSoundChips();
+	edit(dtx, sounds);
+	return dtx.toDtxText(notes, { sounds });
+};
+
+describe('lossless writer (patching)', () => {
+	it('returns an unedited chart byte-for-byte', async () => {
+		const dtx = await parsedRich();
+		const notes = groupByLane(dtx);
+		const sounds = dtx.parseSoundChips();
+
+		expect(dtx.toDtxText(notes, { sounds })).toBe(RICH_SOURCE);
+	});
+
+	it('changes only the edited title line and keeps its comment', async () => {
+		const source = L('#TITLE: Old ; release') + L('#BPM: 120') + L('#WAV01: a.wav');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		dtx.title = 'New';
+
+		expect(dtx.toDtxText()).toBe(
+			L('#TITLE: New ; release') + L('#BPM: 120') + L('#WAV01: a.wav')
+		);
+	});
+
+	it('rewrites the BPM line on a tempo edit and keeps #BPMxx definitions', async () => {
+		const output = await richWithEdits((dtx) => {
+			dtx.bpm = 150;
+		});
+
+		expect(output).toContain('#BPM: 150');
+		expect(output).toContain('#BPM01: 200');
+		expect(output).not.toContain('#BPM: 145.5');
+	});
+
+	it('does not add headers the chart does not have when values are defaults', async () => {
+		const source = L('#TITLE: t') + L('#WAV01: a.wav');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		// editorSession fills bpm 120 into a chart without a #BPM line.
+		dtx.bpm = 120;
+
+		expect(dtx.toDtxText()).toBe(source);
+	});
+
+	it('rewrites an edited bar and keeps its comment, leaving every other line alone', async () => {
+		const dtx = await parsedRich();
+		const notes = groupByLane(dtx);
+		const sounds = dtx.parseSoundChips();
+		// The edit: measure 4 lane 11 becomes a single hit at 3/4.
+		notes['11'] = notes['11'].filter((group) => group.measure !== 4);
+		notes['11'].push(new LaneMeasureNote(4, '11', [{ noteID: '02', position: 0.75 }]));
+
+		const edited = dtx.toDtxText(notes, { sounds });
+		expect(edited).toBe(
+			RICH_SOURCE.replace('#00411: 0100 ; crash ride', '#00411: 00000002 ; crash ride')
+		);
+	});
+
+	it('replaces all repeated lines of an edited bar and lane with lines that read back the same notes', async () => {
+		const dtx = await parsedRich();
+		const notes = groupByLane(dtx);
+		const sounds = dtx.parseSoundChips();
+		notes['11'] = notes['11'].filter((group) => group.measure !== 1);
+		notes['11'].push(
+			new LaneMeasureNote(1, '11', [
+				{ noteID: '02', position: 0 },
+				{ noteID: '03', position: 0.875 }
+			])
+		);
+
+		const edited = dtx.toDtxText(notes, { sounds });
+		// 0.875 needs the 8-cell grid, so the two source lines collapse into one.
+		expect(edited).toBe(
+			RICH_SOURCE.replace(
+				'#00111: 01000100 ; snare line\r\n#00111: 00000001\r\n',
+				'#00111: 0200000000000003 ; snare line\r\n'
+			)
+		);
+
+		const reparsed = new DTXFile(edited);
+		await reparsed.parse();
+		const rerun = reparsed
+			.parseNotes()
+			.filter((note) => note.laneID === '11' && note.measure === 1);
+		expect(rerun[0].notes).toEqual([
+			{ noteID: '02', position: 0 },
+			{ noteID: '03', position: 0.875 }
+		]);
+	});
+
+	it('removes the line when the last note of a bar is deleted', async () => {
+		const dtx = await parsedRich();
+		const notes = groupByLane(dtx);
+		const sounds = dtx.parseSoundChips();
+		notes['11'] = notes['11'].filter((group) => group.measure !== 2);
+
+		const edited = dtx.toDtxText(notes, { sounds });
+		expect(edited).toBe(RICH_SOURCE.replace('#00211: 0100\r\n', ''));
+	});
+
+	it('rewrites a BPM-lane edit, keeping its LF line ending and the #BPM lines', async () => {
+		const dtx = await parsedRich();
+		const notes = groupByLane(dtx);
+		const sounds = dtx.parseSoundChips();
+		notes['08'] = [new LaneMeasureNote(1, '08', [{ noteID: '02', position: 0.5 }])];
+
+		const edited = dtx.toDtxText(notes, { sounds });
+		expect(edited).toBe(RICH_SOURCE.replace('#00108: 0100\n', '#00108: 00000200\n'));
+		expect(edited).toContain('#BPM: 145.5');
+		expect(edited).toContain('#BPM01: 200');
+	});
+
+	it('keeps lanes outside the notes map byte-identical and appends a new bar next to the note lines', async () => {
+		const dtx = await parsedRich();
+		const sounds = dtx.parseSoundChips();
+		const notes = {
+			'12': [new LaneMeasureNote(5, '12', [{ noteID: '01', position: 0 }])]
+		};
+
+		const edited = dtx.toDtxText(notes, { sounds });
+		// New lines use toPattern's canonical 4-cell minimum, as the full write does.
+		expect(edited).toBe(RICH_SOURCE + L('#00512: 01000000'));
+	});
+
+	it('keeps sound labels when a volume edit rewrites the volume line', async () => {
+		const output = await richWithEdits((dtx, sounds) => {
+			sounds[0].volume = 90;
+		});
+
+		expect(output).toBe(RICH_SOURCE.replace('#VOLUME01: 80', '#VOLUME01: 90'));
+		expect(output).toContain('#WAV01: Kick.WAV ; Kick Drum');
+	});
+
+	it('writes volume and pan set back to the default into the existing lines', async () => {
+		const output = await richWithEdits((dtx, sounds) => {
+			sounds[0].volume = 100;
+			sounds[0].pan = 0;
+		});
+
+		expect(output).toContain('#VOLUME01: 100');
+		expect(output).toContain('#PAN01: 0');
+		expect(output).not.toContain('#VOLUME01: 80');
+		expect(output).not.toContain('#PAN01: -30');
+	});
+
+	it('adds no volume or pan lines for defaults a chart does not have', async () => {
+		const source = L('#TITLE: t') + L('#WAV01: a.wav');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+
+		expect(dtx.toDtxText(undefined, { sounds })).toBe(source);
+	});
+
+	it('keeps an empty #WAV line, with its label, for a sound whose file was removed', async () => {
+		const dtx = await parsedRich();
+		const notes = groupByLane(dtx);
+		const sounds = dtx.parseSoundChips();
+		sounds[0].fileName = '';
+
+		const edited = dtx.toDtxText(notes, { sounds });
+
+		const wavLine = edited.split('\r\n').find((line) => line.includes('; Kick Drum'));
+		expect(wavLine).toBe('#WAV01:  ; Kick Drum');
+
+		// Reading it back: the value is empty and the label survives.
+		const reparsed = new DTXFile(edited);
+		await reparsed.parse();
+		const chips = reparsed.parseSoundChips();
+		expect(chips[0].fileName).toBe('');
+		expect(chips[0].label).toBe('Kick Drum');
+	});
+
+	it('writes an added sound next to the sound lines, with its authored spelling', async () => {
+		const dtx = await parsedRich();
+		const notes = groupByLane(dtx);
+		const sounds = dtx.parseSoundChips();
+		sounds.push(new SoundChip('New Crash', 3, 70, 25, 'Crash_Sample.OGG'));
+
+		const edited = dtx.toDtxText(notes, { sounds });
+
+		expect(edited).toContain('#WAV03: Crash_Sample.OGG');
+		expect(edited).toContain('#VOLUME03: 70');
+		expect(edited).toContain('#PAN03: 25');
+		const wav03 = edited.indexOf('#WAV03: Crash_Sample.OGG');
+		expect(wav03).toBeGreaterThan(edited.indexOf('#WAV02: crash.wav'));
+		expect(wav03).toBeLessThan(edited.indexOf('#00002: 0.75'));
+		// The unedited sound lines stay byte-identical.
+		expect(edited).toContain('#WAV01: Kick.WAV ; Kick Drum');
+		expect(edited).toContain('#WAV02: crash.wav');
+	});
+
+	it('writes the sounds passed to the writer, not the parsed chips', async () => {
+		const dtx = await parsedRich();
+		const notes = groupByLane(dtx);
+		const sounds = dtx.parseSoundChips();
+		sounds[0].fileName = 'snare_roll.wav';
+
+		const edited = dtx.toDtxText(notes, { sounds });
+
+		expect(edited).toContain('#WAV01: snare_roll.wav ; Kick Drum');
+		expect(edited).not.toContain('#WAV01: Kick.WAV');
+	});
+
+	it('splits a 1/64 hit added next to a 1/13 hit over two lines that read back the same notes', async () => {
+		const dtx = await parsedRich();
+		const sounds = dtx.parseSoundChips();
+		const notes = {
+			'11': [
+				new LaneMeasureNote(3, '11', [
+					{ noteID: '11', position: 3 / 13 },
+					{ noteID: '12', position: 5 / 64 }
+				])
+			]
+		};
+
+		const edited = dtx.toDtxText(notes, { sounds });
+
+		const splitLines = edited.split(/\r?\n/).filter((line) => line.startsWith('#00311:'));
+		expect(splitLines).toHaveLength(2);
+
+		const reparsed = new DTXFile(edited);
+		await reparsed.parse();
+		const readBack = reparsed
+			.parseNotes()
+			.filter((note) => note.laneID === '11' && note.measure === 3)
+			.flatMap((note) => note.notes)
+			.sort((a, b) => a.position - b.position);
+		// Expected positions built through the same canonicalizing parse path:
+		// a 13-cell pattern with '11' at index 3, a 64-cell one with '12' at 5.
+		// Sorted by position, the 5/64 hit comes first.
+		const at1Of13 = LaneMeasureNote.parseFromPattern('000000' + '11' + '0'.repeat(18));
+		expect(readBack).toEqual([{ noteID: '12', position: 5 / 64 }, ...at1Of13]);
+	});
+
+	it('throws before writing anything when a note fits no pattern line', async () => {
+		const dtx = await parsedRich();
+		const sounds = dtx.parseSoundChips();
+		const notes = {
+			'11': [new LaneMeasureNote(1, '11', [{ noteID: '11', position: 1 / 1000 }])]
+		};
+
+		expect(() => dtx.toDtxText(notes, { sounds })).toThrow(/measure 1 lane 11/);
+	});
+});

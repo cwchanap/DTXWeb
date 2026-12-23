@@ -346,29 +346,15 @@ fn write_json_atomic_errors_when_the_file_name_is_not_valid_utf8() {
 
 #[cfg(unix)]
 #[test]
-fn write_bytes_atomic_keeps_ordinary_creation_mode_when_the_old_file_vanished() {
-    use std::os::unix::fs::PermissionsExt;
+fn replacement_mode_reports_no_mode_when_the_old_file_is_missing() {
     let dir = TempDir::new().unwrap();
-    let path = dir.path().join("vanished.dtx");
-    let reference = dir.path().join("reference.dtx");
+    let missing = dir.path().join("missing.dtx");
 
-    // Under umask 077 a normally created file is 0600; the vanished-file
-    // fallback must produce the same mode, not a fixed one. The umask is
-    // process-global, so the old value is restored before any assertion.
-    extern "C" {
-        fn umask(mask: u32) -> u32;
-    }
-    let previous_umask = unsafe { umask(0o077) };
-    std::fs::write(&reference, b"reference").unwrap();
-    let result = write_bytes_atomic(&path, b"#TITLE: New");
-    unsafe { umask(previous_umask) };
-    result.expect("write");
+    // An Err(NotFound) lookup means the old file vanished mid-flight: the
+    // replacement must set no mode, so the temp file keeps its own
+    // umask-respecting creation mode. Unit-tested directly — no
+    // process-wide umask manipulation that parallel tests could observe.
+    let mode = replacement_mode(&missing).expect("lookup succeeds");
 
-    let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(
-        mode(&path),
-        mode(&reference),
-        "a vanished original leaves the temp file's own umask-respecting mode"
-    );
-    assert_eq!(fs::read(&path).unwrap(), b"#TITLE: New");
+    assert_eq!(mode, None, "a vanished original must set no mode");
 }

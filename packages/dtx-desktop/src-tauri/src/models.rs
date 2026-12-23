@@ -112,6 +112,21 @@ pub enum ReadFileResultWire {
     },
 }
 
+/// Result of the `write_file` command. Rejections (workspace containment,
+/// file type, size limit) reject the command promise; `alreadyExists` is its
+/// own success variant so the renderer can pick another name for a sound
+/// instead of overwriting a different file.
+#[derive(Debug, Serialize, Clone, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[ts(
+    export,
+    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
+)]
+pub enum WriteFileResult {
+    Written,
+    AlreadyExists,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone, TS)]
 #[ts(
     export,

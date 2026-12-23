@@ -1,13 +1,13 @@
 use crate::error::{DesktopError, Result};
 use crate::models::{
     DialogResult, FileEntry, ListFilesResult, ListedFile, PathExistsResult, ReadFileResult,
-    SuccessResult, TreeNode,
+    SuccessResult, TreeNode, WriteFileResult,
 };
 use crate::workspace::WorkspaceRootState;
 use encoding_rs::{Encoding, SHIFT_JIS, UTF_16BE, UTF_16LE, UTF_8};
 use serde_json::json;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_opener::OpenerExt;
@@ -214,6 +214,136 @@ async fn list_files_with_workspace_state(
             error: Some(error.to_string()),
         }),
     }
+}
+
+#[tauri::command]
+pub async fn write_file(
+    state: State<'_, WorkspaceRootState>,
+    file_path: String,
+    content: Vec<u8>,
+    allow_replace: bool,
+) -> Result<WriteFileResult> {
+    write_file_with_workspace_state(&state, file_path, content, allow_replace).await
+}
+
+pub(crate) async fn write_file_with_workspace_state(
+    state: &WorkspaceRootState,
+    file_path: String,
+    content: Vec<u8>,
+    allow_replace: bool,
+) -> Result<WriteFileResult> {
+    let workspace_root = state.current()?.to_string_lossy().into_owned();
+    write_file_path(
+        Path::new(&file_path),
+        Path::new(&workspace_root),
+        &content,
+        allow_replace,
+    )
+    .await
+}
+
+/// Writes chart or sound bytes into the open workspace. The caller says
+/// whether an existing file may be replaced: yes for charts (replaced
+/// atomically), no for sounds — an existing sound comes back as its own
+/// result variant so the renderer can try another name. Every refusal
+/// (containment, file type, size) happens before anything on disk is touched,
+/// and size is checked on the encoded bytes about to be written.
+async fn write_file_path(
+    file_path: &Path,
+    workspace_root: &Path,
+    content: &[u8],
+    allow_replace: bool,
+) -> Result<WriteFileResult> {
+    // The containment resolution below rebuilds a missing tail under a
+    // canonical ancestor; a `..` component would make that reconstruction
+    // unreliable, and the renderer never sends one.
+    if file_path
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return Err(DesktopError::Message(
+            "Path is outside the workspace".to_string(),
+        ));
+    }
+
+    let canonical_root = fs::canonicalize(workspace_root).await?;
+    let target = resolve_writable_path(file_path, &canonical_root).await?;
+
+    let extension = normalized_extension(&target);
+    let is_chart = extension == "dtx";
+    let is_sound = AUDIO_EXTENSIONS.contains(&extension.as_str());
+    if !is_chart && !is_sound {
+        return Err(DesktopError::Message("File type not allowed".to_string()));
+    }
+    let size_limit = if is_chart {
+        TEXT_FILE_SIZE_LIMIT
+    } else {
+        AUDIO_FILE_SIZE_LIMIT
+    };
+    if content.len() as u64 > size_limit {
+        return Err(DesktopError::Message("File too large".to_string()));
+    }
+
+    let parent = target
+        .parent()
+        .ok_or_else(|| DesktopError::Message("Invalid file path".to_string()))?;
+    // Creates the #PATH_WAV folder (or any missing intermediate folder) with
+    // default permissions; nothing here is made user-private.
+    fs::create_dir_all(parent).await?;
+
+    match fs::metadata(&target).await {
+        Ok(_) => {
+            if !allow_replace {
+                return Ok(WriteFileResult::AlreadyExists);
+            }
+            crate::native_persistence::write_bytes_atomic(&target, content)?;
+            Ok(WriteFileResult::Written)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            fs::write(&target, content).await?;
+            Ok(WriteFileResult::Written)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Resolves `file_path` to the path to write. Existing targets canonicalize
+/// (symlinks resolved); a missing target is rebuilt under its nearest
+/// existing ancestor's canonical path, so a directory symlink cannot be
+/// repointed between validation and write. Refuses any target outside
+/// `canonical_root`.
+async fn resolve_writable_path(file_path: &Path, canonical_root: &Path) -> Result<PathBuf> {
+    let mut missing_tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut current = file_path.to_path_buf();
+    let canonical_ancestor = loop {
+        match fs::canonicalize(&current).await {
+            Ok(canonical) => break canonical,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                let Some(parent) = current.parent() else {
+                    return Err(DesktopError::Io(std::io::Error::from(ErrorKind::NotFound)));
+                };
+                if parent == current {
+                    return Err(DesktopError::Io(std::io::Error::from(ErrorKind::NotFound)));
+                }
+                let Some(name) = current.file_name() else {
+                    return Err(DesktopError::Message("Invalid file path".to_string()));
+                };
+                missing_tail.push(name.to_os_string());
+                current = parent.to_path_buf();
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    if !canonical_ancestor.starts_with(canonical_root) {
+        return Err(DesktopError::Message(
+            "Path is outside the workspace".to_string(),
+        ));
+    }
+    let mut resolved = canonical_ancestor;
+    while let Some(component) = missing_tail.pop() {
+        resolved.push(component);
+    }
+    Ok(simplify_canonical_path(resolved))
 }
 
 /// Canonicalizes `target_path` and confirms it lives inside `workspace_root`.

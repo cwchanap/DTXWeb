@@ -2020,6 +2020,23 @@ describe('editorSession', () => {
 			expect(state().hasUnsavedChanges).toBe(false);
 		});
 
+		it('loading a chart and playback do not mark it unsaved', async () => {
+			await openChart('bas');
+			expect(state().hasUnsavedChanges).toBe(false);
+
+			// Playback runs through the same public path the editor uses:
+			// PreviewTab's transport emits START_PREVIEW/STOP_PREVIEW and moves
+			// store.isPreviewing.
+			const bpm = get(store.currentDtxFile)?.bpm ?? 120;
+			EventBus.emit(EventType.START_PREVIEW, bpm);
+			store.isPreviewing.set(true);
+			expect(state().hasUnsavedChanges).toBe(false);
+
+			EventBus.emit(EventType.STOP_PREVIEW);
+			store.isPreviewing.set(false);
+			expect(state().hasUnsavedChanges).toBe(false);
+		});
+
 		it('save without an open chart rejects', async () => {
 			disconnect = editorSession.connect();
 			editorSession.reset();
@@ -2205,18 +2222,25 @@ describe('editorSession', () => {
 			editorSession.markUnsaved();
 
 			const heldWrite = deferred();
+			const firstWriteEntered = deferred();
 			const writes: string[] = [];
 			const target = makeTarget({
 				writeChart: vi.fn(async (_fileName: string, text: string) => {
 					writes.push(text);
-					if (writes.length === 1) await heldWrite.promise;
+					if (writes.length === 1) {
+						firstWriteEntered.resolve();
+						await heldWrite.promise;
+					}
 				})
 			});
 			const firstSave = editorSession.save(target);
 
-			// A second edit and a second Save while the first write is held.
+			// The second edit and the second Save land only once the first
+			// write is genuinely entered and held.
+			await firstWriteEntered.promise;
 			dtx.title = 'Second';
 			editorSession.markUnsaved();
+			expect(state().hasUnsavedChanges).toBe(true);
 			const secondSave = editorSession.save(target);
 
 			heldWrite.resolve();
@@ -2224,7 +2248,10 @@ describe('editorSession', () => {
 
 			expect(writes).toHaveLength(2);
 			expect(writes[0]).toContain('#TITLE: First');
+			expect(writes[0]).not.toContain('#TITLE: Second');
 			expect(writes[1]).toContain('#TITLE: Second');
+			// The live edits are kept in the editor, and the second save — whose
+			// snapshot already carried them — leaves the chart saved.
 			expect(get(store.currentDtxFile)?.title).toBe('Second');
 			expect(state().hasUnsavedChanges).toBe(false);
 		});

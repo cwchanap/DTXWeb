@@ -328,13 +328,14 @@ export class Preview extends BaseGame {
 		const loadPromises = [...uniqueSoundChips].map(async ([cacheKey, soundChip]) => {
 			try {
 				// A chip file picked in SoundTab wins over the provider lookup,
-				// which resolves by name against the song folder and would miss
-				// files from other directories or return an older same-name file.
+				// which resolves by the chip's lookup path against the song folder
+				// and would miss files from other directories or return an older
+				// same-name file.
 				const actualFile =
 					soundChip.file ??
 					(await fileProvider.getFile(
 						currentSimfileID,
-						soundChip.path ?? soundChip.fileName
+						soundChip.path || soundChip.fileName
 					));
 				if (generation !== this.lifecycleGeneration || setupSeq !== this.setupSoundsSeq) {
 					return;

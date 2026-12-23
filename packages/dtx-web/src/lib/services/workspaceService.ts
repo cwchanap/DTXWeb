@@ -262,17 +262,17 @@ export class WorkspaceService {
 				if (published || !(options?.isCurrent?.() ?? true)) return;
 				// Drop entries left by a previous parse so a file missing from this
 				// workspace cannot resolve through a stale local:<filename> entry.
-				// Keys are lowercased to match SoundChip.fileName, which the parser
-				// lowercases.
+				// Keys are the chips' lowercase lookup paths, which parseSoundChips
+				// sets (SoundChip.path).
 				for (const key of getManagerKeys()) {
 					if (key.startsWith('local:')) removeFileInManager(key);
 				}
 
 				for (const soundChip of soundChips) {
-					if (!soundChip.fileName) continue;
+					if (!soundChip.path) continue;
 					const audioFile = resolveChipPath(
 						dtxEntry.path,
-						soundChip.fileName,
+						soundChip.path,
 						audioByKey,
 						dtxFile.pathWav
 					);
@@ -283,7 +283,7 @@ export class WorkspaceService {
 						);
 						continue;
 					}
-					setFileInManager(`local:${soundChip.fileName.toLowerCase()}`, file);
+					setFileInManager(`local:${soundChip.path}`, file);
 				}
 
 				// Update the workspace entry and persist only for the winning

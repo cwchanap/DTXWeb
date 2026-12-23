@@ -861,7 +861,7 @@ async fn write_file_replaces_an_existing_chart_when_allowed() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn write_file_replaces_a_chart_with_normal_file_permissions() {
+async fn write_file_replaces_a_chart_keeping_its_private_permissions() {
     use std::os::unix::fs::PermissionsExt;
     let root = tempdir().expect("tempdir");
     let file = root.path().join("song.dtx");
@@ -885,7 +885,44 @@ async fn write_file_replaces_a_chart_with_normal_file_permissions() {
         .permissions()
         .mode()
         & 0o777;
-    assert_eq!(mode, 0o644, "replaced chart keeps normal file permissions");
+    assert_eq!(
+        mode, 0o600,
+        "a replaced chart keeps its existing permissions"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn write_file_writes_a_new_chart_with_ordinary_creation_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempdir().expect("tempdir");
+    let file = root.path().join("song.dtx");
+    let reference = root.path().join("reference.dtx");
+    let state = managed_workspace_state(root.path());
+
+    write_file_with_workspace_state(
+        &state,
+        file.to_string_lossy().into_owned(),
+        b"#TITLE: New".to_vec(),
+        true,
+    )
+    .await
+    .expect("write");
+    // A file created normally under the same umask.
+    std::fs::write(&reference, b"#TITLE: Reference").expect("reference");
+
+    let mode = |path: &std::path::Path| {
+        std::fs::metadata(path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    assert_eq!(
+        mode(&file),
+        mode(&reference),
+        "a new chart uses ordinary creation permissions (umask)"
+    );
 }
 
 #[tokio::test]

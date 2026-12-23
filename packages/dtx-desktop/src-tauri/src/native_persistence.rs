@@ -222,8 +222,10 @@ where
 
 /// Atomically replaces a file's bytes: temp file + fsync + rename, reusing
 /// only the file replacement step of `write_json_atomic`. Deliberately does
-/// NOT apply that module's user-private permissions — song-folder files must
-/// keep the normal permissions a plain write would produce.
+/// NOT apply that module's user-private permissions: the replaced file keeps
+/// its existing permission mode (a private 0600 chart stays private); new
+/// files never reach this function — the write command creates them
+/// exclusively with ordinary creation permissions (umask).
 /// The parent directory must already exist.
 pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or_else(|| {
@@ -246,13 +248,17 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         temp_file.write_all(bytes)?;
         temp_file.flush()?;
         temp_file.sync_all()?;
-        // Temp files are created user-private (0600); the replacement must
-        // keep the normal file permissions a plain write produces.
+        // Temp files are created user-private (0600); the replacement keeps
+        // the mode of the file it replaces. If that file vanished mid-flight,
+        // fall back to the mode a plain create produces.
         #[cfg(unix)]
-        fs::set_permissions(
-            &temp_path,
-            std::os::unix::fs::PermissionsExt::from_mode(0o644),
-        )?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(path)
+                .map(|metadata| metadata.permissions().mode())
+                .unwrap_or(0o644);
+            fs::set_permissions(&temp_path, PermissionsExt::from_mode(mode & 0o7777))?;
+        }
         Ok(())
     })();
     drop(temp_file);

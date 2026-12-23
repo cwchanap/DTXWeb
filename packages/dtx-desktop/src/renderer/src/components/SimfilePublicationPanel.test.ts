@@ -65,6 +65,8 @@ const publishOk = (data: SimfilePublicationInfo) => ({
 const publishRefused = (code: string) => ({ success: false, data: null, error: code, code });
 
 const SAVED_LINK = 'https://drive.google.com/file/d/saved/view';
+const FIRST_PUBLISHED_AT = '2026-06-02T10:00:00.000Z';
+const LATER_PUBLISHED_AT = '2026-06-03T10:00:00.000Z';
 
 const renderPanel = (overrides: Partial<Record<string, unknown>> = {}) => {
 	const props = {
@@ -831,6 +833,57 @@ describe('SimfilePublicationPanel', () => {
 			finishReload();
 			expect(await screen.findByText(copy.publishedHidden)).toBeInTheDocument();
 			expect(onRecordChanged).toHaveBeenCalledTimes(1);
+		});
+
+		it('reloads the record again when a focus read shows a newer publishedAt than the one shown', async () => {
+			mockDesktopHost.simfilePublication
+				.mockResolvedValueOnce(
+					readOk(
+						publication({
+							status: 'PUBLISHED',
+							isRepublish: true,
+							publishedAt: FIRST_PUBLISHED_AT
+						})
+					)
+				)
+				.mockResolvedValueOnce(
+					readOk(
+						publication({
+							status: 'PUBLISHED',
+							isRepublish: true,
+							publishedAt: LATER_PUBLISHED_AT
+						})
+					)
+				);
+			const { props } = renderPanel();
+			await waitFor(() => expect(props.onRecordChanged).toHaveBeenCalledTimes(1));
+
+			window.dispatchEvent(new Event('focus'));
+
+			await waitFor(() => expect(props.onRecordChanged).toHaveBeenCalledTimes(2));
+			expect(mockDesktopHost.simfilePublication).toHaveBeenCalledTimes(2);
+		});
+
+		it('does not reload the record again when a focus read shows the publishedAt already shown', async () => {
+			mockDesktopHost.simfilePublication.mockResolvedValue(
+				readOk(
+					publication({
+						status: 'PUBLISHED',
+						isRepublish: true,
+						publishedAt: FIRST_PUBLISHED_AT
+					})
+				)
+			);
+			const { props } = renderPanel();
+			await waitFor(() => expect(props.onRecordChanged).toHaveBeenCalledTimes(1));
+
+			window.dispatchEvent(new Event('focus'));
+			await waitFor(() =>
+				expect(mockDesktopHost.simfilePublication).toHaveBeenCalledTimes(2)
+			);
+			await flush();
+
+			expect(props.onRecordChanged).toHaveBeenCalledTimes(1);
 		});
 	});
 

@@ -173,16 +173,19 @@
 		}
 	};
 
-	// A PUBLISHED answer that this panel has not shown before means the job finished,
-	// whether it finished while the panel watched or while the owner was elsewhere. The
-	// song record may then be stale, so it is reloaded.
+	// A PUBLISHED answer means a job finished. It is new when the panel did not show PUBLISHED
+	// before, or when its publishedAt differs from the one shown, as after a republish from
+	// another device. The song record may then be stale, so it is reloaded. Repeated reads of
+	// the same finish share a publishedAt and do not reload it again.
 	// A publish answer always starts a new job, so its failure is new even when the panel showed
 	// the same one. A read is new when its failure differs from the one shown, since another
 	// device may have caused it. A read of the failure already shown keeps the choice made since.
 	const applyPublication = (info: SimfilePublicationInfo, isPublishAnswer = false): void => {
 		readFailed = false;
 		refusal = null;
-		const becamePublished = info.status === 'PUBLISHED' && publication?.status !== 'PUBLISHED';
+		const becamePublished =
+			info.status === 'PUBLISHED' &&
+			(publication?.status !== 'PUBLISHED' || info.publishedAt !== publication.publishedAt);
 		const isNewFailure =
 			info.status === 'FAILED' &&
 			(isPublishAnswer ||

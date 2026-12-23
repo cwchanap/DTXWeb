@@ -41,7 +41,7 @@ async fn filesystem_command_wrappers_use_the_managed_workspace_root() {
 
     assert!(matches!(
         read_file_with_workspace_state(&state, file.to_string_lossy().into_owned()).await,
-        ReadFileResult::Text { .. }
+        ReadFileResult::Binary { .. }
     ));
 
     let tree = load_tree_structure_with_workspace_state(&state, root_path, vec![])
@@ -503,17 +503,20 @@ async fn path_exists_rejects_path_outside_workspace() {
 }
 
 #[tokio::test]
-async fn read_file_path_returns_text_for_dtx_file() {
+async fn read_file_path_returns_raw_bytes_for_dtx_file() {
     let root = tempdir().expect("tempdir");
     let file = root.path().join("song.dtx");
-    let content = "#TITLE: Test Song\n#BPM: 120\n";
-    fs::write(&file, content).await.expect("write");
+    // Shift-JIS bytes: a native decode would turn these into text; the read
+    // must hand the exact bytes back so the renderer's shared chart reader
+    // owns chart decoding.
+    let (bytes, _, _) = encoding_rs::SHIFT_JIS.encode("#TITLE: ドラム\n#BPM: 120\n");
+    fs::write(&file, &bytes).await.expect("write");
 
     let result = read_file_path(&file, Some(root.path())).await;
 
     match result {
-        ReadFileResult::Text { content: actual } => assert_eq!(actual, content),
-        other => panic!("expected text result, got {other:?}"),
+        ReadFileResult::Binary { content } => assert_eq!(content, bytes.to_vec()),
+        other => panic!("expected raw binary result, got {other:?}"),
     }
 }
 
@@ -853,21 +856,14 @@ fn has_acceptable_null_ratio_rejects_null_heavy_content() {
 }
 
 #[test]
-fn text_decoding_priority_returns_dtx_priority_for_dtx() {
-    let priority = text_decoding_priority("dtx");
-    assert_eq!(priority[0].name(), SHIFT_JIS.name());
-}
-
-#[test]
-fn text_decoding_priority_returns_def_priority_for_def() {
-    let priority = text_decoding_priority("def");
-    assert_eq!(priority[0].name(), UTF_16LE.name());
-}
-
-#[test]
-fn text_decoding_priority_returns_def_priority_for_other_extensions() {
-    let priority = text_decoding_priority("xyz");
-    assert_eq!(priority[0].name(), UTF_16LE.name());
+fn decode_text_content_uses_def_priority_ending_in_utf8_fallback() {
+    // Only .def content reaches native decoding now; priority starts at
+    // UTF-16LE and the final fallback is UTF-8.
+    let bytes = [0x00u8; 64];
+    let result = decode_text_content(&bytes);
+    // The fallback produces a non-panic string; all-null bytes fail every
+    // candidate validation, so the UTF-8 fallback's null chars survive.
+    assert!(result.contains('\0'));
 }
 
 fn assert_iso_utc_timestamp(value: &str) {
@@ -938,37 +934,20 @@ fn normalized_extension_lowercases_extension_and_returns_empty_when_missing() {
 }
 
 #[test]
-fn validate_text_content_rejects_empty_input() {
+fn validate_set_def_content_rejects_empty_input() {
     // Empty content is treated as a decode failure so encoding fallback can
     // try the next candidate rather than accepting an empty string.
-    assert!(!validate_text_content("", "dtx"));
-    assert!(!validate_text_content("", "def"));
+    assert!(!validate_set_def_content(""));
 }
 
 #[test]
-fn validate_text_content_accepts_dtx_with_known_directives() {
-    // Any of the DTX-shaped markers (#TITLE/#ARTIST/#BPM/#WAV) confirms the
-    // decode produced real chart content rather than mojibake.
-    assert!(validate_text_content("#TITLE: Song\n", "dtx"));
-    assert!(validate_text_content("#ARTIST: A\n", "dtx"));
-    assert!(validate_text_content("#BPM: 120\n", "dtx"));
-    assert!(validate_text_content("#WAV01 foo.wav\n", "dtx"));
-}
-
-#[test]
-fn validate_text_content_rejects_dtx_without_known_directives() {
-    // Random text without any DTX directive is not a valid decode.
-    assert!(!validate_text_content("just notes here\n", "dtx"));
-}
-
-#[test]
-fn validate_text_content_accepts_def_with_directive_or_section_header() {
+fn validate_set_def_content_accepts_directive_or_section_header() {
     // SET.def files use either #L1FILE directives or [section] headers (some
     // legacy formats); the validator must accept either to avoid rejecting
     // legitimate def content during encoding fallback.
-    assert!(validate_text_content("#TITLE: Song\n", "def"));
-    assert!(validate_text_content("#L1FILE basic.dtx\n", "def"));
-    assert!(validate_text_content("[Path]\nfoo=bar\n", "def"));
+    assert!(validate_set_def_content("#TITLE: Song\n"));
+    assert!(validate_set_def_content("#L1FILE basic.dtx\n"));
+    assert!(validate_set_def_content("[Path]\nfoo=bar\n"));
 }
 
 #[tokio::test]
@@ -1209,21 +1188,6 @@ fn decode_with_encoding_strips_leading_bom_character() {
     assert_eq!(decoded, "x");
 }
 
-#[test]
-fn text_decoding_priority_picks_def_priority_for_def_extension_only() {
-    // Only "dtx" maps to the DTX priority (SHIFT_JIS-first); every other
-    // extension — including unknown ones — uses the def priority
-    // (UTF-16-first). The renderer treats .def, .set, etc. as def variants.
-    assert!(!text_decoding_priority("dtx").is_empty());
-    assert!(!text_decoding_priority("def").is_empty());
-    assert!(!text_decoding_priority("unknown").is_empty());
-
-    // The DTX and DEF priorities are different orderings of the same set.
-    let dtx = text_decoding_priority("dtx");
-    let def = text_decoding_priority("def");
-    assert!(!std::ptr::eq(dtx.as_ptr(), def.as_ptr()));
-}
-
 // ---------------------------------------------------------------------------
 // File too large check
 // ---------------------------------------------------------------------------
@@ -1265,25 +1229,15 @@ async fn read_file_path_rejects_audio_file_exceeding_audio_limit() {
 }
 
 // ---------------------------------------------------------------------------
-// Encoding detection: decode_text_content fallback path
+// Encoding detection: decode_text_content fallback path (def-only today)
 // ---------------------------------------------------------------------------
 
 #[test]
-fn decode_text_content_falls_back_to_shift_jis_for_dtx_with_all_nulls() {
-    // Content that fails every validation (all null bytes) should fall
-    // through to the SHIFT_JIS fallback for .dtx files.
+fn decode_text_content_falls_back_to_utf8_for_content_with_all_nulls() {
     let bytes = [0x00u8; 64];
-    let result = decode_text_content(&bytes, "dtx");
-    // The fallback produces a non-panic string; its exact content depends
-    // on SHIFT_JIS decoding of null bytes, which yields null chars.
-    assert!(result.contains('\0'));
-}
-
-#[test]
-fn decode_text_content_falls_back_to_utf8_for_non_dtx_with_all_nulls() {
-    let bytes = [0x00u8; 64];
-    let result = decode_text_content(&bytes, "txt");
-    // For non-dtx files, the fallback is UTF-8.
+    let result = decode_text_content(&bytes);
+    // All-null bytes fail every candidate validation, so the UTF-8
+    // fallback's null chars survive.
     assert!(result.contains('\0'));
 }
 
@@ -1291,7 +1245,7 @@ fn decode_text_content_falls_back_to_utf8_for_non_dtx_with_all_nulls() {
 fn decode_text_content_strips_utf8_bom_before_decoding() {
     let mut bytes = vec![0xef, 0xbb, 0xbf]; // UTF-8 BOM
     bytes.extend_from_slice(b"#TITLE: Test");
-    let result = decode_text_content(&bytes, "dtx");
+    let result = decode_text_content(&bytes);
     assert!(result.starts_with("#TITLE: Test"));
 }
 
@@ -1504,11 +1458,11 @@ async fn list_files_command_wrapper_returns_files_envelope() {
 }
 
 #[tokio::test]
-async fn read_file_command_wrapper_returns_text_for_dtx_file() {
+async fn read_file_command_wrapper_returns_raw_bytes_for_dtx_file() {
     let root = tempdir().expect("tempdir");
     let file = root.path().join("song.dtx");
-    let content = "#TITLE: Test Song\n#BPM: 120\n";
-    fs::write(&file, content).await.expect("write");
+    let (bytes, _, _) = encoding_rs::SHIFT_JIS.encode("#TITLE: Test Song\n#BPM: 120\n");
+    fs::write(&file, &bytes).await.expect("write");
     let app = mock_app_with_workspace(root.path());
     let state = app.state::<WorkspaceRootState>();
 
@@ -1517,8 +1471,8 @@ async fn read_file_command_wrapper_returns_text_for_dtx_file() {
         .expect("command result");
 
     match result {
-        ReadFileResult::Text { content: actual } => assert_eq!(actual, content),
-        other => panic!("expected text result, got {other:?}"),
+        ReadFileResult::Binary { content } => assert_eq!(content, bytes.to_vec()),
+        other => panic!("expected raw binary result, got {other:?}"),
     }
 }
 

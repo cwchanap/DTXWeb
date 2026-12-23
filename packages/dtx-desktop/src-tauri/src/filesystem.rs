@@ -20,7 +20,6 @@ const AUDIO_FILE_SIZE_LIMIT: u64 = 10 * 1024 * 1024;
 
 const ALLOWED_EXTENSIONS: &[&str] = &["dtx", "def", "xa", "ogg", "wav", "mp3"];
 const AUDIO_EXTENSIONS: &[&str] = &["xa", "ogg", "wav", "mp3"];
-static DTX_DECODING_PRIORITY: [&Encoding; 4] = [SHIFT_JIS, UTF_8, UTF_16LE, UTF_16BE];
 static DEF_DECODING_PRIORITY: [&Encoding; 4] = [UTF_16LE, UTF_16BE, UTF_8, SHIFT_JIS];
 
 #[tauri::command]
@@ -596,12 +595,16 @@ async fn read_file_path_inner(
 
     let content = fs::read(&canonical_file_path).await?;
 
-    if is_audio_file {
+    if is_audio_file || extension == "dtx" {
+        // Charts and sounds both go back as raw bytes. The renderer decodes
+        // every .dtx through the shared chart reader (`readChartText`), which
+        // owns BOM, strict UTF-8 and Shift-JIS order, so native decoding would
+        // only sit in front of it and could disagree.
         return Ok(ReadFileResult::Binary { content });
     }
 
     Ok(ReadFileResult::Text {
-        content: decode_text_content(&content, &extension),
+        content: decode_text_content(&content),
     })
 }
 
@@ -706,27 +709,19 @@ fn parse_title(content: &str) -> Option<String> {
     None
 }
 
-fn decode_text_content(bytes: &[u8], extension: &str) -> String {
+/// Native text decoding is now only reached for .def files (.dtx returns raw
+/// bytes and audio is never text), so the SET.def decoding priority applies.
+fn decode_text_content(bytes: &[u8]) -> String {
     let bytes = strip_bom_bytes(bytes);
-    let encodings = text_decoding_priority(extension);
-    let fallback = if extension == "dtx" { SHIFT_JIS } else { UTF_8 };
 
-    for encoding in encodings {
+    for encoding in DEF_DECODING_PRIORITY {
         let content = decode_with_encoding(bytes, encoding);
-        if validate_text_content(&content, extension) && has_acceptable_null_ratio(&content) {
+        if validate_set_def_content(&content) && has_acceptable_null_ratio(&content) {
             return content;
         }
     }
 
-    decode_with_encoding(bytes, fallback)
-}
-
-fn text_decoding_priority(extension: &str) -> &'static [&'static Encoding] {
-    if extension == "dtx" {
-        &DTX_DECODING_PRIORITY
-    } else {
-        &DEF_DECODING_PRIORITY
-    }
+    decode_with_encoding(bytes, UTF_8)
 }
 
 fn decode_with_encoding(bytes: &[u8], encoding: &'static Encoding) -> String {
@@ -744,21 +739,11 @@ fn strip_bom_bytes(bytes: &[u8]) -> &[u8] {
     }
 }
 
-fn validate_text_content(content: &str, extension: &str) -> bool {
-    if content.is_empty() {
-        return false;
-    }
-
-    if extension == "def" {
-        return content
+fn validate_set_def_content(content: &str) -> bool {
+    !content.is_empty()
+        && content
             .lines()
-            .any(|line| is_set_def_directive_line(line) || line.trim_start().starts_with('['));
-    }
-
-    content.contains("#TITLE:")
-        || content.contains("#ARTIST:")
-        || content.contains("#BPM:")
-        || content.contains("#WAV")
+            .any(|line| is_set_def_directive_line(line) || line.trim_start().starts_with('['))
 }
 
 fn is_set_def_directive_line(line: &str) -> bool {

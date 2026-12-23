@@ -107,6 +107,15 @@ interface ImportOutcome {
 	reject: (error: Error) => void;
 }
 
+// One save request: its caller's target plus the chart it was requested
+// for, captured at call time. A queued follow-up runs only if this chart
+// is still the active working instance when the attempt starts.
+interface SaveRequest {
+	target: ChartSaveTarget;
+	levelId: string | null;
+	dtx: DTXFile | null;
+}
+
 const state = writable<EditorSessionState>({
 	levels: [],
 	current: null,
@@ -143,7 +152,7 @@ let savedEditCount = 0;
 // outcome — an older failure is never hidden by a newer run.
 let saveRunning = false;
 let saveQueued: {
-	target: ChartSaveTarget;
+	request: SaveRequest;
 	promise: Promise<void>;
 	handoff: (attempt: Promise<void>) => void;
 } | null = null;
@@ -845,17 +854,23 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 // One attempt: the save runs on a snapshot of whatever chart is open when
 // it starts, and a queued follow-up — which carries its own target and
 // chart — starts right after it, whether it passed or failed.
-const runAttempt = (target: ChartSaveTarget): Promise<void> => {
+const runAttempt = (request: SaveRequest): Promise<void> => {
 	const attempt = (async () => {
 		try {
-			await runSave(target);
+			// The chart this request captured must still be the active
+			// working instance when the attempt starts — otherwise nothing is
+			// written through its target and the caller is told why.
+			if (current !== request.levelId || get(store.currentDtxFile) !== request.dtx) {
+				throw new Error('The chart changed before the save could run');
+			}
+			await runSave(request.target);
 		} finally {
 			// saveRunning stays true across the handoff, so no third save can
 			// start between this attempt settling and the follow-up beginning.
 			if (saveQueued) {
 				const next = saveQueued;
 				saveQueued = null;
-				next.handoff(runAttempt(next.target));
+				next.handoff(runAttempt(next.request));
 			} else {
 				saveRunning = false;
 			}
@@ -866,6 +881,9 @@ const runAttempt = (target: ChartSaveTarget): Promise<void> => {
 };
 
 const save = (target: ChartSaveTarget): Promise<void> => {
+	// The request binds to the chart open right now, so a queued follow-up
+	// can never write a different chart through this target.
+	const request: SaveRequest = { target, levelId: current, dtx: get(store.currentDtxFile) };
 	if (saveRunning) {
 		// Only one follow-up is ever queued: later presses while one waits
 		// share it, and it snapshots at its own start, so it still writes the
@@ -876,12 +894,12 @@ const save = (target: ChartSaveTarget): Promise<void> => {
 			// Promise flattening settles this with the queued attempt's own
 			// outcome, not the outcome of the attempt now running.
 			const promise = gate.then((attempt) => attempt);
-			saveQueued = { target, promise, handoff };
+			saveQueued = { request, promise, handoff };
 		}
 		return saveQueued.promise;
 	}
 	saveRunning = true;
-	return runAttempt(target);
+	return runAttempt(request);
 };
 
 // One call for every user-reported edit: note edits, saved chart fields and

@@ -923,9 +923,10 @@ type StartArchiveDecision =
  * ARCHIVE_GONE (the bound ZIP is gone). Otherwise it is ignored, so a stale or repeated
  * choice never changes a bound song's link. A linked file is replaced only when the owner
  * chose REPLACE_LINKED. A reserved ID from an earlier job is reused while it is not the
- * bound file, the destination is unchanged and the last failure was not ARCHIVE_CONFLICT:
- * that ID is not ours to write, so the next explicit start reserves a new one. Anything
- * else reserves a new ID later, so no other file is ever created over.
+ * bound file, the destination is unchanged, the song is still bound to the archive that job
+ * started from, and the last failure was not ARCHIVE_CONFLICT: that ID is not ours to write,
+ * so the next explicit start reserves a new one. Anything else reserves a new ID later, so
+ * no other file is ever created over.
  */
 export const decideStartArchive = (input: {
 	state: OwnedSimfilePublishState;
@@ -944,6 +945,7 @@ export const decideStartArchive = (input: {
 		reusable?.kind === 'existing' &&
 		reusable.role === 'reserved' &&
 		reusable.archiveFileId !== bound &&
+		existing?.previousDriveFileId === bound &&
 		existing?.errorCode !== 'ARCHIVE_CONFLICT'
 			? reusable.archiveFileId
 			: null;

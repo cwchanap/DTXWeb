@@ -14,6 +14,10 @@ export type FakeDriveFault =
 	| 'expire-session'
 	/** Answer 403 with a rate-limit reason and keep nothing: a transient refusal. */
 	| 'rate-limited'
+	/** Answer 403 with storageQuotaExceeded and keep nothing: Drive is full, not a dead session. */
+	| 'quota-exceeded'
+	/** Answer 401 and keep nothing: the access token was rejected. */
+	| 'unauthorized'
 	/** Answer 308 with the offset Drive already holds and keep nothing: no progress. */
 	| 'no-progress';
 
@@ -222,6 +226,12 @@ export const startFakeDrive = (options: StartFakeDriveOptions = {}): FakeDrive =
 		if (fault === 'rate-limited') {
 			return googleError(403, 'rateLimitExceeded');
 		}
+		if (fault === 'quota-exceeded') {
+			return googleError(403, 'storageQuotaExceeded');
+		}
+		if (fault === 'unauthorized') {
+			return googleError(401);
+		}
 		if (fault === 'no-progress') {
 			return resumeResponse(session);
 		}
@@ -231,20 +241,23 @@ export const startFakeDrive = (options: StartFakeDriveOptions = {}): FakeDrive =
 
 		session.buffer.set(body, start);
 		session.received = end + 1;
+		if (session.received >= session.total) {
+			// The final chunk completes the file before any injected failure, so a lost final
+			// response leaves a finished file on Drive, as it does in production.
+			session.completed = true;
+			files.set(session.fileId, {
+				id: session.fileId,
+				name: session.name,
+				parents: session.parents,
+				bytes: session.buffer
+			});
+		}
 		if (fault === 'store-then-unavailable') {
 			return googleError(503);
 		}
-		if (session.received < session.total) {
+		if (!session.completed) {
 			return resumeResponse(session);
 		}
-
-		session.completed = true;
-		files.set(session.fileId, {
-			id: session.fileId,
-			name: session.name,
-			parents: session.parents,
-			bytes: session.buffer
-		});
 		return Response.json({ id: session.fileId, name: session.name }, { status: 200 });
 	};
 

@@ -184,8 +184,14 @@ const publicationOf = async (
 		errorPaths: errors.paths.slice(0, DRIVE_PUBLICATION_ERROR_PATH_LIMIT),
 		errorPathCount: errors.count,
 		publishedAt: row?.publishedAt ?? null,
-		// Only the owner's own failed job names the archive, so the account page can authorize it.
-		archiveFileId: errorCode === 'ARCHIVE_NOT_AUTHORIZED' ? (row?.archiveFileId ?? null) : null,
+		// Only the owner's failed job names the archive, and only while the song still has the link
+		// and archive that job targeted, so the account page never authorizes a stale one.
+		archiveFileId:
+			errorCode === 'ARCHIVE_NOT_AUTHORIZED' &&
+			row?.previousDownloadUrl === state.downloadUrl &&
+			row?.previousDriveFileId === state.googleDriveFileId
+				? (row?.archiveFileId ?? null)
+				: null,
 		canPublish: await canStartPublication(ctx, userId, state, row),
 		isRepublish: state.googleDriveFileId !== null
 	};

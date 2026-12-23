@@ -1,3 +1,4 @@
+import type { ClientError } from 'graphql-request';
 import {
 	CreateDrivePickerTokenDocument,
 	DriveBackupStatusDocument,
@@ -89,7 +90,18 @@ export const getPublishArchiveSimfile = async (
 	ctx?: ClientCtx
 ): Promise<PublishArchiveSimfile | null> => {
 	const client = await getClient(ctx);
-	const result = await client.request(PublishArchiveSimfileDocument, { id: simfileId });
+	let result: PublishArchiveSimfileQuery;
+	try {
+		result = await client.request(PublishArchiveSimfileDocument, { id: simfileId });
+	} catch (caughtError) {
+		// FORBIDDEN: the signed-in account does not own the song, so it is not in this account.
+		const forbidden = (caughtError as ClientError).response?.errors?.some(
+			(e) => e.extensions?.code === 'FORBIDDEN'
+		);
+		// Any other failure is a real load error. Rethrow it so the page keeps its retry.
+		if (forbidden) return null;
+		throw caughtError;
+	}
 	if (!result.simfile) return null;
 	return {
 		...result.simfile,

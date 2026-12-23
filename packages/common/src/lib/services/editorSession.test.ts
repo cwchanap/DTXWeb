@@ -2038,7 +2038,7 @@ describe('editorSession', () => {
 			await editorSession.save(target);
 
 			expect(target.writeChart).toHaveBeenCalledTimes(1);
-			const [fileName, text] = target.writeChart.mock.calls[0];
+			const [fileName, text] = vi.mocked(target.writeChart).mock.calls[0];
 			expect(fileName).toBe(level.fileName);
 			expect(text).toContain('#TITLE: Saved Title');
 			expect(text).toContain('#WAV01: kick.wav');
@@ -2095,7 +2095,7 @@ describe('editorSession', () => {
 			await editorSession.save(target);
 
 			expect(order).toEqual(['copy', 'write']);
-			expect(target.writeChart.mock.calls[0][1]).toContain('#WAV01: kick_2.wav');
+			expect(vi.mocked(target.writeChart).mock.calls[0][1]).toContain('#WAV01: kick_2.wav');
 			const live = get(store.currentSoundChip).find((c) => c.id === 1)!;
 			expect(live.fileName).toBe('kick_2.wav');
 			expect(live.path).toBe('kick_2.wav');
@@ -2134,7 +2134,7 @@ describe('editorSession', () => {
 
 			await editorSession.save(target);
 
-			expect(target.writeChart.mock.calls[0][1]).toContain('#WAV01: kick_2.wav');
+			expect(vi.mocked(target.writeChart).mock.calls[0][1]).toContain('#WAV01: kick_2.wav');
 			expect(get(store.currentSoundChip)[0].fileName).toBe('mine.wav');
 			expect(get(store.currentSoundChip)[0].path).toBe('mine.wav');
 		});

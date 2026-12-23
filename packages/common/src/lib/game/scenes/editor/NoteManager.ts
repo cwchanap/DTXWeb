@@ -1,4 +1,6 @@
 import type { Editor } from '../Editor';
+import { editorSession } from '../../../services/editorSession';
+import { isUserTyping } from '../../../utils/isUserTyping';
 import { NoteBuffer, type DeletedNoteData, type MovedNoteData } from './NoteBuffer';
 import { NoteCopy } from './NoteCopy';
 import { NoteMove } from './NoteMove';
@@ -104,60 +106,43 @@ export class NoteManager {
 		// Always use global keyboard events for system-level shortcuts
 		// This is more reliable for Ctrl/Cmd combinations
 		this.keydownHandler = (event: KeyboardEvent) => {
-			// Allow keyboard shortcuts to work unless we're in a text input that should handle them
-			// (like textareas where Ctrl+C should copy text, not notes)
-			const target = event.target as HTMLElement;
-			const isTextInput =
-				target?.tagName === 'TEXTAREA' ||
-				(target?.tagName === 'INPUT' && target.getAttribute('type') === 'text');
-
-			// Skip our shortcuts if user is typing in a text field where copy/paste should work normally
-			if (isTextInput) {
-				const inputElement = target as HTMLInputElement | HTMLTextAreaElement;
-				if (inputElement.selectionStart !== inputElement.selectionEnd) {
-					return; // User has text selected, let browser handle copy/paste
-				}
+			// Editor shortcuts do nothing while the user is in a field; the
+			// browser handles copy and paste there.
+			if (isUserTyping(event)) {
+				return;
 			}
 
-			// For all other cases (canvas, number inputs, body, etc.), handle our shortcuts
-			if (
-				!isTextInput ||
-				(isTextInput &&
-					(target as HTMLInputElement | HTMLTextAreaElement).selectionStart ===
-						(target as HTMLInputElement | HTMLTextAreaElement).selectionEnd)
-			) {
-				// Debounce keyboard shortcuts to prevent key repeat issues
-				const now = Date.now();
-				if (now - this.lastKeyboardAction < this.KEYBOARD_DEBOUNCE_MS) {
-					return;
-				}
+			// Debounce keyboard shortcuts to prevent key repeat issues
+			const now = Date.now();
+			if (now - this.lastKeyboardAction < this.KEYBOARD_DEBOUNCE_MS) {
+				return;
+			}
 
-				// Check for Ctrl+C or Cmd+C (copy)
-				if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
-					event.preventDefault();
-					event.stopPropagation();
-					this.lastKeyboardAction = now;
-					this.copySelectedNotes();
-					return false;
-				}
+			// Check for Ctrl+C or Cmd+C (copy)
+			if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
+				event.preventDefault();
+				event.stopPropagation();
+				this.lastKeyboardAction = now;
+				this.copySelectedNotes();
+				return false;
+			}
 
-				// Check for Ctrl+X or Cmd+X (cut)
-				if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'x') {
-					event.preventDefault();
-					event.stopPropagation();
-					this.lastKeyboardAction = now;
-					this.cutSelectedNotes();
-					return false;
-				}
+			// Check for Ctrl+X or Cmd+X (cut)
+			if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'x') {
+				event.preventDefault();
+				event.stopPropagation();
+				this.lastKeyboardAction = now;
+				this.cutSelectedNotes();
+				return false;
+			}
 
-				// Check for Ctrl+V or Cmd+V (paste)
-				if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') {
-					event.preventDefault();
-					event.stopPropagation();
-					this.lastKeyboardAction = now;
-					this.pasteNotes();
-					return false;
-				}
+			// Check for Ctrl+V or Cmd+V (paste)
+			if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') {
+				event.preventDefault();
+				event.stopPropagation();
+				this.lastKeyboardAction = now;
+				this.pasteNotes();
+				return false;
 			}
 		};
 
@@ -276,6 +261,11 @@ export class NoteManager {
 	 */
 	recordMoveAction(movedNotes: MovedNoteData[]): void {
 		this.noteBuffer.recordAction('move', movedNotes);
+		// A drag that landed notes is a note edit; report it like the other
+		// mutation paths, which reach here through notifyNotesModified.
+		if (movedNotes.length > 0) {
+			editorSession.markUnsaved();
+		}
 	}
 
 	/**

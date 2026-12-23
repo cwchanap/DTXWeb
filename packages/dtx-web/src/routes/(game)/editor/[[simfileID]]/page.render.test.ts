@@ -40,7 +40,8 @@ const {
 		levels: [],
 		current: null,
 		loading: false,
-		ready: false
+		ready: false,
+		hasUnsavedChanges: false
 	};
 	const makeWritable = <T>(initial: T) => {
 		let value = initial;
@@ -253,7 +254,8 @@ const resetSessionState = () => {
 		levels: [],
 		current: null,
 		loading: false,
-		ready: false
+		ready: false,
+		hasUnsavedChanges: false
 	});
 	simfileIDStore.set(null);
 };
@@ -457,7 +459,8 @@ describe('Editor Page – onMount path variations', () => {
 			levels: [{ id: '25', label: 'Basic', fileName: 'mas.dtx' }],
 			current: '25',
 			loading: false,
-			ready: true
+			ready: true,
+			hasUnsavedChanges: false
 		});
 		vi.mocked(workspaceService.getCurrentWorkspace).mockReturnValueOnce({
 			name: 'WS',
@@ -771,7 +774,8 @@ describe('Editor Page – chart intent sequencing', () => {
 			levels: [],
 			current: null,
 			loading: true,
-			ready: false
+			ready: false,
+			hasUnsavedChanges: false
 		});
 
 		preload.resolve(mockSimfile);
@@ -794,13 +798,15 @@ describe('Editor Page – chart intent sequencing', () => {
 			levels: [],
 			current: null,
 			loading: true,
-			ready: false
+			ready: false,
+			hasUnsavedChanges: false
 		});
 		sessionStateStore.set({
 			levels: [{ id: 'basic.dtx', label: 'basic', fileName: 'basic.dtx' }],
 			current: 'basic.dtx',
 			loading: false,
-			ready: true
+			ready: true,
+			hasUnsavedChanges: false
 		});
 
 		preload.resolve(mockSimfile);
@@ -867,7 +873,8 @@ describe('Editor Page – chart intent sequencing', () => {
 			levels: [],
 			current: null,
 			loading: true,
-			ready: false
+			ready: false,
+			hasUnsavedChanges: false
 		});
 
 		resolveBytes(new ArrayBuffer(0));
@@ -893,7 +900,8 @@ describe('Editor Page – chart intent sequencing', () => {
 				levels: [],
 				current: null,
 				loading: true,
-				ready: false
+				ready: false,
+				hasUnsavedChanges: false
 			});
 			return Promise.reject(new Error('open failed'));
 		});
@@ -926,7 +934,8 @@ describe('Editor Page – chart intent sequencing', () => {
 				levels: [],
 				current: null,
 				loading: true,
-				ready: false
+				ready: false,
+				hasUnsavedChanges: false
 			});
 			return new Promise((_, reject) => {
 				setTimeout(() => {
@@ -934,7 +943,8 @@ describe('Editor Page – chart intent sequencing', () => {
 						levels: [{ id: 'other.dtx', label: 'other', fileName: 'other.dtx' }],
 						current: 'other.dtx',
 						loading: true,
-						ready: false
+						ready: false,
+						hasUnsavedChanges: false
 					});
 					reject(new Error('open failed'));
 				}, 0);
@@ -966,7 +976,8 @@ describe('Editor Page – chart intent sequencing', () => {
 				levels: [],
 				current: null,
 				loading: true,
-				ready: false
+				ready: false,
+				hasUnsavedChanges: false
 			});
 			return new Promise((resolve) => {
 				setTimeout(() => {
@@ -974,7 +985,8 @@ describe('Editor Page – chart intent sequencing', () => {
 						levels: [{ id: 'other.dtx', label: 'other', fileName: 'other.dtx' }],
 						current: 'other.dtx',
 						loading: true,
-						ready: false
+						ready: false,
+						hasUnsavedChanges: false
 					});
 					resolve();
 				}, 0);
@@ -1302,7 +1314,8 @@ describe('Editor Page – DifficultyModal', () => {
 			],
 			current: '25',
 			loading: false,
-			ready: true
+			ready: true,
+			hasUnsavedChanges: false
 		});
 
 		render(EditorPage, { props: { data: defaultData } });
@@ -1323,7 +1336,8 @@ describe('Editor Page – DifficultyModal', () => {
 			levels: [{ id: 'basic.dtx', label: 'basic', fileName: 'basic.dtx' }],
 			current: 'basic.dtx',
 			loading: false,
-			ready: true
+			ready: true,
+			hasUnsavedChanges: false
 		});
 
 		render(EditorPage, { props: { data: defaultData } });
@@ -1339,7 +1353,8 @@ describe('Editor Page – DifficultyModal', () => {
 			levels: [],
 			current: null,
 			loading: false,
-			ready: true
+			ready: true,
+			hasUnsavedChanges: false
 		});
 
 		render(EditorPage, { props: { data: defaultData } });

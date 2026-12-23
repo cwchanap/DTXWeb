@@ -10,6 +10,8 @@ import { LaneMeasureNote, getGroupNoteId } from '../../chart/note';
 import type { DeletedNoteData } from './editor/NoteBuffer';
 import { NoteManager } from './editor/NoteManager';
 import { calculateHighResolutionPosition, HIGH_RESOLUTION_CELLS } from '../utils/notePositioning';
+import { editorSession } from '../../services/editorSession';
+import { isUserTyping } from '../../utils/isUserTyping';
 
 interface Data {
 	measureCount?: number;
@@ -231,6 +233,9 @@ export class Editor extends BaseGame {
 		// Set up callback for NoteManager to notify when notes are modified
 		this.noteManager.setOnNotesModified(() => {
 			this.setDirty(true);
+			// Note edits report themselves to the session; playback refreshes
+			// and metadata writes stay dirty-only.
+			editorSession.markUnsaved();
 		});
 		// SHUTDOWN/DESTROY listeners are registered by BaseGame.init(), which
 		// runs before create() on every scene start/restart. At DESTROY emit
@@ -452,6 +457,9 @@ export class Editor extends BaseGame {
 							}
 							this.syncNotesToStore();
 							this.setDirty(true);
+							// The pointerdown delete path bypasses NoteManager's
+							// notification, so it reports itself.
+							editorSession.markUnsaved();
 						}
 					} else {
 						// Left-click: Add a note using the shared addNoteToEditor method
@@ -510,19 +518,22 @@ export class Editor extends BaseGame {
 			}
 		);
 
-		this.input.keyboard?.on('keydown-Q', () => {
+		this.input.keyboard?.on('keydown-Q', (event: KeyboardEvent) => {
+			if (isUserTyping(event)) return;
 			this.isEditing = !this.isEditing;
 			this.updateCursorForEditingMode();
 		});
 
 		// Handle delete key for Mac (Backspace) and PC (Delete)
-		this.input.keyboard?.on('keydown-BACKSPACE', () => {
+		this.input.keyboard?.on('keydown-BACKSPACE', (event: KeyboardEvent) => {
+			if (isUserTyping(event)) return;
 			if (!this.isEditing) {
 				this.noteManager.deleteSelectedNotes();
 			}
 		});
 
-		this.input.keyboard?.on('keydown-DELETE', () => {
+		this.input.keyboard?.on('keydown-DELETE', (event: KeyboardEvent) => {
+			if (isUserTyping(event)) return;
 			if (!this.isEditing) {
 				this.noteManager.deleteSelectedNotes();
 			}
@@ -530,6 +541,7 @@ export class Editor extends BaseGame {
 
 		// Handle Ctrl+Z for undo (works on both Mac and PC)
 		this.input.keyboard?.on('keydown-Z', (event: KeyboardEvent) => {
+			if (isUserTyping(event)) return;
 			if ((event.ctrlKey || event.metaKey) && !this.isEditing) {
 				this.noteManager.undoLastAction();
 			}
@@ -1177,13 +1189,8 @@ export class Editor extends BaseGame {
 				return;
 			}
 
-			// Ignore if typing in input fields
-			const target = event.target as HTMLElement;
-			if (
-				target.tagName === 'INPUT' ||
-				target.tagName === 'TEXTAREA' ||
-				target.isContentEditable
-			) {
+			// Ignore keys while the user is in a field
+			if (isUserTyping(event)) {
 				return;
 			}
 

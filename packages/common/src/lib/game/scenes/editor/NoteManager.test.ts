@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NoteManager } from './NoteManager';
 import type { Editor } from '../Editor';
+import { editorSession } from '../../../services/editorSession';
+import type { MovedNoteData } from './NoteBuffer';
 import { LaneMeasureNote } from '../../../chart/note';
 import Phaser from 'phaser'; // Import to ensure global mock is available
 
@@ -1751,7 +1753,9 @@ describe('NoteManager', () => {
 			document.body.removeChild(textarea);
 		});
 
-		it('should trigger shortcuts when typing in a textarea with no text selected', () => {
+		it('should not trigger shortcuts while typing in a textarea, even without a selection', () => {
+			// The shared typing check covers every editable field: the browser
+			// owns copy/paste there.
 			noteManager['lastKeyboardAction'] = 0;
 
 			const textarea = document.createElement('textarea');
@@ -1769,9 +1773,59 @@ describe('NoteManager', () => {
 
 			noteManager['keydownHandler']?.(event);
 
-			expect(copySelectedNotesSpy).toHaveBeenCalledTimes(1);
+			expect(copySelectedNotesSpy).not.toHaveBeenCalled();
 
 			document.body.removeChild(textarea);
+		});
+
+		it('should not trigger shortcuts while a number input has focus', () => {
+			noteManager['lastKeyboardAction'] = 0;
+
+			const input = document.createElement('input');
+			input.type = 'number';
+			document.body.appendChild(input);
+
+			const event = new KeyboardEvent('keydown', {
+				key: 'c',
+				ctrlKey: true,
+				bubbles: true,
+				cancelable: true
+			});
+			Object.defineProperty(event, 'target', { value: input, writable: false });
+
+			noteManager['keydownHandler']?.(event);
+
+			expect(copySelectedNotesSpy).not.toHaveBeenCalled();
+
+			document.body.removeChild(input);
+		});
+	});
+
+	describe('edit reporting', () => {
+		const landedMove = (): MovedNoteData => ({
+			originalNoteKey: 'note-0-0-0',
+			originalLaneIndex: 0,
+			originalMeasure: 0,
+			originalCellOffset: 0,
+			originalLaneId: 'lane1',
+			noteId: '01',
+			newNoteKey: 'note-0-1-0',
+			newLaneIndex: 1,
+			newMeasure: 1,
+			newCellOffset: 0,
+			newLaneId: 'lane2'
+		});
+
+		it('reports a landed drag move to the session as an edit', () => {
+			const markUnsavedSpy = vi.spyOn(editorSession, 'markUnsaved');
+			noteManager.recordMoveAction([landedMove()]);
+			expect(markUnsavedSpy).toHaveBeenCalled();
+		});
+
+		it('does not report a drag that landed nothing', () => {
+			const markUnsavedSpy = vi.spyOn(editorSession, 'markUnsaved');
+			noteManager.recordMoveAction([]);
+			expect(markUnsavedSpy).not.toHaveBeenCalled();
 		});
 	});
 

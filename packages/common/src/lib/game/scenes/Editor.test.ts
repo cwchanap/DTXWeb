@@ -46,6 +46,7 @@ import { Editor } from './Editor';
 import { EventBus } from '../EventBus';
 import EventType from '../EventType';
 import { LaneMeasureNote } from '$lib/chart/note';
+import { editorSession } from '../../services/editorSession';
 import store from '../../store';
 
 type MockedFn = ReturnType<typeof vi.fn>;
@@ -61,6 +62,11 @@ vi.mock('./Preview', () => ({
 	}
 }));
 vi.mock('svelte/store', () => ({
+	writable: vi.fn(() => ({
+		subscribe: vi.fn(),
+		set: vi.fn(),
+		update: vi.fn()
+	})),
 	get: vi.fn((store) => {
 		// Return appropriate mock values based on which store is being accessed
 		if (store?.toString?.().includes('activeNote')) return '01';
@@ -2098,6 +2104,108 @@ describe('Editor Scene', () => {
 			expect(setDirtySpy).toHaveBeenCalledWith(true);
 
 			setDirtySpy.mockRestore();
+		});
+	});
+
+	describe('typing guard and edit reporting', () => {
+		const keyEventWithTarget = (
+			target: EventTarget | null,
+			init: KeyboardEventInit = { key: 'Backspace' }
+		): KeyboardEvent => {
+			const event = new KeyboardEvent('keydown', {
+				...init,
+				bubbles: true,
+				cancelable: true
+			});
+			Object.defineProperty(event, 'target', { value: target, writable: false });
+			return event;
+		};
+
+		const keyboardHandlerFor = (name: string): ((event: KeyboardEvent) => void) | undefined => {
+			const keyboardOnMock = editorScene.input.keyboard?.on as MockedFn;
+			return keyboardOnMock.mock.calls.find((call) => call[0] === name)?.[1] as
+				((event: KeyboardEvent) => void) | undefined;
+		};
+
+		beforeEach(() => {
+			editorScene.create();
+		});
+
+		afterEach(() => {
+			editorScene['removeKeyBindingListener']();
+		});
+
+		it('does not delete notes when BACKSPACE is pressed while typing in an input', () => {
+			const deleteSelectedNotesSpy = vi
+				.spyOn(editorScene['noteManager'], 'deleteSelectedNotes')
+				.mockImplementation(() => {});
+			const handler = keyboardHandlerFor('keydown-BACKSPACE');
+
+			const input = document.createElement('input');
+			input.type = 'number';
+			handler?.(keyEventWithTarget(input));
+			expect(deleteSelectedNotesSpy).not.toHaveBeenCalled();
+
+			handler?.(keyEventWithTarget(document.body));
+			expect(deleteSelectedNotesSpy).toHaveBeenCalled();
+
+			deleteSelectedNotesSpy.mockRestore();
+		});
+
+		it('does not toggle editing mode when Q is pressed while typing in an input', () => {
+			const setDefaultCursorSpy = vi.spyOn(editorScene.input, 'setDefaultCursor');
+			const handler = keyboardHandlerFor('keydown-Q');
+
+			const input = document.createElement('input');
+			input.type = 'text';
+			handler?.(keyEventWithTarget(input, { key: 'q' }));
+			expect(setDefaultCursorSpy).not.toHaveBeenCalled();
+
+			setDefaultCursorSpy.mockRestore();
+		});
+
+		it('reports manager-notified note edits to the session', () => {
+			const markUnsavedSpy = vi.spyOn(editorSession, 'markUnsaved');
+
+			editorScene['noteManager']['onNotesModified']?.();
+
+			expect(markUnsavedSpy).toHaveBeenCalled();
+			expect(editorScene.getDirty()).toBe(true);
+		});
+
+		it('metadata and chip changes mark playback dirty but not the session unsaved', () => {
+			const markUnsavedSpy = vi.spyOn(editorSession, 'markUnsaved');
+			const listeners: { dtx?: (value: unknown) => void; chips?: (value: unknown) => void } =
+				{};
+			(store.currentDtxFile.subscribe as MockedFn).mockImplementation(
+				(cb: (value: unknown) => void) => {
+					listeners.dtx = cb;
+					return vi.fn();
+				}
+			);
+			(store.currentSoundChip.subscribe as MockedFn).mockImplementation(
+				(cb: (value: unknown) => void) => {
+					listeners.chips = cb;
+					return vi.fn();
+				}
+			);
+
+			// A fresh scene so the overridden subscriptions register.
+			editorScene = new Editor();
+			editorScene.drawPanel = vi.fn();
+			editorScene.drawNotes = vi.fn();
+			editorScene.parseMeasureLength = vi.fn();
+			editorScene.getTotalMeasureOffset = vi.fn();
+			editorScene.create();
+			editorScene['removeKeyBindingListener']();
+
+			// The write-back arriving after the load — exactly what a load-time
+			// metadata publish or a SoundTab edit produces.
+			listeners.dtx?.({ title: 'Edited' });
+			listeners.chips?.([]);
+
+			expect(editorScene.getDirty()).toBe(true);
+			expect(markUnsavedSpy).not.toHaveBeenCalled();
 		});
 	});
 

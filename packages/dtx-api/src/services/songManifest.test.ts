@@ -462,6 +462,65 @@ describe('buildSongManifest: paths', () => {
 		expectFailure(result, 'DUPLICATE_PATH');
 	});
 
+	it('rejects a file and a folder that share a name, and reports both paths', async () => {
+		const result = await build({
+			entries: [
+				entry(['SET.def']),
+				entry(['bas.dtx']),
+				entry(['kit.wav']),
+				folder(['kit.wav']),
+				entry(['kit.wav', 'kick.wav'])
+			],
+			readBytes: readFrom({
+				'SET.def': () => utf8(SET_DEF),
+				'bas.dtx': () => utf8('#DLEVEL: 5\n#WAV01: kit.wav\n#WAV02: kit.wav/kick.wav\n')
+			})
+		});
+
+		expectFailure(result, 'DUPLICATE_PATH');
+		expect(pathsOf(result)).toEqual(['kit.wav', 'kit.wav/kick.wav']);
+	});
+
+	it('rejects a file and a folder whose names differ only by case, and reports both paths', async () => {
+		const result = await build({
+			entries: [
+				entry(['SET.def']),
+				entry(['bas.dtx']),
+				entry(['Kit.wav']),
+				folder(['kit.wav']),
+				entry(['kit.wav', 'kick.wav'])
+			],
+			readBytes: readFrom({
+				'SET.def': () => utf8(SET_DEF),
+				'bas.dtx': () => utf8('#DLEVEL: 5\n#WAV01: Kit.wav\n#WAV02: kit.wav/kick.wav\n')
+			})
+		});
+
+		expectFailure(result, 'DUPLICATE_PATH');
+		expect(pathsOf(result)).toEqual(['Kit.wav', 'kit.wav/kick.wav']);
+	});
+
+	it('rejects a file whose name is a parent folder of a deeper file', async () => {
+		const result = await build({
+			entries: [
+				entry(['SET.def']),
+				entry(['bas.dtx']),
+				entry(['kit.wav']),
+				folder(['kit.wav']),
+				folder(['kit.wav', 'hits']),
+				entry(['kit.wav', 'hits', 'kick.wav'])
+			],
+			readBytes: readFrom({
+				'SET.def': () => utf8(SET_DEF),
+				'bas.dtx': () =>
+					utf8('#DLEVEL: 5\n#WAV01: kit.wav\n#WAV02: kit.wav/hits/kick.wav\n')
+			})
+		});
+
+		expectFailure(result, 'DUPLICATE_PATH');
+		expect(pathsOf(result)).toEqual(['kit.wav', 'kit.wav/hits/kick.wav']);
+	});
+
 	it('rejects two SET.def files at the root, even with different case', async () => {
 		const result = await build({ entries: [...DEFAULT_ENTRIES(), entry(['set.def'])] });
 

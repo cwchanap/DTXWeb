@@ -1040,6 +1040,39 @@ describe('retrying a first archive and republish guards', () => {
 			google_drive_file_id: archiveId
 		});
 	});
+
+	it('does not reuse a reserved ZIP from a failed first publish once the song is bound to another archive', async () => {
+		const world = await makeWorld();
+		const simfileId = await seedSong();
+		const first = await startJob(world, simfileId);
+		await prepareAndUpload(world.deps, first.ref);
+		await recordDrivePublicationFailure(world.env, first.ref, { code: 'INTERNAL_ERROR' });
+		// The song gets bound to another archive after that failed first publish.
+		const bound = 'bound-archive-1';
+		world.fixture.addFile({
+			id: bound,
+			name: 'bound.zip',
+			parents: [DEST],
+			bytes: text('bound archive'),
+			mimeType: 'application/zip'
+		});
+		await setSimfileRow(simfileId, 'google_drive_file_id', bound);
+		await setSimfileRow(simfileId, 'download_url', driveDownloadUrl(bound));
+
+		const second = await startJob(world, simfileId, {
+			expectedDownloadUrl: driveDownloadUrl(bound)
+		});
+
+		expect(await publicationOf(simfileId)).toMatchObject({
+			archiveFileId: bound,
+			previousDriveFileId: bound
+		});
+		await runJob(world, second.ref);
+		expect(await simfileRow(simfileId)).toMatchObject({
+			google_drive_file_id: bound,
+			download_url: driveDownloadUrl(bound)
+		});
+	});
 });
 
 describe('CREATE_NEW on a bound ZIP (a new ZIP is offered only after ARCHIVE_GONE)', () => {

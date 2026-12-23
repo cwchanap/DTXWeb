@@ -129,8 +129,8 @@
 		}
 	}
 
-	function changeFile(chip: SoundChip, file?: File) {
-		const nextFileName = file ? file.name : chip.fileName;
+	function changeFile(chip: SoundChip, file: File) {
+		const nextFileName = file.name;
 		const updated = new SoundChip(
 			chip.label,
 			chip.id,
@@ -139,7 +139,6 @@
 			nextFileName,
 			file
 		);
-		if (compact) updated.fileName = nextFileName;
 		// chip.path is the lookup path (lowercase name, with any directory
 		// prefix); rebase its prefix onto the picked name's lowercase form so
 		// provider lookups stay chart-relative after a pick-then-remove cycle.
@@ -154,6 +153,17 @@
 				: chip.path;
 		}
 		store.currentSoundChip.set(soundChips.map((c) => (c.id === chip.id ? updated : c)));
+	}
+
+	function removeFile(chip: SoundChip) {
+		// The writer emits an empty #WAV value so the chip's number and label
+		// survive; the authored file name and its lookup path go with the
+		// removed file.
+		store.currentSoundChip.set(
+			soundChips.map((c) =>
+				c.id === chip.id ? new SoundChip(chip.label, chip.id, chip.volume, chip.pan, '') : c
+			)
+		);
 	}
 
 	function selectActiveNote(noteId: string) {
@@ -442,7 +452,7 @@
 												: chip.file.name}
 										</button>
 										<button
-											onclick={() => changeFile(chip)}
+											onclick={() => removeFile(chip)}
 											class="rounded border px-2 py-1 text-xs {classes.removeButton}"
 											title="Remove file"
 										>

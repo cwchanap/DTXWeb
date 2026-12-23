@@ -331,6 +331,25 @@ describe('SoundTab component', () => {
 		);
 	});
 
+	it('clears the authored name and lookup path on removal, keeping id and label', async () => {
+		// The writer emits an empty #WAV value for a chip without a file, so
+		// its number and label survive — the old file name must not linger.
+		const file = new File(['content'], 'Kick.WAV', { type: 'audio/wav' });
+		const chip = new MockSoundChip('Kick Drum', 1, 100, 0, 'Kick.WAV', file);
+		chip.path = 'song/kick.wav';
+		setCurrentSoundChips([chip]);
+		render(SoundTab);
+		await fireEvent.click(screen.getByTitle('Remove file'));
+
+		const updated = mockStore.currentSoundChip.set.mock.calls[0]?.[0].find(
+			(c: MockSoundChipInstance) => c.id === 1
+		);
+		expect(updated.fileName).toBe('');
+		expect(updated.path).toBe('');
+		expect(updated.label).toBe('Kick Drum');
+		expect(updated.file).toBeUndefined();
+	});
+
 	it('auditions a desktop sample on demand through the file provider', async () => {
 		const file = new File(['content'], 'song.wav', { type: 'audio/wav' });
 		URL.createObjectURL = vi.fn(() => 'blob:mock-url');
@@ -498,33 +517,32 @@ describe('SoundTab component', () => {
 		await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(file));
 	});
 
-	it('keeps the chart-relative provider path after pick-then-remove', async () => {
+	it('auditions a picked file directly, without a provider lookup', async () => {
+		const picked = new File(['picked'], 'kick.wav', { type: 'audio/wav' });
 		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav');
 		chip.path = 'song/kick.wav';
 		setWritableSoundChips([chip]);
 		(URL as unknown as Record<string, unknown>).createObjectURL = vi.fn(() => 'blob:mock-url');
-		mockGetFile.mockResolvedValue(new File(['audio'], 'kick.wav', { type: 'audio/wav' }));
 
 		render(SoundTab, { props: { simfileID: 'sim-1', hasSimfile: true, compact: true } });
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Sound 01 settings' }));
 		await fireEvent.change(screen.getByLabelText('Choose sound 01 file'), {
-			target: { files: [new File(['picked'], 'kick.wav', { type: 'audio/wav' })] }
+			target: { files: [picked] }
 		});
-		await fireEvent.click(screen.getByText('Remove file'));
 
+		// The picked file wins over every provider lookup, chart-relative or not.
 		await fireEvent.click(screen.getByRole('button', { name: 'kick.wav' }));
-		await waitFor(() => expect(mockGetFile).toHaveBeenCalledWith('sim-1', 'song/kick.wav'));
+		await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(picked));
+		expect(mockGetFile).not.toHaveBeenCalled();
 	});
 
-	it('keeps the directory prefix for an empty-name chip across pick-then-remove', async () => {
+	it('rebases onto the directory prefix when an empty-name chip picks a file', async () => {
 		// Nested chart whose #WAV value is empty: editorSession still records
 		// chip.path as the bare directory prefix ("song/").
 		const chip = new MockSoundChip('empty', 1, 100, 0, '');
 		chip.path = 'song/';
 		setWritableSoundChips([chip]);
-		(URL as unknown as Record<string, unknown>).createObjectURL = vi.fn(() => 'blob:mock-url');
-		mockGetFile.mockResolvedValue(new File(['audio'], 'kick.wav', { type: 'audio/wav' }));
 
 		render(SoundTab, { props: { simfileID: 'sim-1', hasSimfile: true, compact: true } });
 
@@ -532,10 +550,15 @@ describe('SoundTab component', () => {
 		await fireEvent.change(screen.getByLabelText('Choose sound 01 file'), {
 			target: { files: [new File(['picked'], 'kick.wav', { type: 'audio/wav' })] }
 		});
-		await fireEvent.click(screen.getByText('Remove file'));
 
-		await fireEvent.click(screen.getByRole('button', { name: 'kick.wav' }));
-		await waitFor(() => expect(mockGetFile).toHaveBeenCalledWith('sim-1', 'song/kick.wav'));
+		// The rebase is what the store receives: prefix kept, name lowercased.
+		await waitFor(() => {
+			const updated = mockStore.currentSoundChip.set.mock.calls
+				.at(-1)?.[0]
+				.find((c: MockSoundChipInstance) => c.id === 1);
+			expect(updated?.path).toBe('song/kick.wav');
+			expect(updated?.fileName).toBe('kick.wav');
+		});
 	});
 
 	it('plays XA file using XAaudioContext', async () => {

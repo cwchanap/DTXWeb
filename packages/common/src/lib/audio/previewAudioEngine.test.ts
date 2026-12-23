@@ -1,7 +1,7 @@
 // packages/common/src/lib/audio/previewAudioEngine.test.ts
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { PreviewAudioEngine } from './previewAudioEngine';
-import { SoundChip } from '../chart/dtx';
+import { DTXFile, SoundChip } from '../chart/dtx';
 import { LaneMeasureNote } from '../chart/note';
 import type { ChartTiming } from '../notation/timing';
 
@@ -564,15 +564,24 @@ describe('PreviewAudioEngine coverage', () => {
 		expect(fetchFn).not.toHaveBeenCalledWith(expect.stringContaining('bga-collision.wav'));
 	});
 
-	it('fetches a capital-letter sample by its lowercase lookup path', async () => {
-		// The chart says `#WAV02: Kick.WAV`: the authored name keeps its
-		// spelling, but the web lookup path is lowercase.
-		const kick = new LaneMeasureNote(0, '12', [{ noteID: '02', position: 0 }]);
-		const chip = new SoundChip('', 2, 100, 0, 'Kick.WAV');
-		chip.path = 'kick.wav';
-		const res = await load({ '12': [kick] }, [chip]);
+	it('loads a capital-letter sample by its lowercase lookup path through the real parse', async () => {
+		// The preview page's flow: DTXFile.parse + parseSoundChips feed the
+		// engine. `#WAV01: Kick.WAV` must fetch kick.wav — and export writes
+		// the authored spelling back.
+		const dtx = new DTXFile('#TITLE: Caps\r\n#WAV01: Kick.WAV\r\n#00112: 01\r\n');
+		await dtx.parse();
+		const notesByLane: Record<string, LaneMeasureNote[]> = {};
+		for (const note of dtx.parseNotes()) {
+			(notesByLane[note.laneID] ??= []).push(note);
+		}
+
+		const res = await load(notesByLane, dtx.parseSoundChips());
 		expect(res.loaded).toBe(1);
 		expect(fetchFn).toHaveBeenCalledWith('https://b.test/5/kick.wav');
+
+		expect(dtx.toDtxText(notesByLane, { sounds: dtx.parseSoundChips() })).toContain(
+			'#WAV01: Kick.WAV'
+		);
 	});
 
 	it('feeds chip.pan into the stereo panner', async () => {

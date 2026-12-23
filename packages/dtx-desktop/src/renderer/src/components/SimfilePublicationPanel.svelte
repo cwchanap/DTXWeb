@@ -235,7 +235,7 @@
 			refusal = null;
 			return;
 		}
-		// A refusal hides the ZIP choice, so the choice is dropped with it: a hidden one is never sent.
+		// A refusal hides the ZIP choice, so the choice is dropped with it and not sent later.
 		needsArchiveChoice = false;
 		archiveChoice = null;
 		refusal = { code: result.code };
@@ -254,8 +254,8 @@
 		refusal = null;
 		saveFailed = false;
 		try {
-			// Pending edits are saved first. A failed save stops here, and the link
-			// sent is the one the saved record shows.
+			// Pending edits are saved first. A failed save stops here. The link sent is
+			// the one saveEdits approves: what the owner saw when Publish was clicked.
 			const saved = await saveEdits();
 			if (!isCurrent(gen, key)) return;
 			if (!saved) {

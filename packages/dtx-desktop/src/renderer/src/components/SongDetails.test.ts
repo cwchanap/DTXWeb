@@ -2066,7 +2066,7 @@ describe('SongDetails', () => {
 		});
 
 		const SAVED_FOLDER_MESSAGE =
-			'That Drive folder already belongs to a saved song. Press “Link by folder ID/URL” first, then save your changes.';
+			'That Drive folder already belongs to a saved song. Press “Link by folder ID/URL” first, then enter your changes again.';
 
 		// Types a Drive folder that an owned saved record already holds, then clicks Save.
 		const saveTypedFolderHeldBySavedSong = async (candidate: Record<string, unknown>) => {
@@ -2095,6 +2095,11 @@ describe('SongDetails', () => {
 			expect(
 				(container.querySelector('#manual-drive-folder-input') as HTMLInputElement).value
 			).toBe(DRIVE_FOLDER_URL);
+
+			await fireEvent.click(screen.getByRole('button', { name: 'Link by folder ID/URL' }));
+			await waitFor(() =>
+				expect(status.container.textContent).not.toContain(SAVED_FOLDER_MESSAGE)
+			);
 		};
 
 		it('creates no record or draft when the typed folder is the UNIQUE folder of a saved song', async () => {

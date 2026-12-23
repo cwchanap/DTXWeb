@@ -2199,6 +2199,105 @@ describe('editorSession', () => {
 			expect(state().hasUnsavedChanges).toBe(false);
 		});
 
+		it('a save finishing after a difficulty switch marks only the chart it started for', async () => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			const { level: one } = await parsedLevel('one', chartText('One'), 'ONE');
+			const { level: two } = await parsedLevel('two', chartText('Two'), 'TWO');
+			await editorSession.open({ levels: [one, two] });
+			get(store.currentDtxFile)!.title = 'Edited One';
+			editorSession.markUnsaved();
+
+			const heldWrite = deferred();
+			const target = makeTarget({
+				writeChart: vi.fn(async (_fileName: string, text: string) => {
+					expect(text).toContain('#TITLE: Edited One');
+					await heldWrite.promise;
+				})
+			});
+			const saving = editorSession.save(target);
+
+			// The user switches to the other difficulty and edits it while the
+			// first save is held.
+			await editorSession.switchDifficulty('two');
+			get(store.currentDtxFile)!.title = 'Edited Two';
+			editorSession.markUnsaved();
+			expect(state().hasUnsavedChanges).toBe(true);
+
+			heldWrite.resolve();
+			await saving;
+
+			// The completion belongs to the first chart: the second chart's
+			// edits stay unsaved, and the first chart's stored copy is refreshed
+			// from the written text although it is no longer the active chart.
+			expect(state().hasUnsavedChanges).toBe(true);
+			expect(one.dtx?.title).toBe('Edited One');
+			expect(two.dtx?.title).toBe('Two');
+		});
+
+		it('a queued save runs with its own target and chart', async () => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			const { level: one } = await parsedLevel('one', chartText('One'), 'ONE');
+			const { level: two } = await parsedLevel('two', chartText('Two'), 'TWO');
+			await editorSession.open({ levels: [one, two] });
+			get(store.currentDtxFile)!.title = 'Edited One';
+			editorSession.markUnsaved();
+
+			const heldWrite = deferred();
+			const firstTarget = makeTarget({
+				writeChart: vi.fn(async () => {
+					await heldWrite.promise;
+				})
+			});
+			const secondTarget = makeTarget();
+			const firstSave = editorSession.save(firstTarget);
+
+			// The chart switches while the first write is held; the second Save
+			// is pressed for the now-active chart through its own destination.
+			await editorSession.switchDifficulty('two');
+			get(store.currentDtxFile)!.title = 'Edited Two';
+			editorSession.markUnsaved();
+			const secondSave = editorSession.save(secondTarget);
+
+			heldWrite.resolve();
+			await Promise.all([firstSave, secondSave]);
+
+			expect(vi.mocked(firstTarget.writeChart)).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(firstTarget.writeChart).mock.calls[0][0]).toBe(one.fileName);
+			expect(vi.mocked(secondTarget.writeChart)).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(secondTarget.writeChart).mock.calls[0][0]).toBe(two.fileName);
+			expect(vi.mocked(secondTarget.writeChart).mock.calls[0][1]).toContain(
+				'#TITLE: Edited Two'
+			);
+		});
+
+		it('a queued save settles each call with its own attempt outcome', async () => {
+			await openChart('bas');
+			get(store.currentDtxFile)!.title = 'Edited';
+			editorSession.markUnsaved();
+
+			const heldCopy = deferred();
+			const firstTarget = makeTarget({
+				copyAddedSounds: vi.fn(async () => {
+					await heldCopy.promise;
+					throw new Error('first save failed');
+				})
+			});
+			const secondTarget = makeTarget();
+			const firstSave = editorSession.save(firstTarget);
+
+			// The second Save is pressed while the first attempt is still
+			// running; it runs right after the failed first attempt.
+			const secondSave = editorSession.save(secondTarget);
+			heldCopy.resolve();
+
+			await expect(firstSave).rejects.toThrow('first save failed');
+			await secondSave;
+			expect(vi.mocked(secondTarget.writeChart)).toHaveBeenCalledTimes(1);
+			expect(state().hasUnsavedChanges).toBe(false);
+		});
+
 		it('a failed import restores the earlier unsaved state', async () => {
 			disconnect = editorSession.connect();
 			let importCount = 0;

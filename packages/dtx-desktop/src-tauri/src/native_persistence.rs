@@ -250,14 +250,14 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         temp_file.sync_all()?;
         // Temp files are created user-private (0600); the replacement keeps
         // the mode of the file it replaces. If that file vanished mid-flight,
-        // fall back to the mode a plain create produces.
+        // keep the temp file's own mode (ordinary umask-respecting creation
+        // permissions) rather than forcing a fixed one.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(path)
-                .map(|metadata| metadata.permissions().mode())
-                .unwrap_or(0o644);
-            fs::set_permissions(&temp_path, PermissionsExt::from_mode(mode & 0o7777))?;
+            if let Some(mode) = replacement_mode(path)? {
+                fs::set_permissions(&temp_path, PermissionsExt::from_mode(mode & 0o7777))?;
+            }
         }
         Ok(())
     })();
@@ -268,6 +268,20 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&temp_path);
     }
     result
+}
+
+/// The permission mode a replacement keeps: the mode of the file at `path`,
+/// or `None` when it vanished mid-flight (the temp file then keeps its own
+/// umask-respecting creation mode). Any other metadata error is propagated —
+/// it must not be silently treated as "the file is gone".
+#[cfg(unix)]
+fn replacement_mode(path: &Path) -> std::io::Result<Option<u32>> {
+    use std::os::unix::fs::PermissionsExt;
+    match fs::metadata(path) {
+        Ok(metadata) => Ok(Some(metadata.permissions().mode())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) fn lock_unpoisoned(lock: &'static OnceLock<Mutex<()>>) -> MutexGuard<'static, ()> {

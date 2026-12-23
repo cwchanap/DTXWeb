@@ -111,7 +111,8 @@ const state = writable<EditorSessionState>({
 	levels: [],
 	current: null,
 	loading: false,
-	ready: false
+	ready: false,
+	hasUnsavedChanges: false
 });
 
 let levels: ChartLevel[] = [];

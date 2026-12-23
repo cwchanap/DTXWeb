@@ -1,0 +1,56 @@
+import { describe, it, expect } from 'vitest';
+import { isUserTyping } from './isUserTyping';
+
+const keyEvent = (target?: EventTarget | null): KeyboardEvent => {
+	const event = new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true });
+	Object.defineProperty(event, 'target', { value: target, writable: false });
+	return event;
+};
+
+describe('isUserTyping', () => {
+	it('is true for text and number inputs, including implicit text inputs', () => {
+		const text = document.createElement('input');
+		text.type = 'text';
+		const number = document.createElement('input');
+		number.type = 'number';
+		const implicit = document.createElement('input');
+		expect(isUserTyping(keyEvent(text))).toBe(true);
+		expect(isUserTyping(keyEvent(number))).toBe(true);
+		expect(isUserTyping(keyEvent(implicit))).toBe(true);
+	});
+
+	it('is true for textareas, selects and contenteditable elements', () => {
+		const textarea = document.createElement('textarea');
+		const select = document.createElement('select');
+		const editable = document.createElement('div');
+		editable.setAttribute('contenteditable', 'true');
+		expect(isUserTyping(keyEvent(textarea))).toBe(true);
+		expect(isUserTyping(keyEvent(select))).toBe(true);
+		expect(isUserTyping(keyEvent(editable))).toBe(true);
+	});
+
+	it('is true for readonly inputs, which the editor must not fight for keys', () => {
+		const readonly = document.createElement('input');
+		readonly.readOnly = true;
+		expect(isUserTyping(keyEvent(readonly))).toBe(true);
+	});
+
+	it('is true for button-like form controls, false for the canvas and the body', () => {
+		const button = document.createElement('input');
+		button.type = 'button';
+		const checkbox = document.createElement('input');
+		checkbox.type = 'checkbox';
+		const canvas = document.createElement('canvas');
+		// An editor key while a form control has focus would surprise; the
+		// canvas and body are where the editor keys belong.
+		expect(isUserTyping(keyEvent(button))).toBe(true);
+		expect(isUserTyping(keyEvent(checkbox))).toBe(true);
+		expect(isUserTyping(keyEvent(canvas))).toBe(false);
+		expect(isUserTyping(keyEvent(document.body))).toBe(false);
+	});
+
+	it('is false when the event has no target, so Phaser mock handlers keep working', () => {
+		expect(isUserTyping(keyEvent(null))).toBe(false);
+		expect(isUserTyping(undefined)).toBe(false);
+	});
+});

@@ -23,6 +23,7 @@ export {
 	parseNoteKey
 } from './utils/position';
 export { formatLevel, normalizeLevel } from './utils/level';
+export { isUserTyping } from './utils/isUserTyping';
 export { normalizeAudioReference } from './audio/reference';
 
 // Export constants

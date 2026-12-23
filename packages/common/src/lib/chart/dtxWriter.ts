@@ -40,17 +40,16 @@ interface SourceLine {
 	eol: string;
 }
 
-/** Splits keeping every line's own terminator so rewrites preserve it. */
+/** Splits keeping every line's own terminator (none / `\n` / `\r\n`) so
+ * rewrites preserve it. The boundary is exactly the reader's `\r?\n`: a
+ * bare CR is line content, never a boundary. */
 const splitLines = (text: string): SourceLine[] => {
 	const lines: SourceLine[] = [];
+	const boundary = /\r?\n/g;
 	let start = 0;
-	for (let i = 0; i < text.length; i++) {
-		const char = text[i];
-		if (char !== '\n' && char !== '\r') continue;
-		const eol = char === '\r' && text[i + 1] === '\n' ? '\r\n' : char;
-		lines.push({ text: text.slice(start, i), eol });
-		i += eol.length - 1;
-		start = i + 1;
+	for (let match = boundary.exec(text); match !== null; match = boundary.exec(text)) {
+		lines.push({ text: text.slice(start, match.index), eol: match[0] });
+		start = match.index + match[0].length;
 	}
 	if (start < text.length) lines.push({ text: text.slice(start), eol: '' });
 	return lines;
@@ -405,7 +404,17 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 	}
 	let result = out.join('');
 	if (sourceUnterminated) {
-		result = result.replace(/\r\n$/, '').replace(/\r$/, '').replace(/\n$/, '');
+		// The deleted unterminated tail must not leave a final newline — but a
+		// blank line's terminator IS the blank line, so it stays: exactly one
+		// terminator goes, and only when it ends a non-blank line.
+		const tail = /(?:\r\n|\n)$/.exec(result);
+		if (tail) {
+			const before = result.slice(0, tail.index);
+			const previous = Math.max(before.lastIndexOf('\n'), before.lastIndexOf('\r'));
+			if (before.slice(previous + 1).trim() !== '') {
+				result = result.slice(0, tail.index);
+			}
+		}
 	}
 	return result;
 };

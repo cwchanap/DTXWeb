@@ -937,11 +937,11 @@ type StartArchiveDecision =
  * CREATE_NEW reserves a new ZIP and binds it later, but only when the last failure was
  * ARCHIVE_GONE (the bound ZIP is gone). Otherwise it is ignored, so a stale or repeated
  * choice never changes a bound song's link. A linked file is replaced only when the owner
- * chose REPLACE_LINKED. A reserved ID from an earlier job is reused while it is not the
- * bound file, the destination is unchanged, the song is still bound to the archive that job
- * started from, and the last failure was not ARCHIVE_CONFLICT: that ID is not ours to write,
- * so the next explicit start reserves a new one. Anything else reserves a new ID later, so
- * no other file is ever created over.
+ * chose REPLACE_LINKED, so a reserved ID that names it is never reused. A reserved ID from an
+ * earlier job is reused while it is not the bound file, the destination is unchanged, the song
+ * is still bound to the archive that job started from, and the last failure was not
+ * ARCHIVE_CONFLICT: that ID is not ours to write, so the next explicit start reserves a new one.
+ * Anything else reserves a new ID later, so no other file is ever created over.
  */
 export const decideStartArchive = (input: {
 	state: OwnedSimfilePublishState;
@@ -978,6 +978,10 @@ export const decideStartArchive = (input: {
 		const linked = driveFileIdFromDownloadUrl(input.expectedDownloadUrl);
 		if (linked === null) return { kind: 'archive-link-invalid' };
 		return { kind: 'ok', archiveFileId: linked, previousDriveFileId: null };
+	}
+	// Only REPLACE_LINKED may write the owner's linked ZIP, so a carried ID that names it is dropped.
+	if (carried !== null && carried === driveFileIdFromDownloadUrl(input.expectedDownloadUrl)) {
+		return { kind: 'ok', archiveFileId: null, previousDriveFileId: null };
 	}
 	return { kind: 'ok', archiveFileId: carried, previousDriveFileId: null };
 };

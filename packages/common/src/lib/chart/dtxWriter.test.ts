@@ -254,6 +254,18 @@ describe('lossless writer (patching)', () => {
 		expect(dtx.toDtxText()).toBe('#TITLE: Song\r\n#ARTIST: The Band');
 	});
 
+	it('inserts a header after an unterminated final line ending in a bare CR, keeping the CR as content', async () => {
+		// The reader splits on LF/CRLF only, so `#TITLE: t\r` is ONE line whose
+		// bare CR is content: the separator goes after the CR and the final
+		// insert carries no terminator, so the output has no final newline.
+		const source = '#TITLE: t\r';
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		dtx.artist = 'The Band';
+
+		expect(dtx.toDtxText()).toBe('#TITLE: t\r\r\n#ARTIST: The Band');
+	});
+
 	it('stays without a final newline when an unterminated final note line is deleted', async () => {
 		const source = '#TITLE: t\n#00111: 01'; // LF endings, no trailing newline
 		const dtx = new DTXFile(source);

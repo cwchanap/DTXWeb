@@ -848,6 +848,8 @@ export const verifyAndBind = async (
 			return { kind: 'ok', value: verified };
 		});
 		grant = checked.snapshot;
+		// A refresh during this read may have narrowed the grant: bind nothing with it.
+		if (!isPublishingAllowed(grant)) throw failure('PERMISSION_REQUIRED');
 		const current = await isDrivePublicationTargetCurrent(deps.env.DB, {
 			simfileId: ref.simfileId,
 			jobId: ref.jobId,

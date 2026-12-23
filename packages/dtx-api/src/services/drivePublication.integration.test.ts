@@ -1570,6 +1570,40 @@ describe('token freshness and the attempt deadline', () => {
 		expect(driveWrites(world.fixture)).toEqual([]);
 		expect(archiveFiles(world.fixture)).toHaveLength(0);
 	});
+
+	it('stops with PERMISSION_REQUIRED when a refresh during verification drops drive.file, with nothing bound', async () => {
+		const world = await makeWorld();
+		const simfileId = await seedSong();
+		const { ref } = await startJob(world, simfileId);
+		await prepareAndUpload(world.deps, ref);
+		// Drive refuses the first read of verification with 401, and the refresh returns only drive.readonly.
+		world.fixture.inject({
+			method: 'GET',
+			path: /^\/drive\/v3\/files\/source-folder-1$/,
+			fault: { status: 401 }
+		});
+		const fetchDrive = world.deps.fetchImpl;
+		world.deps.fetchImpl = async (input, init) =>
+			new URL(input).hostname === TOKEN_HOST
+				? Response.json({
+						access_token: world.fixture.accessToken,
+						expires_in: 3600,
+						scope: 'https://www.googleapis.com/auth/drive.readonly'
+					})
+				: fetchDrive(input, init);
+		const writesBefore = driveWrites(world.fixture).length;
+
+		const failure = await failureOf(verifyAndBind(world.deps, ref));
+
+		expect(failure.code).toBe('PERMISSION_REQUIRED');
+		expect(driveWrites(world.fixture)).toHaveLength(writesBefore);
+		expect(await publicationOf(simfileId)).toMatchObject({ status: 'UPLOADING' });
+		expect(await simfileRow(simfileId)).toMatchObject({
+			google_drive_file_id: null,
+			download_url: null,
+			is_published: 0
+		});
+	});
 });
 
 describe('lost Workflow instances', () => {

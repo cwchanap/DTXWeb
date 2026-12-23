@@ -1123,6 +1123,22 @@ describe('retrying a first archive and republish guards', () => {
 		expect(failure.code).toBe('ARCHIVE_CONFLICT');
 		expect(driveWrites(world.fixture)).toHaveLength(writesBefore);
 	});
+
+	it('a reserved ZIP edited during packaging fails with ARCHIVE_CONFLICT and no Drive write', async () => {
+		const world = await makeWorld();
+		const simfileId = await seedSong();
+		const { ref, reserved } = await losePlannedArchive(world, simfileId);
+		world.fixture.setBytes(CHART, chartV2);
+		world.container.hooks.afterPackage = async () => {
+			world.fixture.setBytes(reserved, text('edited in Drive during packaging'));
+		};
+		const writesBefore = driveWrites(world.fixture).length;
+
+		const failure = await failureOf(prepareAndUpload(world.deps, ref));
+
+		expect(failure.code).toBe('ARCHIVE_CONFLICT');
+		expect(driveWrites(world.fixture)).toHaveLength(writesBefore);
+	});
 });
 
 describe('CREATE_NEW on a bound ZIP (a new ZIP is offered only after ARCHIVE_GONE)', () => {

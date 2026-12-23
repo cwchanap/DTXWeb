@@ -2460,7 +2460,7 @@ describe('editorSession', () => {
 			);
 		});
 
-		it('a queued save settles each call with its own attempt outcome', async () => {
+		it('a queued save settles the first call with its attempt and later calls with the follow-up', async () => {
 			await openChart('bas');
 			get(store.currentDtxFile)!.title = 'Edited';
 			editorSession.markUnsaved();
@@ -2484,6 +2484,102 @@ describe('editorSession', () => {
 			await secondSave;
 			expect(vi.mocked(secondTarget.writeChart)).toHaveBeenCalledTimes(1);
 			expect(state().hasUnsavedChanges).toBe(false);
+		});
+
+		it('three presses: the first keeps its attempt, coalesced presses share the follow-up', async () => {
+			await openChart('bas');
+			get(store.currentDtxFile)!.title = 'Edited';
+			editorSession.markUnsaved();
+
+			const heldCopy = deferred();
+			const firstTarget = makeTarget({
+				copyAddedSounds: vi.fn(async () => {
+					await heldCopy.promise;
+					throw new Error('first save failed');
+				})
+			});
+			const secondTarget = makeTarget();
+			const thirdTarget = makeTarget();
+			const firstSave = editorSession.save(firstTarget);
+			const secondSave = editorSession.save(secondTarget);
+			const thirdSave = editorSession.save(thirdTarget);
+
+			heldCopy.resolve();
+
+			// The first press settles with the attempt it started; presses two
+			// and three coalesce into the single follow-up and share its
+			// outcome — nobody sees an attempt that began before their call.
+			await expect(firstSave).rejects.toThrow('first save failed');
+			await secondSave;
+			await thirdSave;
+			expect(vi.mocked(firstTarget.writeChart)).not.toHaveBeenCalled();
+			expect(vi.mocked(secondTarget.writeChart)).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(thirdTarget.writeChart)).not.toHaveBeenCalled();
+			expect(state().hasUnsavedChanges).toBe(false);
+		});
+
+		it('three presses reversed: a failed follow-up rejects both coalesced presses', async () => {
+			await openChart('bas');
+			get(store.currentDtxFile)!.title = 'Edited';
+			editorSession.markUnsaved();
+
+			const heldCopy = deferred();
+			const firstTarget = makeTarget();
+			const secondTarget = makeTarget({
+				copyAddedSounds: vi.fn(async () => {
+					await heldCopy.promise;
+					throw new Error('follow-up failed');
+				})
+			});
+			const thirdTarget = makeTarget();
+			const firstSave = editorSession.save(firstTarget);
+			const secondSave = editorSession.save(secondTarget);
+			const thirdSave = editorSession.save(thirdTarget);
+
+			heldCopy.resolve();
+
+			// The first attempt saved the chart; the follow-up fails and its
+			// rejection is what both coalesced presses see.
+			await firstSave;
+			await expect(secondSave).rejects.toThrow('follow-up failed');
+			await expect(thirdSave).rejects.toThrow('follow-up failed');
+			expect(vi.mocked(firstTarget.writeChart)).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(secondTarget.writeChart)).not.toHaveBeenCalled();
+			expect(vi.mocked(thirdTarget.writeChart)).not.toHaveBeenCalled();
+		});
+
+		it('a queued save for a chart that stops being active rejects and writes nothing', async () => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			const { level: one } = await parsedLevel('one', chartText('One'), 'ONE');
+			const { level: two } = await parsedLevel('two', chartText('Two'), 'TWO');
+			await editorSession.open({ levels: [one, two] });
+			get(store.currentDtxFile)!.title = 'Edited One';
+			editorSession.markUnsaved();
+
+			const heldWrite = deferred();
+			const firstTarget = makeTarget({
+				writeChart: vi.fn(async () => {
+					await heldWrite.promise;
+				})
+			});
+			const secondTarget = makeTarget();
+			const firstSave = editorSession.save(firstTarget);
+
+			// A save is queued for chart two, but the user moves to another
+			// chart before the first attempt finishes: the follow-up must not
+			// run, and nothing goes through the queued target.
+			await editorSession.switchDifficulty('two');
+			const secondSave = editorSession.save(secondTarget);
+			await editorSession.switchDifficulty('one');
+
+			heldWrite.resolve();
+			await expect(secondSave).rejects.toThrow('The chart changed before the save could run');
+			await firstSave;
+
+			expect(vi.mocked(secondTarget.copyAddedSounds)).not.toHaveBeenCalled();
+			expect(vi.mocked(secondTarget.writeChart)).not.toHaveBeenCalled();
+			expect(vi.mocked(firstTarget.writeChart)).toHaveBeenCalledTimes(1);
 		});
 
 		it('a failed import restores the earlier unsaved state', async () => {

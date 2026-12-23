@@ -1,5 +1,4 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
-import { NonRetryableError } from 'cloudflare:workflows';
 import { z } from 'zod';
 import type { Env } from '../env';
 import { createDriveZipContainerClient } from '../containers/driveZipPublisher';
@@ -56,7 +55,10 @@ export const publishDriveZipPayloadSchema = z.object({
 	userId: z.string().min(1)
 });
 
-/** Thrown inside a step when the job no longer holds its row. It stops the Workflow without a record. */
+/**
+ * The code for a job that no longer holds its row. A step returns a stopped outcome for it,
+ * so nothing is recorded.
+ */
 const JOB_NOT_ACTIVE = 'JOB_NOT_ACTIVE';
 
 export type PublishDriveZipResult =
@@ -89,6 +91,9 @@ const recordFailure = async (
  */
 type JobFailureOutcome = { failure: { code: DrivePublicationErrorCode; paths: string[] } };
 
+/** A job that no longer holds its row, returned as data like a failure. Nothing is recorded. */
+type JobStoppedOutcome = { stopped: true };
+
 /** Where the two steps ended: published, a job that no longer holds its row, or a failure to record. */
 type StepsOutcome =
 	| { kind: 'published' }
@@ -97,19 +102,21 @@ type StepsOutcome =
 
 /**
  * Runs one step body. A permanent failure, or any failure on the final attempt, is returned
- * as a JobFailureOutcome for `run` to record. A retryable or unclassified failure before the
- * final attempt is rethrown so the step retries. The Workflow stores each thrown error's
- * message, so only the code is thrown.
+ * as a JobFailureOutcome for `run` to record. A job that no longer holds its row is returned
+ * as a JobStoppedOutcome. A retryable or unclassified failure before the final attempt is
+ * rethrown so the step retries. The Workflow stores each thrown error's message, so only the
+ * code is thrown. Both outcomes are returned as data, because an error thrown inside a step
+ * reaches `run` as a plain Error, not as its class.
  */
 const guardStep = async <T>(
 	attempt: number,
 	body: () => Promise<T>
-): Promise<T | JobFailureOutcome> => {
+): Promise<T | JobFailureOutcome | JobStoppedOutcome> => {
 	try {
 		return await body();
 	} catch (error) {
 		if (error instanceof DrivePublicationFailure && error.code === JOB_NOT_ACTIVE) {
-			throw new NonRetryableError(JOB_NOT_ACTIVE);
+			return { stopped: true };
 		}
 		const failureCode: DrivePublicationErrorCode =
 			error instanceof DrivePublicationFailure ? error.code : 'INTERNAL_ERROR';
@@ -175,8 +182,9 @@ export class PublishDriveZipWorkflow extends WorkflowEntrypoint<Env, PublishDriv
 	}
 
 	/**
-	 * Runs the two steps. A step that returns a failure ends the run with it. A step that throws
-	 * (timed out, or out of retries) is an INTERNAL_ERROR. Nothing is recorded here.
+	 * Runs the two steps. A step that returns a failure ends the run with it, and a step that
+	 * returns a stopped outcome ends it without a record. A step that throws (timed out, or out
+	 * of retries) is an INTERNAL_ERROR. Nothing is recorded here.
 	 */
 	private async runSteps(step: WorkflowStep, ref: DrivePublicationJobRef): Promise<StepsOutcome> {
 		try {
@@ -188,6 +196,7 @@ export class PublishDriveZipWorkflow extends WorkflowEntrypoint<Env, PublishDriv
 						prepareAndUpload(dependenciesFor(this.env, ref.simfileId), ref)
 					)
 			);
+			if ('stopped' in prepared) return { kind: 'stopped' };
 			if ('failure' in prepared) return { kind: 'failed', failure: prepared.failure };
 			const verified = await step.do(
 				'verify and bind',
@@ -197,13 +206,10 @@ export class PublishDriveZipWorkflow extends WorkflowEntrypoint<Env, PublishDriv
 						verifyAndBind(dependenciesFor(this.env, ref.simfileId), ref)
 					)
 			);
+			if ('stopped' in verified) return { kind: 'stopped' };
 			if ('failure' in verified) return { kind: 'failed', failure: verified.failure };
 			return { kind: 'published' };
-		} catch (error) {
-			// JOB_NOT_ACTIVE: the row belongs to another job or is gone, so nothing is recorded.
-			if (error instanceof NonRetryableError && error.message === JOB_NOT_ACTIVE) {
-				return { kind: 'stopped' };
-			}
+		} catch {
 			// A step that timed out, or whose retries ran out, never reached its own record.
 			return { kind: 'failed', failure: { code: 'INTERNAL_ERROR', paths: [] } };
 		}

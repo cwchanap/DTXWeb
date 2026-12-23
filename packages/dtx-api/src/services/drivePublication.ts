@@ -55,7 +55,10 @@ import {
 	type SongManifestErrorCode
 } from './songManifest';
 
-/** Workflow input. Nothing else is persisted: file lists, tokens and session URIs stay inside steps. */
+/**
+ * Workflow input. Nothing else is persisted: tokens and session URIs stay inside steps, and file
+ * lists do too, except that a failed step returns its failing paths as its result.
+ */
 export type PublishDriveZipPayload = {
 	jobId: string;
 	simfileId: number;
@@ -720,7 +723,7 @@ export const prepareAndUpload = async (
 		if (!preUpload.value.valid) throw failure('SOURCE_CHANGED');
 		if (operation === 'update' && target.kind === 'existing') {
 			const archive = preUpload.value.archive;
-			// A reserved ID Drive no longer holds is a conflict: the next start reserves a new one.
+			// A missing reserved ID is a conflict, so it is not reused.
 			if (archive === null) {
 				throw failure(target.role === 'reserved' ? 'ARCHIVE_CONFLICT' : 'ARCHIVE_GONE');
 			}
@@ -858,7 +861,7 @@ export const verifyAndBind = async (
 		const verified = checked.value;
 		if (!verified.sourceValid) throw failure('SOURCE_CHANGED');
 		const file = verified.file;
-		// A reserved ID Drive no longer holds is a conflict: the next start reserves a new one.
+		// A missing reserved ID is a conflict, so it is not reused.
 		if (file === null) {
 			throw failure(target.role === 'reserved' ? 'ARCHIVE_CONFLICT' : 'ARCHIVE_GONE');
 		}

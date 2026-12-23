@@ -37,15 +37,6 @@ vi.mock('cloudflare:workers', () => {
 	return { WorkerEntrypoint, DurableObject, WorkflowEntrypoint };
 });
 
-vi.mock('cloudflare:workflows', () => ({
-	NonRetryableError: class NonRetryableError extends Error {
-		constructor(message: string, name = 'NonRetryableError') {
-			super(message);
-			this.name = name;
-		}
-	}
-}));
-
 vi.mock('../services/drivePublication', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('../services/drivePublication')>();
 	return {
@@ -58,7 +49,6 @@ vi.mock('../services/drivePublication', async (importOriginal) => {
 
 const { PublishDriveZipWorkflow, PUBLISH_PREPARE_STEP_CONFIG, PUBLISH_VERIFY_STEP_CONFIG } =
 	await import('./publishDriveZip');
-const { NonRetryableError } = await import('cloudflare:workflows');
 
 const payload: PublishDriveZipPayload = { jobId: 'job-1', simfileId: 7, userId: 'owner-1' };
 
@@ -68,11 +58,21 @@ type StepCall = {
 };
 
 /**
+ * What `run()` receives when a step's last attempt throws. The runtime hands it over as a
+ * plain Error whose message starts with the original name, so the original class is lost.
+ */
+const acrossStepBoundary = (error: unknown): Error => {
+	const original = error as Error;
+	return new Error(`${original.name}: ${original.message}`);
+};
+
+/**
  * Runs step bodies the way the Workflow runtime does: a body is retried up to
- * `retries.limit` times unless it throws a NonRetryableError, and each attempt
- * receives its 1-based attempt number. A step named in `timedOutSteps` times out
- * before its body runs, so the runtime throws to the Workflow without a result.
- * `thrown` keeps every error a body attempt raised, as the Workflow would store it.
+ * `retries.limit` times, and each attempt receives its 1-based attempt number. When the
+ * retries run out, the error crosses the step boundary as a plain Error (see
+ * `acrossStepBoundary`). A step named in `timedOutSteps` times out before its body runs,
+ * so the runtime throws to the Workflow without a result. `thrown` keeps every error a
+ * body attempt raised, as the Workflow would store it.
  */
 const makeStep = (timedOutSteps: readonly string[] = []) => {
 	const calls: StepCall[] = [];
@@ -97,7 +97,7 @@ const makeStep = (timedOutSteps: readonly string[] = []) => {
 						return await body({ attempt });
 					} catch (error) {
 						thrown.push(error);
-						if (error instanceof NonRetryableError || attempt > limit) throw error;
+						if (attempt > limit) throw acrossStepBoundary(error);
 					}
 				}
 			}
@@ -263,10 +263,12 @@ describe('PublishDriveZipWorkflow failure recording', () => {
 	it('stops without recording when the job no longer holds its row', async () => {
 		prepareMock.mockRejectedValue(new DrivePublicationFailure('JOB_NOT_ACTIVE'));
 
-		const { result } = runWorkflow();
+		const { result, calls } = runWorkflow();
 
 		await expect(result).resolves.toEqual({ status: 'stopped' });
+		expect(calls.map((call) => call.name)).toEqual(['prepare and upload']);
 		expect(prepareMock).toHaveBeenCalledTimes(1);
+		expect(verifyMock).not.toHaveBeenCalled();
 		expect(recordMock).not.toHaveBeenCalled();
 	});
 

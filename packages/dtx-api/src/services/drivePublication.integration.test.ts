@@ -325,6 +325,18 @@ const runJob = async (world: World, ref: DrivePublicationJobRef): Promise<void> 
 	await verifyAndBind(world.deps, ref);
 };
 
+/**
+ * Starts a first publication whose create response is lost: Drive holds the reserved archive
+ * and the job's attempt is saved, so the next attempt plans against that archive.
+ */
+const losePlannedArchive = async (world: World, simfileId: number) => {
+	world.fixture.inject({ method: 'PUT', path: /^\/upload\/session\//, fault: 'lose-response' });
+	const { ref } = await startJob(world, simfileId);
+	expect((await failureOf(prepareAndUpload(world.deps, ref))).code).toBe('DRIVE_UNAVAILABLE');
+	const reserved = (await publicationOf(simfileId))!.archiveFileId!;
+	return { ref, reserved };
+};
+
 /** The failure code a job step throws, or the test fails. */
 const failureOf = async (promise: Promise<unknown>): Promise<DrivePublicationFailure> => {
 	try {
@@ -1072,6 +1084,44 @@ describe('retrying a first archive and republish guards', () => {
 			google_drive_file_id: bound,
 			download_url: driveDownloadUrl(bound)
 		});
+	});
+
+	it('a reserved ZIP deleted before bind fails with ARCHIVE_CONFLICT, so the next start reserves a new ID', async () => {
+		const world = await makeWorld();
+		const simfileId = await seedSong();
+		const first = await startJob(world, simfileId);
+		await prepareAndUpload(world.deps, first.ref);
+		const reserved = (await publicationOf(simfileId))!.archiveFileId!;
+		world.fixture.entries.delete(reserved);
+
+		const failure = await failureOf(verifyAndBind(world.deps, first.ref));
+		expect(failure.code).toBe('ARCHIVE_CONFLICT');
+		await recordDrivePublicationFailure(world.env, first.ref, { code: failure.code });
+
+		const second = await startJob(world, simfileId);
+		await runJob(world, second.ref);
+
+		const published = (await simfileRow(simfileId))!.google_drive_file_id!;
+		expect(published).not.toBe(reserved);
+		expect(await simfileRow(simfileId)).toMatchObject({
+			download_url: driveDownloadUrl(published)
+		});
+	});
+
+	it('a reserved ZIP deleted during packaging fails with ARCHIVE_CONFLICT and no Drive write', async () => {
+		const world = await makeWorld();
+		const simfileId = await seedSong();
+		const { ref, reserved } = await losePlannedArchive(world, simfileId);
+		world.fixture.setBytes(CHART, chartV2);
+		world.container.hooks.afterPackage = async () => {
+			world.fixture.entries.delete(reserved);
+		};
+		const writesBefore = driveWrites(world.fixture).length;
+
+		const failure = await failureOf(prepareAndUpload(world.deps, ref));
+
+		expect(failure.code).toBe('ARCHIVE_CONFLICT');
+		expect(driveWrites(world.fixture)).toHaveLength(writesBefore);
 	});
 });
 

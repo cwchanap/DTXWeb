@@ -46,6 +46,7 @@ export { setFileProvider, getFileProvider } from './services/fileProvider';
 export {
 	editorSession,
 	type ChartLevel,
+	type ChartSaveTarget,
 	type EditorChart,
 	type EditorOpenOptions,
 	type EditorSessionState

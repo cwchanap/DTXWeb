@@ -3,7 +3,7 @@ import store from '../store';
 import { EventBus } from '../game/EventBus';
 import EventType from '../game/EventType';
 import { getFileProvider } from './fileProvider';
-import { DTXFile, type SoundChip } from '../chart/dtx';
+import { DTXFile, SoundChip } from '../chart/dtx';
 import type { SimFile } from '../chart/simFile';
 import type { LaneMeasureNote } from '../chart/note';
 
@@ -27,11 +27,34 @@ export interface EditorOpenOptions {
 	waitForImport?: boolean; // resolve only after the Editor accepts the import; reject if it fails or is superseded
 }
 
+/**
+ * The platform-supplied destination for {@link editorSession.save}. The
+ * session owns the order of the steps; the target only touches platform
+ * files. Desktop implements this over the Tauri write command.
+ */
+export interface ChartSaveTarget {
+	/**
+	 * Copies sounds added in the editor (each carries its picked `file`) into
+	 * the song folder or the `#PATH_WAV` folder. Sounds already copied are
+	 * recognised by content and reused, so a retry never adds duplicates and
+	 * never replaces a different file — a taken name is avoided with a free
+	 * name such as `kick_2.wav`.
+	 *
+	 * Returns only the renames: chip id -> the fileName the copy was written
+	 * under, for every sound that had to be renamed.
+	 */
+	copyAddedSounds(chips: SoundChip[]): Promise<Map<number, string>>;
+	/** Replaces the open chart's file with `text`, written atomically.
+	 * `fileName` is the open level's ChartLevel.fileName. */
+	writeChart(fileName: string, text: string): Promise<void>;
+}
+
 export interface EditorSessionState {
 	levels: ChartLevel[];
 	current: string | null; // id of the open level
 	loading: boolean;
 	ready: boolean; // the Editor scene has drawn the current chart
+	hasUnsavedChanges: boolean; // the open chart has edits not yet saved
 }
 
 interface PendingImport {
@@ -68,6 +91,8 @@ interface ChartSnapshot {
 	soundChips: SoundChip[];
 	editorNotes: Record<string, LaneMeasureNote[]>;
 	measureCount: number;
+	editCount: number;
+	savedEditCount: number;
 }
 
 interface ImportTransaction {
@@ -103,6 +128,17 @@ let sessionChart: SessionChart | null = null;
 // rehydration skips while informal draft edits can still accumulate in the
 // stores.
 let committedChart = false;
+// Unsaved tracking: every user edit bumps the count, a save records the
+// count from when it started, and the chart is unsaved while the two
+// differ — so an edit made during a save keeps the chart unsaved, which a
+// plain flag could not express. Loading and resetting start clean.
+let editCount = 0;
+let savedEditCount = 0;
+// One save runs at a time; a Save pressed during a save queues exactly one
+// follow-up run that picks up the latest edits.
+let saveRunning = false;
+let saveQueued = false;
+let savePromise: Promise<void> = Promise.resolve();
 let pendingImport: PendingImport | null = null;
 // Selected for dispatch: ready:false has been published but NOTE_IMPORT has
 // not been emitted yet. A reset/disconnect (importSeq bump) or a newer
@@ -184,7 +220,8 @@ const publish = () => {
 			editorLoaded &&
 			pendingImport === null &&
 			reservedImport === null &&
-			inFlightImport === null
+			inFlightImport === null,
+		hasUnsavedChanges: editCount !== savedEditCount
 	});
 };
 
@@ -199,7 +236,9 @@ const captureChartSnapshot = (): ChartSnapshot => ({
 	difficulty: get(store.currentDifficulty),
 	soundChips: get(store.currentSoundChip),
 	editorNotes: get(store.editorNotes),
-	measureCount: get(store.measureCount)
+	measureCount: get(store.measureCount),
+	editCount,
+	savedEditCount
 });
 
 const restoreChartSnapshot = (snapshot: ChartSnapshot) => {
@@ -214,6 +253,8 @@ const restoreChartSnapshot = (snapshot: ChartSnapshot) => {
 	store.currentSoundChip.set(snapshot.soundChips);
 	store.editorNotes.set(snapshot.editorNotes);
 	store.measureCount.set(snapshot.measureCount);
+	editCount = snapshot.editCount;
+	savedEditCount = snapshot.savedEditCount;
 };
 
 const stopPreview = () => {
@@ -315,6 +356,10 @@ const reapplyCommittedChart = () => {
 		store.currentDtxFile.set(sessionChart.blank?.dtx?.clone() ?? null);
 		store.currentDifficulty.set(sessionChart.blank?.difficulty ?? null);
 		store.currentSoundChip.set([]);
+		// The re-applied blank is the committed chart: draft edits died with
+		// the previous scene, so the session reads as saved again.
+		editCount = 0;
+		savedEditCount = 0;
 		queueImport({ notes: [], bpmNotes: {}, measureCount: 10 });
 		return;
 	}
@@ -435,6 +480,10 @@ const applyLevel = (
 	// not a consistent rollback target. Anchor to the chart that queued import
 	// itself would have rolled back to — the last chart actually delivered.
 	const rollback = pendingImport?.transaction?.rollback ?? captureChartSnapshot();
+	// The new chart starts clean; the rollback snapshot above keeps the
+	// previous chart's counts so a failed import restores its unsaved state.
+	editCount = 0;
+	savedEditCount = 0;
 	sessionChart = chart;
 	levels = chart.levels;
 	// The id lands before the chips so Preview resolves them against the new
@@ -602,6 +651,8 @@ const reset = (dtx?: DTXFile, difficulty?: string | null): void => {
 		blank: { dtx: dtx?.clone() ?? null, difficulty: difficulty ?? null }
 	};
 	committedChart = true;
+	editCount = 0;
+	savedEditCount = 0;
 	levels = [];
 	current = null;
 	loading = false;
@@ -627,6 +678,134 @@ const setSoundChips = (chips: SoundChip[]): void => {
 	store.currentSoundChip.set(chips);
 };
 
+// Rebases the lookup path onto a renamed file the way SoundTab's changeFile
+// does, so provider lookups keep working after a rename.
+const rebaseChipPath = (chip: SoundChip, oldName: string): void => {
+	if (!chip.path) return;
+	const keepsPrefix =
+		oldName.length === 0 || chip.path.toLowerCase().endsWith(oldName.toLowerCase());
+	if (keepsPrefix) {
+		chip.path =
+			chip.path.slice(0, chip.path.length - oldName.length) + chip.fileName.toLowerCase();
+	}
+};
+
+const copyChip = (chip: SoundChip): SoundChip => {
+	const copy = new SoundChip(
+		chip.label,
+		chip.id,
+		chip.volume,
+		chip.pan,
+		chip.fileName,
+		chip.file
+	);
+	copy.path = chip.path;
+	return copy;
+};
+
+// Array-level copy shields the written text from edits made while the save
+// is in flight; the note objects themselves are not mutated by edits, which
+// replace or remove array entries.
+const copyNotes = (notes: Record<string, LaneMeasureNote[]>): Record<string, LaneMeasureNote[]> =>
+	Object.fromEntries(Object.entries(notes).map(([lane, laneNotes]) => [lane, [...laneNotes]]));
+
+const runSave = async (target: ChartSaveTarget): Promise<void> => {
+	const liveDtx = get(store.currentDtxFile);
+	const level = levels.find((candidate) => candidate.id === current);
+	if (!liveDtx || !level) {
+		throw new Error('No chart is open');
+	}
+	// Writing back would destroy the bytes the reader could not decode, and
+	// the refusal must leave the song folder untouched.
+	if (liveDtx.hasDamagedBytes) {
+		throw new Error(
+			'This chart has unreadable bytes and cannot be saved without losing data. Nothing was written.'
+		);
+	}
+	// The save works on a copy of the fields, notes and sounds taken when it
+	// starts; edits made meanwhile stay live and stay unsaved.
+	const editCountAtStart = editCount;
+	const snapshot = liveDtx.clone();
+	const notes = copyNotes(get(store.editorNotes));
+	const sounds = get(store.currentSoundChip).map(copyChip);
+	const renames: { savedChip: SoundChip; fileName: string }[] = [];
+	for (const [id, fileName] of await target.copyAddedSounds(sounds.filter((chip) => chip.file))) {
+		const chip = sounds.find((candidate) => candidate.id === id);
+		if (!chip || chip.fileName === fileName) continue;
+		const oldName = chip.fileName;
+		chip.fileName = fileName;
+		rebaseChipPath(chip, oldName);
+		renames.push({ savedChip: chip, fileName });
+	}
+	const text = snapshot.toDtxText(notes, { sounds });
+	await target.writeChart(level.fileName, text);
+	// Step 3 uses exactly the text that was written: the level's cached
+	// source is replaced so a later switch or remount restores the saved
+	// version, and the working chart patches that text from now on.
+	const saved = new DTXFile(undefined, level.label);
+	await saved.parseFromText(text);
+	level.dtx = saved;
+	if (get(store.currentDtxFile) === liveDtx) {
+		liveDtx.sourceText = text;
+		liveDtx.lines = [...saved.lines];
+		let liveRenamed = false;
+		for (const { savedChip, fileName } of renames) {
+			const liveChip = get(store.currentSoundChip).find(
+				(candidate) => candidate.id === savedChip.id
+			);
+			// A rename is applied to the live store only if that sound still
+			// carries the file this save copied.
+			if (!liveChip || liveChip.file !== savedChip.file || liveChip.fileName === fileName) {
+				continue;
+			}
+			const oldName = liveChip.fileName;
+			liveChip.fileName = fileName;
+			rebaseChipPath(liveChip, oldName);
+			liveRenamed = true;
+		}
+		if (liveRenamed) store.currentSoundChip.set([...get(store.currentSoundChip)]);
+	}
+	// An edit made during the save bumped the count past editCountAtStart
+	// and keeps the chart unsaved.
+	savedEditCount = editCountAtStart;
+	publish();
+};
+
+const save = (target: ChartSaveTarget): Promise<void> => {
+	if (saveRunning) {
+		saveQueued = true;
+		return savePromise;
+	}
+	saveRunning = true;
+	savePromise = (async () => {
+		let firstError: unknown;
+		try {
+			await runSave(target);
+		} catch (error) {
+			firstError = error;
+		} finally {
+			saveRunning = false;
+		}
+		if (saveQueued) {
+			// The queued Save runs whether this one passed or failed —
+			// retrying is safe — and both callers then see the newest run's
+			// outcome, which is the file's final state.
+			saveQueued = false;
+			await save(target);
+			return;
+		}
+		if (firstError !== undefined) throw firstError;
+	})();
+	return savePromise;
+};
+
+// One call for every user-reported edit: note edits, saved chart fields and
+// sound edits all report through here.
+const markUnsaved = (): void => {
+	editCount++;
+	publish();
+};
+
 // Whether any chart has committed to the stores this browser session —
 // the committed blank from reset() counts. False only before the first
 // commit, where remount rehydration has nothing to re-apply.
@@ -640,6 +819,8 @@ export const editorSession: {
 	reset(dtx?: DTXFile, difficulty?: string | null): void;
 	setSoundChips(chips: SoundChip[]): void;
 	hasCommittedChart(): boolean;
+	markUnsaved(): void;
+	save(target: ChartSaveTarget): Promise<void>;
 } = {
 	state,
 	connect,
@@ -647,5 +828,7 @@ export const editorSession: {
 	switchDifficulty,
 	reset,
 	setSoundChips,
-	hasCommittedChart
+	hasCommittedChart,
+	markUnsaved,
+	save
 };

@@ -1,6 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { get } from 'svelte/store';
-import { editorSession, type ChartLevel, type EditorSessionState } from './editorSession';
+import {
+	editorSession,
+	type ChartLevel,
+	type ChartSaveTarget,
+	type EditorSessionState
+} from './editorSession';
 import { DTXFile, SoundChip } from '../chart/dtx';
 import { LaneMeasureNote } from '../chart/note';
 import { SimFile } from '../chart/simFile';
@@ -830,7 +835,8 @@ describe('editorSession', () => {
 			levels: [],
 			current: null,
 			loading: false,
-			ready: false
+			ready: false,
+			hasUnsavedChanges: false
 		});
 
 		EventBus.emit(EventType.EDITOR_LOADED);
@@ -1960,5 +1966,296 @@ describe('editorSession', () => {
 		// The Preview scene died with the game; a retained true would leave
 		// the next mount's transport claiming a live preview.
 		expect(get(store.isPreviewing)).toBe(false);
+	});
+
+	describe('unsaved state and save', () => {
+		const deferred = () => {
+			let resolve!: () => void;
+			let reject!: (error: Error) => void;
+			const promise = new Promise<void>((res, rej) => {
+				resolve = res;
+				reject = rej;
+			});
+			return { promise, resolve, reject };
+		};
+
+		const makeTarget = (overrides: Partial<ChartSaveTarget> = {}): ChartSaveTarget => ({
+			copyAddedSounds: vi.fn(async () => new Map<number, string>()),
+			writeChart: vi.fn(async () => {}),
+			...overrides
+		});
+
+		// Connects and stands in for the Editor scene's NOTE_IMPORT listener so
+		// imports reach the stores like the real scene's handleNoteImport does.
+		const openChart = async (id: string, extra: string[] = []): Promise<ChartLevel> => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			// The loaded signal before the open makes the import dispatch (and
+			// land in the stores) inside open; the one after acknowledges it.
+			EventBus.emit(EventType.EDITOR_LOADED);
+			const { level } = await parsedLevel(
+				id,
+				chartText(`${id} title`, extra),
+				id.toUpperCase()
+			);
+			await editorSession.open({ levels: [level] });
+			EventBus.emit(EventType.EDITOR_LOADED);
+			return level;
+		};
+
+		it('a loaded chart starts clean and markUnsaved flags it unsaved', async () => {
+			await openChart('bas');
+			expect(state().hasUnsavedChanges).toBe(false);
+
+			editorSession.markUnsaved();
+			expect(state().hasUnsavedChanges).toBe(true);
+		});
+
+		it('reset starts clean', async () => {
+			await openChart('bas');
+			editorSession.markUnsaved();
+			expect(state().hasUnsavedChanges).toBe(true);
+
+			editorSession.reset();
+			expect(state().hasUnsavedChanges).toBe(false);
+		});
+
+		it('save without an open chart rejects', async () => {
+			disconnect = editorSession.connect();
+			editorSession.reset();
+
+			await expect(editorSession.save(makeTarget())).rejects.toThrow('No chart is open');
+		});
+
+		it('save writes the edited fields, notes and sounds, and ends clean', async () => {
+			const level = await openChart('bas', ['#WAV01: kick.wav', '#00011: 01000000']);
+			const target = makeTarget();
+
+			const dtx = get(store.currentDtxFile)!;
+			dtx.title = 'Saved Title';
+			editorSession.markUnsaved();
+
+			await editorSession.save(target);
+
+			expect(target.writeChart).toHaveBeenCalledTimes(1);
+			const [fileName, text] = target.writeChart.mock.calls[0];
+			expect(fileName).toBe(level.fileName);
+			expect(text).toContain('#TITLE: Saved Title');
+			expect(text).toContain('#WAV01: kick.wav');
+			expect(text).toContain('#00011: 01000000');
+			expect(state().hasUnsavedChanges).toBe(false);
+		});
+
+		it('a failed save stays unsaved', async () => {
+			await openChart('bas');
+			editorSession.markUnsaved();
+			const target = makeTarget({
+				writeChart: vi.fn(async () => {
+					throw new Error('disk full');
+				})
+			});
+
+			await expect(editorSession.save(target)).rejects.toThrow('disk full');
+			expect(state().hasUnsavedChanges).toBe(true);
+		});
+
+		it('save refuses charts with damaged bytes and writes nothing', async () => {
+			await openChart('bas');
+			get(store.currentDtxFile)!.hasDamagedBytes = true;
+			editorSession.markUnsaved();
+			const target = makeTarget();
+
+			await expect(editorSession.save(target)).rejects.toThrow(/unreadable|damaged/i);
+			expect(target.copyAddedSounds).not.toHaveBeenCalled();
+			expect(target.writeChart).not.toHaveBeenCalled();
+			expect(state().hasUnsavedChanges).toBe(true);
+		});
+
+		it('save copies added sounds first, writes renamed names and renames the live chip', async () => {
+			await openChart('bas');
+			const addedFile = new File(['kick-bytes'], 'kick.wav');
+			const chip = new SoundChip('Kick', 1, 100, 0, 'kick.wav', addedFile);
+			chip.path = 'kick.wav';
+			store.currentSoundChip.set([chip]);
+			editorSession.markUnsaved();
+
+			const order: string[] = [];
+			const target = makeTarget({
+				copyAddedSounds: vi.fn(async (added: SoundChip[]) => {
+					order.push('copy');
+					expect(added).toHaveLength(1);
+					expect(added[0].file).toBe(addedFile);
+					return new Map([[1, 'kick_2.wav']]);
+				}),
+				writeChart: vi.fn(async () => {
+					order.push('write');
+				})
+			});
+
+			await editorSession.save(target);
+
+			expect(order).toEqual(['copy', 'write']);
+			expect(target.writeChart.mock.calls[0][1]).toContain('#WAV01: kick_2.wav');
+			const live = get(store.currentSoundChip).find((c) => c.id === 1)!;
+			expect(live.fileName).toBe('kick_2.wav');
+			expect(live.path).toBe('kick_2.wav');
+		});
+
+		it('a rename is not applied when the live sound no longer has the copied file', async () => {
+			await openChart('bas');
+			const copiedFile = new File(['copied'], 'kick.wav');
+			const replacedFile = new File(['replaced'], 'mine.wav');
+			const chip = new SoundChip('Kick', 1, 100, 0, 'kick.wav', copiedFile);
+			chip.path = 'kick.wav';
+			store.currentSoundChip.set([chip]);
+			editorSession.markUnsaved();
+
+			let releaseCopy: () => void = () => {};
+			const copyGate = new Promise<void>((resolve) => (releaseCopy = resolve));
+			const target = makeTarget({
+				copyAddedSounds: vi.fn(async () => {
+					// The user swaps the sound's file while the copy is in flight.
+					const live = get(store.currentSoundChip)[0];
+					const swapped = new SoundChip(
+						live.label,
+						live.id,
+						live.volume,
+						live.pan,
+						'mine.wav',
+						replacedFile
+					);
+					swapped.path = 'mine.wav';
+					store.currentSoundChip.set([swapped]);
+					releaseCopy();
+					await copyGate;
+					return new Map([[1, 'kick_2.wav']]);
+				})
+			});
+
+			await editorSession.save(target);
+
+			expect(target.writeChart.mock.calls[0][1]).toContain('#WAV01: kick_2.wav');
+			expect(get(store.currentSoundChip)[0].fileName).toBe('mine.wav');
+			expect(get(store.currentSoundChip)[0].path).toBe('mine.wav');
+		});
+
+		it('an edit made during a save is not in the written text and keeps the chart unsaved', async () => {
+			await openChart('bas');
+			const dtx = get(store.currentDtxFile)!;
+			dtx.title = 'First';
+			editorSession.markUnsaved();
+
+			const heldWrite = deferred();
+			const writes: string[] = [];
+			const target = makeTarget({
+				writeChart: vi.fn(async (_fileName: string, text: string) => {
+					writes.push(text);
+					await heldWrite.promise;
+				})
+			});
+			const saving = editorSession.save(target);
+
+			// The write is held; the user edits meanwhile.
+			dtx.title = 'Second';
+			editorSession.markUnsaved();
+
+			heldWrite.resolve();
+			await saving;
+
+			expect(writes[0]).toContain('#TITLE: First');
+			expect(writes[0]).not.toContain('#TITLE: Second');
+			expect(get(store.currentDtxFile)?.title).toBe('Second');
+			expect(state().hasUnsavedChanges).toBe(true);
+		});
+
+		it('a Save pressed during a save runs once more right after it and the file ends with the newest version', async () => {
+			await openChart('bas');
+			const dtx = get(store.currentDtxFile)!;
+			dtx.title = 'First';
+			editorSession.markUnsaved();
+
+			const heldWrite = deferred();
+			const writes: string[] = [];
+			const target = makeTarget({
+				writeChart: vi.fn(async (_fileName: string, text: string) => {
+					writes.push(text);
+					if (writes.length === 1) await heldWrite.promise;
+				})
+			});
+			const firstSave = editorSession.save(target);
+
+			// A second edit and a second Save while the first write is held.
+			dtx.title = 'Second';
+			editorSession.markUnsaved();
+			const secondSave = editorSession.save(target);
+
+			heldWrite.resolve();
+			await Promise.all([firstSave, secondSave]);
+
+			expect(writes).toHaveLength(2);
+			expect(writes[0]).toContain('#TITLE: First');
+			expect(writes[1]).toContain('#TITLE: Second');
+			expect(get(store.currentDtxFile)?.title).toBe('Second');
+			expect(state().hasUnsavedChanges).toBe(false);
+		});
+
+		it('a failed import restores the earlier unsaved state', async () => {
+			disconnect = editorSession.connect();
+			let importCount = 0;
+			EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+				importCount++;
+				if (importCount === 1) {
+					applyImportToStores(
+						args[0] as LaneMeasureNote[],
+						args[1],
+						args[2] as number | undefined
+					);
+					return;
+				}
+				EventBus.emit(EventType.NOTE_IMPORT_ERROR, 'import failed');
+			});
+			EventBus.emit(EventType.EDITOR_LOADED);
+			const { level: first } = await parsedLevel('one', chartText('One'));
+			await editorSession.open({ levels: [first] });
+			EventBus.emit(EventType.EDITOR_LOADED);
+
+			// The user edits the first chart.
+			const editedDtx = get(store.currentDtxFile)!;
+			editedDtx.title = 'Edited One';
+			editorSession.markUnsaved();
+			expect(state().hasUnsavedChanges).toBe(true);
+
+			// A replacement import fails; the earlier chart returns with its state.
+			const { level: second } = await parsedLevel('two', chartText('Two'));
+			await editorSession.open({ levels: [second] });
+
+			// The chart the user was editing is restored — MainTab edits its
+			// instance in place, so the rollback returns that same instance —
+			// together with the unsaved counts captured before the failed open.
+			expect(get(store.currentDtxFile)).toBe(editedDtx);
+			expect(get(store.currentDtxFile)?.title).toBe('Edited One');
+			expect(state().hasUnsavedChanges).toBe(true);
+		});
+
+		it('switching difficulty and back gives the saved version', async () => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			const { level: one } = await parsedLevel('one', chartText('Original'), 'ONE');
+			const { level: two } = await parsedLevel('two', chartText('Two'), 'TWO');
+			await editorSession.open({ levels: [one, two] });
+
+			get(store.currentDtxFile)!.title = 'Saved Title';
+			editorSession.markUnsaved();
+			await editorSession.save(makeTarget());
+
+			await editorSession.switchDifficulty('two');
+			expect(get(store.currentDtxFile)?.title).toBe('Two');
+
+			await editorSession.switchDifficulty('one');
+			expect(get(store.currentDtxFile)?.title).toBe('Saved Title');
+			expect(state().hasUnsavedChanges).toBe(false);
+			// The cached level source was refreshed from exactly the saved text.
+			expect(one.dtx?.title).toBe('Saved Title');
+		});
 	});
 });

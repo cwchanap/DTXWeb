@@ -1,6 +1,11 @@
 import { LaneMeasureNote } from './note';
 import { readChartText, encodeChartText } from './encoding-utils';
-import { containedPathWavDirectory, parseDtxDirective, parseDtxPathWav } from './dtxReferences';
+import {
+	containedPathWavDirectory,
+	parseDtxDirective,
+	parseDtxPathWav,
+	parseNoteLineHeader
+} from './dtxReferences';
 import { patchChartText } from './dtxWriter';
 
 /**
@@ -295,35 +300,20 @@ export class DTXFile {
 	}
 
 	parseNotes(): LaneMeasureNote[] {
-		const noteLines = this.lines.filter((line) => /^#\d+/.test(line));
-		if (noteLines.length > 0) {
-			const notes = noteLines.flatMap((line) => {
-				// Split on the first colon and trim, tolerating both `: ` (standard
-				// DTX) and `:` (no space, e.g. `#NNN02:0.5`). The strict `': '`
-				// split left `pattern` undefined for the no-space form, crashing
-				// LaneMeasureNote.parseFromPattern().
-				const colonIndex = line.indexOf(':');
-				// Skip malformed note lines without a colon, matching the guard
-				// used by parseBPMChanges and parseMeasureLengths. Without this,
-				// `line.slice(0, -1)` drops the last header char and
-				// `line.slice(0)` returns the whole line as the pattern, building
-				// a LaneMeasureNote from garbage.
-				if (colonIndex === -1) return [];
-				const header = line.slice(0, colonIndex);
-				// A trailing `;comment` names the sound, not a run of hits:
-				// `0001 ;snare` is one hit, so the comment is dropped before the
-				// pattern is read.
-				const pattern = parseDtxDirective(line).value;
-				const measure = parseInt(header.slice(1, 4));
-				const laneID = header.slice(4, 6);
-				const parsedNotes = LaneMeasureNote.parseFromPattern(pattern);
-				return [new LaneMeasureNote(measure, laneID, parsedNotes)];
-			});
-			return notes;
-		} else {
-			console.log('No note line found.');
-			return [];
-		}
+		// Recognition and header parsing go through the shared note-line helper,
+		// so the writer manages exactly what this method parses.
+		const notes = this.lines.flatMap((line) => {
+			const header = parseNoteLineHeader(line);
+			if (!header) return [];
+			// A trailing `;comment` names the sound, not a run of hits:
+			// `0001 ;snare` is one hit, so the comment is dropped before the
+			// pattern is read.
+			const pattern = parseDtxDirective(line).value;
+			const parsedNotes = LaneMeasureNote.parseFromPattern(pattern);
+			return [new LaneMeasureNote(header.measure, header.laneID, parsedNotes)];
+		});
+		if (notes.length === 0) console.log('No note line found.');
+		return notes;
 	}
 
 	/**

@@ -1,6 +1,7 @@
-import { parseDtxDirective } from './dtxReferences';
+import { parseDtxDirective, parseNoteLineHeader } from './dtxReferences';
 import { LaneMeasureNote } from './note';
 import { isSameCellOffset } from '../utils/position';
+import { EDITOR_LANE_IDS } from '../game/interface';
 import type { DTXFile, SoundChip } from './dtx';
 
 /**
@@ -11,27 +12,11 @@ import type { DTXFile, SoundChip } from './dtx';
  * definitions, line endings and the final newline all survive a save.
  */
 
-/** The lanes the editor shows and can rewrite: BGM, the drum lanes, BPM (08). */
-const EDITOR_LANES = new Set([
-	'01',
-	'08',
-	'11',
-	'12',
-	'13',
-	'14',
-	'15',
-	'16',
-	'17',
-	'18',
-	'19',
-	'1A',
-	'1B',
-	'1C'
-]);
+/** The lanes the editor shows and can rewrite: BGM, the drum lanes, BPM (08).
+ * One source of truth with the scene: EDITOR_LANE_IDS are the ids of
+ * BaseGame.laneConfigs (proved equal in BaseGame.test.ts). */
+const EDITOR_LANES = new Set<string>(EDITOR_LANE_IDS);
 
-// Lane letters match case-insensitively, as the reader does: `#0011a` is
-// lane 1A and must be patched in place, not duplicated.
-const NOTE_HEADER = /^#(\d{3})([0-9A-Za-z]{2})$/;
 const SOUND_COMMAND = /^(WAV|VOLUME|WAVVOL|PAN|WAVPAN)([0-9A-Z]{2})$/;
 /** Everything before a directive's value: `#TITLE: `, `#WAV01  `, `#BPM:`. */
 const VALUE_PREFIX = /^\s*#[^\s:;]*(?:\s*:|\s)?/;
@@ -225,7 +210,10 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 	for (const [id, idxs] of wavLineIndexes) {
 		const chips = chipsById.get(id) ?? [];
 		idxs.forEach((idx, i) => {
-			const chip = chips[i] ?? chips[chips.length - 1];
+			// No chip at this position: the store does not hold this
+			// definition, so the line stays exactly as it is.
+			const chip = chips[i];
+			if (!chip) return;
 			const nameEdited = directives[idx].value !== chip.fileName;
 			const labelEdited = directives[idx].comment !== chip.label;
 			if (!nameEdited && !labelEdited) return;
@@ -291,15 +279,16 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 	const sourceGroups = new Map<string, number[]>();
 	let lastNoteLine = -1;
 	lines.forEach((line, idx) => {
-		const colon = line.text.indexOf(':');
-		if (colon === -1) return;
-		const match = NOTE_HEADER.exec(line.text.slice(0, colon).trim());
-		if (!match) return;
-		const lane = match[2].toUpperCase();
+		// Same recognition as the reader (parseNotes): a note line starts at
+		// `#` with no trim, so anything else — e.g. a whitespace-led line —
+		// stays in place as "everything else".
+		const parsed = parseNoteLineHeader(line.text);
+		if (!parsed) return;
+		const lane = parsed.laneID.toUpperCase();
 		if (!EDITOR_LANES.has(lane)) return;
 		lastNoteLine = Math.max(lastNoteLine, idx);
 		if (!notesSupplied) return;
-		const key = `${parseInt(match[1], 10)}:${lane}`;
+		const key = `${parsed.measure}:${lane}`;
 		const group = sourceGroups.get(key) ?? [];
 		group.push(idx);
 		sourceGroups.set(key, group);
@@ -394,6 +383,10 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 	// --- Assemble: edits and deletions in place, inserts after their anchor
 	// (a deleted anchor still delivers its inserts). ---
 	const out: string[] = [...prefixLines];
+	// The source's final-newline state survives removal too: when it ends
+	// without a terminator and its trailing lines were deleted, the previous
+	// line's terminator must not become the output's final newline.
+	const sourceUnterminated = lines.length > 0 && lines[lines.length - 1].eol === '';
 	for (let i = 0; i < lines.length; i++) {
 		const inserted = insertsAfter.get(i);
 		// The source's last line may have no terminator: separate it from the
@@ -410,5 +403,9 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 			out.push(...inserted);
 		}
 	}
-	return out.join('');
+	let result = out.join('');
+	if (sourceUnterminated) {
+		result = result.replace(/\r\n$/, '').replace(/\r$/, '').replace(/\n$/, '');
+	}
+	return result;
 };

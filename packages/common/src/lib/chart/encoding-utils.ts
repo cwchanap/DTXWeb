@@ -201,6 +201,87 @@ export function decodeArrayBufferWithBomDetection(
 }
 
 /**
+ * The single chart reader every `.dtx` source goes through: byte order mark
+ * first, then strict UTF-8/UTF-16, then strict Shift-JIS (all via
+ * {@link decodeChartText}). Damaged bytes that no strict encoding can read
+ * fall back to a tolerant Shift-JIS decode so the chart still opens, and
+ * `damaged` reports that case — writing the chart back would destroy the
+ * bytes it could not read.
+ */
+export function readChartText(buffer: ArrayBuffer): { text: string; damaged: boolean } {
+	const strict = decodeChartText(buffer);
+	if (strict !== null) return { text: strict, damaged: false };
+	return { text: new TextDecoder('shift-jis').decode(buffer), damaged: true };
+}
+
+/**
+ * Shift-JIS byte sequences keyed by character, built once by decoding every
+ * valid byte sequence with the platform's own Shift-JIS decoder. Browsers can
+ * decode Shift-JIS but not encode it, and this avoids a dependency. Where a
+ * character has several byte sequences the first (lowest) one wins; lead
+ * bytes ED and EE are skipped so the web Encoding Standard's form is picked
+ * for the ~370 characters with two valid forms (e.g. 髙, ⅰ).
+ */
+let shiftJisEncodeMap: Map<string, number[]> | null = null;
+
+const getShiftJisEncodeMap = (): Map<string, number[]> => {
+	if (shiftJisEncodeMap) return shiftJisEncodeMap;
+
+	const decoder = new TextDecoder('shift-jis');
+	const map = new Map<string, number[]>();
+	const add = (bytes: number[]) => {
+		const chars = Array.from(decoder.decode(new Uint8Array(bytes)));
+		if (chars.length !== 1 || chars[0] === '\uFFFD' || map.has(chars[0])) {
+			return;
+		}
+		map.set(chars[0], bytes);
+	};
+
+	for (let byte = 0x00; byte <= 0x7f; byte++) add([byte]);
+	for (let byte = 0xa1; byte <= 0xdf; byte++) add([byte]);
+	for (let lead = 0x81; lead <= 0xfc; lead++) {
+		if ((lead > 0x9f && lead < 0xe0) || lead === 0xed || lead === 0xee) continue;
+		for (let trail = 0x40; trail <= 0xfc; trail++) {
+			if (trail === 0x7f) continue;
+			add([lead, trail]);
+		}
+	}
+
+	shiftJisEncodeMap = map;
+	return map;
+};
+
+/**
+ * Encode chart text for writing (ZIP entry, desktop Save, MIDI to DTX).
+ * Text is written as Shift-JIS bytes; characters Shift-JIS cannot represent
+ * fall back to UTF-8 with a BOM rather than being silently replaced. The
+ * Shift-JIS output is read back through the shared reader first: a few short
+ * Shift-JIS texts are also valid UTF-8 (`ﾂｱ` has the same bytes as `±`), and
+ * such text is written as UTF-8 with a BOM so it reads back unchanged.
+ * Empty charts stay zero-byte.
+ */
+export function encodeChartText(content: string): string | Uint8Array {
+	if (content.length === 0) {
+		return content;
+	}
+
+	const text = content.startsWith('\uFEFF') ? content.slice(1) : content;
+	const encodeMap = getShiftJisEncodeMap();
+	const bytes: number[] = [];
+	for (const char of text) {
+		const encoded = encodeMap.get(char);
+		if (!encoded) {
+			return `\uFEFF${text}`;
+		}
+		bytes.push(...encoded);
+	}
+
+	const shiftJisBytes = new Uint8Array(bytes);
+	const readBack = readChartText(shiftJisBytes.buffer);
+	return readBack.text === text ? shiftJisBytes : `\uFEFF${text}`;
+}
+
+/**
  * Decodes chart or SET.def bytes for server-side matching. A byte-order mark
  * is authoritative: malformed bytes after one return null rather than being
  * reinterpreted. Without a mark, strict UTF-16/UTF-8 detection runs first

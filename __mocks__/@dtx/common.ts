@@ -2,6 +2,10 @@ import { vi } from 'vitest';
 import { writable } from 'svelte/store';
 import type { EditorSessionState } from '../../packages/common/src/lib/services/editorSession';
 
+// The chart reader/encoder are pure byte-level helpers with no DOM or UI
+// dependencies, so the real implementations back the mock.
+export { readChartText, encodeChartText } from '@dtx/common/encoding';
+
 // Mock the core classes and functions
 export class SimFile {
 	constructor() {}

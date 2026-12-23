@@ -116,7 +116,7 @@ vi.mock('@dtx/common', () => ({
 		parseFromRemoteURLWithMetadata: vi.fn().mockResolvedValue(mockSimfile),
 		parseFromRemoteURL: vi.fn().mockResolvedValue(mockSimfile)
 	},
-	decodeFileWithEncodingDetection: vi.fn(),
+	readChartText: vi.fn(() => ({ text: '#TITLE:T', damaged: false })),
 	editorSession: editorSessionMock
 }));
 
@@ -642,13 +642,9 @@ describe('Editor Page – chart intent sequencing', () => {
 			simfileID: 'pending-sim',
 			metadata: { title: 'Song', levels: {} }
 		};
-		const { decodeFileWithEncodingDetection, DTXFile } = await import('@dtx/common');
-		vi.mocked(decodeFileWithEncodingDetection).mockResolvedValueOnce({
-			content: '#TITLE:Imported',
-			encoding: 'utf-8'
-		} as never);
+		const { readChartText, DTXFile } = await import('@dtx/common');
+		vi.mocked(readChartText).mockReturnValueOnce({ text: '#TITLE:Imported', damaged: false });
 		const mockDtxInstance = {
-			detectedEncoding: '',
 			parseFromText: vi.fn().mockResolvedValue(undefined)
 		};
 		// The remote path never constructs a DTXFile; only the import does.
@@ -728,12 +724,14 @@ describe('Editor Page – chart intent sequencing', () => {
 			onchange: null as ((e: Event) => void) | null,
 			click: vi.fn()
 		};
-		const { decodeFileWithEncodingDetection } = await import('@dtx/common');
-		let resolveDecode!: (value: unknown) => void;
-		vi.mocked(decodeFileWithEncodingDetection).mockReturnValueOnce(
-			new Promise<never>((resolve) => {
-				resolveDecode = resolve as (value: unknown) => void;
-			})
+		// The shared reader is synchronous, so the import's pending point is the
+		// file read that precedes it.
+		let resolveBytes!: (value: ArrayBuffer) => void;
+		vi.spyOn(File.prototype, 'arrayBuffer').mockImplementation(
+			() =>
+				new Promise<ArrayBuffer>((resolve) => {
+					resolveBytes = resolve;
+				})
 		);
 
 		const { unmount } = render(EditorPage, { props: { data: defaultData } });
@@ -747,7 +745,7 @@ describe('Editor Page – chart intent sequencing', () => {
 		const importPromise = (mockInput.onchange as (e: Event) => Promise<void>)(mockEvent);
 
 		unmount();
-		resolveDecode({ content: '#TITLE:T', encoding: 'utf-8' });
+		resolveBytes(new ArrayBuffer(0));
 		await importPromise;
 		await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -813,29 +811,17 @@ describe('Editor Page – chart intent sequencing', () => {
 			onchange: null as ((e: Event) => void) | null,
 			click: vi.fn()
 		};
-		const { decodeFileWithEncodingDetection, DTXFile } = await import('@dtx/common');
-		let resolveDecode!: (value: unknown) => void;
-		vi.mocked(decodeFileWithEncodingDetection).mockReturnValueOnce(
-			new Promise<never>((resolve) => {
-				resolveDecode = resolve as (value: unknown) => void;
-			})
+		// The shared reader is synchronous, so the import's pending point is the
+		// file read that precedes it. The mount's reset only constructs a
+		// DTXFile when the session has no committed chart, so construction
+		// order varies; the factory's parseable default covers either order.
+		let resolveBytes!: (value: ArrayBuffer) => void;
+		vi.spyOn(File.prototype, 'arrayBuffer').mockImplementation(
+			() =>
+				new Promise<ArrayBuffer>((resolve) => {
+					resolveBytes = resolve;
+				})
 		);
-		// Give the import a parseable DTXFile so it reaches editorSession.open
-		// when the staleness guard fails to drop it. The mount's new-file
-		// reset constructs one DTXFile first, so the parseable instance must
-		// be the second construction.
-		const mockDtxInstance = {
-			detectedEncoding: '',
-			parseFromText: vi.fn().mockResolvedValue(undefined)
-		};
-		vi.mocked(DTXFile)
-			.mockImplementationOnce(function () {
-				// ponytail: vitest 4+ constructable-mock rule - new DTXFile()
-				return {} as never;
-			})
-			.mockImplementationOnce(function () {
-				return mockDtxInstance as never;
-			});
 
 		render(EditorPage, { props: { data: defaultData } });
 		vi.spyOn(document, 'createElement').mockReturnValueOnce(
@@ -847,7 +833,7 @@ describe('Editor Page – chart intent sequencing', () => {
 		const mockEvent = { target: { files: [mockFile] } } as unknown as Event;
 		const importPromise = (mockInput.onchange as (e: Event) => Promise<void>)(mockEvent);
 
-		// A workspace DTX switch begins while the decode is in flight.
+		// A workspace DTX switch begins while the import is in flight.
 		sessionStateStore.set({
 			levels: [],
 			current: null,
@@ -855,7 +841,7 @@ describe('Editor Page – chart intent sequencing', () => {
 			ready: false
 		});
 
-		resolveDecode({ content: '#TITLE:T', encoding: 'utf-8' });
+		resolveBytes(new ArrayBuffer(0));
 		await importPromise;
 		await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -1152,26 +1138,15 @@ describe('Editor Page – DifficultyModal', () => {
 			onchange: null as ((e: Event) => void) | null,
 			click: vi.fn()
 		};
-		const { decodeFileWithEncodingDetection, DTXFile } = await import('@dtx/common');
-		let resolveDecode!: (value: unknown) => void;
-		vi.mocked(decodeFileWithEncodingDetection).mockReturnValueOnce(
-			new Promise<never>((resolve) => {
-				resolveDecode = resolve as (value: unknown) => void;
-			})
+		// The shared reader is synchronous, so the import's pending point is the
+		// file read that precedes it.
+		let resolveBytes!: (value: ArrayBuffer) => void;
+		vi.spyOn(File.prototype, 'arrayBuffer').mockImplementation(
+			() =>
+				new Promise<ArrayBuffer>((resolve) => {
+					resolveBytes = resolve;
+				})
 		);
-		const mockDtxInstance = {
-			detectedEncoding: '',
-			parseFromText: vi.fn().mockResolvedValue(undefined)
-		};
-		// The mount's new-file reset constructs the first DTXFile; the import
-		// constructs the second one.
-		vi.mocked(DTXFile)
-			.mockImplementationOnce(function () {
-				return {} as never;
-			})
-			.mockImplementationOnce(function () {
-				return mockDtxInstance as never;
-			});
 
 		render(EditorPage, { props: { data: defaultData } });
 		vi.spyOn(document, 'createElement').mockReturnValueOnce(
@@ -1196,7 +1171,7 @@ describe('Editor Page – DifficultyModal', () => {
 		}>(vi.mocked(DifficultyModalModule));
 		const switchPromise = diffProps!.onSwitchLevel(25);
 
-		resolveDecode({ content: '#TITLE:T', encoding: 'utf-8' });
+		resolveBytes(new ArrayBuffer(0));
 		await importPromise;
 		await switchPromise;
 		await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1646,8 +1621,8 @@ describe('Editor Page – handleFileImport callback', () => {
 		const mockEvent = { target: { files: {} } } as unknown as Event;
 		await (mockInput.onchange as (e: Event) => Promise<void>)(mockEvent);
 
-		const { decodeFileWithEncodingDetection } = await import('@dtx/common');
-		expect(vi.mocked(decodeFileWithEncodingDetection)).not.toHaveBeenCalled();
+		const { readChartText } = await import('@dtx/common');
+		expect(vi.mocked(readChartText)).not.toHaveBeenCalled();
 	});
 
 	it('processes imported DTX file through editorSession.open', async () => {
@@ -1658,14 +1633,13 @@ describe('Editor Page – handleFileImport callback', () => {
 			click: vi.fn()
 		};
 
-		const { decodeFileWithEncodingDetection, DTXFile } = await import('@dtx/common');
-		vi.mocked(decodeFileWithEncodingDetection).mockResolvedValue({
-			content: '#TITLE:Test\n#BPM:120',
-			encoding: 'utf-8'
-		} as never);
+		const { readChartText, DTXFile } = await import('@dtx/common');
+		vi.mocked(readChartText).mockReturnValueOnce({
+			text: '#TITLE:Test\n#BPM:120',
+			damaged: false
+		});
 
 		const mockDtxInstance = {
-			detectedEncoding: '',
 			parseFromText: vi.fn().mockResolvedValue(undefined),
 			parseNotes: vi.fn().mockReturnValue([]),
 			parseBPMChanges: vi.fn().mockReturnValue({}),
@@ -1696,12 +1670,7 @@ describe('Editor Page – handleFileImport callback', () => {
 		const mockEvent = { target: { files: [mockFile] } } as unknown as Event;
 		await (mockInput.onchange as (e: Event) => Promise<void>)(mockEvent);
 
-		expect(vi.mocked(decodeFileWithEncodingDetection)).toHaveBeenCalledWith(
-			mockFile,
-			expect.any(Function),
-			expect.any(Array),
-			expect.any(String)
-		);
+		expect(vi.mocked(readChartText)).toHaveBeenCalledWith(await mockFile.arrayBuffer());
 		await vi.waitFor(() => {
 			expect(editorSession.open).toHaveBeenCalledWith({
 				levels: [
@@ -1716,7 +1685,7 @@ describe('Editor Page – handleFileImport callback', () => {
 		});
 	});
 
-	it('shows import error modal when DTX file decoding fails', async () => {
+	it('shows import error modal when DTX file reading fails', async () => {
 		const mockInput = {
 			type: '',
 			accept: '',
@@ -1724,8 +1693,10 @@ describe('Editor Page – handleFileImport callback', () => {
 			click: vi.fn()
 		};
 
-		const { decodeFileWithEncodingDetection } = await import('@dtx/common');
-		vi.mocked(decodeFileWithEncodingDetection).mockRejectedValue(new Error('Decode failed'));
+		const { readChartText } = await import('@dtx/common');
+		vi.mocked(readChartText).mockImplementationOnce(() => {
+			throw new Error('Decode failed');
+		});
 
 		render(EditorPage, { props: { data: defaultData } });
 		const navProps = getLastMockProps<Record<string, () => void>>(
@@ -1744,7 +1715,7 @@ describe('Editor Page – handleFileImport callback', () => {
 			(mockInput.onchange as (e: Event) => Promise<void>)(mockEvent)
 		).resolves.toBeUndefined();
 
-		expect(vi.mocked(decodeFileWithEncodingDetection)).toHaveBeenCalled();
+		expect(vi.mocked(readChartText)).toHaveBeenCalled();
 		// error path: no chart was opened
 		expect(editorSession.open).not.toHaveBeenCalled();
 	});

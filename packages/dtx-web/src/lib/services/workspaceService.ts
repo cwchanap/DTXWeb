@@ -1,4 +1,4 @@
-import { DTXFile, SimFile, decodeFileWithEncodingDetection } from '@dtx/common';
+import { DTXFile, SimFile, readChartText } from '@dtx/common';
 import { SoundLibrary } from './soundLibrary';
 import { resolveChipPath, toWorkspacePath, workspacePathKey } from './workspacePaths';
 
@@ -59,31 +59,13 @@ export class WorkspaceService {
 			const relativePath = toWorkspacePath(file.webkitRelativePath, file.name);
 
 			if (fileName.endsWith('.dtx')) {
-				// Handle DTX files with proper encoding detection
-				const validateDtxContent = (content: string): boolean => {
-					return (
-						content.includes('#TITLE:') ||
-						content.includes('#ARTIST:') ||
-						content.includes('#BPM:') ||
-						content.includes('#WAV') ||
-						content.length > 0
-					);
-				};
-
-				// A UTF-8 BOM is an explicit declaration (written by workspace export).
-				// Honor it before detection, since Shift-JIS decoding accepts any bytes
-				// and would otherwise garble UTF-8 Japanese text.
-				const hasUtf8Bom = await WorkspaceService.hasUtf8Bom(file);
-				const result = await decodeFileWithEncodingDetection(
-					file,
-					validateDtxContent,
-					hasUtf8Bom ? ['utf-8'] : ['shift-jis', 'utf-8', 'utf-16le', 'utf-16be'], // DTX files typically use shift-jis first
-					hasUtf8Bom ? 'utf-8' : 'shift-jis' // DTX fallback is shift-jis
-				);
+				// Decode through the shared chart reader (BOM, strict UTF-8,
+				// Shift-JIS, tolerant on damaged bytes).
+				const { text } = readChartText(await file.arrayBuffer());
 
 				dtxFiles.push({
 					name: file.name,
-					content: result.content,
+					content: text,
 					path: relativePath
 				});
 			} else if (this.isAudioFile(file)) {
@@ -487,75 +469,6 @@ export class WorkspaceService {
 		}
 
 		return uniqueName;
-	}
-
-	/**
-	 * Whether the file starts with a UTF-8 byte order mark (EF BB BF)
-	 */
-	private static async hasUtf8Bom(file: File): Promise<boolean> {
-		const head = new Uint8Array(await file.slice(0, 3).arrayBuffer());
-		return head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf;
-	}
-
-	/**
-	 * Shift-JIS byte sequences keyed by character, built once by decoding every
-	 * valid byte sequence with the platform's own Shift-JIS decoder. Browsers can
-	 * decode Shift-JIS but not encode it, and this avoids a dependency. Where a
-	 * character has several byte sequences the first (lowest) one wins.
-	 */
-	private static shiftJisEncodeMap: Map<string, number[]> | null = null;
-
-	private static getShiftJisEncodeMap(): Map<string, number[]> {
-		if (WorkspaceService.shiftJisEncodeMap) {
-			return WorkspaceService.shiftJisEncodeMap;
-		}
-
-		const decoder = new TextDecoder('shift-jis');
-		const map = new Map<string, number[]>();
-		const add = (bytes: number[]) => {
-			const chars = Array.from(decoder.decode(new Uint8Array(bytes)));
-			if (chars.length !== 1 || chars[0] === '\uFFFD' || map.has(chars[0])) {
-				return;
-			}
-			map.set(chars[0], bytes);
-		};
-
-		for (let byte = 0x00; byte <= 0x7f; byte++) add([byte]);
-		for (let byte = 0xa1; byte <= 0xdf; byte++) add([byte]);
-		for (let lead = 0x81; lead <= 0xfc; lead++) {
-			if (lead > 0x9f && lead < 0xe0) continue;
-			for (let trail = 0x40; trail <= 0xfc; trail++) {
-				if (trail === 0x7f) continue;
-				add([lead, trail]);
-			}
-		}
-
-		WorkspaceService.shiftJisEncodeMap = map;
-		return map;
-	}
-
-	/**
-	 * Encode stored DTX text for a ZIP entry. DTXmania reads charts as Shift-JIS,
-	 * so text is written as Shift-JIS bytes. Text containing characters Shift-JIS
-	 * cannot represent falls back to UTF-8 with a BOM, which import detects, rather
-	 * than silently replacing characters. Empty charts stay zero-byte.
-	 */
-	static toExportContent(content: string): string | Uint8Array {
-		if (content.length === 0) {
-			return content;
-		}
-
-		const text = content.startsWith('\uFEFF') ? content.slice(1) : content;
-		const encodeMap = WorkspaceService.getShiftJisEncodeMap();
-		const bytes: number[] = [];
-		for (const char of text) {
-			const encoded = encodeMap.get(char);
-			if (!encoded) {
-				return `\uFEFF${text}`;
-			}
-			bytes.push(...encoded);
-		}
-		return new Uint8Array(bytes);
 	}
 
 	/**

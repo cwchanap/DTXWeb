@@ -1,9 +1,28 @@
 import { describe, it, expect } from 'vitest';
 import {
 	containedPathWavDirectory,
+	parseDtxDirective,
 	parseDtxFileReferences,
 	parseDtxPathWav
 } from './dtxReferences';
+
+describe('parseDtxDirective', () => {
+	it('returns the comment text after the semicolon', () => {
+		expect(parseDtxDirective('#WAV01: bd.ogg ;Bass drum')).toEqual({
+			command: 'WAV01',
+			value: 'bd.ogg',
+			comment: 'Bass drum'
+		});
+	});
+
+	it('returns an empty comment when the line has none', () => {
+		expect(parseDtxDirective('#TITLE: Song')).toEqual({
+			command: 'TITLE',
+			value: 'Song',
+			comment: ''
+		});
+	});
+});
 
 describe('parseDtxPathWav', () => {
 	it.each([

@@ -6,7 +6,9 @@ export {
 	decodeFileWithEncodingDetection,
 	decodeFileWithSpecificEncoding,
 	decodeArrayBufferWithBomDetection,
-	decodeChartText
+	decodeChartText,
+	readChartText,
+	encodeChartText
 } from './chart/encoding-utils';
 export {
 	parseSetDef,

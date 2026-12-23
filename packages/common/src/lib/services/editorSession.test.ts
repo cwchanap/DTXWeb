@@ -289,6 +289,9 @@ describe('editorSession', () => {
 		// Without a sampleDir the path stays what parseSoundChips set: the
 		// lowercase lookup key.
 		expect(chips[0]?.path).toBe('kick.wav');
+
+		// Export writes the authored spelling, not the lowercase lookup path.
+		expect(get(store.currentDtxFile)?.toDtxText()).toContain('#WAV01: Kick.WAV');
 	});
 
 	it('does not publish a failed first open, but can reopen it at a selected level', async () => {

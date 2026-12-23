@@ -378,6 +378,23 @@ describe('DTXFile', () => {
 			expect(soundChips[0].fileName).toBe(expected);
 		});
 
+		it('reads the sound file after a space that follows the command (#WAV01 kick.wav)', () => {
+			dtxFile.lines = ['#WAV01 kick.wav'];
+
+			const soundChips = dtxFile.parseSoundChips();
+
+			expect(soundChips[0].id).toBe(1);
+			expect(soundChips[0].fileName).toBe('kick.wav');
+		});
+
+		it('ends the sound file name at a semicolon comment (DTXMania reads it so)', () => {
+			dtxFile.lines = ['#WAV01: bd.ogg\t;Bass drum'];
+
+			const soundChips = dtxFile.parseSoundChips();
+
+			expect(soundChips[0].fileName).toBe('bd.ogg');
+		});
+
 		it('tolerates no-space colon form for VOLUME and POSITION', () => {
 			dtxFile.lines = ['#WAV01:kick.wav', '#VOLUME01:80', '#POSITION01:50'];
 

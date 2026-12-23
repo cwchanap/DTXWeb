@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
 	checkSourceAncestry,
+	listDriveTree,
 	getDriveFolder,
 	isPubliclyReadable,
 	listAllDriveChildFolders,
@@ -599,5 +600,263 @@ describe('checkSourceAncestry', () => {
 				checkSourceAncestry('token', sourceId, 'root', drive)
 			).resolves.toMatchObject({ value: { valid: false } });
 		}
+	});
+});
+
+describe('listDriveTree', () => {
+	const FOLDER = 'application/vnd.google-apps.folder';
+	const SHORTCUT = 'application/vnd.google-apps.shortcut';
+	const binary = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
+		id,
+		name,
+		mimeType: 'audio/wav',
+		size: '1024',
+		md5Checksum: `md5-${id}`,
+		version: '7',
+		modifiedTime: '2026-12-01T00:00:00.000Z',
+		...extra
+	});
+
+	/** Serves children per folder id, paginating when a page token is given. */
+	const serveTree = (
+		children: Record<string, { files: object[]; nextPageToken?: string }[]>,
+		seen: string[] = []
+	): DriveFetch => {
+		return async (input) => {
+			const url = new URL(input);
+			const q = url.searchParams.get('q') ?? '';
+			const folderId = /'([^']+)' in parents/.exec(q)?.[1] ?? '';
+			seen.push(folderId);
+			const pages = children[folderId] ?? [{ files: [] }];
+			const pageIndex = url.searchParams.get('pageToken')
+				? Number(url.searchParams.get('pageToken'))
+				: 0;
+			return Response.json(pages[pageIndex] ?? { files: [] });
+		};
+	};
+
+	it('lists nested folders and files with parent, size, MD5, version and modified time', async () => {
+		const fetchImpl = serveTree({
+			root: [
+				{
+					files: [
+						{ id: 'sub', name: 'Song', mimeType: FOLDER },
+						binary('kick', 'kick.wav')
+					]
+				}
+			],
+			sub: [{ files: [binary('bass', 'bass.ogg', { size: '2048' })] }]
+		});
+
+		const result = await listDriveTree('token', 'root', fetchImpl);
+
+		expect(result).toEqual({
+			kind: 'ok',
+			value: [
+				{
+					id: 'sub',
+					name: 'Song',
+					mimeType: FOLDER,
+					parentId: 'root',
+					path: ['Song'],
+					size: null,
+					md5: null,
+					version: null,
+					modifiedTime: null
+				},
+				{
+					id: 'kick',
+					name: 'kick.wav',
+					mimeType: 'audio/wav',
+					parentId: 'root',
+					path: ['kick.wav'],
+					size: 1024,
+					md5: 'md5-kick',
+					version: '7',
+					modifiedTime: '2026-12-01T00:00:00.000Z'
+				},
+				{
+					id: 'bass',
+					name: 'bass.ogg',
+					mimeType: 'audio/wav',
+					parentId: 'sub',
+					path: ['Song', 'bass.ogg'],
+					size: 2048,
+					md5: 'md5-bass',
+					version: '7',
+					modifiedTime: '2026-12-01T00:00:00.000Z'
+				}
+			]
+		});
+	});
+
+	it('follows page tokens inside one folder', async () => {
+		const fetchImpl = serveTree({
+			root: [
+				{ files: [binary('a', 'a.wav')], nextPageToken: '1' },
+				{ files: [binary('b', 'b.wav')] }
+			]
+		});
+
+		const result = await listDriveTree('token', 'root', fetchImpl);
+
+		expect(result).toMatchObject({ kind: 'ok', value: [{ id: 'a' }, { id: 'b' }] });
+	});
+
+	it('returns a shortcut as an entry but never lists its target', async () => {
+		const seen: string[] = [];
+		const fetchImpl = serveTree(
+			{
+				root: [
+					{
+						files: [
+							{ id: 'link', name: 'Linked', mimeType: SHORTCUT },
+							{ id: 'shared', name: 'shared-folder', mimeType: FOLDER }
+						]
+					}
+				],
+				shared: [{ files: [binary('hidden', 'hidden.wav')] }]
+			},
+			seen
+		);
+
+		const result = await listDriveTree('token', 'root', fetchImpl);
+
+		expect(result).toMatchObject({
+			kind: 'ok',
+			value: [
+				{ id: 'link', mimeType: SHORTCUT, path: ['Linked'] },
+				{ id: 'shared', mimeType: FOLDER },
+				{ id: 'hidden', path: ['shared-folder', 'hidden.wav'] }
+			]
+		});
+		expect(seen).toEqual(['root', 'shared']);
+	});
+
+	it('keeps Drive names as single segments, including names with separators', async () => {
+		const fetchImpl = serveTree({
+			root: [{ files: [{ id: 'f', name: 'a/b.wav', mimeType: FOLDER }] }],
+			f: [{ files: [binary('x', 'c\\d.wav')] }]
+		});
+
+		const result = await listDriveTree('token', 'root', fetchImpl);
+
+		expect(result).toMatchObject({
+			kind: 'ok',
+			value: [{ path: ['a/b.wav'] }, { id: 'x', path: ['a/b.wav', 'c\\d.wav'] }]
+		});
+	});
+
+	it('queries only untrashed direct children of each folder', async () => {
+		const queries: string[] = [];
+		const fetchImpl: DriveFetch = async (input) => {
+			queries.push(new URL(input).searchParams.get('q') ?? '');
+			return Response.json({ files: [] });
+		};
+
+		await listDriveTree('token', "root'id", fetchImpl);
+
+		expect(queries).toEqual(["'root\\'id' in parents and trashed = false"]);
+	});
+
+	it('reports an incomplete listing when a folder exceeds the page cap', async () => {
+		const fetchImpl = serveTree({
+			root: [
+				{ files: [binary('a', 'a.wav')], nextPageToken: '1' },
+				{ files: [binary('b', 'b.wav')], nextPageToken: '2' }
+			]
+		});
+
+		await expect(listDriveTree('token', 'root', fetchImpl, 2)).resolves.toEqual({
+			kind: 'incomplete'
+		});
+	});
+
+	it('reports an incomplete listing when a nested folder exceeds the page cap', async () => {
+		const fetchImpl = serveTree({
+			root: [{ files: [{ id: 'sub', name: 'Song', mimeType: FOLDER }] }],
+			sub: [
+				{ files: [binary('a', 'a.wav')], nextPageToken: '1' },
+				{ files: [binary('b', 'b.wav')], nextPageToken: '2' }
+			]
+		});
+
+		await expect(listDriveTree('token', 'root', fetchImpl, 2)).resolves.toEqual({
+			kind: 'incomplete'
+		});
+	});
+
+	it('counts pages across the whole tree, so many one-page folders cannot exceed the budget', async () => {
+		const wideTree = {
+			root: [
+				{
+					files: [
+						{ id: 'a', name: 'A', mimeType: FOLDER },
+						{ id: 'b', name: 'B', mimeType: FOLDER },
+						{ id: 'c', name: 'C', mimeType: FOLDER }
+					]
+				}
+			],
+			a: [{ files: [] }],
+			b: [{ files: [] }],
+			c: [{ files: [] }]
+		};
+		const requested: string[] = [];
+
+		await expect(
+			listDriveTree('token', 'root', serveTree(wideTree, requested), 2)
+		).resolves.toEqual({ kind: 'incomplete' });
+		expect(requested).toEqual(['root', 'a']);
+		const exact = await listDriveTree('token', 'root', serveTree(wideTree), 4);
+		expect(exact).toMatchObject({ kind: 'ok' });
+	});
+
+	it.each([
+		[
+			'a rejected access token',
+			async () => new Response(null, { status: 401 }),
+			{ kind: 'unauthorized' }
+		],
+		[
+			'a rejected grant',
+			async () =>
+				Response.json(
+					{ error: { errors: [{ reason: 'insufficientFilePermissions' }] } },
+					{ status: 403 }
+				),
+			{ kind: 'authorization-rejected' }
+		],
+		[
+			'a server error',
+			async () => new Response(null, { status: 500 }),
+			{ kind: 'unavailable' }
+		],
+		[
+			'a network failure',
+			async () => {
+				throw new TypeError('fetch failed');
+			},
+			{ kind: 'unavailable' }
+		]
+	])('fails the whole listing on %s in a nested folder', async (_, failure, expected) => {
+		let calls = 0;
+		const fetchImpl: DriveFetch = async (input) => {
+			calls += 1;
+			if (new URL(input).searchParams.get('q')?.includes("'root' in parents")) {
+				return Response.json({ files: [{ id: 'sub', name: 'Song', mimeType: FOLDER }] });
+			}
+			return failure();
+		};
+
+		await expect(listDriveTree('token', 'root', fetchImpl)).resolves.toEqual(expected);
+		expect(calls).toBe(2);
+	});
+
+	it('treats a malformed page as unavailable rather than an empty folder', async () => {
+		const fetchImpl: DriveFetch = async () => new Response('not json', { status: 200 });
+
+		await expect(listDriveTree('token', 'root', fetchImpl)).resolves.toEqual({
+			kind: 'unavailable'
+		});
 	});
 });

@@ -74,7 +74,7 @@ const failureFromResponse = async (response: Response): Promise<DriveZipError> =
 		code?: unknown;
 		paths?: unknown;
 	} | null;
-	if (!body || !isErrorCode(body.code)) return new DriveZipError('INTERNAL_ERROR');
+	if (!body || !isErrorCode(body.code)) return new DriveZipError('DRIVE_UNAVAILABLE');
 	const paths = Array.isArray(body.paths)
 		? body.paths.filter((path): path is string => typeof path === 'string')
 		: [];
@@ -85,22 +85,23 @@ const failureFromResponse = async (response: Response): Promise<DriveZipError> =
  * Waits for a container call only until the attempt's absolute deadline. The
  * AbortSignal form of this cannot cross the Durable Object RPC boundary, so the
  * Worker stops waiting here and the container stops its own work at the same
- * `deadlineAt`, which it receives in the request body.
+ * `deadlineAt`, which it receives in the request body. A call that answers after
+ * the timeout has its body cancelled, so the stream is not left open.
  */
 const untilDeadline = async (call: Promise<Response>, deadlineAt: number): Promise<Response> => {
-	const remainingMs = deadlineAt - Date.now();
-	if (remainingMs <= 0) throw new DriveZipError('DEADLINE_EXCEEDED');
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => {
+			// The late answer is cancelled, and a late rejection is handled here too.
+			call.then(
+				(response) => response.body?.cancel().catch(() => undefined),
+				() => undefined
+			);
+			reject(new DriveZipError('DEADLINE_EXCEEDED'));
+		}, deadlineAt - Date.now());
+	});
 	try {
-		return await Promise.race([
-			call,
-			new Promise<never>((_, reject) => {
-				timer = setTimeout(
-					() => reject(new DriveZipError('DEADLINE_EXCEEDED')),
-					remainingMs
-				);
-			})
-		]);
+		return await Promise.race([call, timeout]);
 	} finally {
 		clearTimeout(timer);
 	}
@@ -126,6 +127,10 @@ export const createDriveZipContainerClient = (
 		body: unknown,
 		deadlineAt: number | undefined
 	): Promise<Response> => {
+		// Refused before containerFetch: that call would wake the container and send the token.
+		if (deadlineAt !== undefined && deadlineAt <= Date.now()) {
+			throw new DriveZipError('DEADLINE_EXCEEDED');
+		}
 		const call = stub().containerFetch(`http://container${path}`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },

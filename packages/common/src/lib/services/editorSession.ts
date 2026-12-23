@@ -422,7 +422,11 @@ const reapplyCommittedChart = () => {
 			) {
 				return;
 			}
-			applyLevel(level, level.dtx, chart);
+			// Read now, not at capture time: a save that settled during the
+			// wait contributed its written copy to level.dtx.
+			const appliedDtx = level.dtx;
+			if (!appliedDtx) return;
+			applyLevel(level, appliedDtx, chart);
 		} finally {
 			reapplyDeferred = false;
 		}

@@ -136,10 +136,15 @@ let committedChart = false;
 let editCount = 0;
 let savedEditCount = 0;
 // One save runs at a time; a Save pressed during a save queues exactly one
-// follow-up run that picks up the latest edits.
+// follow-up run that picks up the latest edits. The queued attempt carries
+// its own target and chart, and each call settles with its own attempt's
+// outcome — an older failure is never hidden by a newer run.
 let saveRunning = false;
-let saveQueued = false;
-let savePromise: Promise<void> = Promise.resolve();
+let saveQueued: {
+	target: ChartSaveTarget;
+	promise: Promise<void>;
+	handoff: (attempt: Promise<void>) => void;
+} | null = null;
 let pendingImport: PendingImport | null = null;
 // Selected for dispatch: ready:false has been published but NOTE_IMPORT has
 // not been emitted yet. A reset/disconnect (importSeq bump) or a newer
@@ -353,6 +358,10 @@ const queueImport = (imp: PendingImport) => {
 // also restores the cached metadata, matching the pre-session behavior where
 // a remount rebuilt the scene from the committed file.
 const reapplyCommittedChart = () => {
+	// A re-application resets the counts for its own chart, so in-flight
+	// work bound to the previous application — a late save completion —
+	// must not mark across it.
+	loadSeq++;
 	if (sessionChart !== null && sessionChart.levels.length === 0) {
 		store.currentDtxFile.set(sessionChart.blank?.dtx?.clone() ?? null);
 		store.currentDifficulty.set(sessionChart.blank?.difficulty ?? null);
@@ -725,6 +734,7 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 	}
 	// The save works on a copy of the fields, notes and sounds taken when it
 	// starts; edits made meanwhile stay live and stay unsaved.
+	const seqAtStart = loadSeq;
 	const editCountAtStart = editCount;
 	const snapshot = liveDtx.clone();
 	const notes = copyNotes(get(store.editorNotes));
@@ -767,37 +777,55 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 		if (liveRenamed) store.currentSoundChip.set([...get(store.currentSoundChip)]);
 	}
 	// An edit made during the save bumped the count past editCountAtStart
-	// and keeps the chart unsaved.
-	savedEditCount = editCountAtStart;
+	// and keeps the chart unsaved. The mark belongs to the chart this save
+	// started for: a load that replaced the active chart resets the counts
+	// for its own chart, so a late completion must not mark the newer chart
+	// saved.
+	if (loadSeq === seqAtStart) {
+		savedEditCount = editCountAtStart;
+	}
 	publish();
+};
+
+// One attempt: the save runs on a snapshot of whatever chart is open when
+// it starts, and a queued follow-up — which carries its own target and
+// chart — starts right after it, whether it passed or failed.
+const runAttempt = (target: ChartSaveTarget): Promise<void> => {
+	const attempt = (async () => {
+		try {
+			await runSave(target);
+		} finally {
+			// saveRunning stays true across the handoff, so no third save can
+			// start between this attempt settling and the follow-up beginning.
+			if (saveQueued) {
+				const next = saveQueued;
+				saveQueued = null;
+				next.handoff(runAttempt(next.target));
+			} else {
+				saveRunning = false;
+			}
+		}
+	})();
+	return attempt;
 };
 
 const save = (target: ChartSaveTarget): Promise<void> => {
 	if (saveRunning) {
-		saveQueued = true;
-		return savePromise;
+		// Only one follow-up is ever queued: later presses while one waits
+		// share it, and it snapshots at its own start, so it still writes the
+		// newest edits.
+		if (!saveQueued) {
+			let handoff!: (attempt: Promise<void>) => void;
+			const gate = new Promise<Promise<void>>((resolveGate) => (handoff = resolveGate));
+			// Promise flattening settles this with the queued attempt's own
+			// outcome, not the outcome of the attempt now running.
+			const promise = gate.then((attempt) => attempt);
+			saveQueued = { target, promise, handoff };
+		}
+		return saveQueued.promise;
 	}
 	saveRunning = true;
-	savePromise = (async () => {
-		let firstError: unknown;
-		try {
-			await runSave(target);
-		} catch (error) {
-			firstError = error;
-		} finally {
-			saveRunning = false;
-		}
-		if (saveQueued) {
-			// The queued Save runs whether this one passed or failed —
-			// retrying is safe — and both callers then see the newest run's
-			// outcome, which is the file's final state.
-			saveQueued = false;
-			await save(target);
-			return;
-		}
-		if (firstError !== undefined) throw firstError;
-	})();
-	return savePromise;
+	return runAttempt(target);
 };
 
 // One call for every user-reported edit: note edits, saved chart fields and

@@ -244,7 +244,8 @@ describe('buildSongManifest: references', () => {
 		['#AVI01', 'clip.mp4'],
 		['#PREVIEW', 'preview.ogg'],
 		['#PREIMAGE', 'jacket.png'],
-		['#BACKGROUND', 'bg.png']
+		['#BACKGROUND', 'bg.png'],
+		['#PREMOVIE', 'preview.avi']
 	])('checks the %s directive and reports a missing %s', async (directive, file) => {
 		const result = await build({
 			readBytes: readFrom({
@@ -305,6 +306,18 @@ describe('buildSongManifest: references', () => {
 
 		expectFailure(result, 'INVALID_REFERENCE');
 		expect(pathsOf(result)).toEqual([file]);
+	});
+
+	it('includes a #PREMOVIE movie that is present in the manifest', async () => {
+		const result = await build({
+			entries: [...DEFAULT_ENTRIES(), entry(['preview.avi'])],
+			readBytes: readFrom({
+				'SET.def': () => utf8(SET_DEF),
+				'bas.dtx': () => utf8('#DLEVEL: 5\n#PREMOVIE: preview.avi\n')
+			})
+		});
+
+		expect(includedPaths(result)).toEqual(['SET.def', 'bas.dtx', 'kick.wav', 'preview.avi']);
 	});
 
 	it('reports a missing file by its name, without the comment after it', async () => {

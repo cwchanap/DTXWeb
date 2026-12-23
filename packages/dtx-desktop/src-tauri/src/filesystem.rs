@@ -14,6 +14,7 @@ use tauri_plugin_opener::OpenerExt;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 use tokio::fs;
+use tokio::io::AsyncWriteExt;
 
 const TEXT_FILE_SIZE_LIMIT: u64 = 1024 * 1024;
 const AUDIO_FILE_SIZE_LIMIT: u64 = 10 * 1024 * 1024;
@@ -267,6 +268,17 @@ async fn write_file_path(
     }
 
     let canonical_root = fs::canonicalize(workspace_root).await?;
+    // A symlink at the final path component is refused before resolution
+    // canonicalizes it away — dangling or pointing inside the workspace
+    // alike; a link to elsewhere must never be followed. Links deeper in
+    // the path are already refused by the resolution below.
+    if let Ok(metadata) = fs::symlink_metadata(file_path).await {
+        if metadata.file_type().is_symlink() {
+            return Err(DesktopError::Message(
+                "Path is outside the workspace".to_string(),
+            ));
+        }
+    }
     let target = resolve_writable_path(file_path, &canonical_root).await?;
 
     let extension = normalized_extension(&target);
@@ -291,16 +303,39 @@ async fn write_file_path(
     // default permissions; nothing here is made user-private.
     fs::create_dir_all(parent).await?;
 
-    match fs::metadata(&target).await {
-        Ok(_) => {
+    // Exclusive create first: an existing entry at the target is never
+    // followed or truncated, and an entry created in the race window after
+    // this open still lands in the AlreadyExists branch below.
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .await
+    {
+        Ok(mut new_file) => {
+            new_file.write_all(content).await?;
+            Ok(WriteFileResult::Written)
+        }
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            // Any symlink at the final component is refused, dangling or
+            // pointing inside the workspace alike: a link to elsewhere must
+            // never be followed or replaced.
+            if fs::symlink_metadata(&target)
+                .await?
+                .file_type()
+                .is_symlink()
+            {
+                return Err(DesktopError::Message(
+                    "Path is outside the workspace".to_string(),
+                ));
+            }
             if !allow_replace {
                 return Ok(WriteFileResult::AlreadyExists);
             }
+            // write_bytes_atomic renames over the path, replacing the entry
+            // itself; it does not follow a symlink swapped in after the
+            // check above.
             crate::native_persistence::write_bytes_atomic(&target, content)?;
-            Ok(WriteFileResult::Written)
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            fs::write(&target, content).await?;
             Ok(WriteFileResult::Written)
         }
         Err(error) => Err(error.into()),

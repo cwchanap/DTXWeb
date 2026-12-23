@@ -165,9 +165,14 @@ const isSafePath = (segments: readonly string[]): boolean =>
 			!/\p{Cc}/u.test(segment)
 	) && !/^[a-zA-Z]:/.test(segments[0] ?? '');
 
+/** Folded keys of a file's parent folders: `a/b/c.wav` gives `a` and `a/b`. */
+const parentFolderKeys = (segments: readonly string[]): string[] =>
+	segments.slice(0, -1).map((_, index) => foldKey(joinPath(segments.slice(0, index + 1))));
+
 /**
- * Checks a set of files that will be archived: unsafe names, collisions,
- * then the two limits. Returns null when the set is acceptable.
+ * Checks a set of files that will be archived: unsafe names, collisions (exact,
+ * case-folded, or a file that is a parent folder of another file), then the two
+ * limits. Returns null when the set is acceptable.
  */
 const checkArchiveSet = (files: readonly SourceFile[]): SongManifestFailure | null => {
 	const unsafe = files.filter((file) => !isSafePath(file.path));
@@ -183,10 +188,17 @@ const checkArchiveSet = (files: readonly SourceFile[]): SongManifestFailure | nu
 		byKey.set(key, [...(byKey.get(key) ?? []), file]);
 	}
 	const duplicates = [...byKey.values()].filter((group) => group.length > 1).flat();
-	if (duplicates.length > 0) {
+	// Drive lets a file and a folder share a name, but an archive cannot hold both:
+	// a file clashes with any file at one of its parent folder paths.
+	const clashes = files.flatMap((file) => {
+		const parentFiles = parentFolderKeys(file.path).flatMap((key) => byKey.get(key) ?? []);
+		return parentFiles.length > 0 ? [file, ...parentFiles] : [];
+	});
+	const conflicting = [...duplicates, ...clashes];
+	if (conflicting.length > 0) {
 		return failed(
 			'DUPLICATE_PATH',
-			duplicates.map((file) => joinPath(file.path))
+			conflicting.map((file) => joinPath(file.path))
 		);
 	}
 

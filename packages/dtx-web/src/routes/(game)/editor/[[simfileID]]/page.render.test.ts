@@ -111,9 +111,9 @@ vi.mock('@dtx/common', () => ({
 	DTXFile: vi.fn().mockImplementation(function (this: object) {
 		// ponytail: vitest 4+ constructable-mock rule — `new DTXFile()`
 		Object.assign(this, {
-			// Parseable like the real file, so a pending-import test only passes
-			// its negative assertion because the stale-import guard fired — a
-			// crashed parse would throw into the import's catch instead.
+			// Parseable like the real file, so a pending-import test's clean
+			// first import really opens: its positive open-call assertions would
+			// catch a crashed parse that the stale catch block swallows silently.
 			parseFromText: vi.fn().mockResolvedValue(undefined)
 		});
 	}),
@@ -830,16 +830,39 @@ describe('Editor Page – chart intent sequencing', () => {
 
 		const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 		render(EditorPage, { props: { data: defaultData } });
+
+		// The first import runs untouched. Nothing else calls open on this
+		// mount, so the open spy's call args positively prove the parsed chart
+		// opened — the stale catch block cannot swallow a crashed parse past
+		// this assertion.
 		vi.spyOn(document, 'createElement').mockReturnValueOnce(
 			mockInput as unknown as HTMLElement
 		);
 		navigationProps().onImportFile();
-
 		const mockFile = new File(['#TITLE:T'], 'test.dtx');
 		const mockEvent = { target: { files: [mockFile] } } as unknown as Event;
 		const importPromise = (mockInput.onchange as (e: Event) => Promise<void>)(mockEvent);
+		resolveBytes(new ArrayBuffer(0));
+		await importPromise;
+		await new Promise((resolve) => setTimeout(resolve, 0));
 
-		// A workspace DTX switch begins while the import is in flight.
+		expect(editorSession.open).toHaveBeenCalledTimes(1);
+		const opened = vi.mocked(editorSession.open).mock.calls[0][0].levels[0];
+		expect(opened.fileName).toBe('test.dtx');
+		expect(opened.label).toBe('Imported');
+		expect(opened.dtx?.parseFromText).toHaveBeenCalledWith('#TITLE:T');
+
+		// The second import goes pending at its file read, then a workspace
+		// DTX switch begins; the stale-import guard must be the only reason it
+		// never opens.
+		vi.spyOn(document, 'createElement').mockReturnValueOnce(
+			mockInput as unknown as HTMLElement
+		);
+		navigationProps().onImportFile();
+		const pendingFile = new File(['#TITLE:T'], 'test.dtx');
+		const pendingEvent = { target: { files: [pendingFile] } } as unknown as Event;
+		const pendingPromise = (mockInput.onchange as (e: Event) => Promise<void>)(pendingEvent);
+
 		sessionStateStore.set({
 			levels: [],
 			current: null,
@@ -848,18 +871,14 @@ describe('Editor Page – chart intent sequencing', () => {
 		});
 
 		resolveBytes(new ArrayBuffer(0));
-		await importPromise;
+		await pendingPromise;
 		await new Promise((resolve) => setTimeout(resolve, 0));
 
-		// The stale-import guard must be the only reason open never ran: a
-		// crashed import would end in the catch block and surface an import
-		// error instead, which would make the negative assertion below pass
-		// for the wrong reason.
+		expect(editorSession.open).toHaveBeenCalledTimes(1);
 		expect(consoleErrorSpy).not.toHaveBeenCalledWith(
 			'Error importing DTX file:',
 			expect.anything()
 		);
-		expect(editorSession.open).not.toHaveBeenCalled();
 	});
 
 	it('still toasts and resets when its own open fails after publishing loading', async () => {
@@ -1170,10 +1189,32 @@ describe('Editor Page – DifficultyModal', () => {
 		const navProps = getLastMockProps<Record<string, () => void>>(
 			vi.mocked(EditorNavigationModule)
 		);
+
+		// Same positive anchor as the foreign-open test: the first import runs
+		// untouched and must actually open the parsed chart.
 		navProps!.onImportFile();
 		const mockFile = new File(['#TITLE:T'], 'test.dtx');
 		const mockEvent = { target: { files: [mockFile] } } as unknown as Event;
 		const importPromise = (mockInput.onchange as (e: Event) => Promise<void>)(mockEvent);
+		resolveBytes(new ArrayBuffer(0));
+		await importPromise;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(editorSession.open).toHaveBeenCalledTimes(1);
+		const opened = vi.mocked(editorSession.open).mock.calls[0][0].levels[0];
+		expect(opened.fileName).toBe('test.dtx');
+		expect(opened.dtx?.parseFromText).toHaveBeenCalledWith('#TITLE:T');
+
+		// The second import goes pending at its file read, then a difficulty
+		// switch starts; the stale-import guard must be the only reason it
+		// never opens.
+		vi.spyOn(document, 'createElement').mockReturnValueOnce(
+			mockInput as unknown as HTMLElement
+		);
+		navProps!.onImportFile();
+		const pendingFile = new File(['#TITLE:T'], 'test.dtx');
+		const pendingEvent = { target: { files: [pendingFile] } } as unknown as Event;
+		const pendingPromise = (mockInput.onchange as (e: Event) => Promise<void>)(pendingEvent);
 
 		navProps!.onShowDifficultyModal();
 		await vi.waitFor(() => {
@@ -1187,18 +1228,16 @@ describe('Editor Page – DifficultyModal', () => {
 		const switchPromise = diffProps!.onSwitchLevel(25);
 
 		resolveBytes(new ArrayBuffer(0));
-		await importPromise;
+		await pendingPromise;
 		await switchPromise;
 		await new Promise((resolve) => setTimeout(resolve, 0));
 
-		// Same wrong-reason guard as the foreign-open test: a crashed import
-		// would land in the catch block, not in editorSession.open.
+		expect(editorSession.switchDifficulty).toHaveBeenCalledWith('25');
+		expect(editorSession.open).toHaveBeenCalledTimes(1);
 		expect(consoleErrorSpy).not.toHaveBeenCalledWith(
 			'Error importing DTX file:',
 			expect.anything()
 		);
-		expect(editorSession.switchDifficulty).toHaveBeenCalledWith('25');
-		expect(editorSession.open).not.toHaveBeenCalled();
 	});
 
 	it('toasts and keeps the modal open when switchDifficulty rejects', async () => {

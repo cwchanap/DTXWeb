@@ -46,7 +46,7 @@ export const PUBLISH_VERIFY_STEP_CONFIG = {
 	timeout: PUBLISH_VERIFY_STEP_TIMEOUT_MS
 } as const;
 
-/** The final record of a job whose step timed out or ran out of retries. */
+/** The record of a job's failure. Only this write is retried, never the step that failed. */
 export const PUBLISH_RECORD_STEP_CONFIG = { retries } as const;
 
 /** Workflow input: the job identity and nothing else. Tokens and file lists never enter the payload. */
@@ -83,17 +83,28 @@ const recordFailure = async (
 };
 
 /**
- * Runs one step body. A permanent failure, or any failure on the final attempt,
- * records the job failure (bounded paths) and stops the Workflow. A retryable or
- * unclassified failure before the final attempt is rethrown so the step retries.
- * The Workflow stores each thrown error's message, so only the code is thrown.
+ * A job failure a step returns as data instead of throwing. `run` records it in a step of its
+ * own, so a failed write is retried without repeating the work. Plain data is what the
+ * Workflow stores as the step's result.
+ */
+type JobFailureOutcome = { failure: { code: DrivePublicationErrorCode; paths: string[] } };
+
+/** Where the two steps ended: published, a job that no longer holds its row, or a failure to record. */
+type StepsOutcome =
+	| { kind: 'published' }
+	| { kind: 'stopped' }
+	| { kind: 'failed'; failure: JobFailureOutcome['failure'] };
+
+/**
+ * Runs one step body. A permanent failure, or any failure on the final attempt, is returned
+ * as a JobFailureOutcome for `run` to record. A retryable or unclassified failure before the
+ * final attempt is rethrown so the step retries. The Workflow stores each thrown error's
+ * message, so only the code is thrown.
  */
 const guardStep = async <T>(
-	env: Env,
-	ref: DrivePublicationJobRef,
 	attempt: number,
 	body: () => Promise<T>
-): Promise<T> => {
+): Promise<T | JobFailureOutcome> => {
 	try {
 		return await body();
 	} catch (error) {
@@ -113,13 +124,12 @@ const guardStep = async <T>(
 				error instanceof Error ? error.name : ''
 			);
 		}
-		await recordFailure(
-			env,
-			ref,
-			failureCode,
-			error instanceof DrivePublicationFailure ? error.paths : []
-		);
-		throw new NonRetryableError(failureCode);
+		return {
+			failure: {
+				code: failureCode,
+				paths: error instanceof DrivePublicationFailure ? [...error.paths] : []
+			}
+		};
 	}
 };
 
@@ -153,33 +163,49 @@ export class PublishDriveZipWorkflow extends WorkflowEntrypoint<Env, PublishDriv
 			simfileId: payload.simfileId,
 			userId: payload.userId
 		};
+		const outcome = await this.runSteps(step, ref);
+		if (outcome.kind === 'published') return { status: 'published' };
+		if (outcome.kind === 'stopped') return { status: 'stopped' };
+		// Every recorded failure goes through this one step, so only the write is retried.
+		const { code, paths } = outcome.failure;
+		const recorded = await step.do('record failure', PUBLISH_RECORD_STEP_CONFIG, () =>
+			recordFailure(this.env, ref, code, paths)
+		);
+		return recorded ? { status: 'failed', errorCode: code } : { status: 'stopped' };
+	}
+
+	/**
+	 * Runs the two steps. A step that returns a failure ends the run with it. A step that throws
+	 * (timed out, or out of retries) is an INTERNAL_ERROR. Nothing is recorded here.
+	 */
+	private async runSteps(step: WorkflowStep, ref: DrivePublicationJobRef): Promise<StepsOutcome> {
 		try {
-			await step.do('prepare and upload', PUBLISH_PREPARE_STEP_CONFIG, async (ctx) =>
-				guardStep(this.env, ref, ctx.attempt, () =>
-					prepareAndUpload(dependenciesFor(this.env, ref.simfileId), ref)
-				)
+			const prepared = await step.do(
+				'prepare and upload',
+				PUBLISH_PREPARE_STEP_CONFIG,
+				async (ctx) =>
+					guardStep(ctx.attempt, () =>
+						prepareAndUpload(dependenciesFor(this.env, ref.simfileId), ref)
+					)
 			);
-			await step.do('verify and bind', PUBLISH_VERIFY_STEP_CONFIG, async (ctx) =>
-				guardStep(this.env, ref, ctx.attempt, () =>
-					verifyAndBind(dependenciesFor(this.env, ref.simfileId), ref)
-				)
+			if ('failure' in prepared) return { kind: 'failed', failure: prepared.failure };
+			const verified = await step.do(
+				'verify and bind',
+				PUBLISH_VERIFY_STEP_CONFIG,
+				async (ctx) =>
+					guardStep(ctx.attempt, () =>
+						verifyAndBind(dependenciesFor(this.env, ref.simfileId), ref)
+					)
 			);
-			return { status: 'published' };
+			if ('failure' in verified) return { kind: 'failed', failure: verified.failure };
+			return { kind: 'published' };
 		} catch (error) {
-			// A step that already recorded its failure reaches here as NonRetryableError.
-			if (error instanceof NonRetryableError) {
-				return error.message === JOB_NOT_ACTIVE
-					? { status: 'stopped' }
-					: { status: 'failed', errorCode: error.message as DrivePublicationErrorCode };
+			// JOB_NOT_ACTIVE: the row belongs to another job or is gone, so nothing is recorded.
+			if (error instanceof NonRetryableError && error.message === JOB_NOT_ACTIVE) {
+				return { kind: 'stopped' };
 			}
 			// A step that timed out, or whose retries ran out, never reached its own record.
-			// It is recorded here, from a step of its own, with the code only.
-			const recorded = await step.do('record failure', PUBLISH_RECORD_STEP_CONFIG, () =>
-				recordFailure(this.env, ref, 'INTERNAL_ERROR')
-			);
-			return recorded
-				? { status: 'failed', errorCode: 'INTERNAL_ERROR' }
-				: { status: 'stopped' };
+			return { kind: 'failed', failure: { code: 'INTERNAL_ERROR', paths: [] } };
 		}
 	}
 }

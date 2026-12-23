@@ -201,6 +201,42 @@ describe('PublishDriveZipWorkflow failure recording', () => {
 		);
 	});
 
+	it('re-runs only the record write when its first attempt fails for a permanent failure', async () => {
+		prepareMock.mockRejectedValue(
+			new DrivePublicationFailure('PERMISSION_REQUIRED', ['Song/chart.dtx'])
+		);
+		recordMock.mockRejectedValueOnce(new Error('D1 unavailable')).mockResolvedValueOnce(true);
+
+		const { result, calls } = runWorkflow();
+
+		await expect(result).resolves.toEqual({
+			status: 'failed',
+			errorCode: 'PERMISSION_REQUIRED'
+		});
+		expect(prepareMock).toHaveBeenCalledTimes(1);
+		expect(calls.map((call) => call.name)).toEqual(['prepare and upload', 'record failure']);
+		expect(recordMock).toHaveBeenCalledTimes(2);
+		for (const call of recordMock.mock.calls) {
+			expect(call[2]).toEqual({ code: 'PERMISSION_REQUIRED', paths: ['Song/chart.dtx'] });
+		}
+	});
+
+	it('keeps the original code and paths when the record write fails on the final attempt', async () => {
+		prepareMock.mockRejectedValue(
+			new DrivePublicationFailure('DRIVE_UNAVAILABLE', ['Song/chart.dtx'])
+		);
+		recordMock.mockRejectedValueOnce(new Error('D1 unavailable')).mockResolvedValueOnce(true);
+
+		const { result } = runWorkflow();
+
+		await expect(result).resolves.toEqual({ status: 'failed', errorCode: 'DRIVE_UNAVAILABLE' });
+		expect(prepareMock).toHaveBeenCalledTimes(3);
+		expect(recordMock).toHaveBeenCalledTimes(2);
+		for (const call of recordMock.mock.calls) {
+			expect(call[2]).toEqual({ code: 'DRIVE_UNAVAILABLE', paths: ['Song/chart.dtx'] });
+		}
+	});
+
 	it('retries a retryable failure up to the final attempt, then records it once', async () => {
 		prepareMock.mockRejectedValue(new DrivePublicationFailure('DRIVE_UNAVAILABLE'));
 
@@ -268,8 +304,8 @@ describe('PublishDriveZipWorkflow failure recording', () => {
 		const { result, thrown } = runWorkflow();
 
 		await expect(result).resolves.toEqual({ status: 'failed', errorCode: 'INTERNAL_ERROR' });
+		// The final attempt returns its failure as data instead of throwing.
 		expect(thrown.map((error) => (error as Error).message)).toEqual([
-			'INTERNAL_ERROR',
 			'INTERNAL_ERROR',
 			'INTERNAL_ERROR'
 		]);

@@ -626,7 +626,7 @@ describe('SoundTab component', () => {
 		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav', file);
 		setCurrentSoundChips([chip]);
 		render(SoundTab);
-		editorSession.markUnsaved.mockClear();
+		vi.mocked(editorSession.markUnsaved).mockClear();
 		await fireEvent.click(screen.getByTitle('Remove file'));
 		expect(editorSession.markUnsaved).toHaveBeenCalled();
 	});

@@ -213,6 +213,24 @@ describe('lossless writer (patching)', () => {
 		);
 	});
 
+	it('leaves a whitespace-led note line in a shown lane byte-for-byte on an unrelated edit', async () => {
+		// The reader only parses note lines that start at `#` (no trim), so
+		// ` #00111` is "everything else" — an unrelated edit must not delete it
+		// as a shown-lane line.
+		const source = L('#TITLE: t') + L(' #00111: 01') + L('#00211: 0100');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		// parseNotes skips the whitespace line, so the editor's map has only
+		// measure 2 — and no key whose absence could demand a deletion.
+		const notes = groupByLane(dtx);
+		const sounds = dtx.parseSoundChips();
+		dtx.title = 'new';
+
+		expect(dtx.toDtxText(notes, { sounds })).toBe(
+			L('#TITLE: new') + L(' #00111: 01') + L('#00211: 0100')
+		);
+	});
+
 	it('keeps lanes the editor does not show byte-identical and appends a new bar next to the note lines', async () => {
 		// The editor's record covers every lane it shows; lanes 04/20 are not
 		// shown, so they stay untouched even though the map is complete.
@@ -236,6 +254,17 @@ describe('lossless writer (patching)', () => {
 		expect(dtx.toDtxText()).toBe('#TITLE: Song\r\n#ARTIST: The Band');
 	});
 
+	it('stays without a final newline when an unterminated final note line is deleted', async () => {
+		const source = '#TITLE: t\n#00111: 01'; // LF endings, no trailing newline
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const notes = groupByLane(dtx);
+		const sounds = dtx.parseSoundChips();
+		delete notes['11']; // the editor removes the lane key with its last note
+
+		expect(dtx.toDtxText(notes, { sounds })).toBe('#TITLE: t');
+	});
+
 	it('preserves duplicate sound definitions of one id when nothing was edited', async () => {
 		const source = L('#TITLE: t') + L('#WAV01: a.wav') + L('#WAV01: b.wav');
 		const dtx = new DTXFile(source);
@@ -255,6 +284,18 @@ describe('lossless writer (patching)', () => {
 		expect(dtx.toDtxText(undefined, { sounds })).toBe(
 			L('#TITLE: t') + L('#WAV01: c.wav') + L('#WAV01: b.wav')
 		);
+	});
+
+	it('leaves definition lines with no chip at their position exactly as they are', async () => {
+		const source =
+			L('#TITLE: t') + L('#WAV01: a.wav') + L('#WAV01: b.wav') + L('#WAV01: c.wav');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		// Fewer chips than definitions: the third line has no chip at its
+		// position and must not be rewritten with the id's last chip.
+		const sounds = dtx.parseSoundChips().slice(0, 2);
+
+		expect(dtx.toDtxText(undefined, { sounds })).toBe(source);
 	});
 
 	it('rewrites a sound line when its label is edited', async () => {

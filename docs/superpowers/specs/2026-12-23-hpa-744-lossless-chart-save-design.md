@@ -12,7 +12,7 @@ The desktop chart editor cannot save. Adding a button alone would damage charts,
 **In scope**
 
 1. One shared reader that decodes Shift-JIS and UTF-8 charts correctly in both apps.
-2. A writer that changes only the lines the user edited. It serves desktop Save, web Export File and the web workspace export.
+2. A writer that changes only the lines the user edited. It serves desktop Save, web Export File and MIDI to DTX.
 3. Sound lines that keep their path, spelling and label, with Pan in place of Position.
 4. Desktop Save: button, Ctrl+S or Cmd+S, unsaved dot, and copying added sounds into the song folder.
 5. A "Save changes?" prompt before going back, switching difficulty or closing the app.
@@ -23,9 +23,10 @@ The desktop chart editor cannot save. Adding a button alone would damage charts,
 
 - The shared editor screen, and the unsaved dot and prompt in dtx-web (HPA-745).
 - Undo (HPA-748). Editing a note and editing it back still counts as unsaved.
-- Editing bar lengths and BPM changes (HPA-749). Those lines are kept as they are.
+- New tools for editing bar lengths and BPM values (HPA-749). Bar length and `#BPMxx` lines are kept as they are.
 - Detecting that another program changed the file, autosave and backups.
 - Repairing text that was already damaged in the file.
+- Decoding in the desktop song library list, which has its own native reader. It already reads what this app writes (Shift-JIS, or UTF-8 with a byte order mark). UTF-8 charts without the mark still list garbled there.
 - Migrating `#POSITION`. No player reads it, so it stays in the file as an unknown line.
 
 ## Current code (verified on `6a1b361`)
@@ -48,22 +49,30 @@ bytes ──► chart reader ──► DTXFile (source lines + parsed values)
                                 │ edits
 bytes ◄── chart encoder ◄── chart writer (patches the source lines)
   │
-  └── desktop: Save into the song folder     web: Export File, workspace export
+  └── desktop: Save into the song folder     web: Export File, MIDI to DTX
 ```
+
+The web workspace export zips the stored chart text and does not use the writer. It only switches to the shared encoder.
 
 ### Reader (`@dtx/common`)
 
 - All charts go through one function: byte order mark first, then strict UTF-8, then Shift-JIS. It builds on `decodeChartText` from PR 428. Damaged bytes fall back to a tolerant Shift-JIS read, so the chart still opens.
 - Web Import File, web workspace import and the desktop drop their own decoding. Desktop native code returns `.dtx` files as raw bytes.
-- Header lines are read by exact command name with `parseDtxDirective` from PR 428. Text after `;` is a comment, which for a sound line is its label. `#WAVVOL` and `#WAVPAN` are read as the older names of `#VOLUME` and `#PAN`.
+- Header lines are read by exact command name with `parseDtxDirective` from PR 428. It is extended to return the text after `;` as well, which for a sound line is the label. Its existing callers are unaffected. `#WAVVOL` and `#WAVPAN` are read as the older names of `#VOLUME` and `#PAN`.
 
 ### Writer (`@dtx/common`)
 
-The source text is the base, and the writer patches it:
+The source text is the base, and the writer patches it. `DTXFile` keeps the raw source text with its line endings. `lines` stays available to current readers.
 
-- **Header and sound lines** are rewritten only when their value differs from what the source line says. A rewritten line keeps the command name it already used. Default values the editor fills in, such as BPM 120, do not count as edits.
-- **Note lines** are compared per bar and lane. If nothing changed there, the original lines stay exactly as they are. If something changed, only that bar and lane is rewritten.
-- **Everything else** stays in place, including comments, blank lines, `DTXC_*` settings, images, video, bar lengths, BPM changes, line endings and the final newline.
+The writer takes the current notes and the current sounds as inputs. Today the Sound tab edits `store.currentSoundChip` while the writer reads `DTXFile.soundChips`, so an added sound would never be saved.
+
+Patch rules:
+
+- **Header and sound lines** are rewritten only when their value differs from what the source line says. A rewritten line keeps its command name and its trailing `;` comment. Default values the editor fills in, such as BPM 120, do not count as edits.
+- **Volume and pan set back to the default** (100 and 0) are written into the existing line. If the chart has no such line, none is added.
+- **A sound whose file was removed** keeps its `#WAV` line with an empty file name, so its number and label survive.
+- **Note lines** are compared per bar and lane, and only for the lanes the editor shows: BGM, the drum lanes and the BPM lane (`08`). The BPM lane is included because the editor already lets users add and delete notes there. If nothing changed there, the original lines stay exactly as they are. If something changed, only that bar and lane is rewritten, or removed when its last note was deleted.
+- **Everything else** stays in place, including comments, blank lines, `DTXC_*` settings, images, video, guitar and bass lanes, bar lengths, `#BPMxx` definitions, line endings and the final newline.
 - **New lines** go next to lines of the same kind.
 - A chart with no source, such as a new file or a MIDI import, is written in full, as today.
 
@@ -71,19 +80,23 @@ _Trade-off:_ the alternative was to model every DTX command. Patching needs far 
 
 ### Encoder (`@dtx/common`)
 
-The existing workspace encoder moves here: Shift-JIS, or UTF-8 with a byte order mark when a character does not fit. Desktop Save, web Export File and the workspace export all use it.
+The existing workspace encoder moves here: Shift-JIS, or UTF-8 with a byte order mark when a character does not fit. Desktop Save, web Export File, MIDI to DTX and the workspace export all use it.
 
 About 370 characters, such as `髙` and `ⅰ`, have two valid Shift-JIS byte forms. The one change to the encoder is to pick the form the web Encoding Standard specifies, by skipping lead bytes ED and EE. A chart that used the other form reads the same after a save, but those bytes change.
 
 ### Sounds
 
-- `SoundChip.fileName` becomes the authored name with its original spelling. `SoundChip.path` is the lookup path, which carries the `#PATH_WAV` folder on the desktop and the lowercase key for remote web charts.
+- `SoundChip.fileName` becomes the authored name with its original spelling. `SoundChip.path` is the lookup path, which carries the `#PATH_WAV` folder on the desktop and is lowercase on the web, because uploaded samples and workspace files are stored under lowercase names. `parseSoundChips` sets it, so the public preview page gets it too. Every lookup uses `path`, including the preview audio engine, which uses `fileName` today.
 - `position` is renamed to `pan` everywhere, from -100 (left) to 100 (right), and saved as `#PAN`.
 - The file picker accepts only .wav, .ogg, .mp3 and .xa, up to the 10 MB the desktop app can read back. Other files are refused with a message.
 
 ### Unsaved state
 
-A new flag in the shared editor store, separate from `Editor.isDirty`. Note edits, saved chart fields and sound edits set it. Loading, resetting and a successful save clear it. Measure count, grid and playback do not touch it, because they are not in the file. An edit made while a save is running keeps the chart unsaved.
+`editorSession` counts edits and remembers the count at the last save. The chart is unsaved while the two differ, and the session state exposes that as `hasUnsavedChanges`. A save records the count from when it started, so an edit made during a save keeps the chart unsaved. A plain true or false flag could not do that. This is separate from `Editor.isDirty`.
+
+Note edits, saved chart fields and sound edits report themselves through one `markUnsaved()` call. Loading and resetting start clean. Measure count, grid, key bindings and playback do not count, because they are not in the file.
+
+Two tabs need explicit edit handlers for this. `MainTab` writes every field back to the store on each load, which would look like an edit. `SoundTab` changes labels, volume and position in place without telling the store.
 
 ### Save
 
@@ -91,23 +104,25 @@ A new flag in the shared editor store, separate from `Editor.isDirty`. Note edit
 
 1. Copy sounds added in the editor into the song folder, or into the `#PATH_WAV` folder.
 2. Write the chart.
-3. Refresh `level.dtx` and the working chart's source lines from the saved text, then clear the unsaved flag.
+3. Refresh `level.dtx` and the working chart's source lines from the saved text, then mark that edit count as saved.
 
 If any step fails, the chart stays unsaved and the error is shown. Retrying is safe, because sounds that were already copied are recognised and reused.
 
-A copied sound never replaces a different file. If the name is taken by different content, the new sound gets a free name such as `kick_2.wav`.
+A copied sound never replaces a different file. If the name is taken by different content, the new sound gets a free name such as `kick_2.wav`. Each candidate name is compared by content before moving to the next one, so a retry reuses the earlier copy instead of adding `kick_3.wav`.
 
 ### Native changes (`src-tauri`)
 
-- One write command, limited to the open workspace and to .dtx plus the four sound types. The caller says whether it may replace an existing file: yes for charts, no for sounds. Charts are replaced atomically, following the existing `native_persistence.rs` pattern, so a crash cannot leave half a chart.
-- `create_song_folder` adds `bas.dtx`, with the title and BPM 120, when the new folder has no chart. `SET.def` already lists that name as the BASIC level.
+- One write command, limited to the open workspace and to .dtx plus the four sound types. The caller says whether it may replace an existing file: yes for charts, no for sounds. An existing sound is reported as its own result, so the renderer can try another name. The command creates the `#PATH_WAV` folder if it is missing, and checks that new paths stay inside the workspace.
+- Charts are replaced atomically, so a crash cannot leave half a chart. This reuses only the file replacement step from `native_persistence.rs`. The rest of that module makes files and folders private to the user, which is wrong for song folders.
+- `create_song_folder` adds `bas.dtx`, with the title, BPM 120 and level 10 (shown as 1.00), when the new folder has no chart. The level matters because the library hides difficulties without one. The file uses the same encoding rule as Save. `SET.def` already lists that name as the BASIC level.
 - `core:window:allow-destroy` is added so the app can close after the prompt.
 
 ### Desktop UI
 
 - **Save button:** pink icon button at the right of `EditorContextBar`, with an orange dot while there are unsaved changes. The rest of the bar keeps its layout.
-- **Prompt:** "Save changes to EXT?" with **Don't save** on the left and **Cancel** and **Save** on the right. It extends the shared `Modal` with an optional third button. Back, difficulty switch and close share this one prompt. Cancel leaves everything as it was, including the difficulty picker.
-- **Closing on macOS:** Cmd+Q does not send the window a close request in the Tauri version we use. The default Quit menu item ends the app directly. The app therefore gets its own Quit item that closes the window, so it reaches the same prompt. Quitting from the Dock or by logging out still skips the prompt, because that Tauri version (tao 0.37.1) has no hook for it. This limit is accepted.
+- **Prompt:** "Save changes to EXT?" with **Don't save** on the left and **Cancel** and **Save** on the right. Back, difficulty switch and close share this one prompt. Cancel, Escape and the close button leave everything as it was, and the difficulty picker goes back to the current chart.
+- **Shared `Modal`:** gets a dark theme and an optional footer, both of which the prompt uses. It is light only today and does not match the desktop app. Later editor popups can use the same two options.
+- **Closing on macOS:** Cmd+Q does not send the window a close request in the Tauri version we use. The default Quit menu item ends the app directly. The app therefore keeps Tauri's default menu and swaps only the Quit item for its own, which closes the window and reaches the same prompt. Keeping the rest of the menu matters, because the Edit menu provides copy and paste in text fields. Quitting from the Dock or by logging out still skips the prompt, because that Tauri version (tao 0.37.1) has no hook for it. This limit is accepted.
 
 ### Editor keys
 

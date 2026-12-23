@@ -648,22 +648,20 @@ describe('WorkspaceService', () => {
 		});
 
 		it('registers a capital-letter sample under its lowercase lookup path', async () => {
-			// The chart says `#WAV01: Kick.WAV`: parseSoundChips keeps the
-			// authored name and sets the lowercase web lookup path, and the
-			// workspace registers the resolved file under that path so every
-			// later lookup finds it in lowercase.
+			// The chart says `#WAV01: Kick.WAV`: the real reader and
+			// parseSoundChips run through the flow's entry point
+			// (parseDTXFile), which registers the resolved file under the
+			// chip's lowercase lookup path so every later lookup finds it in
+			// lowercase — and export writes the authored spelling.
 			const { DTXFile, SimFile } = await import('@dtx/common');
 			const { setFile } = await import('@dtx/common/services/fileManager');
-			const soundChips: { fileName: string; path: string; file?: File }[] = [
-				{ fileName: 'Kick.WAV', path: 'kick.wav' }
-			];
-			vi.mocked(DTXFile).mockImplementation(function () {
-				return {
-					parseFromText: vi.fn().mockResolvedValue(undefined),
-					parseSoundChips: vi.fn().mockReturnValue(soundChips),
-					title: 'Caps',
-					pathWav: undefined
-				} as any;
+			const { DTXFile: RealDTXFile } =
+				await vi.importActual<typeof import('@dtx/common')>('@dtx/common');
+			vi.mocked(DTXFile).mockImplementation(function (...args: unknown[]) {
+				// ponytail: vitest 4+ constructable-mock rule — new DTXFile()
+				return new RealDTXFile(
+					...(args as ConstructorParameters<typeof RealDTXFile>)
+				) as never;
 			});
 			vi.mocked(SimFile).mockImplementation(function () {
 				return { files: [], title: '' } as any;
@@ -695,7 +693,12 @@ describe('WorkspaceService', () => {
 				.mock.calls.find(([key]) => key === 'local:kick.wav')?.[1];
 			expect(registered).toBeDefined();
 			expect(await registered!.text()).toBe('caps-bytes');
-			expect(soundChips[0].fileName).toBe('Kick.WAV');
+			// The lookup path the flow actually uses is lowercase; the authored
+			// name keeps its spelling, and export writes it back as authored.
+			const chip = result!.dtxFile.soundChips[0];
+			expect(chip.path).toBe('kick.wav');
+			expect(chip.fileName).toBe('Kick.WAV');
+			expect(result!.dtxFile.toDtxText()).toContain('#WAV01: Kick.WAV');
 		});
 
 		it('should resolve small audio by stored hash and expose it under the workspace file name', async () => {

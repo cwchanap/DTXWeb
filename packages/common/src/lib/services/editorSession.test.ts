@@ -2187,6 +2187,12 @@ describe('editorSession', () => {
 				})
 			});
 			const saving = editorSession.save(target);
+			// Registered before any assertion: a mid-body failure must still
+			// release the held write and drain the save chain.
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await saving;
+			};
 
 			// The write is held; the user edits meanwhile.
 			dtx.title = 'Second';
@@ -2221,6 +2227,12 @@ describe('editorSession', () => {
 				})
 			});
 			const saving = editorSession.save(target);
+			// Registered before any assertion: a mid-body failure must still
+			// release the held copy and drain the save chain.
+			releaseHeldWrite = async () => {
+				heldCopy.resolve();
+				await saving;
+			};
 			heldCopy.resolve();
 			await saving;
 
@@ -2250,6 +2262,14 @@ describe('editorSession', () => {
 				})
 			});
 			const firstSave = editorSession.save(target);
+			let secondSave: Promise<void> | undefined;
+			// Registered before any assertion: a mid-body failure must still
+			// release the held write and drain the save chain.
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await firstSave;
+				if (secondSave) await secondSave;
+			};
 
 			// The second edit and the second Save land only once the first
 			// write is genuinely entered and held.
@@ -2257,7 +2277,7 @@ describe('editorSession', () => {
 			dtx.title = 'Second';
 			editorSession.markUnsaved();
 			expect(state().hasUnsavedChanges).toBe(true);
-			const secondSave = editorSession.save(target);
+			secondSave = editorSession.save(target);
 
 			heldWrite.resolve();
 			await Promise.all([firstSave, secondSave]);
@@ -2289,6 +2309,12 @@ describe('editorSession', () => {
 				})
 			});
 			const saving = editorSession.save(target);
+			// Registered before any assertion: a mid-body failure must still
+			// release the held write and drain the save chain.
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await saving;
+			};
 
 			// The user switches to the other difficulty and edits it while the
 			// first save is held.
@@ -2320,6 +2346,12 @@ describe('editorSession', () => {
 				})
 			});
 			const saving = editorSession.save(target);
+			// Registered before any assertion: a mid-body failure must still
+			// release the held write and drain the save chain.
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await saving;
+			};
 
 			// A remount tears the last connection down while the write is held;
 			// the same chart stays in the stores and must still end saved.
@@ -2345,6 +2377,12 @@ describe('editorSession', () => {
 				})
 			});
 			const saving = editorSession.save(target);
+			// Registered before any assertion: a mid-body failure must still
+			// release the held write and drain the save chain.
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await saving;
+			};
 
 			// A replacement open fails while the write is held: the load
 			// sequence moves on, the same chart stays in the stores.
@@ -2382,6 +2420,12 @@ describe('editorSession', () => {
 				})
 			});
 			const saving = editorSession.save(target);
+			// Registered before any assertion: a mid-body failure must still
+			// release the held write and drain the save chain.
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await saving;
+			};
 
 			// A fresh Editor instance (remount) asks for the committed chart
 			// while the save holds the newer version back: the re-apply must
@@ -2421,6 +2465,13 @@ describe('editorSession', () => {
 				})
 			});
 			const saving = editorSession.save(target);
+			// Registered before any assertion: a mid-body failure must still
+			// release the held write and drain the save chain (the save rejects
+			// in the green path, so the re-await is guarded).
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await saving.catch(() => {});
+			};
 
 			// The remount's re-apply waits for the in-flight save instead of
 			// applying the stored copy underneath it.
@@ -2586,6 +2637,12 @@ describe('editorSession', () => {
 				})
 			});
 			const savingA = editorSession.save(targetA);
+			// Registered before any assertion: a mid-body failure must still
+			// release the held writes and drain the save chain.
+			releaseHeldWrite = async () => {
+				heldWriteA.resolve();
+				await savingA;
+			};
 
 			// Chart A's remount defers behind its own held save.
 			EventBus.emit(EventType.EDITOR_LOADED, {});
@@ -2608,8 +2665,7 @@ describe('editorSession', () => {
 				})
 			});
 			const savingB = editorSession.save(targetB);
-			// Registered before any further assertion: a mid-body failure must
-			// still release both held writes and drain the save chain.
+			// Both holds are live now: the teardown covers them together.
 			releaseHeldWrite = async () => {
 				heldWriteA.resolve();
 				heldWriteB.resolve();
@@ -2635,56 +2691,112 @@ describe('editorSession', () => {
 			expect(state().hasUnsavedChanges).toBe(false);
 		});
 
-		it('a deferred remount re-applies at its own save settle without waiting for a held follow-up', async () => {
+		it('an edit saved during the deferred window: the re-apply shows the follow-up on disk', async () => {
 			await openChart('bas');
-			get(store.currentDtxFile)!.title = 'Edited';
+			const dtx = get(store.currentDtxFile)!;
+			dtx.title = 'First';
 			editorSession.markUnsaved();
 
 			const draft = get(store.currentDtxFile)!;
-			const heldWrite = deferred();
-			const firstTarget = makeTarget({
+			const heldFirstWrite = deferred();
+			const heldFollowUpWrite = deferred();
+			const followUpWriteEntered = deferred();
+			const writes: string[] = [];
+			const target = makeTarget({
 				writeChart: vi.fn(async (_fileName: string, text: string) => {
-					expect(text).toContain('#TITLE: Edited');
-					await heldWrite.promise;
+					writes.push(text);
+					if (writes.length === 1) {
+						await heldFirstWrite.promise;
+					} else {
+						followUpWriteEntered.resolve();
+						await heldFollowUpWrite.promise;
+					}
 				})
 			});
-			const firstSave = editorSession.save(firstTarget);
+			const firstSave = editorSession.save(target);
+			let followUpSave: Promise<void> | undefined;
+			// Registered before any assertion: a mid-body failure must still
+			// release both held writes and drain the save chain.
+			releaseHeldWrite = async () => {
+				heldFirstWrite.resolve();
+				heldFollowUpWrite.resolve();
+				await firstSave;
+				if (followUpSave) await followUpSave;
+			};
 
 			// The remount defers behind the running save.
 			EventBus.emit(EventType.EDITOR_LOADED, {});
 			expect(get(store.currentDtxFile)).toBe(draft);
 
-			// A follow-up save is queued and its write is then held forever —
-			// released only in teardown.
-			const heldFollowUpWrite = deferred();
-			const followUpTarget = makeTarget({
-				writeChart: vi.fn(async () => {
-					await heldFollowUpWrite.promise;
+			// The user edits the chart in the deferred window and presses Save:
+			// the follow-up queues, and once the first write releases it starts
+			// and holds its own write.
+			dtx.title = 'Second';
+			editorSession.markUnsaved();
+			followUpSave = editorSession.save(target);
+
+			heldFirstWrite.resolve();
+			await followUpWriteEntered.promise;
+
+			// The same-chart follow-up is running and held: the re-apply must
+			// wait for it, not reset the editor to the first save's text while
+			// the file is about to hold the follow-up's version.
+			expect(get(store.currentDtxFile)).toBe(draft);
+			expect(state().hasUnsavedChanges).toBe(true);
+
+			heldFollowUpWrite.resolve();
+			await Promise.all([firstSave, followUpSave]);
+
+			// The re-applied working chart is exactly what the file now holds:
+			// the follow-up's written text — edit included — and clean.
+			const applied = get(store.currentDtxFile)!;
+			expect(applied).not.toBe(draft);
+			expect(applied.title).toBe('Second');
+			expect(applied.sourceText).toBe(writes[1]);
+			expect(state().hasUnsavedChanges).toBe(false);
+		});
+
+		it('a remount arriving from inside copyAddedSounds waits for the running save', async () => {
+			await openChart('bas');
+			const dtx = get(store.currentDtxFile)!;
+			dtx.title = 'Edited';
+			editorSession.markUnsaved();
+
+			const draft = get(store.currentDtxFile)!;
+			const heldWrite = deferred();
+			const target = makeTarget({
+				copyAddedSounds: vi.fn(async () => {
+					// A remount arriving synchronously from inside the target
+					// must already see the running request and wait for it.
+					EventBus.emit(EventType.EDITOR_LOADED, {});
+					return new Map<number, string>();
+				}),
+				writeChart: vi.fn(async (_fileName: string, text: string) => {
+					await heldWrite.promise;
 				})
 			});
-			const followUpSave = editorSession.save(followUpTarget);
-			// Registered before any further assertion: a mid-body failure must
-			// still release both held writes and drain the save chain.
+			const saving = editorSession.save(target);
+			// Registered before any assertion: a mid-body failure must still
+			// release the held write and drain the save chain.
 			releaseHeldWrite = async () => {
 				heldWrite.resolve();
-				heldFollowUpWrite.resolve();
-				await firstSave;
-				await followUpSave;
+				await saving;
 			};
 
-			// The re-apply must run at THIS save's settle — it must not drain
-			// into the held follow-up write.
-			heldWrite.resolve();
-			await firstSave;
+			// The fresh scene stays empty while the save holds the newer
+			// version back: the re-apply waits for the save.
+			expect(get(store.currentDtxFile)).toBe(draft);
+			expect(state().hasUnsavedChanges).toBe(true);
 
-			expect(get(store.currentDtxFile)).not.toBe(draft);
-			expect(get(store.currentDtxFile)?.sourceText).toBe(
-				vi.mocked(firstTarget.writeChart).mock.calls[0][1]
-			);
+			heldWrite.resolve();
+			await saving;
+
+			// The applied working chart is exactly the written text, and clean.
+			const applied = get(store.currentDtxFile)!;
+			expect(applied).not.toBe(draft);
+			expect(applied.title).toBe('Edited');
+			expect(applied.sourceText).toBe(vi.mocked(target.writeChart).mock.calls[0][1]);
 			expect(state().hasUnsavedChanges).toBe(false);
-			// The follow-up's write was entered and stays held: the re-apply
-			// did not wait for it.
-			expect(vi.mocked(followUpTarget.writeChart)).toHaveBeenCalledTimes(1);
 		});
 
 		it('a stale remount waiter does not overwrite live edits made after later applies', async () => {
@@ -2706,6 +2818,12 @@ describe('editorSession', () => {
 				})
 			});
 			const savingOne = editorSession.save(targetOne);
+			// Registered before any assertion: a mid-body failure must still
+			// release the held writes and drain the save chain.
+			releaseHeldWrite = async () => {
+				heldWriteOne.resolve();
+				await savingOne;
+			};
 
 			// Defer the remount of the chart being saved.
 			EventBus.emit(EventType.EDITOR_LOADED, {});
@@ -2722,8 +2840,7 @@ describe('editorSession', () => {
 				})
 			});
 			const savingTwo = editorSession.save(targetTwo);
-			// Registered before any further assertion: a mid-body failure must
-			// still release both held writes and drain the save chain.
+			// Both holds are live now: the teardown covers them together.
 			releaseHeldWrite = async () => {
 				heldWriteOne.resolve();
 				heldWriteTwo.resolve();
@@ -2774,13 +2891,21 @@ describe('editorSession', () => {
 			});
 			const secondTarget = makeTarget();
 			const firstSave = editorSession.save(firstTarget);
+			let secondSave: Promise<void> | undefined;
+			// Registered before any assertion: a mid-body failure must still
+			// release the held write and drain the save chain.
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await firstSave;
+				if (secondSave) await secondSave;
+			};
 
 			// The chart switches while the first write is held; the second Save
 			// is pressed for the now-active chart through its own destination.
 			await editorSession.switchDifficulty('two');
 			get(store.currentDtxFile)!.title = 'Edited Two';
 			editorSession.markUnsaved();
-			const secondSave = editorSession.save(secondTarget);
+			secondSave = editorSession.save(secondTarget);
 
 			heldWrite.resolve();
 			await Promise.all([firstSave, secondSave]);
@@ -2812,6 +2937,14 @@ describe('editorSession', () => {
 			// The second Save is pressed while the first attempt is still
 			// running; it runs right after the failed first attempt.
 			const secondSave = editorSession.save(secondTarget);
+			// Registered before any assertion: a mid-body failure must still
+			// release the held copy and drain the save chain (the first save
+			// rejects in the green path, so the re-await is guarded).
+			releaseHeldWrite = async () => {
+				heldCopy.resolve();
+				await firstSave.catch(() => {});
+				await secondSave;
+			};
 			heldCopy.resolve();
 
 			await expect(firstSave).rejects.toThrow('first save failed');
@@ -2837,6 +2970,15 @@ describe('editorSession', () => {
 			const firstSave = editorSession.save(firstTarget);
 			const secondSave = editorSession.save(secondTarget);
 			const thirdSave = editorSession.save(thirdTarget);
+			// Registered before any assertion: a mid-body failure must still
+			// release the held copy and drain the save chain (the first save
+			// rejects in the green path, so the re-await is guarded).
+			releaseHeldWrite = async () => {
+				heldCopy.resolve();
+				await firstSave.catch(() => {});
+				await secondSave;
+				await thirdSave;
+			};
 
 			heldCopy.resolve();
 
@@ -2869,6 +3011,15 @@ describe('editorSession', () => {
 			const firstSave = editorSession.save(firstTarget);
 			const secondSave = editorSession.save(secondTarget);
 			const thirdSave = editorSession.save(thirdTarget);
+			// Registered before any assertion: a mid-body failure must still
+			// release the held copy and drain the save chain (the follow-up
+			// rejects in the green path, so the re-awaits are guarded).
+			releaseHeldWrite = async () => {
+				heldCopy.resolve();
+				await firstSave;
+				await secondSave.catch(() => {});
+				await thirdSave.catch(() => {});
+			};
 
 			heldCopy.resolve();
 
@@ -2899,12 +3050,21 @@ describe('editorSession', () => {
 			});
 			const secondTarget = makeTarget();
 			const firstSave = editorSession.save(firstTarget);
+			let secondSave: Promise<void> | undefined;
+			// Registered before any assertion: a mid-body failure must still
+			// release the held write and drain the save chain (the queued
+			// rejection is asserted in the body, so the re-await is guarded).
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await firstSave;
+				if (secondSave) await secondSave.catch(() => {});
+			};
 
 			// A save is queued for chart two, but the user moves to another
 			// chart before the first attempt finishes: the follow-up must not
 			// run, and nothing goes through the queued target.
 			await editorSession.switchDifficulty('two');
-			const secondSave = editorSession.save(secondTarget);
+			secondSave = editorSession.save(secondTarget);
 			await editorSession.switchDifficulty('one');
 
 			heldWrite.resolve();

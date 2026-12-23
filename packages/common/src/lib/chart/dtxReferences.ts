@@ -7,16 +7,20 @@
 /**
  * One header line split the way DTXMania reads it: `#`, a command that ends at
  * the first `:` or whitespace, then a value. A `;` starts a comment, so the
- * value stops there and is trimmed. A line without a leading `#` has an empty
- * command.
+ * value stops there and is trimmed, and the text after the `;` is returned as
+ * `comment` (for a sound line, the label). A line without a leading `#` has an
+ * empty command.
  */
-export const parseDtxDirective = (line: string): { command: string; value: string } => {
+export const parseDtxDirective = (
+	line: string
+): { command: string; value: string; comment: string } => {
 	const match = /^\s*#([^\s:;]*)(?:\s*:|\s)?/.exec(line);
-	if (!match) return { command: '', value: '' };
+	if (!match) return { command: '', value: '', comment: '' };
 	const rest = line.slice(match[0].length);
 	const commentStart = rest.indexOf(';');
 	const value = (commentStart === -1 ? rest : rest.slice(0, commentStart)).trim();
-	return { command: match[1], value };
+	const comment = commentStart === -1 ? '' : rest.slice(commentStart + 1).trim();
+	return { command: match[1], value, comment };
 };
 
 /** Value of the first `#PATH_WAV` directive, trimmed, or undefined when absent. */

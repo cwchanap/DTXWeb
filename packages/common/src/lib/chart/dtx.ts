@@ -1,5 +1,5 @@
 import { LaneMeasureNote } from './note';
-import { decodeFileWithEncodingDetection, decodeFileWithSpecificEncoding } from './encoding-utils';
+import { decodeFileWithSpecificEncoding, readChartText } from './encoding-utils';
 import { containedPathWavDirectory, parseDtxDirective, parseDtxPathWav } from './dtxReferences';
 
 /**
@@ -60,7 +60,10 @@ export class DTXFile {
 	// Initialized empty so a fresh `new DTXFile()` used for MIDI import can
 	// call the control parsers and serializer without a prior parse().
 	lines: string[] = [];
-	detectedEncoding?: string;
+	/** The chart reader could only decode the source bytes tolerantly (no
+	 * strict encoding reads them); a lossless write-back would destroy the
+	 * bytes it could not read. String sources are never damaged. */
+	hasDamagedBytes = false;
 
 	constructor(
 		private file?: File | string,
@@ -94,7 +97,7 @@ export class DTXFile {
 				return chipCopy;
 			});
 		}
-		copy.detectedEncoding = this.detectedEncoding;
+		copy.hasDamagedBytes = this.hasDamagedBytes;
 		return copy;
 	}
 
@@ -113,90 +116,52 @@ export class DTXFile {
 		if (typeof this.file === 'string') {
 			this.parseFromText(this.file);
 		} else if (this.file instanceof File) {
-			const content = encoding
-				? await this.parseWithSpecificEncoding(encoding)
-				: await this.parseWithEncodingDetection();
-			this.parseFromText(content);
+			this.parseFromText(
+				encoding
+					? await decodeFileWithSpecificEncoding(this.file, encoding)
+					: await this.parseWithChartReader()
+			);
 		} else {
 			console.error('File is not set');
 			return;
 		}
 	}
 
-	private async parseWithSpecificEncoding(encoding: string): Promise<string> {
-		if (!(this.file instanceof File)) {
-			throw new Error('File is not set');
-		}
-		return await decodeFileWithSpecificEncoding(this.file, encoding);
-	}
-
-	private async parseWithEncodingDetection(): Promise<string> {
+	/** All chart bytes go through the shared reader: BOM, strict UTF-8,
+	 * Shift-JIS, with the tolerant-damage flag set from its result. */
+	private async parseWithChartReader(): Promise<string> {
 		if (!(this.file instanceof File)) {
 			throw new Error('File is not set');
 		}
 
-		// An explicit charset declaration is authoritative (our own exports
-		// write it): skip detection and leave detectedEncoding unset.
-		if (/charset=utf-8/i.test(this.file.type)) {
-			return await this.file.text();
-		}
-
-		// DTX file validation callback
-		const validateDtxContent = (content: string): boolean => {
-			return (
-				content.includes('#TITLE:') ||
-				content.includes('#ARTIST:') ||
-				content.includes('#BPM:') ||
-				content.includes('#WAV')
-			);
-		};
-
-		const result = await decodeFileWithEncodingDetection(
-			this.file,
-			validateDtxContent,
-			['shift-jis', 'utf-8', 'utf-16le', 'utf-16be'], // DTX files typically use shift-jis first
-			'shift-jis' // DTX fallback is shift-jis
-		);
-
-		// Store the detected encoding for later use in export
-		this.detectedEncoding = result.encoding;
-		return result.content;
+		const { text, damaged } = readChartText(await this.file.arrayBuffer());
+		this.hasDamagedBytes = damaged;
+		return text;
 	}
 
 	async parseFromText(text: string) {
 		const lines = text.split(/\r?\n/);
 
-		const remove_prefix = (prefix: string) => {
-			// Look for the line that starts with the prefix (without colon)
-			const line = lines.find((line) => line.startsWith(prefix));
-			if (!line) return '';
-
-			// Find the colon and extract everything after it, trimming whitespace
-			const colonIndex = line.indexOf(':');
-			if (colonIndex === -1) return '';
-
-			return line.substring(colonIndex + 1).trim();
+		// Header values are read by exact command via parseDtxDirective, so a
+		// directive like #TITLE_EXTRA can no longer feed the title and `;`
+		// comments split off the value.
+		const directiveValue = (command: string): string => {
+			const line = lines.find((l) => parseDtxDirective(l).command.toUpperCase() === command);
+			return line === undefined ? '' : parseDtxDirective(line).value;
 		};
 
-		this.title = remove_prefix('#TITLE');
-		this.comment = remove_prefix('#COMMENT');
-		this.artist = remove_prefix('#ARTIST');
-		this.level = parseInt(remove_prefix('#DLEVEL')) || 0;
-		// Base BPM needs the exact `#BPM` directive: prefix matching would let
-		// an earlier `#BPMxx` definition (e.g. `#BPM01: 200`) shadow it. The
-		// header half is compared before the colon, parsed with parseFloat so
-		// decimal BPMs survive, and validated positive/finite so a malformed
-		// value can't poison the timing builder with NaN/Infinity.
-		const baseBpmLine = lines.find((line) => {
-			const colonIndex = line.indexOf(':');
-			return colonIndex !== -1 && line.slice(0, colonIndex).trim() === '#BPM';
-		});
-		const baseBpm = baseBpmLine
-			? parseFloat(baseBpmLine.slice(baseBpmLine.indexOf(':') + 1).trim())
-			: NaN;
+		this.title = directiveValue('TITLE');
+		this.comment = directiveValue('COMMENT');
+		this.artist = directiveValue('ARTIST');
+		this.level = parseInt(directiveValue('DLEVEL')) || 0;
+		// Base BPM must be the exact `#BPM` directive: an earlier `#BPMxx`
+		// definition (e.g. `#BPM01: 200`) must not shadow it. parseFloat keeps
+		// decimal BPMs alive; the positive/finite validation stops a malformed
+		// value from poisoning the timing builder with NaN/Infinity.
+		const baseBpm = parseFloat(directiveValue('BPM'));
 		this.bpm = Number.isFinite(baseBpm) && baseBpm > 0 ? baseBpm : 0;
-		this.preview = remove_prefix('#PREIMAGE');
-		this.soundPreview = remove_prefix('#PREVIEW');
+		this.preview = directiveValue('PREIMAGE');
+		this.soundPreview = directiveValue('PREVIEW');
 
 		this.pathWav = parseDtxPathWav(lines);
 
@@ -204,38 +169,42 @@ export class DTXFile {
 	}
 
 	parseSoundChips({ localPaths = false } = {}) {
-		const wavLines = this.lines.filter((line) => line.startsWith('#WAV'));
 		// Only a #PATH_WAV that stays inside the song folder prefixes local
 		// samples. Absolute author-machine paths and `..` escapes are ignored
 		// so bare file names next to the .dtx keep resolving.
 		const dir = localPaths ? containedPathWavDirectory(this.pathWav) : undefined;
 
-		// Value after the first colon of a #VOLUME or #POSITION line. Tolerates
-		// both `: ` (standard DTX) and `:` (no-space, e.g. `#VOLUME01:80`).
-		const valueAfterColon = (line: string): string => {
-			const idx = line.indexOf(':');
-			return idx === -1 ? '' : line.slice(idx + 1).trim();
+		// Numeric value of an exact sound-line command (e.g. VOLUME01), or
+		// undefined when the line is absent or its value does not parse.
+		const soundValue = (command: string): number | undefined => {
+			const line = this.lines.find(
+				(l) => parseDtxDirective(l).command.toUpperCase() === command
+			);
+			if (line === undefined) return undefined;
+			const value = parseInt(parseDtxDirective(line).value);
+			return Number.isNaN(value) ? undefined : value;
 		};
 
-		this.soundChips = wavLines.map((line) => {
+		// Sound lines are matched by exact command, so the older volume/pan
+		// spellings (#WAVVOL/#WAVPAN) no longer turn up as sounds. #PAN and its
+		// older name #WAVPAN feed position; #POSITION stays an unknown line.
+		this.soundChips = this.lines.flatMap((line) => {
 			// The command carries the ID (#WAV01, #WAVA1). The value is read the way
-			// DTXMania reads it: after a colon or a space, ending at a `;` comment.
-			const { command, value: soundFile } = parseDtxDirective(line);
-			const id = command.slice('WAV'.length);
-			// `startsWith('#VOLUME${id}:')` (colon, no trailing space) matches both
-			// `#VOLUME01: 80` and `#VOLUME01:80`; the colon delimits the id so it
-			// won't prefix-match a longer id like `#VOLUME012:`.
-			const volumeLine = this.lines.find((l) => l.startsWith(`#VOLUME${id}:`));
-			const volume = volumeLine ? parseInt(valueAfterColon(volumeLine)) : 100;
-			const positionLine = this.lines.find((l) => l.startsWith(`#POSITION${id}:`));
-			const position = positionLine ? parseInt(valueAfterColon(positionLine)) : 0;
-			const chip = new SoundChip('', parseInt(id, 36), volume, position, soundFile);
+			// DTXMania reads it: after a colon or a space, ending at a `;` comment;
+			// the comment is the sound's label.
+			const { command, value: soundFile, comment } = parseDtxDirective(line);
+			const name = command.toUpperCase();
+			if (!/^WAV[0-9A-Z]{2}$/.test(name)) return [];
+			const id = name.slice(3);
+			const volume = soundValue(`VOLUME${id}`) ?? soundValue(`WAVVOL${id}`) ?? 100;
+			const position = soundValue(`PAN${id}`) ?? soundValue(`WAVPAN${id}`) ?? 0;
+			const chip = new SoundChip(comment, parseInt(id, 36), volume, position, soundFile);
 			// Remote sample keys are lowercase. On disk keep the original spelling
 			// and resolve #PATH_WAV inside the local provider's containment checks.
 			if (localPaths && soundFile) {
 				chip.fileName = dir ? `${dir}/${soundFile}` : soundFile;
 			}
-			return chip;
+			return [chip];
 		});
 
 		return this.soundChips;
@@ -326,7 +295,10 @@ export class DTXFile {
 				// a LaneMeasureNote from garbage.
 				if (colonIndex === -1) return [];
 				const header = line.slice(0, colonIndex);
-				const pattern = line.slice(colonIndex + 1).trim();
+				// A trailing `;comment` names the sound, not a run of hits:
+				// `0001 ;snare` is one hit, so the comment is dropped before the
+				// pattern is read.
+				const pattern = parseDtxDirective(line).value;
 				const measure = parseInt(header.slice(1, 4));
 				const laneID = header.slice(4, 6);
 				const parsedNotes = LaneMeasureNote.parseFromPattern(pattern);

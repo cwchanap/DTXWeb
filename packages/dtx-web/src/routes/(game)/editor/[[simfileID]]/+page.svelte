@@ -2,7 +2,7 @@
 	import Main, { type TPhaserRef } from '@dtx/common/game';
 	import { Editor } from '@dtx/common/game';
 	import { onMount, onDestroy } from 'svelte';
-	import { DTXFile, SimFile, decodeFileWithEncodingDetection, editorSession } from '@dtx/common';
+	import { DTXFile, SimFile, readChartText, editorSession } from '@dtx/common';
 	import { get } from 'svelte/store';
 	import { EventType } from '@dtx/common/game';
 	import { PUBLIC_SIMFILE_BUCKET_URL } from '$env/static/public';
@@ -198,32 +198,14 @@
 
 		const seq = ++chartSeq;
 		try {
-			// DTX file validation callback
-			const validateDtxContent = (content: string): boolean => {
-				return (
-					content.includes('#TITLE:') ||
-					content.includes('#ARTIST:') ||
-					content.includes('#BPM:') ||
-					content.includes('#WAV') ||
-					content.length > 0
-				);
-			};
-
-			// Use encoding detection to handle different DTX file encodings
-			// Priority: UTF-8 (for exported files with BOM), then traditional encodings
-			const result = await decodeFileWithEncodingDetection(
-				file,
-				validateDtxContent,
-				['utf-8', 'shift-jis', 'utf-16le', 'utf-16be'], // Try UTF-8 first for exported files
-				'utf-8' // UTF-8 fallback for safety
-			);
+			// Decode through the shared chart reader (BOM, strict UTF-8,
+			// Shift-JIS, tolerant on damaged bytes).
+			const { text, damaged } = readChartText(await file.arrayBuffer());
 			if (destroyed || seq !== chartSeq) return;
-			const fileContent = result.content;
 
 			const dtxFile = new DTXFile();
-			// Store the detected encoding for proper export
-			dtxFile.detectedEncoding = result.encoding;
-			await dtxFile.parseFromText(fileContent);
+			dtxFile.hasDamagedBytes = damaged;
+			await dtxFile.parseFromText(text);
 			if (destroyed || seq !== chartSeq) return;
 
 			await sessionWrite(() =>

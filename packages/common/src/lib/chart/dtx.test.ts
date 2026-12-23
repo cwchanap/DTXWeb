@@ -1,11 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { DTXFile, SoundChip } from './dtx';
 import { LaneMeasureNote } from './note';
-import { decodeFileWithEncodingDetection, decodeFileWithSpecificEncoding } from './encoding-utils';
+import { decodeFileWithSpecificEncoding, readChartText } from './encoding-utils';
 
 // Mock encoding utilities
 vi.mock('./encoding-utils', () => ({
-	decodeFileWithEncodingDetection: vi.fn(),
+	readChartText: vi.fn(),
 	decodeFileWithSpecificEncoding: vi.fn()
 }));
 
@@ -100,14 +100,14 @@ describe('DTXFile', () => {
 			);
 			source.parseSoundChips();
 			source.soundChips[0].path = 'song/kick.wav';
-			source.detectedEncoding = 'shift-jis';
+			source.hasDamagedBytes = true;
 
 			const copy = source.clone();
 
 			expect(copy).not.toBe(source);
 			expect(copy.difficulty).toBe('BASIC');
 			expect(copy.title).toBe('Original');
-			expect(copy.detectedEncoding).toBe('shift-jis');
+			expect(copy.hasDamagedBytes).toBe(true);
 			expect(copy.lines).toEqual(source.lines);
 			expect(copy.lines).not.toBe(source.lines);
 			expect(copy.soundChips[0]).toMatchObject({
@@ -321,7 +321,7 @@ describe('DTXFile', () => {
 				'#WAV01: kick.wav',
 				'#WAV02: snare.wav',
 				'#VOLUME01: 80',
-				'#POSITION02: 50'
+				'#PAN02: 50'
 			];
 
 			const soundChips = dtxFile.parseSoundChips();
@@ -336,6 +336,34 @@ describe('DTXFile', () => {
 			expect(soundChips[1].fileName).toBe('snare.wav');
 			expect(soundChips[1].volume).toBe(100);
 			expect(soundChips[1].position).toBe(50);
+		});
+
+		it('reads the text after the semicolon as the label', () => {
+			dtxFile.lines = ['#WAV01: bd.ogg\t;Bass drum'];
+
+			const soundChips = dtxFile.parseSoundChips();
+
+			expect(soundChips[0].label).toBe('Bass drum');
+		});
+
+		it('reads the older #WAVVOL and #WAVPAN names as volume and pan', () => {
+			dtxFile.lines = ['#WAV01: kick.wav', '#WAVVOL01: 70', '#WAVPAN01: -40'];
+
+			const soundChips = dtxFile.parseSoundChips();
+
+			expect(soundChips).toHaveLength(1);
+			expect(soundChips[0].volume).toBe(70);
+			expect(soundChips[0].position).toBe(-40);
+		});
+
+		it('no longer reads #POSITION, and #WAVVOL is not a sound', () => {
+			dtxFile.lines = ['#WAV01: kick.wav', '#WAVVOL01: 70', '#POSITION01: 50'];
+
+			const soundChips = dtxFile.parseSoundChips();
+
+			expect(soundChips).toHaveLength(1);
+			expect(soundChips[0].volume).toBe(70);
+			expect(soundChips[0].position).toBe(0);
 		});
 
 		it('should handle base-36 IDs', () => {
@@ -395,8 +423,8 @@ describe('DTXFile', () => {
 			expect(soundChips[0].fileName).toBe('bd.ogg');
 		});
 
-		it('tolerates no-space colon form for VOLUME and POSITION', () => {
-			dtxFile.lines = ['#WAV01:kick.wav', '#VOLUME01:80', '#POSITION01:50'];
+		it('tolerates no-space colon form for VOLUME and PAN', () => {
+			dtxFile.lines = ['#WAV01:kick.wav', '#VOLUME01:80', '#PAN01:50'];
 
 			const soundChips = dtxFile.parseSoundChips();
 
@@ -525,6 +553,16 @@ describe('DTXFile', () => {
 			expect(notes).toHaveLength(0);
 			expect(consoleSpy).toHaveBeenCalledWith('No note line found.');
 			consoleSpy.mockRestore();
+		});
+
+		it('drops the comment after the pattern, so `0001 ;snare` is one hit', () => {
+			dtxFile.lines = ['#00111: 0001 ;snare'];
+
+			const notes = dtxFile.parseNotes();
+
+			expect(notes).toHaveLength(1);
+			expect(notes[0].notes).toHaveLength(1);
+			expect(notes[0].notes[0].noteID).toBe('01');
 		});
 
 		it('should parse note lines with colon-without-space delimiter', () => {
@@ -1030,45 +1068,35 @@ describe('DTXFile', () => {
 			expect(dtxFile.bpm).toBe(160);
 		});
 
-		it('should call parseWithEncodingDetection when parsing a File without encoding', async () => {
+		it('parses a File through the shared chart reader', async () => {
 			const mockContent = '#TITLE: Encoded Song\r\n#ARTIST: Encoded Artist\r\n#BPM: 120\r\n';
-			vi.mocked(decodeFileWithEncodingDetection).mockResolvedValue({
-				content: mockContent,
-				encoding: 'shift-jis'
-			});
+			vi.mocked(readChartText).mockReturnValue({ text: mockContent, damaged: false });
 
 			const file = new File(['raw bytes'], 'test.dtx');
 			const dtxFile = new DTXFile(file);
 
 			await dtxFile.parse();
 
-			expect(decodeFileWithEncodingDetection).toHaveBeenCalledWith(
-				file,
-				expect.any(Function),
-				expect.any(Array),
-				expect.any(String)
-			);
+			expect(readChartText).toHaveBeenCalledWith(await file.arrayBuffer());
 			expect(dtxFile.title).toBe('Encoded Song');
 			expect(dtxFile.artist).toBe('Encoded Artist');
-			expect(dtxFile.detectedEncoding).toBe('shift-jis');
+			expect(dtxFile.hasDamagedBytes).toBe(false);
 		});
 
-		it('reads the File as UTF-8 text when its type declares charset=utf-8', async () => {
-			const file = new File(['#TITLE:テスト\n#BPM: 120\n'], 'test.dtx', {
-				type: 'text/plain;charset=utf-8'
-			});
+		it('flags damaged bytes reported by the chart reader', async () => {
+			vi.mocked(readChartText).mockReturnValue({ text: '#TITLE: x\r\n', damaged: true });
+
+			const file = new File(['raw bytes'], 'test.dtx');
 			const dtxFile = new DTXFile(file);
 
 			await dtxFile.parse();
 
-			expect(dtxFile.title).toBe('テスト');
-			expect(dtxFile.detectedEncoding).toBeUndefined();
-			expect(decodeFileWithEncodingDetection).not.toHaveBeenCalled();
+			expect(dtxFile.hasDamagedBytes).toBe(true);
 		});
 
-		// The no-charset counterpart runs the real encoding detector and lives
-		// in dtx.encoding.test.ts: this file's window.URL clobber and module-wide
-		// encoding-utils mock make vi.importActual unreliable here.
+		// The real-reader byte-level coverage lives in dtx.encoding.test.ts:
+		// this file's window.URL clobber and module-wide encoding-utils mock
+		// make vi.importActual unreliable here.
 
 		it('should call parseWithSpecificEncoding when parsing a File with explicit encoding', async () => {
 			const mockContent = '#TITLE: UTF8 Song\r\n#BPM: 140\r\n';
@@ -1092,30 +1120,6 @@ describe('DTXFile', () => {
 
 			expect(consoleSpy).toHaveBeenCalledWith('File is not set');
 			consoleSpy.mockRestore();
-		});
-
-		it('should invoke DTX content validation callback correctly', async () => {
-			// Capture the validation callback and test it
-			let capturedValidateCallback: ((content: string) => boolean) | undefined;
-			vi.mocked(decodeFileWithEncodingDetection).mockImplementation(
-				async (_file, validateContent) => {
-					capturedValidateCallback = validateContent;
-					return { content: '#TITLE: Test\r\n', encoding: 'utf-8' };
-				}
-			);
-
-			const file = new File(['raw bytes'], 'test.dtx');
-			const dtxFile = new DTXFile(file);
-			await dtxFile.parse();
-
-			expect(capturedValidateCallback).toBeDefined();
-			// Valid DTX content
-			expect(capturedValidateCallback!('#TITLE: My Song')).toBe(true);
-			expect(capturedValidateCallback!('#ARTIST: Artist')).toBe(true);
-			expect(capturedValidateCallback!('#BPM: 120')).toBe(true);
-			expect(capturedValidateCallback!('#WAV01: kick.wav')).toBe(true);
-			// Invalid content
-			expect(capturedValidateCallback!('some random text')).toBe(false);
 		});
 	});
 
@@ -1226,26 +1230,6 @@ describe('DTXFile', () => {
 			expect(content).toContain('#ARTIST: '); // Empty but present
 			expect(content).toContain('#DLEVEL: 0'); // Default value
 			expect(content).toContain('#BPM: 120'); // Default value
-		});
-	});
-
-	describe('parseWithSpecificEncoding and parseWithEncodingDetection error paths', () => {
-		let dtx: DTXFile;
-		beforeEach(() => {
-			dtx = new DTXFile();
-			dtx['file'] = null as any;
-		});
-
-		it('should throw when parseWithSpecificEncoding called with non-File', async () => {
-			await expect((dtx as any).parseWithSpecificEncoding('utf-8')).rejects.toThrow(
-				'File is not set'
-			);
-		});
-
-		it('should throw when parseWithEncodingDetection called with non-File', async () => {
-			await expect((dtx as any).parseWithEncodingDetection()).rejects.toThrow(
-				'File is not set'
-			);
 		});
 	});
 });

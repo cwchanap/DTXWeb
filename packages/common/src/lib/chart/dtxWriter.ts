@@ -406,14 +406,12 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 	if (sourceUnterminated) {
 		// The deleted unterminated tail must not leave a final newline — but a
 		// blank line's terminator IS the blank line, so it stays: exactly one
-		// terminator goes, and only when it ends a non-blank line.
-		const tail = /(?:\r\n|\n)$/.exec(result);
-		if (tail) {
-			const before = result.slice(0, tail.index);
-			const previous = Math.max(before.lastIndexOf('\n'), before.lastIndexOf('\r'));
-			if (before.slice(previous + 1).trim() !== '') {
-				result = result.slice(0, tail.index);
-			}
+		// terminator goes, and only when the line it ends — as the reader
+		// splits it — is not empty. A bare CR is content, never a boundary.
+		const finalLines = splitLines(result);
+		const finalLine = finalLines[finalLines.length - 1];
+		if (finalLine && finalLine.eol !== '' && finalLine.text !== '') {
+			result = result.slice(0, result.length - finalLine.eol.length);
 		}
 	}
 	return result;

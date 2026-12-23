@@ -68,14 +68,19 @@ pub(crate) fn install_default_menu_with_close_request_quit(app: &AppHandle) -> t
 
     let view_submenu = SubmenuBuilder::new(app, "View").fullscreen().build()?;
 
-    let window_submenu = SubmenuBuilder::new(app, "Window")
+    // Tauri's init_app_menu looks the Window and Help submenus up by these
+    // exact IDs to register them as the native windows/help menus on macOS;
+    // without them the Window menu loses its automatic window-switching
+    // items. The constants are tauri's own public values.
+    let window_submenu = SubmenuBuilder::with_id(app, tauri::menu::WINDOW_SUBMENU_ID, "Window")
         .minimize()
         .maximize()
         .separator()
         .close_window()
         .build()?;
 
-    let help_submenu = SubmenuBuilder::new(app, "Help").build()?;
+    let help_submenu =
+        SubmenuBuilder::with_id(app, tauri::menu::HELP_SUBMENU_ID, "Help").build()?;
 
     let menu = MenuBuilder::new(app)
         .items(&[

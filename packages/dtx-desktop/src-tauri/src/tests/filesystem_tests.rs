@@ -1078,20 +1078,33 @@ async fn write_file_leaves_folder_permissions_unchanged() {
 }
 
 #[tokio::test]
-async fn write_file_refuses_a_chart_over_the_size_limit_and_keeps_the_original() {
+async fn write_file_refuses_a_chart_whose_utf8_encoding_grows_past_the_limit() {
     let root = tempdir().expect("tempdir");
     let file = root.path().join("song.dtx");
-    // A chart just under the 1 MiB text limit sits on disk.
-    let original = vec![b'#'; (TEXT_FILE_SIZE_LIMIT - 16) as usize];
-    fs::write(&file, &original).await.expect("seed");
     let state = managed_workspace_state(root.path());
-    // The replacement, encoded as UTF-8, grows past the limit.
-    let replacement = vec![b'#'; (TEXT_FILE_SIZE_LIMIT + 1) as usize];
+    // The chart on disk is Shift-JIS encoded, just under the 1 MiB limit:
+    // "#TITLE: " (8 bytes) + 2 bytes per kana character.
+    let original_text = format!("#TITLE: {}", "あ".repeat(524_264));
+    let (original, _, had_errors) = SHIFT_JIS.encode(&original_text);
+    assert!(!had_errors);
+    assert_eq!(original.len() as u64, TEXT_FILE_SIZE_LIMIT - 40);
+    fs::write(&file, &*original).await.expect("seed");
+
+    // The edit still fits Shift-JIS…
+    let edited_text = format!("{original_text}\n#DLEVEL: 10");
+    let (shift_jis, _, had_errors) = SHIFT_JIS.encode(&edited_text);
+    assert!(!had_errors);
+    assert!((shift_jis.len() as u64) < TEXT_FILE_SIZE_LIMIT);
+    // …but the encoder's UTF-8-with-BOM fallback grows past the limit, and
+    // the command applies the limit to the final encoded bytes it receives.
+    let mut utf8_bom = vec![0xef, 0xbb, 0xbf];
+    utf8_bom.extend_from_slice(edited_text.as_bytes());
+    assert!((utf8_bom.len() as u64) > TEXT_FILE_SIZE_LIMIT);
 
     let result = write_file_with_workspace_state(
         &state,
         file.to_string_lossy().into_owned(),
-        replacement,
+        utf8_bom,
         true,
     )
     .await;
@@ -1100,7 +1113,7 @@ async fn write_file_refuses_a_chart_over_the_size_limit_and_keeps_the_original()
         .expect_err("refused")
         .to_string()
         .contains("File too large"));
-    assert_eq!(fs::read(&file).await.expect("bytes"), original);
+    assert_eq!(fs::read(&file).await.expect("bytes"), &*original);
 }
 
 #[tokio::test]

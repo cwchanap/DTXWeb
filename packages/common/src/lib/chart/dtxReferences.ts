@@ -23,6 +23,23 @@ export const parseDtxDirective = (
 	return { command: match[1], value, comment };
 };
 
+/**
+ * One note line's header, recognised the way `DTXFile.parseNotes` does: the
+ * RAW line must start with `#` + a digit — leading whitespace means this is
+ * not a note line — and carry a colon; the header before the colon is not
+ * trimmed. Reader and writer share this one rule, so anything it does not
+ * parse the writer leaves in place as "everything else".
+ */
+export const parseNoteLineHeader = (
+	line: string
+): { measure: number; laneID: string } | undefined => {
+	if (!/^#\d+/.test(line)) return undefined;
+	const colonIndex = line.indexOf(':');
+	if (colonIndex === -1) return undefined;
+	const header = line.slice(0, colonIndex);
+	return { measure: parseInt(header.slice(1, 4)), laneID: header.slice(4, 6) };
+};
+
 /** Value of the first `#PATH_WAV` directive, trimmed, or undefined when absent. */
 export const parseDtxPathWav = (lines: readonly string[]): string | undefined => {
 	// The command must match exactly, so #PATH_WAV_EXTRA or #PATH_WAV2 cannot

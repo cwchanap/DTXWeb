@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BaseGame } from './BaseGame';
 import { LaneMeasureNote } from '../../chart/note';
-import type { LaneConfig } from '../interface';
+import { EDITOR_LANE_IDS, type LaneConfig } from '../interface';
 
 // Create a concrete implementation of BaseGame for testing
 class TestableBaseGame extends BaseGame {
@@ -134,6 +134,13 @@ describe('BaseGame', () => {
 			const nonPlayableLanes = baseGame['laneConfigs'].filter((lane) => !lane.playable);
 			expect(nonPlayableLanes).toHaveLength(2);
 			expect(nonPlayableLanes.map((lane) => lane.id)).toEqual(['08', '01']); // BPM and BGM
+		});
+
+		it("should use exactly the shared editor lane ids — the chart writer's source of truth", () => {
+			// EDITOR_LANE_IDS is the Phaser-free list dtxWriter manages; the
+			// scene's configs must keep matching it or saved charts drift.
+			const ids = baseGame['laneConfigs'].map((lane) => lane.id);
+			expect([...ids].sort()).toEqual([...EDITOR_LANE_IDS].sort());
 		});
 
 		it('should have all required lane properties', () => {

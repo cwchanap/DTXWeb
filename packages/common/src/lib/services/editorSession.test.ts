@@ -13,6 +13,7 @@ import store from '../store';
 import { EventBus } from '../game/EventBus';
 import EventType from '../game/EventType';
 import { setFileProvider, type IFileProvider } from './fileProvider';
+import { Editor } from '../game/scenes/Editor';
 
 const chartText = (title = 'Session Song', extra: string[] = []): string =>
 	[`#TITLE: ${title}`, '#ARTIST: Tester', '#BPM: 120', '#DLEVEL: 5', ...extra].join('\r\n');
@@ -2020,13 +2021,19 @@ describe('editorSession', () => {
 			expect(state().hasUnsavedChanges).toBe(false);
 		});
 
-		it('loading a chart and playback do not mark it unsaved', async () => {
+		it('playback through the editor scene transport leaves the chart unsaved-state untouched', async () => {
 			await openChart('bas');
 			expect(state().hasUnsavedChanges).toBe(false);
 
-			// Playback runs through the same public path the editor uses:
-			// PreviewTab's transport emits START_PREVIEW/STOP_PREVIEW and moves
-			// store.isPreviewing.
+			// A minimal scene carrying the real Editor handlers, registered on
+			// the bus exactly like Editor.create() registers them — the path
+			// the editor's Play control (PreviewTab.handlePlay) drives.
+			const editorScene = new Editor();
+			editorScene['panelContainer'] = editorScene.add.container(0, 0);
+			EventBus.on(EventType.START_PREVIEW, editorScene['handleStartPreview']);
+			EventBus.on(EventType.STOP_PREVIEW, editorScene['handleStopPreview']);
+
+			// PreviewTab.handlePlay: emit the transport event, move the store.
 			const bpm = get(store.currentDtxFile)?.bpm ?? 120;
 			EventBus.emit(EventType.START_PREVIEW, bpm);
 			store.isPreviewing.set(true);

@@ -91,6 +91,23 @@ describe('parseDtxFileReferences', () => {
 		]);
 	});
 
+	it.each([
+		['.\\kick.wav', 'drums/kick.wav'],
+		['./kick.wav', 'drums/kick.wav'],
+		['./.\\kick.wav', 'drums/kick.wav'],
+		['/abs/kick.wav', '/abs/kick.wav'],
+		['\\kick.wav', '\\kick.wav'],
+		['C:\\kick.wav', 'C:\\kick.wav']
+	])('joins the WAV value %j under #PATH_WAV as %j', (value, expected) => {
+		expect(parseDtxFileReferences(['#PATH_WAV: drums', `#WAV01: ${value}`])).toEqual([
+			expected
+		]);
+	});
+
+	it('keeps a leading ./ in a WAV value when there is no #PATH_WAV', () => {
+		expect(parseDtxFileReferences(['#WAV01: ./kick.wav'])).toEqual(['./kick.wav']);
+	});
+
 	it('skips directives with empty values', () => {
 		expect(parseDtxFileReferences(['#WAV01:', '#PREIMAGE:   ', '#BMP01'])).toEqual([]);
 	});

@@ -54,13 +54,18 @@ export const containedPathWavDirectory = (pathWav: string | undefined): string |
 const WAV_COMMAND = /^WAV(?:[0-9A-Z]{2})?$/;
 const IMAGE_OR_VIDEO_COMMAND = /^(?:BMP|AVI|VIDEO)(?:[0-9A-Z]{2})?$/;
 const HEADER_FILE_COMMANDS = new Set(['PREVIEW', 'PREIMAGE', 'BACKGROUND', 'WALL', 'STAGEFILE']);
+/** Leading `./` or `.\` segments, which name the same folder and add nothing to a directory. */
+const LEADING_CURRENT_DIRECTORY = /^(?:\.[/\\])+/;
+/** A value that starts at a root (`/x`, `\x`, `C:\x`) rather than inside the chart's folder. */
+const ROOTED_PATH = /^(?:[/\\]|[a-zA-Z]:)/;
 
 /**
  * Every value in a chart that names a file next to it: WAV samples (with a
  * contained `#PATH_WAV` applied), BMP images, AVI/VIDEO clips and the preview,
  * jacket and background headers. Values are returned as written, relative to
- * the chart's folder. Empty values are skipped, and the command match is
- * case-insensitive.
+ * the chart's folder. A WAV value under `#PATH_WAV` loses its leading `./`
+ * segments before the directory is joined; a rooted WAV value is returned as
+ * written. Empty values are skipped, and the command match is case-insensitive.
  */
 export const parseDtxFileReferences = (lines: readonly string[]): string[] => {
 	const wavDirectory = containedPathWavDirectory(parseDtxPathWav(lines));
@@ -70,7 +75,10 @@ export const parseDtxFileReferences = (lines: readonly string[]): string[] => {
 		if (!value) continue;
 		const name = command.toUpperCase();
 		if (WAV_COMMAND.test(name)) {
-			references.push(wavDirectory ? `${wavDirectory}/${value}` : value);
+			const relative = value.replace(LEADING_CURRENT_DIRECTORY, '');
+			references.push(
+				wavDirectory && !ROOTED_PATH.test(relative) ? `${wavDirectory}/${relative}` : value
+			);
 		} else if (IMAGE_OR_VIDEO_COMMAND.test(name) || HEADER_FILE_COMMANDS.has(name)) {
 			references.push(value);
 		}

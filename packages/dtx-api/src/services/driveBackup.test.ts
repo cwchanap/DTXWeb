@@ -786,6 +786,31 @@ describe('listDriveTree', () => {
 		});
 	});
 
+	it('counts pages across the whole tree, so many one-page folders cannot exceed the budget', async () => {
+		const wideTree = {
+			root: [
+				{
+					files: [
+						{ id: 'a', name: 'A', mimeType: FOLDER },
+						{ id: 'b', name: 'B', mimeType: FOLDER },
+						{ id: 'c', name: 'C', mimeType: FOLDER }
+					]
+				}
+			],
+			a: [{ files: [] }],
+			b: [{ files: [] }],
+			c: [{ files: [] }]
+		};
+		const requested: string[] = [];
+
+		await expect(
+			listDriveTree('token', 'root', serveTree(wideTree, requested), 2)
+		).resolves.toEqual({ kind: 'incomplete' });
+		expect(requested).toEqual(['root', 'a']);
+		const exact = await listDriveTree('token', 'root', serveTree(wideTree), 4);
+		expect(exact).toMatchObject({ kind: 'ok' });
+	});
+
 	it.each([
 		[
 			'a rejected access token',

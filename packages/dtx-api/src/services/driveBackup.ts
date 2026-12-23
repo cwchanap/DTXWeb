@@ -607,16 +607,21 @@ const listChildrenPage = (
 	});
 };
 
-/** Every direct, untrashed child of one folder. Hitting `maxPages` is `incomplete`, never a partial list. */
+/**
+ * Every direct, untrashed child of one folder. Each list request takes one page from
+ * `budget`, which is shared by the whole traversal. Running out with pages still pending is
+ * `incomplete`, never a partial list.
+ */
 const listChildren = async (
 	accessToken: string,
 	folderId: string,
 	fetchImpl: DriveFetch,
-	maxPages: number
+	budget: { pagesLeft: number }
 ): Promise<DriveOpResult<DriveChildRecord[]>> => {
 	const records: DriveChildRecord[] = [];
 	let pageToken: string | undefined;
-	for (let page = 0; page < maxPages; page += 1) {
+	while (budget.pagesLeft > 0) {
+		budget.pagesLeft -= 1;
 		let response: Response;
 		try {
 			response = await listChildrenPage(accessToken, folderId, pageToken, fetchImpl);
@@ -665,8 +670,10 @@ const toTreeEntry = (
  * Recursive, fully paginated listing of a folder's contents for the publish
  * manifest. Every direct child is returned; sub-folders are descended into,
  * and shortcuts are returned as entries but never followed. Trashed items are
- * never requested. Any page failure, or a page cap reached with more pages
- * pending, fails the whole listing: a partial tree must never be published.
+ * never requested. `maxPages` is the total number of Drive list requests for the
+ * whole traversal, so a wide tree cannot make unbounded requests. Any page
+ * failure, or a budget spent with pages still pending, fails the whole listing:
+ * a partial tree must never be published.
  */
 export const listDriveTree = async (
 	accessToken: string,
@@ -677,8 +684,9 @@ export const listDriveTree = async (
 	const entries: DriveTreeEntry[] = [];
 	const visited = new Set<string>([rootFolderId]);
 	const pending: { folderId: string; path: string[] }[] = [{ folderId: rootFolderId, path: [] }];
+	const budget = { pagesLeft: maxPages };
 	for (let next = pending.shift(); next; next = pending.shift()) {
-		const children = await listChildren(accessToken, next.folderId, fetchImpl, maxPages);
+		const children = await listChildren(accessToken, next.folderId, fetchImpl, budget);
 		if (children.kind !== 'ok') return children;
 		for (const record of children.value) {
 			const entry = toTreeEntry(record, next.folderId, next.path);

@@ -118,8 +118,9 @@ const state = writable<EditorSessionState>({
 let levels: ChartLevel[] = [];
 let current: string | null = null;
 let loading = false;
-// Bumped by open/switchDifficulty/reset/disconnect; a load that finishes
-// after the number changed is dropped so a late caller writes nothing.
+// Bumped by open/switchDifficulty/reset/disconnect and by a remount's
+// committed-chart re-application; a load that finishes after the number
+// changed is dropped so a late caller writes nothing.
 let loadSeq = 0;
 let sessionChart: SessionChart | null = null;
 // Set once a chart commits to the stores this browser session — applyLevel

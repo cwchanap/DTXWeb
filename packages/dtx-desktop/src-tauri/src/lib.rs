@@ -126,6 +126,8 @@ pub fn run() {
             api::link_backup_folder,
             api::unlink_backup_folder,
             api::create_linked_draft,
+            api::publish_simfile,
+            api::simfile_publication,
             auth::validate_session,
             auth::get_current_session,
             auth::logout_session,

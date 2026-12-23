@@ -1,0 +1,16 @@
+mutation DesktopPublishSimfile(
+	$id: ID!
+	$expectedDownloadUrl: String
+	$archive: DrivePublishArchive
+) {
+	publishSimfile(id: $id, expectedDownloadUrl: $expectedDownloadUrl, archive: $archive) {
+		status
+		errorCode
+		errorPaths
+		errorPathCount
+		publishedAt
+		archiveFileId
+		canPublish
+		isRepublish
+	}
+}

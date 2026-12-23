@@ -15,7 +15,6 @@ export interface PendingDeviceLink {
 	path: string;
 	simfileId: string;
 	model: SimfileModel;
-	messageKey: 'googleDrive.songDetails.draftSaved' | 'googleDrive.songDetails.published';
 	error: string | null;
 }
 

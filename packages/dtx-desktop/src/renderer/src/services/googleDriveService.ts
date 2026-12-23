@@ -9,15 +9,12 @@ import { get } from 'svelte/store';
 import { authStore } from '../stores/authStore';
 import { googleDriveStore } from '../stores/googleDriveStore';
 
-export type SongSaveOutcome = {
-	simfileSave: { success: boolean; error?: string };
-	driveUpload: {
-		status: 'success' | 'failed' | 'skipped';
-		fileId?: string;
-		downloadUrl?: string;
-		errorCode?: string;
-		error?: string;
-	};
+export type DriveUploadOutcome = {
+	status: 'success' | 'failed' | 'skipped';
+	fileId?: string;
+	downloadUrl?: string;
+	errorCode?: string;
+	error?: string;
 };
 
 export type GoogleDriveUploadRequest = {
@@ -29,23 +26,6 @@ export type GoogleDriveUploadRequest = {
 	// immediately BEFORE the native upload invoke (no intervening await):
 	// a scope switch during listener setup skips the upload instead of
 	// pushing bytes for a record the user no longer owns here.
-	isCurrent?: () => boolean;
-};
-
-export type SimfileSaveResult = {
-	success: boolean;
-	simfileId?: string;
-	error?: string;
-};
-
-export type SaveAndUploadRequest = {
-	save: () => Promise<SimfileSaveResult>;
-	workspacePath: string;
-	songPath: string;
-	driveConnected?: boolean;
-	// Optional currency predicate evaluated AFTER save() resolves and
-	// BEFORE the Drive ZIP upload starts: a stale scope skips the upload
-	// instead of pushing bytes for a record the user no longer owns here.
 	isCurrent?: () => boolean;
 };
 
@@ -85,9 +65,8 @@ const normalizeRelativeSongPath = (workspacePath: string, songPath: string): str
 	return parts.join('/');
 };
 
-const outcomeFromNativeResult = (result: GoogleDriveUploadResult): SongSaveOutcome => ({
-	simfileSave: { success: true },
-	driveUpload: result.success
+const outcomeFromNativeResult = (result: GoogleDriveUploadResult): DriveUploadOutcome =>
+	result.success
 		? {
 				status: 'success',
 				fileId: result.fileId,
@@ -97,18 +76,17 @@ const outcomeFromNativeResult = (result: GoogleDriveUploadResult): SongSaveOutco
 				status: 'failed',
 				errorCode: result.errorCode,
 				error: result.error
-			}
-});
+			};
 
-const invalidPathOutcome = (): SongSaveOutcome => ({
-	simfileSave: { success: true },
-	driveUpload: { status: 'failed', errorCode: 'INVALID_RESPONSE' }
+const invalidPathOutcome = (): DriveUploadOutcome => ({
+	status: 'failed',
+	errorCode: 'INVALID_RESPONSE'
 });
 
 const uploadSongZip = async (
 	request: GoogleDriveUploadRequest,
 	onProgress?: (progress: GoogleDriveUploadProgress) => void
-): Promise<SongSaveOutcome> => {
+): Promise<DriveUploadOutcome> => {
 	const songRelativePath = normalizeRelativeSongPath(request.workspacePath, request.songPath);
 	if (!songRelativePath) return invalidPathOutcome();
 
@@ -130,10 +108,7 @@ const uploadSongZip = async (
 		// (the native upload is never invoked), so it must not render as a
 		// failed upload.
 		if (request.isCurrent && !request.isCurrent()) {
-			return {
-				simfileSave: { success: true },
-				driveUpload: { status: 'skipped' }
-			};
+			return { status: 'skipped' };
 		}
 
 		// The visible operation begins only once the upload is actually
@@ -163,66 +138,10 @@ const uploadSongZip = async (
 			stage: 'upload-failed-save-succeeded',
 			errorCode: 'UNKNOWN'
 		});
-		return {
-			simfileSave: { success: true },
-			driveUpload: { status: 'failed', errorCode: 'UNKNOWN' }
-		};
+		return { status: 'failed', errorCode: 'UNKNOWN' };
 	} finally {
 		unlisten?.();
 	}
-};
-
-const saveAndUpload = async (request: SaveAndUploadRequest): Promise<SongSaveOutcome> => {
-	let saveResult: SimfileSaveResult;
-	try {
-		saveResult = await request.save();
-	} catch (error) {
-		return {
-			simfileSave: {
-				success: false,
-				error: error instanceof Error ? error.message : 'Failed to save song'
-			},
-			driveUpload: { status: 'skipped' }
-		};
-	}
-
-	if (!saveResult.success) {
-		return {
-			simfileSave: { success: false, error: saveResult.error },
-			driveUpload: { status: 'skipped' }
-		};
-	}
-
-	if (!(request.driveConnected ?? get(googleDriveStore).connection?.connected)) {
-		return {
-			simfileSave: { success: true },
-			driveUpload: { status: 'skipped' }
-		};
-	}
-
-	if (!saveResult.simfileId) {
-		return {
-			simfileSave: { success: true },
-			driveUpload: { status: 'failed', errorCode: 'INVALID_RESPONSE' }
-		};
-	}
-
-	// Last currency gate before the long upload: the simfile save already
-	// succeeded, so a stale scope reports an honest skip — never a failed
-	// upload and never bytes pushed for a switched-away record.
-	if (request.isCurrent && !request.isCurrent()) {
-		return {
-			simfileSave: { success: true },
-			driveUpload: { status: 'skipped' }
-		};
-	}
-
-	return await uploadSongZip({
-		simfileId: saveResult.simfileId,
-		workspacePath: request.workspacePath,
-		songPath: request.songPath,
-		...(request.isCurrent === undefined ? {} : { isCurrent: request.isCurrent })
-	});
 };
 
 // Connection MUTATIONS (connect, change-folder, recheck-sharing,
@@ -607,7 +526,6 @@ export const googleDriveService = {
 			}
 		}
 	},
-	saveAndUpload,
 	uploadSongZip,
 	cancelUpload: (operationId: string): Promise<boolean> =>
 		desktopHost.cancelGoogleDriveUpload(operationId)

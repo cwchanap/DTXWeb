@@ -159,6 +159,7 @@ pub fn run() {
             filesystem::list_directory,
             filesystem::list_files,
             filesystem::read_file,
+            filesystem::write_file,
             filesystem::load_tree_structure,
             filesystem::open_folder,
             filesystem::get_default_downloads_dir,

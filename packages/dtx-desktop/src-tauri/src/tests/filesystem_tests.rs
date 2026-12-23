@@ -1,5 +1,5 @@
 use super::*;
-use crate::models::ReadFileResult;
+use crate::models::{ReadFileResult, WriteFileResult};
 use crate::workspace::{test_support::managed_workspace_state, WorkspaceRootState};
 use tempfile::tempdir;
 use tokio::fs;
@@ -736,6 +736,289 @@ fn strip_bom_bytes_removes_utf16be_bom() {
 #[test]
 fn strip_bom_bytes_leaves_content_without_bom_unchanged() {
     assert_eq!(strip_bom_bytes(b"hello"), b"hello");
+}
+
+// ---------------------------------------------------------------------------
+// write_file: workspace write command
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn write_file_writes_a_new_chart_into_the_workspace() {
+    let root = tempdir().expect("tempdir");
+    let file = root.path().join("song.dtx");
+    let state = managed_workspace_state(root.path());
+
+    let result = write_file_with_workspace_state(
+        &state,
+        file.to_string_lossy().into_owned(),
+        b"#TITLE: New".to_vec(),
+        true,
+    )
+    .await
+    .expect("write");
+
+    assert!(matches!(result, WriteFileResult::Written));
+    assert_eq!(fs::read(&file).await.expect("bytes"), b"#TITLE: New");
+}
+
+#[tokio::test]
+async fn write_file_refuses_paths_outside_the_workspace() {
+    let root = tempdir().expect("tempdir");
+    let outside = tempdir().expect("outside");
+    let state = managed_workspace_state(root.path());
+
+    let result = write_file_with_workspace_state(
+        &state,
+        outside
+            .path()
+            .join("evil.dtx")
+            .to_string_lossy()
+            .into_owned(),
+        b"#TITLE: Evil".to_vec(),
+        true,
+    )
+    .await;
+
+    assert!(result
+        .expect_err("refused")
+        .to_string()
+        .contains("outside the workspace"));
+    assert!(!outside.path().join("evil.dtx").exists());
+}
+
+#[tokio::test]
+async fn write_file_refuses_parent_directory_traversal() {
+    let root = tempdir().expect("tempdir");
+    fs::create_dir(root.path().join("song"))
+        .await
+        .expect("mkdir");
+    let state = managed_workspace_state(root.path());
+
+    let result = write_file_with_workspace_state(
+        &state,
+        root.path()
+            .join("song")
+            .join("..")
+            .join("escape.wav")
+            .to_string_lossy()
+            .into_owned(),
+        b"sound".to_vec(),
+        false,
+    )
+    .await;
+
+    assert!(result
+        .expect_err("refused")
+        .to_string()
+        .contains("outside the workspace"));
+    assert!(!root.path().join("escape.wav").exists());
+}
+
+#[tokio::test]
+async fn write_file_refuses_unsupported_file_types() {
+    let root = tempdir().expect("tempdir");
+    let state = managed_workspace_state(root.path());
+
+    for name in ["SET.def", "notes.txt", "image.png"] {
+        let result = write_file_with_workspace_state(
+            &state,
+            root.path().join(name).to_string_lossy().into_owned(),
+            b"x".to_vec(),
+            true,
+        )
+        .await;
+
+        assert!(
+            result
+                .expect_err("refused")
+                .to_string()
+                .contains("File type not allowed"),
+            "{name}"
+        );
+        assert!(!root.path().join(name).exists());
+    }
+}
+
+#[tokio::test]
+async fn write_file_replaces_an_existing_chart_when_allowed() {
+    let root = tempdir().expect("tempdir");
+    let file = root.path().join("song.dtx");
+    fs::write(&file, "#TITLE: Old").await.expect("seed");
+    let state = managed_workspace_state(root.path());
+
+    let result = write_file_with_workspace_state(
+        &state,
+        file.to_string_lossy().into_owned(),
+        b"#TITLE: New".to_vec(),
+        true,
+    )
+    .await
+    .expect("write");
+
+    assert!(matches!(result, WriteFileResult::Written));
+    assert_eq!(fs::read(&file).await.expect("bytes"), b"#TITLE: New");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn write_file_replaces_a_chart_with_normal_file_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempdir().expect("tempdir");
+    let file = root.path().join("song.dtx");
+    fs::write(&file, "#TITLE: Old").await.expect("seed");
+    fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
+        .await
+        .expect("chmod");
+    let state = managed_workspace_state(root.path());
+
+    write_file_with_workspace_state(
+        &state,
+        file.to_string_lossy().into_owned(),
+        b"#TITLE: New".to_vec(),
+        true,
+    )
+    .await
+    .expect("write");
+
+    let mode = std::fs::metadata(&file)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o644, "replaced chart keeps normal file permissions");
+}
+
+#[tokio::test]
+async fn write_file_reports_an_existing_sound_and_leaves_it_alone() {
+    let root = tempdir().expect("tempdir");
+    let file = root.path().join("kick.wav");
+    let original = [0x52, 0x49, 0x46, 0x46, 0x01, 0x02];
+    fs::write(&file, &original).await.expect("seed");
+    let state = managed_workspace_state(root.path());
+
+    let result = write_file_with_workspace_state(
+        &state,
+        file.to_string_lossy().into_owned(),
+        b"different".to_vec(),
+        false,
+    )
+    .await
+    .expect("result");
+
+    assert!(matches!(result, WriteFileResult::AlreadyExists));
+    assert_eq!(fs::read(&file).await.expect("bytes"), original);
+}
+
+#[tokio::test]
+async fn write_file_creates_a_missing_path_wav_folder() {
+    let root = tempdir().expect("tempdir");
+    let file = root
+        .path()
+        .join("DTXFiles.Song")
+        .join("#PATH_WAV")
+        .join("kick.wav");
+    let state = managed_workspace_state(root.path());
+
+    let result = write_file_with_workspace_state(
+        &state,
+        file.to_string_lossy().into_owned(),
+        b"sound".to_vec(),
+        false,
+    )
+    .await
+    .expect("write");
+
+    assert!(matches!(result, WriteFileResult::Written));
+    assert_eq!(fs::read(&file).await.expect("bytes"), b"sound");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn write_file_leaves_folder_permissions_unchanged() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempdir().expect("tempdir");
+    let song_dir = root.path().join("DTXFiles.Song");
+    fs::create_dir(&song_dir).await.expect("mkdir");
+    // Song folders are shared with the user's other tools; they must not
+    // become user-private the way persistence state folders are.
+    fs::set_permissions(&song_dir, std::fs::Permissions::from_mode(0o755))
+        .await
+        .expect("chmod");
+    let state = managed_workspace_state(root.path());
+
+    write_file_with_workspace_state(
+        &state,
+        song_dir
+            .join("#PATH_WAV")
+            .join("kick.wav")
+            .to_string_lossy()
+            .into_owned(),
+        b"sound".to_vec(),
+        false,
+    )
+    .await
+    .expect("write");
+
+    let song_mode = std::fs::metadata(&song_dir)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(
+        song_mode, 0o755,
+        "existing folder permissions must not change"
+    );
+    let created_mode = std::fs::metadata(song_dir.join("#PATH_WAV"))
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_ne!(
+        created_mode & 0o077,
+        0,
+        "new folder must not be user-private"
+    );
+}
+
+#[tokio::test]
+async fn write_file_refuses_a_chart_over_the_size_limit_and_keeps_the_original() {
+    let root = tempdir().expect("tempdir");
+    let file = root.path().join("song.dtx");
+    // A chart just under the 1 MiB text limit sits on disk.
+    let original = vec![b'#'; (TEXT_FILE_SIZE_LIMIT - 16) as usize];
+    fs::write(&file, &original).await.expect("seed");
+    let state = managed_workspace_state(root.path());
+    // The replacement, encoded as UTF-8, grows past the limit.
+    let replacement = vec![b'#'; (TEXT_FILE_SIZE_LIMIT + 1) as usize];
+
+    let result = write_file_with_workspace_state(
+        &state,
+        file.to_string_lossy().into_owned(),
+        replacement,
+        true,
+    )
+    .await;
+
+    assert!(result
+        .expect_err("refused")
+        .to_string()
+        .contains("File too large"));
+    assert_eq!(fs::read(&file).await.expect("bytes"), original);
+}
+
+#[tokio::test]
+async fn write_file_accepts_a_chart_exactly_at_the_size_limit() {
+    let root = tempdir().expect("tempdir");
+    let file = root.path().join("song.dtx");
+    let state = managed_workspace_state(root.path());
+    let content = vec![b'#'; TEXT_FILE_SIZE_LIMIT as usize];
+
+    let result =
+        write_file_with_workspace_state(&state, file.to_string_lossy().into_owned(), content, true)
+            .await
+            .expect("write");
+
+    assert!(matches!(result, WriteFileResult::Written));
 }
 
 #[test]

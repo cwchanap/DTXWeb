@@ -452,6 +452,31 @@ describe('SimfilePublicationPanel', () => {
 			}
 		);
 
+		it('asks for the ZIP choice again when the owner changes the download link before publishing', async () => {
+			const CHANGED_LINK = 'https://drive.google.com/file/d/changed/view';
+			const saveEdits = vi
+				.fn()
+				.mockResolvedValueOnce({ downloadUrl: SAVED_LINK })
+				.mockResolvedValueOnce({ downloadUrl: CHANGED_LINK });
+			mockDesktopHost.publishSimfile
+				.mockResolvedValueOnce(publishRefused('ARCHIVE_CHOICE_REQUIRED'))
+				.mockResolvedValueOnce(publishRefused('ARCHIVE_CHOICE_REQUIRED'));
+			renderPanel({ saveEdits });
+
+			await clickPublish();
+			await fireEvent.click(await screen.findByRole('radio', { name: copy.archiveReplace }));
+			await clickPublish();
+
+			expect(mockDesktopHost.publishSimfile).toHaveBeenLastCalledWith({
+				simfileId: '42',
+				expectedDownloadUrl: CHANGED_LINK,
+				archive: undefined,
+				expectedOwnerId: 'user-1'
+			});
+			expect(screen.getByRole('radio', { name: copy.archiveReplace })).not.toBeChecked();
+			expect(button(copy.publish)).toBeDisabled();
+		});
+
 		it('sends no archive choice when the archive is already bound', async () => {
 			mockDesktopHost.simfilePublication.mockResolvedValue(
 				readOk(
@@ -883,6 +908,28 @@ describe('SimfilePublicationPanel', () => {
 			expect(await screen.findByText(copy.preparing)).toBeInTheDocument();
 
 			resolveStaleRead(readOk(publication()));
+			await flush();
+
+			expect(screen.getByText(copy.preparing)).toBeInTheDocument();
+			expect(button(copy.publish)).toBeDisabled();
+		});
+
+		it('ignores an older status answer that arrives after a newer one, so a job that started stays shown', async () => {
+			let resolveOlderRead: (value: unknown) => void = () => undefined;
+			mockDesktopHost.simfilePublication
+				.mockReturnValueOnce(
+					new Promise((resolve) => {
+						resolveOlderRead = resolve;
+					})
+				)
+				.mockResolvedValueOnce(readOk(publication({ status: 'PREPARING' })));
+			renderPanel();
+			await flush();
+
+			window.dispatchEvent(new Event('focus'));
+			expect(await screen.findByText(copy.preparing)).toBeInTheDocument();
+
+			resolveOlderRead(readOk(publication()));
 			await flush();
 
 			expect(screen.getByText(copy.preparing)).toBeInTheDocument();

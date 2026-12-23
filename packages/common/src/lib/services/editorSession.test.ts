@@ -2567,6 +2567,196 @@ describe('editorSession', () => {
 			expect(vi.mocked(target.writeChart)).toHaveBeenCalledTimes(1);
 		});
 
+		it('a remount of a same-id chart is not swallowed by another chart stale deferral', async () => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			// Two DIFFERENT charts (separate level lists) whose level id repeats.
+			const { level: levelA } = await parsedLevel('shared', chartText('A Title'), 'A');
+			await editorSession.open({ levels: [levelA] });
+			EventBus.emit(EventType.EDITOR_LOADED);
+			get(store.currentDtxFile)!.title = 'Edited A';
+			editorSession.markUnsaved();
+
+			const draftA = get(store.currentDtxFile)!;
+			const heldWriteA = deferred();
+			const targetA = makeTarget({
+				writeChart: vi.fn(async (_fileName: string, text: string) => {
+					expect(text).toContain('#TITLE: Edited A');
+					await heldWriteA.promise;
+				})
+			});
+			const savingA = editorSession.save(targetA);
+
+			// Chart A's remount defers behind its own held save.
+			EventBus.emit(EventType.EDITOR_LOADED, {});
+			expect(get(store.currentDtxFile)).toBe(draftA);
+
+			// A different chart reusing the same level id opens meanwhile.
+			const { level: levelB } = await parsedLevel('shared', chartText('B Title'), 'B');
+			await editorSession.open({ levels: [levelB] });
+			EventBus.emit(EventType.EDITOR_LOADED);
+
+			// A save for chart B is queued, and it STARTS (held) as soon as A
+			// settles — before A's stale waiter has finished.
+			const heldWriteB = deferred();
+			const writeBEntered = deferred();
+			const targetB = makeTarget({
+				writeChart: vi.fn(async (_fileName: string, text: string) => {
+					expect(text).toContain('#TITLE: B Title');
+					writeBEntered.resolve();
+					await heldWriteB.promise;
+				})
+			});
+			const savingB = editorSession.save(targetB);
+			// Registered before any further assertion: a mid-body failure must
+			// still release both held writes and drain the save chain.
+			releaseHeldWrite = async () => {
+				heldWriteA.resolve();
+				heldWriteB.resolve();
+				await savingA;
+				await savingB;
+			};
+
+			heldWriteA.resolve();
+			await writeBEntered.promise;
+
+			// Chart B's remount: A's stale deferral for the same level id must
+			// not swallow it — the running save is B's OWN, so the re-apply
+			// waits for that save and then applies B's stored copy.
+			EventBus.emit(EventType.EDITOR_LOADED, {});
+			const draftB = get(store.currentDtxFile)!;
+
+			heldWriteB.resolve();
+			await savingB;
+
+			const applied = get(store.currentDtxFile)!;
+			expect(applied).not.toBe(draftB);
+			expect(applied.title).toBe('B Title');
+			expect(state().hasUnsavedChanges).toBe(false);
+		});
+
+		it('a deferred remount re-applies at its own save settle without waiting for a held follow-up', async () => {
+			await openChart('bas');
+			get(store.currentDtxFile)!.title = 'Edited';
+			editorSession.markUnsaved();
+
+			const draft = get(store.currentDtxFile)!;
+			const heldWrite = deferred();
+			const firstTarget = makeTarget({
+				writeChart: vi.fn(async (_fileName: string, text: string) => {
+					expect(text).toContain('#TITLE: Edited');
+					await heldWrite.promise;
+				})
+			});
+			const firstSave = editorSession.save(firstTarget);
+
+			// The remount defers behind the running save.
+			EventBus.emit(EventType.EDITOR_LOADED, {});
+			expect(get(store.currentDtxFile)).toBe(draft);
+
+			// A follow-up save is queued and its write is then held forever —
+			// released only in teardown.
+			const heldFollowUpWrite = deferred();
+			const followUpTarget = makeTarget({
+				writeChart: vi.fn(async () => {
+					await heldFollowUpWrite.promise;
+				})
+			});
+			const followUpSave = editorSession.save(followUpTarget);
+			// Registered before any further assertion: a mid-body failure must
+			// still release both held writes and drain the save chain.
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				heldFollowUpWrite.resolve();
+				await firstSave;
+				await followUpSave;
+			};
+
+			// The re-apply must run at THIS save's settle — it must not drain
+			// into the held follow-up write.
+			heldWrite.resolve();
+			await firstSave;
+
+			expect(get(store.currentDtxFile)).not.toBe(draft);
+			expect(get(store.currentDtxFile)?.sourceText).toBe(
+				vi.mocked(firstTarget.writeChart).mock.calls[0][1]
+			);
+			expect(state().hasUnsavedChanges).toBe(false);
+			// The follow-up's write was entered and stays held: the re-apply
+			// did not wait for it.
+			expect(vi.mocked(followUpTarget.writeChart)).toHaveBeenCalledTimes(1);
+		});
+
+		it('a stale remount waiter does not overwrite live edits made after later applies', async () => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			const { level: one } = await parsedLevel('one', chartText('One'), 'ONE');
+			const { level: two } = await parsedLevel('two', chartText('Two'), 'TWO');
+			await editorSession.open({ levels: [one, two] });
+			EventBus.emit(EventType.EDITOR_LOADED);
+			get(store.currentDtxFile)!.title = 'Edited One';
+			editorSession.markUnsaved();
+
+			const draftOne = get(store.currentDtxFile)!;
+			const heldWriteOne = deferred();
+			const targetOne = makeTarget({
+				writeChart: vi.fn(async (_fileName: string, text: string) => {
+					expect(text).toContain('#TITLE: Edited One');
+					await heldWriteOne.promise;
+				})
+			});
+			const savingOne = editorSession.save(targetOne);
+
+			// Defer the remount of the chart being saved.
+			EventBus.emit(EventType.EDITOR_LOADED, {});
+			expect(get(store.currentDtxFile)).toBe(draftOne);
+
+			// Switch to the other difficulty, queue its save, then settle the
+			// first one — the queued save starts and its write is held.
+			await editorSession.switchDifficulty('two');
+			EventBus.emit(EventType.EDITOR_LOADED);
+			const heldWriteTwo = deferred();
+			const targetTwo = makeTarget({
+				writeChart: vi.fn(async () => {
+					await heldWriteTwo.promise;
+				})
+			});
+			const savingTwo = editorSession.save(targetTwo);
+			// Registered before any further assertion: a mid-body failure must
+			// still release both held writes and drain the save chain.
+			releaseHeldWrite = async () => {
+				heldWriteOne.resolve();
+				heldWriteTwo.resolve();
+				await savingOne;
+				await savingTwo;
+			};
+
+			heldWriteOne.resolve();
+			await savingOne;
+
+			// Back to the first chart: the remount applies immediately, and
+			// the user edits the live chart it applies.
+			await editorSession.switchDifficulty('one');
+			EventBus.emit(EventType.EDITOR_LOADED);
+			EventBus.emit(EventType.EDITOR_LOADED, {});
+			const applied = get(store.currentDtxFile)!;
+			expect(applied).not.toBe(draftOne);
+			expect(applied.title).toBe('Edited One');
+
+			applied.title = 'Live Edit';
+			editorSession.markUnsaved();
+			expect(state().hasUnsavedChanges).toBe(true);
+
+			// The second save settles: the stale waiter must stay dead — the
+			// live edits survive and the chart stays unsaved.
+			heldWriteTwo.resolve();
+			await savingTwo;
+			expect(get(store.currentDtxFile)).toBe(applied);
+			expect(applied.title).toBe('Live Edit');
+			expect(state().hasUnsavedChanges).toBe(true);
+			expect(vi.mocked(targetTwo.writeChart)).toHaveBeenCalledTimes(1);
+		});
+
 		it('a queued save runs with its own target and chart', async () => {
 			disconnect = editorSession.connect();
 			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);

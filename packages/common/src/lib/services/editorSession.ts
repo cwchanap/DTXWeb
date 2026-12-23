@@ -5,7 +5,7 @@ import EventType from '../game/EventType';
 import { getFileProvider } from './fileProvider';
 import { DTXFile, SoundChip } from '../chart/dtx';
 import type { SimFile } from '../chart/simFile';
-import type { LaneMeasureNote } from '../chart/note';
+import { LaneMeasureNote } from '../chart/note';
 
 export interface ChartLevel {
 	id: string; // unique per chart: the SET.def slot on web remote charts, the file name elsewhere
@@ -713,11 +713,25 @@ const copyChip = (chip: SoundChip): SoundChip => {
 	return copy;
 };
 
-// Array-level copy shields the written text from edits made while the save
-// is in flight; the note objects themselves are not mutated by edits, which
-// replace or remove array entries.
+// Deep-enough copy shielding the written text from edits made while the
+// save is in flight: the editor mutates the shared LaneMeasureNote groups in
+// place (addNote/removeNote push into or replace the nested note array), so
+// each group and every note entry must be copied too.
 const copyNotes = (notes: Record<string, LaneMeasureNote[]>): Record<string, LaneMeasureNote[]> =>
-	Object.fromEntries(Object.entries(notes).map(([lane, laneNotes]) => [lane, [...laneNotes]]));
+	Object.fromEntries(
+		Object.entries(notes).map(([lane, laneNotes]) => [
+			lane,
+			laneNotes.map(
+				(note) =>
+					new LaneMeasureNote(
+						note.measure,
+						note.laneID,
+						note.notes.map((entry) => ({ ...entry })),
+						note.measureLength
+					)
+			)
+		])
+	);
 
 const runSave = async (target: ChartSaveTarget): Promise<void> => {
 	const liveDtx = get(store.currentDtxFile);

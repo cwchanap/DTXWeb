@@ -1,5 +1,5 @@
 import { LaneMeasureNote } from './note';
-import { decodeFileWithSpecificEncoding, readChartText } from './encoding-utils';
+import { readChartText } from './encoding-utils';
 import { containedPathWavDirectory, parseDtxDirective, parseDtxPathWav } from './dtxReferences';
 
 /**
@@ -112,15 +112,14 @@ export class DTXFile {
 		return null;
 	}
 
-	async parse(encoding?: string) {
+	/** Every source goes through one reader: File bytes are decoded by the
+	 * shared chart reader (BOM, strict UTF-8, Shift-JIS, tolerant on damage);
+	 * string sources are parsed as-is. */
+	async parse() {
 		if (typeof this.file === 'string') {
 			this.parseFromText(this.file);
 		} else if (this.file instanceof File) {
-			this.parseFromText(
-				encoding
-					? await decodeFileWithSpecificEncoding(this.file, encoding)
-					: await this.parseWithChartReader()
-			);
+			this.parseFromText(await this.parseWithChartReader());
 		} else {
 			console.error('File is not set');
 			return;

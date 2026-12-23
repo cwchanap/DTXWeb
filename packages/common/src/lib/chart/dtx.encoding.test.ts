@@ -108,6 +108,29 @@ describe('DTXFile through the chart reader', () => {
 		expect(dtxFile.title).toBe('x');
 	});
 
+	it('keeps the first header of a damaged byte-order-marked chart', async () => {
+		// The tolerant Shift-JIS fallback must not decode the BOM as text, or
+		// the mojibake prefix stops the exact-command parser from recognizing
+		// the chart's first directive line.
+		const bytes = new Uint8Array([
+			0xef,
+			0xbb,
+			0xbf,
+			...new TextEncoder().encode('#TITLE: '),
+			...TAIKO_BYTES,
+			0x0d,
+			0x0a,
+			0x81,
+			0x0c
+		]);
+		const dtxFile = new DTXFile(new File([bytes], 'test.dtx'));
+
+		await dtxFile.parse();
+
+		expect(dtxFile.hasDamagedBytes).toBe(true);
+		expect(dtxFile.title).toBe('太鼓');
+	});
+
 	it('never reports damaged bytes for a string source', async () => {
 		const dtxFile = new DTXFile(UTF8_CHART);
 

@@ -4,7 +4,6 @@ export { DTXFile, SoundChip, type DtxExportControls } from './chart/dtx';
 export { LaneMeasureNote } from './chart/note';
 export {
 	decodeFileWithEncodingDetection,
-	decodeFileWithSpecificEncoding,
 	decodeArrayBufferWithBomDetection,
 	readChartText,
 	encodeChartText

@@ -4,7 +4,6 @@
 // modules from `@dtx/common` — dtx-api does not declare svelte as a dependency.
 export {
 	decodeFileWithEncodingDetection,
-	decodeFileWithSpecificEncoding,
 	decodeArrayBufferWithBomDetection,
 	decodeChartText,
 	readChartText,

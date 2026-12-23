@@ -110,7 +110,12 @@ vi.mock('@dtx/common/game', () => ({
 vi.mock('@dtx/common', () => ({
 	DTXFile: vi.fn().mockImplementation(function (this: object) {
 		// ponytail: vitest 4+ constructable-mock rule — `new DTXFile()`
-		Object.assign(this, {});
+		Object.assign(this, {
+			// Parseable like the real file, so a pending-import test only passes
+			// its negative assertion because the stale-import guard fired — a
+			// crashed parse would throw into the import's catch instead.
+			parseFromText: vi.fn().mockResolvedValue(undefined)
+		});
 	}),
 	SimFile: {
 		parseFromRemoteURLWithMetadata: vi.fn().mockResolvedValue(mockSimfile),
@@ -823,6 +828,7 @@ describe('Editor Page – chart intent sequencing', () => {
 				})
 		);
 
+		const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 		render(EditorPage, { props: { data: defaultData } });
 		vi.spyOn(document, 'createElement').mockReturnValueOnce(
 			mockInput as unknown as HTMLElement
@@ -845,6 +851,14 @@ describe('Editor Page – chart intent sequencing', () => {
 		await importPromise;
 		await new Promise((resolve) => setTimeout(resolve, 0));
 
+		// The stale-import guard must be the only reason open never ran: a
+		// crashed import would end in the catch block and surface an import
+		// error instead, which would make the negative assertion below pass
+		// for the wrong reason.
+		expect(consoleErrorSpy).not.toHaveBeenCalledWith(
+			'Error importing DTX file:',
+			expect.anything()
+		);
 		expect(editorSession.open).not.toHaveBeenCalled();
 	});
 
@@ -1148,6 +1162,7 @@ describe('Editor Page – DifficultyModal', () => {
 				})
 		);
 
+		const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 		render(EditorPage, { props: { data: defaultData } });
 		vi.spyOn(document, 'createElement').mockReturnValueOnce(
 			mockInput as unknown as HTMLElement
@@ -1176,6 +1191,12 @@ describe('Editor Page – DifficultyModal', () => {
 		await switchPromise;
 		await new Promise((resolve) => setTimeout(resolve, 0));
 
+		// Same wrong-reason guard as the foreign-open test: a crashed import
+		// would land in the catch block, not in editorSession.open.
+		expect(consoleErrorSpy).not.toHaveBeenCalledWith(
+			'Error importing DTX file:',
+			expect.anything()
+		);
 		expect(editorSession.switchDifficulty).toHaveBeenCalledWith('25');
 		expect(editorSession.open).not.toHaveBeenCalled();
 	});

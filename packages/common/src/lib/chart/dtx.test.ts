@@ -1,12 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { DTXFile, SoundChip } from './dtx';
 import { LaneMeasureNote } from './note';
-import { decodeFileWithSpecificEncoding, readChartText } from './encoding-utils';
+import { readChartText } from './encoding-utils';
 
 // Mock encoding utilities
 vi.mock('./encoding-utils', () => ({
-	readChartText: vi.fn(),
-	decodeFileWithSpecificEncoding: vi.fn()
+	readChartText: vi.fn()
 }));
 
 // Mock DOM APIs for export functionality
@@ -1098,18 +1097,19 @@ describe('DTXFile', () => {
 		// this file's window.URL clobber and module-wide encoding-utils mock
 		// make vi.importActual unreliable here.
 
-		it('should call parseWithSpecificEncoding when parsing a File with explicit encoding', async () => {
+		it('parses a File by delegating fully to the shared chart reader', async () => {
 			const mockContent = '#TITLE: UTF8 Song\r\n#BPM: 140\r\n';
-			vi.mocked(decodeFileWithSpecificEncoding).mockResolvedValue(mockContent);
+			vi.mocked(readChartText).mockReturnValueOnce({ text: mockContent, damaged: false });
 
 			const file = new File(['raw bytes'], 'test.dtx');
 			const dtxFile = new DTXFile(file);
 
-			await dtxFile.parse('utf-8');
+			await dtxFile.parse();
 
-			expect(decodeFileWithSpecificEncoding).toHaveBeenCalledWith(file, 'utf-8');
+			expect(readChartText).toHaveBeenCalledWith(await file.arrayBuffer());
 			expect(dtxFile.title).toBe('UTF8 Song');
 			expect(dtxFile.bpm).toBe(140);
+			expect(dtxFile.hasDamagedBytes).toBe(false);
 		});
 
 		it('should handle no file set gracefully', async () => {

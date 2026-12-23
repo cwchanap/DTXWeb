@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
 	decodeFileWithEncodingDetection,
 	decodeFileWithEncodingDetectionLegacy,
-	decodeFileWithSpecificEncoding,
 	decodeArrayBufferWithBomDetection,
 	decodeChartText,
 	type ContentValidationCallback
@@ -409,51 +408,6 @@ describe('encoding-utils', () => {
 			expect(result).toBe(fallbackContent);
 			expect(mockTextDecoder).toHaveBeenCalledWith('utf-8');
 			expect(mockTextDecoder).toHaveBeenCalledWith('shift-jis');
-		});
-	});
-
-	describe('decodeFileWithSpecificEncoding', () => {
-		it('should decode file using the specified encoding', async () => {
-			const testContent = 'Hello World';
-			const mockFile = createMockFile(testContent);
-
-			vi.spyOn(mockFile, 'arrayBuffer').mockResolvedValue(createMockArrayBuffer(testContent));
-
-			mockTextDecoder.mockImplementation(() => ({
-				decode: vi.fn().mockReturnValue(testContent)
-			}));
-
-			const result = await decodeFileWithSpecificEncoding(mockFile, 'utf-8');
-
-			expect(result).toBe(testContent);
-			expect(mockTextDecoder).toHaveBeenCalledWith('utf-8');
-		});
-
-		it('should use the specified encoding without trying alternatives', async () => {
-			const content = 'Shift-JIS content';
-			const mockFile = createMockFile(content);
-
-			vi.spyOn(mockFile, 'arrayBuffer').mockResolvedValue(createMockArrayBuffer(content));
-
-			mockTextDecoder.mockImplementation(() => ({
-				decode: vi.fn().mockReturnValue(content)
-			}));
-
-			const result = await decodeFileWithSpecificEncoding(mockFile, 'shift-jis');
-
-			expect(result).toBe(content);
-			expect(mockTextDecoder).toHaveBeenCalledWith('shift-jis');
-			expect(mockTextDecoder).toHaveBeenCalledTimes(1);
-		});
-
-		it('should propagate errors from arrayBuffer', async () => {
-			const mockFile = createMockFile('test');
-
-			vi.spyOn(mockFile, 'arrayBuffer').mockRejectedValue(new Error('Read error'));
-
-			await expect(decodeFileWithSpecificEncoding(mockFile, 'utf-8')).rejects.toThrow(
-				'Read error'
-			);
 		});
 	});
 

@@ -42,17 +42,6 @@ writeFileSync(
 	join(isolatedDataDir, 'dtxweb', 'workspace.json'),
 	JSON.stringify({ workspaceRoot: fixture.workspaceRoot })
 );
-writeFileSync(
-	join(isolatedDataDir, 'dtxweb', 'google-drive-settings.json'),
-	JSON.stringify({
-		googleDriveFoldersByUser: {
-			[e2eDrumeryUserId]: {
-				id: 'e2e-public-folder',
-				name: 'E2E Public Folder'
-			}
-		}
-	})
-);
 
 const isolatedAppEnv: Record<string, string> = {
 	DTX_E2E_DATA_DIR: isolatedDataDir,

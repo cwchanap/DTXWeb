@@ -20,7 +20,6 @@ vi.mock('../db/queries', async () => {
 		createSimfile: vi.fn(),
 		createDtxFiles: vi.fn(),
 		updateSimfile: vi.fn(),
-		updateSimfileDriveFile: vi.fn(),
 		deleteSimfile: vi.fn(),
 		hasActiveDrivePublication: vi.fn(),
 		listSimfileObjects: vi.fn(),
@@ -30,13 +29,12 @@ vi.mock('../db/queries', async () => {
 	};
 });
 
-const { getSimfile, getSimfileOwner, getNextDisplayId, updateSimfile, updateSimfileDriveFile } =
+const { getSimfile, getSimfileOwner, getNextDisplayId, updateSimfile } =
 	await import('../db/queries');
 const mockedGetSimfile = vi.mocked(getSimfile);
 const mockedGetOwner = vi.mocked(getSimfileOwner);
 const mockedNextDisplayId = vi.mocked(getNextDisplayId);
 const mockedUpdate = vi.mocked(updateSimfile);
-const mockedUpdateDriveFile = vi.mocked(updateSimfileDriveFile);
 
 const {
 	listSimfileObjects,
@@ -1244,155 +1242,7 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 	});
 });
 
-describe('Mutation.updateSimfileDriveFile', () => {
-	beforeEach(() => {
-		mockedUpdateDriveFile.mockReset();
-		mockedGetOwner.mockReset();
-		mockedGetSimfile.mockReset();
-	});
-
-	it('rejects anonymous and cross-user callers', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
-		const mutation = `mutation {
-			updateSimfileDriveFile(
-				id: "42"
-				googleDriveFileId: "drive-file-123"
-				downloadUrl: "https://drive.google.com/uc?id=drive-file-123"
-			) { id }
-		}`;
-
-		const anonymous = await runQuery(makeCtx(), { query: mutation });
-		const crossUser = await runQuery(makeCtx({ user: { id: 'u2' } as Ctx['user'] }), {
-			query: mutation
-		});
-
-		expect(anonymous.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
-		expect(crossUser.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
-		expect(mockedUpdateDriveFile).not.toHaveBeenCalled();
-	});
-
-	it('rechecks ownership immediately before atomically updating the Drive binding', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, userId: 'attacker' });
-
-		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
-			query: `mutation {
-				updateSimfileDriveFile(
-					id: "42"
-					googleDriveFileId: "drive-file-123"
-					downloadUrl: "https://drive.google.com/uc?id=drive-file-123"
-				) { id }
-			}`
-		});
-
-		expect(result.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
-		expect(mockedUpdateDriveFile).not.toHaveBeenCalled();
-	});
-
-	it('trims a Drive ID and preserves the trimmed HTTPS URL query, resource key, and fragment', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
-		const url = 'https://drive.google.com/uc?export=download&resourcekey=abc123#section';
-		mockedGetSimfile
-			.mockResolvedValueOnce({
-				...publishedSimfile,
-				googleDriveFileId: 'drive-file-123',
-				downloadUrl: 'https://drive.google.com/old'
-			})
-			.mockResolvedValueOnce({
-				...publishedSimfile,
-				googleDriveFileId: 'drive-file-456',
-				downloadUrl: url
-			});
-		mockedUpdateDriveFile.mockResolvedValue(
-			{} as Awaited<ReturnType<typeof updateSimfileDriveFile>>
-		);
-
-		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
-			query: `mutation {
-				updateSimfileDriveFile(
-					id: "42"
-					googleDriveFileId: "  drive-file-456  "
-					downloadUrl: "  ${url}  "
-				) { id googleDriveFileId downloadUrl }
-			}`
-		});
-
-		expect(mockedUpdateDriveFile).toHaveBeenCalledWith(expect.anything(), 42, 'u1', {
-			googleDriveFileId: 'drive-file-456',
-			downloadUrl: url
-		});
-		expect(result.data?.updateSimfileDriveFile).toEqual({
-			id: '42',
-			googleDriveFileId: 'drive-file-456',
-			downloadUrl: url
-		});
-	});
-
-	it.each([
-		['blank Drive ID', '   ', 'https://drive.google.com/uc?id=file'],
-		['overlong Drive ID', 'x'.repeat(257), 'https://drive.google.com/uc?id=file'],
-		['blank URL', 'drive-file', '   '],
-		['non-HTTPS URL', 'drive-file', 'http://drive.google.com/uc?id=file'],
-		['overlong URL', 'drive-file', `https://drive.google.com/${'x'.repeat(2049)}`],
-		['non-Drive host', 'drive-file', 'https://evil.example/download?id=file'],
-		['R2 bucket URL', 'drive-file', 'https://bucket.example/42/chart.zip'],
-		['R2 bucket prefix collision URL', 'drive-file', 'https://bucket.example.evil/42/chart.zip']
-	])(
-		'rejects %s without changing either existing Drive field',
-		async (_case, googleDriveFileId, downloadUrl) => {
-			mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
-			const existing = {
-				...publishedSimfile,
-				googleDriveFileId: 'old-drive-file',
-				downloadUrl: 'https://drive.google.com/old'
-			};
-			mockedGetSimfile.mockResolvedValue(existing);
-
-			const result = await runQuery(
-				makeCtx({
-					user: { id: 'u1' } as Ctx['user'],
-					env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://bucket.example' }
-				}),
-				{
-					query: `mutation UpdateDrive($id: ID!, $googleDriveFileId: String!, $downloadUrl: String!) {
-					updateSimfileDriveFile(
-						id: $id
-						googleDriveFileId: $googleDriveFileId
-						downloadUrl: $downloadUrl
-					) { id }
-				}`,
-					variables: { id: '42', googleDriveFileId, downloadUrl }
-				}
-			);
-
-			expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
-			expect(mockedUpdateDriveFile).not.toHaveBeenCalled();
-		}
-	);
-
-	it('leaves both fields unchanged when the atomic update fails', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
-		const existing = {
-			...publishedSimfile,
-			googleDriveFileId: 'old-drive-file',
-			downloadUrl: 'https://drive.google.com/old'
-		};
-		mockedGetSimfile.mockResolvedValue(existing);
-		mockedUpdateDriveFile.mockRejectedValue(new Error('Simfile not found'));
-
-		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
-			query: `mutation {
-				updateSimfileDriveFile(
-					id: "42"
-					googleDriveFileId: "new-drive-file"
-					downloadUrl: "https://drive.google.com/uc?id=new-drive-file"
-				) { id }
-			}`
-		});
-
-		expect(result.errors?.[0]?.extensions?.code).toBe('NOT_FOUND');
-	});
-
+describe('Drive IDs in general simfile inputs', () => {
 	it('keeps Drive IDs out of general create and update inputs', async () => {
 		const create = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
 			query: `mutation {
@@ -1616,7 +1466,7 @@ describe('Mutation.updateSimfile', () => {
 
 	it('drops downloadUrl when the row is Drive-bound (google_drive_file_id set)', async () => {
 		// Invariant: when google_drive_file_id is set, download_url is owned by
-		// the guarded updateSimfileDriveFile mutation.  A generic updateSimfile
+		// the Drive publication bind.  A generic updateSimfile
 		// call that sends a cached downloadUrl must not independently overwrite
 		// it — that would break the file_id <-> url pair and reintroduce the
 		// cross-device race where a stale URL overwrites a newer binding.

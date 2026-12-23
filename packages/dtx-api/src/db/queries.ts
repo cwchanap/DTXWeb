@@ -543,9 +543,9 @@ export const updateSimfile = async (
 	if (data.isPublished !== undefined) updates.isPublished = data.isPublished ? 1 : 0;
 	if (data.displayId !== undefined) updates.displayId = data.displayId;
 	// Drive URL invariant: when google_drive_file_id is non-NULL the
-	// download_url is owned by updateSimfileDriveFile (which atomically
-	// updates both fields with optimistic-concurrency guards). A generic
-	// updateSimfile call must not overwrite it — otherwise a cross-device
+	// download_url is owned by the Drive publication bind (bindDrivePublication),
+	// which sets both fields together. A generic updateSimfile call must not
+	// overwrite it — otherwise a cross-device
 	// race where Device A reads the row before Device B binds a Drive file
 	// would let Device A's stale cached URL clobber Device B's binding URL
 	// without touching the file ID. The resolver drops downloadUrl when
@@ -583,57 +583,6 @@ export const updateSimfile = async (
 
 	if (!result) throw new Error('Simfile not found');
 	return result;
-};
-
-export const updateSimfileDriveFile = async (
-	db: D1Database,
-	id: number,
-	ownerUserId: string,
-	data: {
-		googleDriveFileId: string;
-		downloadUrl: string;
-		expectedPreviousDriveFileId?: string;
-		expectNoExistingDriveFile?: boolean;
-	}
-): Promise<SimfileRow> => {
-	const orm = createDrizzleDb(db);
-	const hasGuard =
-		data.expectNoExistingDriveFile === true || data.expectedPreviousDriveFileId != null;
-	const conditions: SQL[] = [eq(simfiles.id, id), eq(simfiles.userId, ownerUserId)];
-	if (data.expectNoExistingDriveFile === true) {
-		conditions.push(isNull(simfiles.googleDriveFileId));
-	} else if (data.expectedPreviousDriveFileId != null) {
-		conditions.push(eq(simfiles.googleDriveFileId, data.expectedPreviousDriveFileId));
-	}
-	const [result] = await orm
-		.update(simfiles)
-		.set({
-			googleDriveFileId: data.googleDriveFileId,
-			downloadUrl: data.downloadUrl,
-			updatedAt: new Date().toISOString()
-		})
-		.where(and(...conditions))
-		.returning();
-
-	if (result) return result;
-
-	// UPDATE matched no rows. When an optimistic-concurrency guard was
-	// applied, the row may still exist (and be owned by this user) but with
-	// a different google_drive_file_id than expected — a concurrent
-	// replacement won the race. Re-read to distinguish this from a genuine
-	// deletion so callers can re-fetch ownership and retry instead of
-	// treating the simfile as deleted.
-	if (hasGuard) {
-		const [existing] = await orm
-			.select({ id: simfiles.id })
-			.from(simfiles)
-			.where(and(eq(simfiles.id, id), eq(simfiles.userId, ownerUserId)))
-			.limit(1);
-		if (existing) {
-			throw new Error('Drive binding mismatch');
-		}
-	}
-	throw new Error('Simfile not found');
 };
 
 /**
@@ -1008,8 +957,7 @@ export const setSimfileDriveSource = async (
 
 	// Zero rows updated: either the row is gone/not owned, the source moved
 	// under us, or the settings snapshot is stale. Re-read to classify so
-	// callers can return the right CONFLICT instead of a false NOT_FOUND
-	// (mirrors updateSimfileDriveFile's guard handling).
+	// callers can return the right CONFLICT instead of a false NOT_FOUND.
 	const owned = await getOwnedSimfileDriveSource(db, simfileId, userId);
 	if (!owned) throw new Error('Simfile not found');
 	if (owned.googleDriveSourceFolderId !== guard.expectedSourceFolderId) {

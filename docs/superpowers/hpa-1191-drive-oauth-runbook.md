@@ -66,6 +66,10 @@ production) until it is removed.
   access) is the supported path, and HPA-1046 must not promise unattended
   publication beyond that expiry. In-production use requires verifying
   restricted-scope/personal-use eligibility for `drive.readonly`.
+  The publishing consent asks for `drive.file` in that same Google
+  consent, so the Testing and verification notes above apply to it too.
+  This runbook does not verify `drive.file`'s own consent behavior; check
+  it on the live client before any production rollout.
 
 ## Better Auth 1.7.29 behavior (verified against frozen installed source)
 
@@ -114,6 +118,43 @@ the design's pinned references (`account.ts`, `link-account.ts`, `utils.ts`):
   invalidated. Recovery is deliberate: run the credential reset below,
   then reconnect/sign in. No rotation infrastructure (by design).
 
+## Setup for publishing (HPA-1046)
+
+Publishing needs the sign-in setup above, plus the steps below. Do them per
+environment, in this order.
+
+1. Google Cloud project: enable the **Google Picker API**, and create a
+   browser API key restricted to the web app's origins (HTTP referrers).
+   The account page loads Picker with that key.
+2. OAuth consent screen: add the `drive.file` scope next to `drive.readonly`.
+   The publishing consent requests both, and the API accepts only these two
+   Drive scopes.
+3. Web key: set `PUBLIC_GOOGLE_PICKER_API_KEY` as a variable on the web Worker
+   in the Cloudflare dashboard, for each environment. Production and pre-prod do
+   not declare it in `packages/dtx-web/wrangler.jsonc`, and `keep_vars` keeps
+   the dashboard value across deploys. Local dev uses the top-level value in
+   that file.
+4. Consent flags: both are committed as `"false"`. `DRIVE_BACKUP_CONSENT_ENABLED`
+   is in `packages/dtx-api/wrangler.jsonc`, and `PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED`
+   is in `packages/dtx-web/wrangler.jsonc`. For each environment that should
+   offer publishing, set both to `"true"` with a deploy-time `--var` override,
+   as the live gate did. Do not commit `"true"`. Production stays `"false"`
+   until its rollout is authorized.
+5. Deploy in this order. The deploy scripts pass trailing arguments to
+   `wrangler deploy` (after the D1 migrations), so the step 4 overrides go on
+   the command line. Pre-prod, where consent is enabled:
+    - **API first**: `bun run deploy:api:preprod --var DRIVE_BACKUP_CONSENT_ENABLED:true`.
+      It applies the pending D1 migrations (`0011_drive_publications.sql` among
+      them) and builds a second container image, `DriveZipPublisherContainer`,
+      beside the BGM transcoder.
+    - **Web second**: `bun run deploy:web:preprod --var PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED:true`.
+      The web app calls publishing operations that only the new API serves. Use
+      `--var`, not a build-time environment prefix: the account page reads
+      `$env/dynamic/public`.
+    - **Desktop last**: the `desktop-build-deploy.yml` workflow.
+    - **Production** (`bun run deploy:api`, then `bun run deploy:web`): run without
+      the overrides, so both flags stay `"false"` until its rollout is authorized.
+
 ## Rollout order (isolated environment only; production separately authorized)
 
 Drive consent is **gated off by default in every environment**, on both
@@ -123,9 +164,12 @@ local, production, and pre-prod. The account page renders no consent
 action (and runs no probe) unless the web var is exactly `"true"`, and
 the API Worker rejects any direct Drive-scope request to
 `/api/auth/link-social` or `/api/auth/sign-in/social` with 403 unless
-the API var is exactly `"true"` — hiding the button is not the only
-defense. Gate matching normalizes joined scope strings (whitespace/
-comma tokens) and blocks every `auth/drive*` scope while gated off.
+the API var is exactly `"true"`. When it is on, only the explicit
+link-social action may ask for Drive scopes, and only `drive.readonly`
+with optional `drive.file`; sign-in/social is refused if it asks for
+them. Hiding the button is not the only defense. Gate matching
+normalizes joined scope strings (whitespace/comma tokens) and blocks
+every `auth/drive*` scope while gated off.
 The Google provider also sets `includeGrantedScopes: false` (no folding
 of earlier grants into a new flow), the Worker rejects client
 `additionalParams.include_granted_scopes` overrides and direct
@@ -133,11 +177,19 @@ ID-token credential linking (supplied access/refresh tokens) on both
 social paths, so requested scopes are the effective grant boundary.
 Returned scopes are validated too, at the existing auth boundary: the
 provider's `getAccountFields` hook (invoked by Better Auth before any
-account write) rejects explicitly returned `auth/drive*` scopes beyond
-`drive.readonly` (any Drive scope while the gate is off), the direct
-refresh path rejects broader scopes explicitly returned by Google's
-token endpoint, and stored scope metadata carrying a broader Drive
-grant is never treated as a usable read-only grant. The live gate
+account write) rejects explicitly returned `auth/drive*` scopes outside
+`ALLOWED_DRIVE_SCOPES` (`drive.readonly` and `drive.file`; any Drive
+scope while the gate is off), the direct refresh path rejects broader
+scopes explicitly returned by Google's token endpoint, and stored scope
+metadata carrying a broader Drive grant is never treated as a usable
+read-only grant. Publishing is the only path that uses `drive.file`:
+the account page's Enable/Reconnect publishing actions request
+`drive.readonly` and `drive.file` in one consent, and a publish runs
+only on a grant that holds both scopes and a refresh token. The
+backup-only action requests `drive.readonly` alone when the stored
+grant is known to lack `drive.file` and has no publish folder;
+otherwise it requests both, so a read-only consent cannot replace a
+stored `drive.file` grant. The live gate
 below still verifies Google's real returned-scope behavior; the
 checklist alone is not the enforcement.
 The Task 0 REST probe (`GET /drive-backup/probe`, including its
@@ -204,6 +256,11 @@ consent, login hint = account email) → GraphQL `driveBackupStatus` (owner-only
 live-validated grant. Revoked/denied/wrong-account consent leaves it at
 `SETUP_REQUIRED`/`RECONNECT_REQUIRED`.
 
+Publishing has its own actions on the same page: Enable publishing and
+Reconnect publishing access request `drive.readonly` and `drive.file` in
+one consent. The backup action requests `drive.readonly` alone only for
+a known backup-only grant (see the scope paragraph above).
+
 ## Live gate checklist (existing shared client + throwaway account)
 
 - [x] Owner decision recorded above (shared client reuse, 2026-12-13);
@@ -256,7 +313,9 @@ live-validated grant. Revoked/denied/wrong-account consent leaves it at
 - [x] Previously-granted broader scope: granted `drive.file` to the test
       account via a manual OAuth URL, then ran the Enable flow; stored
       scope remained identity scopes + `drive.readonly` only (no
-      `drive.file`), with fresh encrypted tokens.
+      `drive.file`), with fresh encrypted tokens. Recorded 2026-12-16,
+      when `drive.file` was rejected everywhere; publishing now adds
+      `drive.file` in its own consent, which this run did not exercise.
 - [x] Inspect sanitized persistence booleans/counts after consent and after
       refresh (encrypted, non-plaintext) — never token values in evidence.
       Verified via D1: hex-only ciphertext for access/refresh tokens,

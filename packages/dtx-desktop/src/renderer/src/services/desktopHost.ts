@@ -1,5 +1,4 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
-import { listen as tauriListen } from '@tauri-apps/api/event';
 import { getVersion, getTauriVersion } from '@tauri-apps/api/app';
 import type {
 	CreateLinkedDraftInput,
@@ -10,7 +9,6 @@ import type {
 	DeviceAuthorizationAttempt,
 	DeviceAuthorizationPoll,
 	DriveBackupDiscoveryResult,
-	DriveBackupStatusInfo,
 	DrivePublishArchive,
 	DtxParseResult,
 	FetchCloudSongResult,
@@ -27,69 +25,6 @@ export type { DeviceAuthorizationPoll };
 export type DesktopHostVersions = {
 	app: string | null;
 	tauri: string | null;
-};
-
-export type GoogleDriveConnectionState = {
-	connected: boolean;
-	folder?: { id: string; name: string };
-	requiresReconnect?: boolean;
-	requiresPublicSharing?: boolean;
-	sharingCheckUnavailable?: boolean;
-	credentialStoreUnavailable?: boolean;
-};
-
-export type GoogleDriveDisconnectResult = {
-	connection: GoogleDriveConnectionState;
-	revocationUnconfirmed: boolean;
-	// True only when a captured refresh token was actually submitted to
-	// Google and revocation succeeded. Paired with revocationUnconfirmed so
-	// a cleanup retry that finds nothing left to revoke preserves an
-	// earlier warning instead of erasing it without evidence.
-	revocationConfirmed: boolean;
-	// Stable error code for a partial local-cleanup failure that did not
-	// prevent the disconnect result (credential-store/local-state). Absent
-	// on full success; surfaced through the same connectionError.* copy.
-	localErrorCode?: string;
-};
-
-export type GoogleDriveUploadInput = {
-	operationId: string;
-	simfileId: string;
-	songRelativePath: string;
-	// The workspace root that initiated the upload. Native captures the
-	// trusted root once at command entry and refuses the upload when it no
-	// longer matches, so a stale invocation cannot read files under a
-	// switched workspace.
-	workspacePath: string;
-	forceCreateReplacement?: boolean;
-};
-
-export type GoogleDriveUploadResult = {
-	success: boolean;
-	fileId?: string;
-	downloadUrl?: string;
-	fileName?: string;
-	replacedExistingFile?: boolean;
-	errorCode?: string;
-	error?: string;
-};
-
-export type GoogleDriveUploadProgress = {
-	operationId: string;
-	simfileId: string;
-	stage:
-		| 'waiting-for-upload-slot'
-		| 'preparing-zip'
-		| 'connecting-to-google-drive'
-		| 'uploading'
-		| 'finalizing'
-		| 'synchronizing-download-metadata'
-		| 'upload-complete'
-		| 'upload-failed-save-succeeded';
-	bytesUploaded?: number;
-	totalBytes?: number;
-	percentage?: number;
-	errorCode?: string;
 };
 
 /**
@@ -111,10 +46,7 @@ export type DesktopHostRuntime = {
 	kind: 'tauri';
 	invoke: <T = unknown>(command: string, ...args: unknown[]) => Promise<T>;
 	send: (command: string, ...args: unknown[]) => void | Promise<void>;
-	listen: <T = unknown>(event: string, callback: (payload: T) => void) => Promise<() => void>;
-	removeAllListeners: (event?: string) => void | Promise<void>;
 	getPlatform: () => string;
-	getDefaultDownloadsDir: () => Promise<string | null>;
 	getVersions: () => Promise<DesktopHostVersions>;
 };
 
@@ -177,11 +109,7 @@ type OpenFolderResult = {
 	error?: string;
 };
 
-type HostUnlisten = () => void;
-
 let runtimeForTests: DesktopHostRuntime | null = null;
-
-const tauriListeners = new Map<string, Set<HostUnlisten>>();
 
 const getBrowserPlatform = (): string => {
 	if (typeof navigator === 'undefined') return 'unknown';
@@ -206,49 +134,7 @@ const createTauriRuntime = (): DesktopHostRuntime => ({
 	send: async (command: string, ...args: unknown[]): Promise<void> => {
 		await tauriInvoke(command, args[0] as Record<string, unknown>);
 	},
-	listen: async <T = unknown>(
-		event: string,
-		callback: (payload: T) => void
-	): Promise<HostUnlisten> => {
-		const unlisten = await tauriListen<T>(event, (event) => {
-			callback(event.payload);
-		});
-
-		const listeners = tauriListeners.get(event) ?? new Set<HostUnlisten>();
-		const trackedUnlisten = () => {
-			unlisten();
-			listeners.delete(trackedUnlisten);
-		};
-		listeners.add(trackedUnlisten);
-		tauriListeners.set(event, listeners);
-
-		return trackedUnlisten;
-	},
-	removeAllListeners: (event?: string): void => {
-		const events = event ? [event] : [...tauriListeners.keys()];
-
-		for (const eventName of events) {
-			const listeners = tauriListeners.get(eventName);
-			if (!listeners) continue;
-
-			for (const unlisten of [...listeners]) {
-				unlisten();
-			}
-			tauriListeners.delete(eventName);
-		}
-	},
 	getPlatform: getBrowserPlatform,
-	// Invoke the registered `get_default_downloads_dir` Rust command so the
-	// native OS Downloads path is returned in a real Tauri window. Fall back
-	// to null if the IPC layer is unavailable (e.g. headless/CI without the
-	// command wired up) rather than throwing.
-	getDefaultDownloadsDir: async (): Promise<string | null> => {
-		try {
-			return await tauriInvoke<string | null>('get_default_downloads_dir');
-		} catch {
-			return null;
-		}
-	},
 	getVersions: async () => ({
 		app: await getVersion().catch(() => null),
 		tauri: await getTauriVersion().catch(() => null)
@@ -350,11 +236,6 @@ export const desktopHost = {
 	openAccountDriveSettings: async (simfileId?: string): Promise<void> =>
 		await invokeHost<void>('open_account_drive_settings', { simfileId: simfileId ?? null }),
 
-	getDriveBackupStatus: async (accountId?: string): Promise<DriveBackupStatusInfo> =>
-		await invokeHost<DriveBackupStatusInfo>('drive_backup_status', {
-			accountId: accountId ?? null
-		}),
-
 	// Native canonicalizes each local song path against the trusted workspace
 	// root and sends POSIX relative paths only; outside paths return INVALID.
 	discoverBackupFolders: async (songPaths: string[]): Promise<DriveBackupDiscoveryResult[]> =>
@@ -373,8 +254,7 @@ export const desktopHost = {
 	unlinkBackupFolder: async (simfileId: string): Promise<boolean> =>
 		await invokeHost<boolean>('unlink_backup_folder', { simfileId }),
 
-	// Metadata-only draft: no local previews are uploaded (unlike
-	// createSimfileRecord), and the legacy publisher stays untouched.
+	// Metadata-only draft: no local previews are uploaded.
 	// `expectedOwnerId` is the owner captured before the invoke: native
 	// verifies it against the same session snapshot the bearer comes from
 	// and refuses on mismatch, so a mid-invoke account switch cannot
@@ -592,12 +472,6 @@ export const desktopHost = {
 	}): Promise<UpdateSimfileRecordResult> =>
 		await invokeHost<UpdateSimfileRecordResult>('update_simfile_record', params),
 
-	exportSongToZip: async <T = unknown>(params: {
-		songPath: string;
-		songTitle?: string;
-		exportDirectory?: string;
-	}): Promise<T> => await invokeHost<T>('export_song_to_zip', params),
-
 	uploadFile: async <T = unknown>(
 		fileName: string,
 		songFolderPath: string,
@@ -616,41 +490,5 @@ export const desktopHost = {
 
 	getPlatform: (): string => getRuntime().getPlatform(),
 
-	getDefaultDownloadsDir: (): Promise<string | null> => getRuntime().getDefaultDownloadsDir(),
-
-	getVersions: (): Promise<DesktopHostVersions> => getRuntime().getVersions(),
-
-	getGoogleDriveConnectionState: async (): Promise<GoogleDriveConnectionState> =>
-		await invokeHost<GoogleDriveConnectionState>('get_google_drive_connection_state'),
-
-	connectGoogleDriveAndChooseFolder: async (): Promise<GoogleDriveConnectionState> =>
-		await invokeHost<GoogleDriveConnectionState>('connect_google_drive_and_choose_folder'),
-
-	changeGoogleDriveFolder: async (): Promise<GoogleDriveConnectionState> =>
-		await invokeHost<GoogleDriveConnectionState>('change_google_drive_folder'),
-
-	recheckGoogleDriveSharing: async (): Promise<GoogleDriveConnectionState> =>
-		await invokeHost<GoogleDriveConnectionState>('recheck_google_drive_sharing'),
-
-	disconnectGoogleDrive: async (): Promise<GoogleDriveDisconnectResult> =>
-		await invokeHost<GoogleDriveDisconnectResult>('disconnect_google_drive'),
-
-	uploadSongZipToGoogleDrive: async (
-		input: GoogleDriveUploadInput
-	): Promise<GoogleDriveUploadResult> =>
-		await invokeHost<GoogleDriveUploadResult>('upload_song_zip_to_google_drive', { input }),
-
-	cancelGoogleDriveUpload: async (operationId: string): Promise<boolean> =>
-		await invokeHost<boolean>('cancel_google_drive_upload', { operationId }),
-
-	onGoogleDriveUploadProgress: async (
-		callback: (progress: GoogleDriveUploadProgress) => void
-	): Promise<HostUnlisten> =>
-		await getRuntime().listen<GoogleDriveUploadProgress>(
-			'google-drive-upload-progress',
-			callback
-		),
-
-	removeAllListeners: (event?: string): void | Promise<void> =>
-		getRuntime().removeAllListeners(event)
+	getVersions: (): Promise<DesktopHostVersions> => getRuntime().getVersions()
 };

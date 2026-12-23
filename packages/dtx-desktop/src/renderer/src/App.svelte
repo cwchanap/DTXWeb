@@ -187,5 +187,5 @@
 	<VersionsModal />
 {/if}
 
-<!-- Global ephemeral notifications (preference-save/export failures, etc.) -->
+<!-- Global ephemeral notifications (preference-save failures, etc.) -->
 <Toaster />

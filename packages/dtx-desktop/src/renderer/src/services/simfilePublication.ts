@@ -17,17 +17,9 @@ export const SETUP_PUBLICATION_CODES: ReadonlySet<string> = new Set([
 	'PERMISSION_REQUIRED',
 	'RECONNECT_REQUIRED',
 	'DESTINATION_INVALID',
-	'DRIVE_UNAUTHORIZED',
-	'DRIVE_ACCESS_DENIED',
 	'ARCHIVE_NOT_AUTHORIZED',
 	'ARCHIVE_OUTSIDE_DESTINATION'
 ]);
-
-// Older names for a condition that now arrives under another code.
-const MESSAGE_ALIASES: Readonly<Record<string, string>> = {
-	DRIVE_UNAUTHORIZED: 'RECONNECT_REQUIRED',
-	DRIVE_ACCESS_DENIED: 'PERMISSION_REQUIRED'
-};
 
 // Every DrivePublicationErrorCode (34 values), then the refusal codes and UNKNOWN.
 export const PUBLICATION_MESSAGE_CODES = [
@@ -76,8 +68,7 @@ const MESSAGE_CODE_SET: ReadonlySet<string> = new Set(PUBLICATION_MESSAGE_CODES)
 
 /** Locale key of the message for a publication error or refusal code. */
 export const publicationErrorKey = (code: string | null): string => {
-	const named = code === null ? 'UNKNOWN' : (MESSAGE_ALIASES[code] ?? code);
-	const name = MESSAGE_CODE_SET.has(named) ? named : 'UNKNOWN';
+	const name = code !== null && MESSAGE_CODE_SET.has(code) ? code : 'UNKNOWN';
 	return `googleDrive.publication.error.${name}`;
 };
 

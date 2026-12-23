@@ -5,8 +5,8 @@
 	"author": "Hapadona",
 	"scripts": {
 		"check": "svelte-check --tsconfig ./tsconfig.web.json",
-		"dev": "DTX_DESKTOP_BUILD_ENV=local GOOGLE_DRIVE_OAUTH_CLIENT_ENV=local bun --env-file ../../.env tauri dev --config src-tauri/tauri.dev.conf.json",
-		"dev:local-web": "DTX_DESKTOP_BUILD_ENV=local GOOGLE_DRIVE_OAUTH_CLIENT_ENV=local VITE_DTX_API_URL=http://localhost:8787 bun --env-file ../../.env tauri dev --config src-tauri/tauri.dev.conf.json",
+		"dev": "bun --env-file ../../.env tauri dev --config src-tauri/tauri.dev.conf.json",
+		"dev:local-web": "VITE_DTX_API_URL=http://localhost:8787 bun --env-file ../../.env tauri dev --config src-tauri/tauri.dev.conf.json",
 		"dev:renderer": "vite --config vite.config.ts",
 		"build": "bun run check && tauri build",
 		"build:renderer": "vite build --config vite.config.ts",

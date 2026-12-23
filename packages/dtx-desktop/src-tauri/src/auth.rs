@@ -36,22 +36,6 @@ pub struct AuthState {
     pending_device: Arc<AsyncMutex<PendingDeviceState>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AuthSessionEpoch {
-    user_id: String,
-    generation: u64,
-}
-
-impl AuthSessionEpoch {
-    pub(crate) fn user_id(&self) -> &str {
-        &self.user_id
-    }
-
-    pub(crate) fn generation(&self) -> u64 {
-        self.generation
-    }
-}
-
 impl AuthState {
     #[cfg(all(feature = "e2e", debug_assertions))]
     pub(crate) fn for_e2e_user(user_id: &str) -> Result<Self> {
@@ -126,12 +110,10 @@ impl AuthState {
         Ok(session.session_token.clone())
     }
 
-    /// Token + epoch from ONE locked snapshot (see
+    /// Token + generation from ONE locked snapshot (see
     /// `current_session_token_for_user`): discovery binds every chunk to
     /// this pair and re-checks the generation between chunks.
-    pub(crate) async fn current_session_token_and_epoch(
-        &self,
-    ) -> Result<(String, AuthSessionEpoch)> {
+    pub(crate) async fn current_session_token_and_generation(&self) -> Result<(String, u64)> {
         let session = self.current_session.lock().await;
         let session = session
             .as_ref()
@@ -143,10 +125,7 @@ impl AuthState {
         }
         Ok((
             session.session_token.clone(),
-            AuthSessionEpoch {
-                user_id: session.user.id.trim().to_string(),
-                generation: self.session_generation.load(Ordering::SeqCst),
-            },
+            self.session_generation.load(Ordering::SeqCst),
         ))
     }
 
@@ -221,25 +200,6 @@ impl AuthState {
         let mut pending = self.pending_device.lock().await;
         pending.generation = pending.generation.saturating_add(1);
         pending.pending.take().is_some()
-    }
-
-    pub(crate) async fn current_session_epoch(&self) -> Option<AuthSessionEpoch> {
-        let current = self.current_session.lock().await;
-        let user_id = current.as_ref()?.user.id.trim();
-        if user_id.is_empty() {
-            return None;
-        }
-        Some(AuthSessionEpoch {
-            user_id: user_id.to_string(),
-            generation: self.session_generation.load(Ordering::SeqCst),
-        })
-    }
-
-    pub(crate) async fn matches_session_epoch(&self, expected: &AuthSessionEpoch) -> bool {
-        let current = self.current_session.lock().await;
-        self.session_generation.load(Ordering::SeqCst) == expected.generation
-            && current.as_ref().map(|session| session.user.id.trim())
-                == Some(expected.user_id.as_str())
     }
 }
 
@@ -354,7 +314,7 @@ pub(crate) async fn poll_device_authorization_impl<R: Runtime>(
             }
             drop(pending_state);
             if state.is_current_device_attempt(generation).await {
-                spawn_drive_reconciliation_if_available(&app);
+                crate::legacy_drive_cleanup::spawn_for_signed_in_user(&app, &session.user.id);
             }
             Ok(DeviceAuthorizationPoll::Approved { session })
         }
@@ -412,8 +372,8 @@ pub(crate) async fn validate_session_impl<R: Runtime>(
             e2e_session_matches_user(&session_data, expected)
                 && current_user_id.as_deref() == Some(expected)
         });
-        if valid {
-            spawn_drive_reconciliation_if_available(&app);
+        if let Some(expected) = expected_user_id.as_deref().filter(|_| valid) {
+            crate::legacy_drive_cleanup::spawn_for_signed_in_user(&app, expected);
         }
         Ok(if valid {
             SessionValidationStatus::Valid
@@ -464,7 +424,7 @@ pub(crate) async fn validate_session_impl<R: Runtime>(
                         user,
                     }))
                     .await;
-                spawn_drive_reconciliation_if_available(&app);
+                crate::legacy_drive_cleanup::spawn_for_signed_in_user(&app, &expected_user.id);
                 Ok(SessionValidationStatus::Valid)
             }
             Ok(_) => {
@@ -494,23 +454,12 @@ pub(crate) async fn logout_session_impl<R: Runtime>(app: AppHandle<R>) -> Result
     let session_token = session
         .as_ref()
         .map(|session| session.session_token.clone());
-    let user_id = session
-        .as_ref()
-        .map(|session| session.user.id.clone())
-        .filter(|user_id| !user_id.trim().is_empty());
 
     // Invalidate both native session consumers before any network await. A
     // delayed device poll must observe the new attempt generation and cannot
-    // reinstall a session or start Drive reconciliation after logout.
+    // reinstall a session after logout.
     state.cancel_device_attempt().await;
     state.set_current_auth_session(None).await;
-
-    if let (Some(user_id), Some(drive)) = (
-        user_id.as_deref(),
-        app.try_state::<crate::google_drive::GoogleDriveState>(),
-    ) {
-        drive.clear_user_memory(user_id).await;
-    }
 
     // Remote revocation is deliberately best effort. The captured token is
     // used so local invalidation never depends on the sign-out request.
@@ -577,15 +526,6 @@ fn ensure_allowed_external_url(raw_url: &str) -> Result<()> {
     Err(DesktopError::Message(
         "Only http and https URLs can be opened externally".to_string(),
     ))
-}
-
-fn spawn_drive_reconciliation_if_available<R: Runtime>(app: &AppHandle<R>) {
-    if app
-        .try_state::<crate::google_drive::GoogleDriveState>()
-        .is_some()
-    {
-        crate::google_drive::GoogleDriveState::spawn_current_user_reconciliation(app.clone());
-    }
 }
 
 #[cfg(test)]

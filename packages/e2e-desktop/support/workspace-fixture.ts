@@ -9,7 +9,6 @@ export type WorkspaceFixture = {
 	workspaceRoot: string;
 	outsideRoot: string;
 	songFolder: string;
-	exportRoot: string;
 	escapeLinkPath: string | null;
 	escapeLinkUnavailableReason?: string;
 };
@@ -39,11 +38,7 @@ const encodeUtf16Le = (value: string): Uint8Array => {
 	return bytes;
 };
 
-export const createWorkspaceFixture = ({
-	parentPath
-}: {
-	parentPath: string;
-}): WorkspaceFixture => {
+const createWorkspaceFixture = ({ parentPath }: { parentPath: string }): WorkspaceFixture => {
 	mkdirSync(parentPath, { recursive: true });
 	const fixtureParent = canonicalExpectedPath(parentPath);
 	const workspaceRoot = join(fixtureParent, 'workspace');
@@ -53,11 +48,9 @@ export const createWorkspaceFixture = ({
 	const canonicalWorkspaceRoot = canonicalExpectedPath(workspaceRoot);
 	const canonicalOutsideRoot = canonicalExpectedPath(outsideRoot);
 	const songFolder = join(canonicalWorkspaceRoot, fixtureFolderName);
-	const exportRoot = join(canonicalWorkspaceRoot, 'exports');
 	const escapeLinkPath = join(canonicalWorkspaceRoot, fixtureEscapeLinkName);
 	let resolvedEscapeLinkPath: string | null = escapeLinkPath;
 	let escapeLinkUnavailableReason: string | undefined;
-	mkdirSync(exportRoot, { recursive: true });
 
 	mkdirSync(songFolder);
 	writeFileSync(
@@ -109,7 +102,6 @@ export const createWorkspaceFixture = ({
 		workspaceRoot: canonicalWorkspaceRoot,
 		outsideRoot: canonicalOutsideRoot,
 		songFolder,
-		exportRoot,
 		escapeLinkPath: resolvedEscapeLinkPath,
 		escapeLinkUnavailableReason
 	};
@@ -142,7 +134,6 @@ export const getPreseededWorkspaceFixture = (): WorkspaceFixture => {
 		workspaceRoot: canonicalWorkspaceRoot,
 		outsideRoot: canonicalOutsideRoot,
 		songFolder: join(canonicalWorkspaceRoot, fixtureFolderName),
-		exportRoot: join(canonicalWorkspaceRoot, 'exports'),
 		escapeLinkPath,
 		escapeLinkUnavailableReason
 	};

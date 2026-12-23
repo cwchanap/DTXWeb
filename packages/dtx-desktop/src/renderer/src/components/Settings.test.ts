@@ -1,14 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/svelte';
-import { settingsStore } from '../stores/settingsStore';
+import { render, screen, cleanup, fireEvent } from '@testing-library/svelte';
 import { authStore } from '../stores/authStore';
 
 vi.mock('@lucide/svelte');
 
 const mockDesktopHost = vi.hoisted(() => ({
-	selectFolder: vi.fn(),
-	selectWorkspaceFolder: vi.fn(),
-	getDefaultDownloadsDir: vi.fn(async () => '/Users/Test/Downloads')
+	openAccountDriveSettings: vi.fn()
 }));
 
 vi.mock('../services/desktopHost', () => ({
@@ -18,11 +15,9 @@ vi.mock('../services/desktopHost', () => ({
 import SettingsComponent from './Settings.svelte';
 
 describe('Settings', () => {
-	beforeEach(async () => {
-		await settingsStore.reset();
+	beforeEach(() => {
 		vi.clearAllMocks();
-		mockDesktopHost.selectFolder.mockResolvedValue({ canceled: true, filePaths: [] });
-		mockDesktopHost.getDefaultDownloadsDir.mockResolvedValue('/Users/Test/Downloads');
+		mockDesktopHost.openAccountDriveSettings.mockResolvedValue(undefined);
 		authStore.setUser({ id: 'user-id', email: 'user@example.com' });
 	});
 
@@ -35,110 +30,22 @@ describe('Settings', () => {
 		expect(screen.getByText('Settings')).toBeInTheDocument();
 	});
 
-	it('does not render Drive settings while Drumery is signed out', () => {
+	it('does not render the Drive setup link while Drumery is signed out', () => {
 		authStore.logout();
 		render(SettingsComponent);
-		expect(screen.queryByText('Google Drive uploads')).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole('button', { name: 'Open Drive backup setup' })
+		).not.toBeInTheDocument();
 	});
 
-	it('renders Export Settings section', () => {
+	it('opens the web Google Drive setup when the link is clicked', async () => {
 		render(SettingsComponent);
-		expect(screen.getByText('Export Settings')).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: 'Open Drive backup setup' }));
+		expect(mockDesktopHost.openAccountDriveSettings).toHaveBeenCalledOnce();
 	});
 
-	it('renders Default Export Directory label', () => {
+	it('shows no other settings controls', () => {
 		render(SettingsComponent);
-		expect(screen.getByText('Default Export Directory')).toBeInTheDocument();
-	});
-
-	it('shows current export directory from store', () => {
-		settingsStore.updateExportDirectory('/custom/path');
-		render(SettingsComponent);
-		expect(screen.getByText('/custom/path')).toBeInTheDocument();
-	});
-
-	it('renders Browse button', () => {
-		render(SettingsComponent);
-		expect(screen.getByRole('button', { name: /Browse/i })).toBeInTheDocument();
-	});
-
-	it('renders Reset to Default button', () => {
-		render(SettingsComponent);
-		expect(screen.getByRole('button', { name: /Reset to Default/i })).toBeInTheDocument();
-	});
-
-	it('calls settingsStore.reset when Reset to Default is clicked', async () => {
-		const resetSpy = vi.spyOn(settingsStore, 'reset');
-		render(SettingsComponent);
-		const resetBtn = screen.getByRole('button', { name: /Reset to Default/i });
-		await fireEvent.click(resetBtn);
-		expect(resetSpy).toHaveBeenCalled();
-	});
-
-	it('shows success message after reset', async () => {
-		render(SettingsComponent);
-		const resetBtn = screen.getByRole('button', { name: /Reset to Default/i });
-		await fireEvent.click(resetBtn);
-		expect(screen.getByText('Settings saved successfully!')).toBeInTheDocument();
-	});
-
-	it('hides success message after 2 seconds', async () => {
-		vi.useFakeTimers();
-		try {
-			render(SettingsComponent);
-			const resetBtn = screen.getByRole('button', { name: /Reset to Default/i });
-			await fireEvent.click(resetBtn);
-			expect(screen.getByText('Settings saved successfully!')).toBeInTheDocument();
-			vi.advanceTimersByTime(2001);
-			await waitFor(() => {
-				expect(screen.queryByText('Settings saved successfully!')).not.toBeInTheDocument();
-			});
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it('calls desktopHost.selectFolder when Browse button is clicked', async () => {
-		mockDesktopHost.selectFolder.mockResolvedValue({ canceled: true, filePaths: [] });
-		render(SettingsComponent);
-		const browseBtn = screen.getByRole('button', { name: /Browse/i });
-		await fireEvent.click(browseBtn);
-		await waitFor(() => {
-			expect(mockDesktopHost.selectFolder).toHaveBeenCalled();
-		});
-		expect(mockDesktopHost.selectWorkspaceFolder).not.toHaveBeenCalled();
-	});
-
-	it('updates export directory when folder is selected', async () => {
-		mockDesktopHost.selectFolder.mockResolvedValue({
-			canceled: false,
-			filePaths: ['/new/export/path']
-		});
-		render(SettingsComponent);
-		const browseBtn = screen.getByRole('button', { name: /Browse/i });
-		await fireEvent.click(browseBtn);
-		await waitFor(() => {
-			expect(screen.getByText('/new/export/path')).toBeInTheDocument();
-		});
-	});
-
-	it('keeps Google Drive settings mounted before and after the transient save banner', async () => {
-		vi.useFakeTimers();
-		try {
-			render(SettingsComponent);
-			expect(screen.getByText('Google Drive uploads')).toBeInTheDocument();
-
-			await fireEvent.click(screen.getByRole('button', { name: /Reset to Default/i }));
-			expect(screen.getByText('Settings saved successfully!')).toBeInTheDocument();
-			expect(screen.getByText('Google Drive uploads')).toBeInTheDocument();
-
-			vi.advanceTimersByTime(2001);
-			await waitFor(() => {
-				expect(screen.queryByText('Settings saved successfully!')).not.toBeInTheDocument();
-			});
-			expect(screen.getByText('Google Drive uploads')).toBeInTheDocument();
-		} finally {
-			vi.useRealTimers();
-		}
+		expect(screen.getAllByRole('button')).toHaveLength(1);
 	});
 });

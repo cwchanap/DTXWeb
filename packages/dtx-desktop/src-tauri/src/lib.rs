@@ -11,8 +11,7 @@ mod simfile;
 mod auth;
 mod error;
 mod filesystem;
-#[allow(dead_code)]
-mod google_drive;
+mod legacy_drive_cleanup;
 mod models;
 mod native_persistence;
 mod preferences;
@@ -25,8 +24,6 @@ mod workspace;
 mod e2e;
 
 use auth::AuthState;
-#[cfg(all(feature = "e2e", debug_assertions))]
-use error::DesktopError;
 use scores::DtxmaniaDbState;
 use tauri::Manager;
 use workspace::WorkspaceRootState;
@@ -95,32 +92,14 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
-            #[cfg(feature = "google-drive")]
-            app.manage(google_drive::GoogleDriveState::production(
-                app.handle().clone(),
-            )?);
-            #[cfg(all(feature = "e2e", not(feature = "google-drive"), debug_assertions))]
-            {
-                let user_id = std::env::var("DTX_E2E_DRUMERY_USER_ID").map_err(|_| {
-                    DesktopError::Message(
-                        "DTX_E2E_DRUMERY_USER_ID is required for a desktop E2E build".to_string(),
-                    )
-                })?;
-                app.manage(google_drive::GoogleDriveState::e2e(&user_id)?);
-            }
-
-            // Interrupted Drive uploads may leave a native-only staging
-            // directory behind. Cleanup is best-effort and restricted by the
-            // helper to the dedicated cache namespace.
-            if let Ok(cache_dir) = app.path().app_cache_dir() {
-                google_drive::upload::cleanup_stale_upload_archives(&cache_dir);
-            }
+            app.manage(legacy_drive_cleanup::LegacyDriveCleanup::production(
+                app.handle(),
+            ));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             auth::open_external_url,
             auth::open_account_drive_settings,
-            api::drive_backup_status,
             api::discover_backup_folders,
             api::simfile_drive_backup,
             api::link_backup_folder,
@@ -163,7 +142,6 @@ pub fn run() {
             filesystem::read_file,
             filesystem::load_tree_structure,
             filesystem::open_folder,
-            filesystem::get_default_downloads_dir,
             preferences::read_preferences,
             preferences::write_preferences,
             preferences::read_score_song_links,
@@ -174,33 +152,14 @@ pub fn run() {
             preferences::set_workspace_song_link_if_value,
             preferences::remove_workspace_song_link,
             songs::create_song,
-            songs::export_song_to_zip,
             songs::get_skin_asset,
             songs::parse_dtx_files,
             filesystem::select_dtxmania_db,
             scores::default_dtxmania_db_path,
             scores::parse_dtxmania_scores,
             updater::check_for_update,
-            #[cfg(any(feature = "google-drive", feature = "e2e"))]
-            google_drive::commands::get_google_drive_connection_state,
-            #[cfg(any(feature = "google-drive", feature = "e2e"))]
-            google_drive::commands::connect_google_drive_and_choose_folder,
-            #[cfg(any(feature = "google-drive", feature = "e2e"))]
-            google_drive::commands::change_google_drive_folder,
-            #[cfg(any(feature = "google-drive", feature = "e2e"))]
-            google_drive::commands::recheck_google_drive_sharing,
-            #[cfg(any(feature = "google-drive", feature = "e2e"))]
-            google_drive::commands::disconnect_google_drive,
-            #[cfg(any(feature = "google-drive", feature = "e2e"))]
-            google_drive::commands::upload_song_zip_to_google_drive,
-            #[cfg(any(feature = "google-drive", feature = "e2e"))]
-            google_drive::commands::cancel_google_drive_upload,
             #[cfg(feature = "e2e")]
             e2e::read_e2e_session_nonce,
-            #[cfg(all(feature = "e2e", debug_assertions))]
-            e2e::configure_google_drive_e2e,
-            #[cfg(all(feature = "e2e", debug_assertions))]
-            e2e::snapshot_google_drive_e2e,
             #[cfg(all(feature = "e2e", debug_assertions))]
             e2e::restore_e2e_auth_session
         ])
@@ -210,19 +169,18 @@ pub fn run() {
 
 /// Process-wide guard for tests that read or mutate `VITE_DTX_API_URL`.
 /// Auth tests replace that variable via `LogoutApiUrlGuard`, and any other
-/// test that reaches configuration-dependent code paths (for example the
-/// Drive metadata client) must hold this same lock so parallel tests never
-/// observe a partially updated environment.
+/// test that reaches configuration-dependent code paths must hold this same
+/// lock so parallel tests never observe a partially updated environment.
 #[cfg(test)]
 pub(crate) fn logout_env_lock() -> &'static std::sync::Mutex<()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| std::sync::Mutex::new(()))
 }
 
-/// Process-wide guard for tests that read or mutate `HOME`. Preferences and
-/// song-export tests live in different modules but share one process, so
-/// module-local locks cannot prevent one test's temporary HOME leaking into
-/// another test's dirs-based path resolution or restore ordering.
+/// Process-wide guard for tests that read or mutate `HOME`. Tests in different
+/// modules share one process, so module-local locks cannot prevent one test's
+/// temporary HOME leaking into another test's dirs-based path resolution or
+/// restore ordering.
 #[cfg(test)]
 pub(crate) fn home_env_lock() -> &'static std::sync::Mutex<()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();

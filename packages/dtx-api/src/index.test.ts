@@ -65,7 +65,6 @@ vi.mock('./db/queries', () => ({
 	listUserScoredSimfiles: vi.fn(),
 	searchSimfiles: vi.fn(),
 	updateSimfile: vi.fn(),
-	updateSimfileDriveFile: vi.fn(),
 	getUserChartScore: vi.fn(),
 	listUserChartScores: vi.fn()
 }));

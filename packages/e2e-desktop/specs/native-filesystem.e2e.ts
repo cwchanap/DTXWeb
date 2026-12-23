@@ -5,7 +5,6 @@ import { browser, expect } from '@wdio/globals';
 
 import {
 	createSong,
-	exportSongToZip,
 	getWorkspaceRoot,
 	listFiles,
 	loadTree,
@@ -106,7 +105,7 @@ describe('Desktop native filesystem boundary', () => {
 		});
 	});
 
-	it('parses and exports an in-root fixture through real IPC', async () => {
+	it('parses an in-root fixture through real IPC', async () => {
 		const parsed = await parseDtxFiles(fixture.songFolder);
 		expect(parsed).toMatchObject({ bpm: 120, artist: 'Integration Test' });
 		// Generated DtxParseResult/DtxLevel carry the exact top-level basename
@@ -117,21 +116,6 @@ describe('Desktop native filesystem boundary', () => {
 			{ label: 'BASIC', level: 50, fileName: 'basic.dtx' },
 			{ label: 'EXT', level: 70, fileName: 'ext.dtx' }
 		]);
-
-		const exported = await exportSongToZip({
-			songPath: fixture.songFolder,
-			songTitle: 'Fixture Export',
-			exportDirectory: fixture.exportRoot
-		});
-		expect(exported).toEqual({
-			success: true,
-			zipPath: join(fixture.exportRoot, 'Fixture Export.zip'),
-			filesCount: 4
-		});
-		expect(await pathExists(fixture.exportRoot, 'Fixture Export.zip')).toEqual({
-			exists: true,
-			error: null
-		});
 	});
 
 	it('keeps the Rust-owned workspace root after renderer storage is spoofed', async () => {
@@ -165,9 +149,6 @@ describe('Desktop native filesystem boundary', () => {
 
 		await expectOutsideWorkspaceRejection(loadTree(fixture.outsideRoot));
 		await expectOutsideWorkspaceRejection(parseDtxFiles(fixture.outsideRoot));
-		await expectOutsideWorkspaceRejection(
-			exportSongToZip({ songPath: fixture.outsideRoot, songTitle: 'Outside Workspace Song' })
-		);
 	});
 
 	it('rejects alternate-separator traversal on Windows', async function () {
@@ -206,9 +187,6 @@ describe('Desktop native filesystem boundary', () => {
 		});
 		await expectOutsideWorkspaceRejection(loadTree(fixture.escapeLinkPath));
 		await expectOutsideWorkspaceRejection(parseDtxFiles(fixture.escapeLinkPath));
-		await expectOutsideWorkspaceRejection(
-			exportSongToZip({ songPath: fixture.escapeLinkPath, songTitle: 'Symlink Escape' })
-		);
 	});
 
 	it('does not let forged legacy workspaceRoot fields redirect native authority', async () => {

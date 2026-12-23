@@ -45,12 +45,6 @@ export type DeviceAuthorizationPoll = { "status": "pending", retryAfterMs: numbe
 export type DriveBackupDiscoveryResult = { path: string, status: string, folderId: string | null, folderName: string | null, linkedSimfileId: string | null, candidates: Array<DriveFolderCandidate>, };
 
 /**
- * HPA-1191 owner-only Drive backup status, as returned by the
- * `driveBackupStatus` GraphQL operation. Contains no credentials.
- */
-export type DriveBackupStatusInfo = { status: string, hasGoogleAccount: boolean, hasDriveReadonlyScope: boolean, hasRefreshToken: boolean, hasUsableAccessToken: boolean, googleAccountRowId: string | null, backupRootFolderId: string | null, backupRootFolderName: string | null, };
-
-/**
  * One ambiguous Drive folder candidate from backup discovery.
  */
 export type DriveFolderCandidate = { folderId: string, folderName: string, linkedSimfileId: string | null, };

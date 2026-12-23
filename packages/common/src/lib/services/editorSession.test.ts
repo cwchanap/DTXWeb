@@ -2292,6 +2292,137 @@ describe('editorSession', () => {
 			expect(two.dtx?.title).toBe('Two');
 		});
 
+		it('a save finishing after a disconnect still saves the still-active chart', async () => {
+			await openChart('bas');
+			get(store.currentDtxFile)!.title = 'Edited';
+			editorSession.markUnsaved();
+
+			const heldWrite = deferred();
+			const target = makeTarget({
+				writeChart: vi.fn(async () => {
+					await heldWrite.promise;
+				})
+			});
+			const saving = editorSession.save(target);
+
+			// A remount tears the last connection down while the write is held;
+			// the same chart stays in the stores and must still end saved.
+			disconnect?.();
+			disconnect = null;
+
+			heldWrite.resolve();
+			await saving;
+
+			expect(vi.mocked(target.writeChart)).toHaveBeenCalledTimes(1);
+			expect(state().hasUnsavedChanges).toBe(false);
+		});
+
+		it('a save finishing after a failed open still saves the still-active chart', async () => {
+			await openChart('bas');
+			get(store.currentDtxFile)!.title = 'Edited';
+			editorSession.markUnsaved();
+
+			const heldWrite = deferred();
+			const target = makeTarget({
+				writeChart: vi.fn(async () => {
+					await heldWrite.promise;
+				})
+			});
+			const saving = editorSession.save(target);
+
+			// A replacement open fails while the write is held: the load
+			// sequence moves on, the same chart stays in the stores.
+			setFileProvider(createProvider());
+			let openError: unknown = null;
+			try {
+				await editorSession.open({ levels: [fileLevel('new', 'new.dtx')] });
+			} catch (error) {
+				openError = error;
+			}
+
+			heldWrite.resolve();
+			await saving;
+
+			expect((openError as Error)?.message).toBe('Could not read new.dtx');
+			expect(state().hasUnsavedChanges).toBe(false);
+		});
+
+		it('a remount during a held save applies the written text and starts clean', async () => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			EventBus.emit(EventType.EDITOR_LOADED);
+			const { level } = await parsedLevel('one', chartText('One'), 'ONE');
+			await editorSession.open({ levels: [level] });
+			EventBus.emit(EventType.EDITOR_LOADED);
+			get(store.currentDtxFile)!.title = 'Edited One';
+			editorSession.markUnsaved();
+
+			const draft = get(store.currentDtxFile)!;
+			const heldWrite = deferred();
+			const target = makeTarget({
+				writeChart: vi.fn(async (_fileName: string, text: string) => {
+					expect(text).toContain('#TITLE: Edited One');
+					await heldWrite.promise;
+				})
+			});
+			const saving = editorSession.save(target);
+
+			// A fresh Editor instance (remount) asks for the committed chart
+			// while the save holds the newer version back: the re-apply must
+			// wait for the save instead of applying the older stored copy.
+			EventBus.emit(EventType.EDITOR_LOADED, {});
+			const reappliedDuringSave = get(store.currentDtxFile) !== draft;
+
+			heldWrite.resolve();
+			await saving;
+
+			// The re-applied working chart is the saved version: exactly the
+			// text that was written, and clean.
+			expect(reappliedDuringSave).toBe(false);
+			const applied = get(store.currentDtxFile)!;
+			expect(applied).not.toBe(draft);
+			expect(applied.title).toBe('Edited One');
+			expect(applied.sourceText).toBe(vi.mocked(target.writeChart).mock.calls[0][1]);
+			expect(state().hasUnsavedChanges).toBe(false);
+		});
+
+		it('a remount during a failed held save waits for it, then still re-applies the stored copy', async () => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			EventBus.emit(EventType.EDITOR_LOADED);
+			const { level } = await parsedLevel('one', chartText('One'), 'ONE');
+			await editorSession.open({ levels: [level] });
+			EventBus.emit(EventType.EDITOR_LOADED);
+			get(store.currentDtxFile)!.title = 'Edited One';
+			editorSession.markUnsaved();
+
+			const draft = get(store.currentDtxFile)!;
+			const heldWrite = deferred();
+			const target = makeTarget({
+				writeChart: vi.fn(async () => {
+					await heldWrite.promise;
+					throw new Error('disk full');
+				})
+			});
+			const saving = editorSession.save(target);
+
+			// The remount's re-apply waits for the in-flight save instead of
+			// applying the stored copy underneath it.
+			EventBus.emit(EventType.EDITOR_LOADED, {});
+			const reappliedDuringSave = get(store.currentDtxFile) !== draft;
+
+			heldWrite.resolve();
+			await expect(saving).rejects.toThrow('disk full');
+
+			// The failed save does not block the re-apply: the previous stored
+			// copy is what the fresh editor gets, and it reads clean — the
+			// displayed chart is exactly what is on disk.
+			expect(reappliedDuringSave).toBe(false);
+			expect(get(store.currentDtxFile)).not.toBe(draft);
+			expect(get(store.currentDtxFile)?.title).toBe('One');
+			expect(state().hasUnsavedChanges).toBe(false);
+		});
+
 		it('a queued save runs with its own target and chart', async () => {
 			disconnect = editorSession.connect();
 			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);

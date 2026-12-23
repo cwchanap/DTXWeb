@@ -5,6 +5,9 @@ mutation DesktopCreateLinkedDraft(
 	$folderId: String!
 	$displayId: Int
 	$dtxFiles: [DtxFileInput!]
+	$publishDate: String
+	$downloadUrl: String
+	$videoPreviewUrl: String
 ) {
 	createLinkedDraft(
 		title: $title
@@ -13,6 +16,9 @@ mutation DesktopCreateLinkedDraft(
 		folderId: $folderId
 		displayId: $displayId
 		dtxFiles: $dtxFiles
+		publishDate: $publishDate
+		downloadUrl: $downloadUrl
+		videoPreviewUrl: $videoPreviewUrl
 	) {
 		...DesktopSimfileFull
 	}

@@ -2634,6 +2634,9 @@ async fn create_linked_draft_impl_is_metadata_only_with_fragment() {
                 level: 5.5,
                 file_name: "basic.dtx".to_string(),
             }],
+            publish_date: None,
+            download_url: None,
+            video_preview_url: None,
         },
     )
     .await
@@ -2679,6 +2682,9 @@ async fn create_linked_draft_impl_surfaces_conflict_existing_id() {
             display_id: None,
             folder_id: "song-1".to_string(),
             levels: vec![],
+            publish_date: None,
+            download_url: None,
+            video_preview_url: None,
         },
     )
     .await
@@ -2686,6 +2692,275 @@ async fn create_linked_draft_impl_surfaces_conflict_existing_id() {
     assert!(!result.success);
     assert_eq!(result.code.as_deref(), Some("CONFLICT"));
     assert_eq!(result.existing_simfile_id.as_deref(), Some("42"));
+}
+
+#[tokio::test]
+async fn create_linked_draft_impl_forwards_publish_date_and_links() {
+    use crate::api_contracts::{CreateLinkedDraftInput, CreateSimfileLevelInput};
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "createLinkedDraft": draft_simfile_json() }
+        })))
+        .mount(&server)
+        .await;
+
+    create_linked_draft_impl(
+        &server.uri(),
+        "token-1",
+        CreateLinkedDraftInput {
+            title: "Draft".to_string(),
+            artist: "Artist".to_string(),
+            bpm: 140.0,
+            display_id: None,
+            folder_id: "song-2".to_string(),
+            levels: vec![CreateSimfileLevelInput {
+                label: "BSC".to_string(),
+                level: 5.5,
+                file_name: "basic.dtx".to_string(),
+            }],
+            publish_date: Some("2026-12-01".to_string()),
+            download_url: Some("https://drive.google.com/uc?id=zip-1".to_string()),
+            video_preview_url: Some("https://www.youtube.com/watch?v=preview".to_string()),
+        },
+    )
+    .await
+    .expect("draft envelope");
+
+    let requests = server.received_requests().await.expect("received request");
+    let body: Value = serde_json::from_slice(&requests[0].body).expect("GraphQL JSON body");
+    let query = body["query"].as_str().expect("query");
+    assert!(query.contains("$publishDate: String"));
+    assert!(query.contains("$downloadUrl: String"));
+    assert!(query.contains("$videoPreviewUrl: String"));
+    assert_eq!(body["variables"]["publishDate"], "2026-12-01");
+    assert_eq!(
+        body["variables"]["downloadUrl"],
+        "https://drive.google.com/uc?id=zip-1"
+    );
+    assert_eq!(
+        body["variables"]["videoPreviewUrl"],
+        "https://www.youtube.com/watch?v=preview"
+    );
+}
+
+fn simfile_publication_json(status: &str) -> Value {
+    json!({
+        "status": status,
+        "errorCode": null,
+        "errorPaths": [],
+        "errorPathCount": 0,
+        "publishedAt": null,
+        "archiveFileId": null,
+        "canPublish": false,
+        "isRepublish": false
+    })
+}
+
+#[test]
+fn publication_documents_request_every_simfile_publication_field() {
+    let fields = [
+        "status",
+        "errorCode",
+        "errorPaths",
+        "errorPathCount",
+        "publishedAt",
+        "archiveFileId",
+        "canPublish",
+        "isRepublish",
+    ];
+    for document in [PUBLISH_SIMFILE_MUTATION, SIMFILE_PUBLICATION_QUERY] {
+        for field in fields {
+            assert!(
+                document.lines().any(|line| line.trim() == field),
+                "{field} missing from publication document"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn publish_simfile_impl_sends_explicit_null_for_absent_link_and_archive() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "publishSimfile": simfile_publication_json("PREPARING") }
+        })))
+        .mount(&server)
+        .await;
+
+    let result = publish_simfile_impl(&server.uri(), "token-1", "42", None, None)
+        .await
+        .expect("publish envelope");
+
+    assert!(result.data.is_some());
+    let requests = server.received_requests().await.expect("received requests");
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_slice(&requests[0].body).expect("GraphQL JSON body");
+    let variables = body["variables"].as_object().expect("variables object");
+    // The server refuses an omitted expectedDownloadUrl, so the key must be
+    // present with an explicit null when the song has no download link.
+    assert_eq!(variables.get("expectedDownloadUrl"), Some(&Value::Null));
+    assert_eq!(variables.get("archive"), Some(&Value::Null));
+    assert_eq!(variables["id"], "42");
+    let query = body["query"].as_str().expect("query");
+    assert!(query.contains(
+        "publishSimfile(id: $id, expectedDownloadUrl: $expectedDownloadUrl, archive: $archive)"
+    ));
+}
+
+#[tokio::test]
+async fn publish_simfile_impl_sends_expected_link_and_archive_choice() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "publishSimfile": simfile_publication_json("PREPARING") }
+        })))
+        .mount(&server)
+        .await;
+
+    publish_simfile_impl(
+        &server.uri(),
+        "token-1",
+        "42",
+        Some("https://drive.google.com/uc?id=old-zip".to_string()),
+        Some(DrivePublishArchive::ReplaceLinked),
+    )
+    .await
+    .expect("publish envelope");
+
+    let requests = server.received_requests().await.expect("received requests");
+    let body: Value = serde_json::from_slice(&requests[0].body).expect("GraphQL JSON body");
+    assert_eq!(
+        body["variables"]["expectedDownloadUrl"],
+        "https://drive.google.com/uc?id=old-zip"
+    );
+    assert_eq!(body["variables"]["archive"], "REPLACE_LINKED");
+}
+
+#[tokio::test]
+async fn publish_simfile_impl_maps_every_publication_field() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "publishSimfile": {
+                "status": "FAILED",
+                "errorCode": "ARCHIVE_NOT_AUTHORIZED",
+                "errorPaths": ["Song/basic.dtx"],
+                "errorPathCount": 3,
+                "publishedAt": null,
+                "archiveFileId": "drive-archive-1",
+                "canPublish": false,
+                "isRepublish": true
+            } }
+        })))
+        .mount(&server)
+        .await;
+
+    let result = publish_simfile_impl(&server.uri(), "token-1", "42", None, None)
+        .await
+        .expect("publish envelope");
+    let value = serde_json::to_value(result).expect("serializes");
+
+    assert_eq!(value["success"], true);
+    assert_eq!(value["error"], Value::Null);
+    assert_eq!(value["code"], Value::Null);
+    assert_eq!(value["data"]["status"], "FAILED");
+    assert_eq!(value["data"]["errorCode"], "ARCHIVE_NOT_AUTHORIZED");
+    assert_eq!(value["data"]["errorPaths"], json!(["Song/basic.dtx"]));
+    assert_eq!(value["data"]["errorPathCount"], 3);
+    assert_eq!(value["data"]["publishedAt"], Value::Null);
+    assert_eq!(value["data"]["archiveFileId"], "drive-archive-1");
+    assert_eq!(value["data"]["canPublish"], false);
+    assert_eq!(value["data"]["isRepublish"], true);
+}
+
+#[tokio::test]
+async fn publish_simfile_impl_returns_each_branchable_graphql_code_in_envelope() {
+    for code in [
+        "NOT_FOUND",
+        "CONFLICT",
+        "TARGET_CHANGED",
+        "SETUP_REQUIRED",
+        "PERMISSION_REQUIRED",
+        "ARCHIVE_CHOICE_REQUIRED",
+        "BAD_USER_INPUT",
+        "FORBIDDEN",
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/graphql"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "errors": [{ "message": "refused", "extensions": { "code": code } }]
+            })))
+            .mount(&server)
+            .await;
+
+        let result = publish_simfile_impl(&server.uri(), "token-1", "42", None, None)
+            .await
+            .expect("publish envelope");
+        let value = serde_json::to_value(result).expect("serializes");
+
+        assert_eq!(value["success"], false, "{code}");
+        assert_eq!(value["code"], code);
+        assert_eq!(value["data"], Value::Null);
+        assert!(value["error"].as_str().expect("error").contains("refused"));
+    }
+}
+
+#[tokio::test]
+async fn simfile_publication_impl_allows_a_null_publication() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_partial_json(json!({ "variables": { "id": "42" } })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "simfilePublication": null }
+        })))
+        .mount(&server)
+        .await;
+
+    let result = simfile_publication_impl(&server.uri(), "token-1", "42")
+        .await
+        .expect("publication envelope");
+    let value = serde_json::to_value(result).expect("serializes");
+
+    assert_eq!(value["success"], true);
+    assert_eq!(value["data"], Value::Null);
+    assert!(query_of(&server)
+        .await
+        .contains("simfilePublication(id: $id)"));
+}
+
+#[tokio::test]
+async fn simfile_publication_impl_reports_graphql_code_on_refusal() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "errors": [{ "message": "Simfile not found", "extensions": { "code": "NOT_FOUND" } }]
+        })))
+        .mount(&server)
+        .await;
+
+    let result = simfile_publication_impl(&server.uri(), "token-1", "42")
+        .await
+        .expect("publication envelope");
+    let value = serde_json::to_value(result).expect("serializes");
+
+    assert_eq!(value["success"], false);
+    assert_eq!(value["code"], "NOT_FOUND");
+    assert_eq!(value["data"], Value::Null);
+}
+
+async fn query_of(server: &MockServer) -> String {
+    let requests = server.received_requests().await.expect("received requests");
+    let body: Value = serde_json::from_slice(&requests[0].body).expect("GraphQL JSON body");
+    body["query"].as_str().expect("query").to_string()
 }
 
 #[tokio::test]
@@ -2786,8 +3061,7 @@ async fn discover_sends_relative_paths_only_and_marks_outside_invalid() {
     assert!(!raw_body.contains(outside.path().to_str().expect("utf8")));
 }
 
-#[test]
-fn account_drive_settings_url_is_fixed_account_route_without_token() {
+fn account_settings_url_for(simfile_id: Option<&str>) -> String {
     let _guard = crate::logout_env_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2795,7 +3069,7 @@ fn account_drive_settings_url_is_fixed_account_route_without_token() {
     let previous_web = std::env::var("VITE_DTX_WEB_URL").ok();
     std::env::set_var("VITE_DTX_API_URL", "https://api.example.com");
     std::env::set_var("VITE_DTX_WEB_URL", "https://dtx.example.com");
-    let url = crate::auth::account_drive_settings_url().expect("settings url");
+    let url = crate::auth::account_drive_settings_url(simfile_id).expect("settings url");
     match previous_api {
         Some(value) => std::env::set_var("VITE_DTX_API_URL", value),
         None => std::env::remove_var("VITE_DTX_API_URL"),
@@ -2804,8 +3078,30 @@ fn account_drive_settings_url_is_fixed_account_route_without_token() {
         Some(value) => std::env::set_var("VITE_DTX_WEB_URL", value),
         None => std::env::remove_var("VITE_DTX_WEB_URL"),
     }
+    url
+}
+
+#[test]
+fn account_drive_settings_url_is_fixed_account_route_without_token() {
+    let url = account_settings_url_for(None);
+
     assert_eq!(url, "https://dtx.example.com/app/account");
     assert!(!url.contains("token"));
+}
+
+#[test]
+fn account_drive_settings_url_names_a_digits_only_simfile_id() {
+    assert_eq!(
+        account_settings_url_for(Some("42")),
+        "https://dtx.example.com/app/account?authorizeArchive=42"
+    );
+    for ignored in ["", " 7", "7 ", "../7", "7&x=1", "7#frag", "abc", "-1"] {
+        assert_eq!(
+            account_settings_url_for(Some(ignored)),
+            "https://dtx.example.com/app/account",
+            "{ignored:?} must be ignored"
+        );
+    }
 }
 
 /// Echoes one UNIQUE discovery row per requested path, so chunk-count and

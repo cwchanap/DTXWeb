@@ -11,11 +11,13 @@ import type {
 	DeviceAuthorizationPoll,
 	DriveBackupDiscoveryResult,
 	DriveBackupStatusInfo,
+	DrivePublishArchive,
 	DtxParseResult,
 	FetchCloudSongResult,
 	FetchUserSimfilesResult,
 	LinkBackupFolderResult,
 	SimfileDriveBackupInfo,
+	SimfilePublicationResult,
 	UpdateSimfileRecordInput,
 	UpdateSimfileRecordResult
 } from '$lib/lib/generated/native-api-contracts';
@@ -342,9 +344,11 @@ export const desktopHost = {
 		await sendHost('open_external_url', { url }),
 
 	// Opens the fixed web account page for Drive backup setup. Native builds
-	// the URL from the configured web origin; no token travels in it.
-	openAccountDriveSettings: async (): Promise<void> =>
-		await invokeHost<void>('open_account_drive_settings'),
+	// the URL from the configured web origin; no token travels in it. A song
+	// id asks the page to authorize that song's archive; native ignores any
+	// value that is not digits.
+	openAccountDriveSettings: async (simfileId?: string): Promise<void> =>
+		await invokeHost<void>('open_account_drive_settings', { simfileId: simfileId ?? null }),
 
 	getDriveBackupStatus: async (accountId?: string): Promise<DriveBackupStatusInfo> =>
 		await invokeHost<DriveBackupStatusInfo>('drive_backup_status', {
@@ -381,6 +385,34 @@ export const desktopHost = {
 	): Promise<CreateLinkedDraftResult> =>
 		await invokeHost<CreateLinkedDraftResult>('create_linked_draft', {
 			draft,
+			expectedOwnerId
+		}),
+
+	// Starts (or refuses) a cloud publication of the song's linked Drive backup.
+	// `expectedDownloadUrl` is the link the owner was shown, or null when the
+	// song has none; native always sends it, because the server requires it.
+	// `archive` answers ARCHIVE_CHOICE_REQUIRED. Refusals come back as
+	// `{ success: false, code }`, with the GraphQL code in `code`.
+	publishSimfile: async (params: {
+		simfileId: string;
+		expectedDownloadUrl: string | null;
+		archive?: DrivePublishArchive;
+		expectedOwnerId: string;
+	}): Promise<SimfilePublicationResult> =>
+		await invokeHost<SimfilePublicationResult>('publish_simfile', {
+			simfileId: params.simfileId,
+			expectedDownloadUrl: params.expectedDownloadUrl,
+			archive: params.archive ?? null,
+			expectedOwnerId: params.expectedOwnerId
+		}),
+
+	// Reads the publication of one song; `data` is null when it has none.
+	simfilePublication: async (
+		simfileId: string,
+		expectedOwnerId: string
+	): Promise<SimfilePublicationResult> =>
+		await invokeHost<SimfilePublicationResult>('simfile_publication', {
+			simfileId,
 			expectedOwnerId
 		}),
 

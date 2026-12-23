@@ -77,7 +77,11 @@ const { mockDesktopHost, mockHostInvoke } = vi.hoisted(() => {
 			readWorkspaceSongLinks: vi.fn().mockResolvedValue({}),
 			openAccountDriveSettings: vi.fn().mockResolvedValue(undefined),
 			openExternalUrl: vi.fn().mockResolvedValue(undefined),
-			getDriveBackupStatus: vi.fn()
+			getDriveBackupStatus: vi.fn(),
+			simfilePublication: vi.fn((simfileId: string, ownerId: string) =>
+				hostInvoke('simfile-publication', simfileId, ownerId)
+			),
+			publishSimfile: vi.fn((params: unknown) => hostInvoke('publish-simfile', params))
 		}
 	};
 });
@@ -246,6 +250,20 @@ const deferred = <T>() => {
 		resolve = resolvePromise;
 	});
 	return { promise, resolve };
+};
+
+const flushAsync = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+const chartDetailProps = () => getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
+
+// Unlinked songs save through the Save button in ChartDetail's save snippet
+// (the create path). This renders that snippet and clicks it; callers wait for
+// the create chain themselves.
+const clickUnlinkedSave = async (): Promise<void> => {
+	const save = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail))?.save;
+	const { container, unmount } = render(SnippetHost, { props: { content: save as never } });
+	await fireEvent.click(within(container).getByRole('button', { name: 'Save' }));
+	unmount();
 };
 
 describe('SongDetails', () => {
@@ -599,14 +617,6 @@ describe('SongDetails', () => {
 			}
 		});
 
-		const saveDetail = {
-			displayId: 42,
-			publishDate: '2024-01-01',
-			isPublished: false,
-			downloadUrl: '',
-			videoPreviewUrl: ''
-		};
-
 		it('waits for the current song parse and ignores a late parse from the previous song', async () => {
 			authState = { ...authState, isAuthenticated: true };
 			type Parsed = {
@@ -636,8 +646,7 @@ describe('SongDetails', () => {
 				expect(mockHostInvoke).toHaveBeenCalledWith('parse-dtx-files', '/test/B');
 			});
 
-			const chartDetailProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			const savePromise = chartDetailProps?.$$events?.onSave?.({ detail: saveDetail });
+			const savePromise = clickUnlinkedSave();
 
 			// The stale A parse resolves first; create must still wait for B.
 			parseA.resolve({
@@ -689,8 +698,7 @@ describe('SongDetails', () => {
 				expect(mockHostInvoke).toHaveBeenCalledWith('parse-dtx-files', '/test/TestSong');
 			});
 
-			const chartDetailProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			await chartDetailProps?.$$events?.onSave?.({ detail: saveDetail });
+			await clickUnlinkedSave();
 
 			// The error status is rendered through ChartDetail's desktop_info
 			// snippet; the mocked ChartDetail does not render snippets, so render
@@ -740,8 +748,7 @@ describe('SongDetails', () => {
 			const { rerender } = render(SongDetails, { props: { song } });
 			await waitFor(() => expect(parseCalls).toBe(1));
 
-			const chartDetailProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			const savePromise = chartDetailProps?.$$events?.onSave?.({ detail: saveDetail });
+			const savePromise = clickUnlinkedSave();
 
 			await rerender({
 				props: {
@@ -827,8 +834,7 @@ describe('SongDetails', () => {
 			});
 			await tick();
 
-			const chartDetailProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			await chartDetailProps?.$$events?.onSave?.({ detail: saveDetail });
+			await clickUnlinkedSave();
 
 			await waitFor(() => {
 				expect(mockHostInvoke).toHaveBeenCalledWith(
@@ -1065,16 +1071,7 @@ describe('SongDetails', () => {
 				expect(props?.simfile?.displayId).toBe(42);
 			});
 
-			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			await props?.$$events?.onSave?.({
-				detail: {
-					displayId: 42,
-					publishDate: '2024-01-01',
-					isPublished: false,
-					downloadUrl: '',
-					videoPreviewUrl: ''
-				}
-			});
+			await clickUnlinkedSave();
 
 			await waitFor(() => {
 				expect(mockHostInvoke).toHaveBeenCalledWith(
@@ -1915,9 +1912,12 @@ describe('SongDetails', () => {
 		});
 	});
 
-	describe('Google Drive save orchestration', () => {
+	describe('metadata-only Save and separate visibility', () => {
+		const DRIVE_FOLDER_URL = 'https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUv';
+		const DRIVE_FOLDER_ID = '1AbCdEfGhIjKlMnOpQrStUv';
+
 		beforeEach(() => {
-			authState = { ...authState, isAuthenticated: true };
+			authState = { ...authState, isAuthenticated: true, user: { id: 'user-1' } as never };
 			workspaceState = { ...workspaceState, path: '/test' };
 			googleDriveStore.setConnection({
 				connected: true,
@@ -1925,529 +1925,1160 @@ describe('SongDetails', () => {
 			});
 		});
 
-		it('stops before Drive when creating the primary simfile fails', async () => {
+		const stubSaveHost = (channels: Record<string, unknown> = {}): void => {
 			mockHostInvoke.mockImplementation(async (channel: string) => {
-				if (channel === 'list-files') return { files: [] };
+				if (channel in channels) return channels[channel];
 				if (channel === 'get-next-display-id') return 42;
 				if (channel === 'parse-dtx-files') {
-					return { bpm: 120, artist: 'Artist', levels: [] };
-				}
-				if (channel === 'create-simfile-record') {
-					return { success: false, error: 'Primary save failed' };
+					return {
+						bpm: 120,
+						artist: 'Artist',
+						levels: [{ label: 'EXT', level: 9, fileName: 'EXT.dtx' }]
+					};
 				}
 				return { files: [] };
 			});
+		};
+
+		const createdRecord = (id: number) => ({
+			success: true,
+			simfileId: String(id),
+			data: { ...makeLinkedSimFile(), id }
+		});
+
+		const publishedDriveSimfile = () => ({
+			...makeLinkedSimFile(),
+			isPublished: true,
+			googleDriveFileId: 'drive-file-1',
+			downloadUrl: 'https://drive.google.com/uc?id=drive-file-1'
+		});
+
+		const renderUnlinkedSong = async () => {
 			const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
-			render(SongDetails, { props: { song } });
-			await waitFor(() => {
-				expect(
-					getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail))?.simfile?.displayId
-				).toBe(42);
+			const view = render(SongDetails, { props: { song } });
+			await waitFor(() => expect(chartDetailProps()?.simfile?.displayId).toBe(42));
+			return view;
+		};
+
+		const renderLinkedSong = (linkedSimFile: unknown) => {
+			const song = makeNode('TestSong', '/test/TestSong', {
+				containsDtxFiles: true,
+				linkedSimFileId: '42',
+				linkedSimFile: linkedSimFile as never
+			});
+			return render(SongDetails, { props: { song } });
+		};
+
+		// The form's bound values are written through the ChartDetail prop setters,
+		// the same way Svelte's bind: writes them from the real component.
+		const setFormValue = (
+			name: 'displayId' | 'publishDate' | 'downloadUrl' | 'videoPreviewUrl',
+			value: string
+		): void => {
+			(chartDetailProps() as unknown as Record<string, unknown>)[name] = value;
+		};
+
+		const updateDataSent = (): Record<string, unknown> => {
+			const call = mockHostInvoke.mock.calls.find(
+				([channel]) => channel === 'update-simfile-record'
+			);
+			return (call?.[1] as { updateData: Record<string, unknown> }).updateData;
+		};
+
+		it('creates a catalog-only record with metadata only when no folder is chosen', async () => {
+			stubSaveHost({ 'create-simfile-record': createdRecord(100) });
+			await renderUnlinkedSong();
+
+			await clickUnlinkedSave();
+
+			await waitFor(() => expect(mockDesktopHost.createSimfileRecord).toHaveBeenCalledOnce());
+			const payload = mockDesktopHost.createSimfileRecord.mock.calls[0][0] as Record<
+				string,
+				unknown
+			>;
+			expect(Object.keys(payload).sort()).toEqual([
+				'artist',
+				'bpm',
+				'displayId',
+				'downloadUrl',
+				'levels',
+				'publishDate',
+				'title',
+				'videoPreviewUrl'
+			]);
+			expect(payload).toMatchObject({ title: 'TestSong', artist: 'Artist', bpm: 120 });
+			expect(mockDesktopHost.createLinkedDraft).not.toHaveBeenCalled();
+			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
+		});
+
+		it('sends the form publish fields with a catalog-only create', async () => {
+			stubSaveHost({ 'create-simfile-record': createdRecord(100) });
+			await renderUnlinkedSong();
+			setFormValue('publishDate', '2024-06-15');
+			setFormValue('downloadUrl', 'https://example.com/song.zip');
+			setFormValue('videoPreviewUrl', 'https://example.com/preview.mp4');
+			await tick();
+
+			await clickUnlinkedSave();
+
+			await waitFor(() => expect(mockDesktopHost.createSimfileRecord).toHaveBeenCalledOnce());
+			expect(mockDesktopHost.createSimfileRecord).toHaveBeenCalledWith(
+				expect.objectContaining({
+					publishDate: '2024-06-15',
+					downloadUrl: 'https://example.com/song.zip',
+					videoPreviewUrl: 'https://example.com/preview.mp4'
+				})
+			);
+		});
+
+		it('creates a linked draft with the form fields when a Drive folder is chosen', async () => {
+			stubSaveHost();
+			mockDesktopHost.createLinkedDraft.mockResolvedValue(createdRecord(55));
+			const { container } = await renderUnlinkedSong();
+			setFormValue('publishDate', '2024-06-15');
+			setFormValue('downloadUrl', 'https://example.com/song.zip');
+			setFormValue('videoPreviewUrl', 'https://example.com/preview.mp4');
+			await tick();
+			await fireEvent.input(container.querySelector('#manual-drive-folder-input')!, {
+				target: { value: DRIVE_FOLDER_URL }
 			});
 
-			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			await props?.$$events?.onSave?.({
+			await clickUnlinkedSave();
+
+			await waitFor(() => expect(mockDesktopHost.createLinkedDraft).toHaveBeenCalledOnce());
+			expect(mockDesktopHost.createLinkedDraft).toHaveBeenCalledWith(
+				expect.objectContaining({
+					folderId: DRIVE_FOLDER_ID,
+					publishDate: '2024-06-15',
+					downloadUrl: 'https://example.com/song.zip',
+					videoPreviewUrl: 'https://example.com/preview.mp4'
+				}),
+				'user-1'
+			);
+			const draft = mockDesktopHost.createLinkedDraft.mock.calls[0][0] as Record<
+				string,
+				unknown
+			>;
+			expect(draft).not.toHaveProperty('isPublished');
+			expect(draft).not.toHaveProperty('songPath');
+			expect(mockDesktopHost.createSimfileRecord).not.toHaveBeenCalled();
+			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
+		});
+
+		it('shows the create error and does not link the song when Save fails', async () => {
+			stubSaveHost({ 'create-simfile-record': { success: false, error: 'Network timeout' } });
+			const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
+			render(SongDetails, { props: { song } });
+			await waitFor(() => expect(chartDetailProps()?.simfile?.displayId).toBe(42));
+
+			await clickUnlinkedSave();
+			const status = render(SnippetHost, {
+				props: { content: chartDetailProps()?.desktop_info as never }
+			});
+
+			await waitFor(() => expect(status.container.textContent).toContain('Network timeout'));
+			expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalled();
+			expect(song.linkedSimFileId).toBeNull();
+		});
+
+		it('updates a linked song without sending isPublished', async () => {
+			stubSaveHost({
+				'update-simfile-record': { success: true, data: { title: 'Test Song' } }
+			});
+			renderLinkedSong(makeLinkedSimFile());
+			await waitFor(() => expect(chartDetailProps()?.$$events?.onSave).toBeDefined());
+
+			await chartDetailProps()?.$$events?.onSave?.({
 				detail: {
-					displayId: 42,
-					publishDate: '2024-01-01',
+					displayId: 5,
+					publishDate: '2024-06-15',
+					isPublished: true,
+					downloadUrl: 'https://example.com/song.zip',
+					videoPreviewUrl: ''
+				}
+			});
+
+			await waitFor(() =>
+				expect(mockHostInvoke).toHaveBeenCalledWith(
+					'update-simfile-record',
+					expect.any(Object)
+				)
+			);
+			expect(updateDataSent()).not.toHaveProperty('isPublished');
+			expect(updateDataSent()).toMatchObject({
+				displayId: 5,
+				downloadUrl: 'https://example.com/song.zip'
+			});
+			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
+		});
+
+		it('omits downloadUrl from an update when a Drive archive is bound', async () => {
+			stubSaveHost({
+				'update-simfile-record': { success: true, data: { title: 'Test Song' } }
+			});
+			renderLinkedSong(publishedDriveSimfile());
+			await waitFor(() => expect(chartDetailProps()?.$$events?.onSave).toBeDefined());
+
+			await chartDetailProps()?.$$events?.onSave?.({
+				detail: {
+					displayId: 5,
+					publishDate: '2024-06-15',
+					isPublished: false,
+					downloadUrl: 'https://stale.example/old.zip',
+					videoPreviewUrl: ''
+				}
+			});
+
+			await waitFor(() =>
+				expect(mockHostInvoke).toHaveBeenCalledWith(
+					'update-simfile-record',
+					expect.any(Object)
+				)
+			);
+			expect(updateDataSent()).not.toHaveProperty('downloadUrl');
+			expect(updateDataSent()).not.toHaveProperty('isPublished');
+		});
+
+		it('shows the update error and leaves the saved record and archive untouched when Save fails', async () => {
+			stubSaveHost({ 'update-simfile-record': { success: false, error: 'Database error' } });
+			const view = renderLinkedSong(publishedDriveSimfile());
+			await waitFor(() => expect(chartDetailProps()?.$$events?.onSave).toBeDefined());
+			await chartDetailProps()?.$$events?.onSave?.({
+				detail: {
+					displayId: 5,
+					publishDate: '2024-06-15',
+					isPublished: false,
+					downloadUrl: '',
+					videoPreviewUrl: ''
+				}
+			});
+			const status = render(SnippetHost, {
+				props: { content: chartDetailProps()?.desktop_info as never }
+			});
+
+			await waitFor(() => expect(status.container.textContent).toContain('Database error'));
+			expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalled();
+			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
+			expect(view.container.textContent).not.toContain('Song saved successfully.');
+		});
+
+		it('ignores a second Save while the first update is in flight', async () => {
+			const pending = deferred<{ success: boolean; data: unknown }>();
+			mockHostInvoke.mockImplementation(async (channel: string) => {
+				if (channel === 'update-simfile-record') return pending.promise;
+				return { files: [] };
+			});
+			renderLinkedSong(makeLinkedSimFile());
+			await waitFor(() => expect(chartDetailProps()?.$$events?.onSave).toBeDefined());
+			const detail = {
+				detail: {
+					displayId: 5,
+					publishDate: '2024-06-15',
+					isPublished: false,
+					downloadUrl: '',
+					videoPreviewUrl: ''
+				}
+			};
+
+			void chartDetailProps()?.$$events?.onSave?.(detail);
+			void chartDetailProps()?.$$events?.onSave?.(detail);
+
+			await waitFor(() =>
+				expect(mockHostInvoke).toHaveBeenCalledWith(
+					'update-simfile-record',
+					expect.any(Object)
+				)
+			);
+			expect(
+				mockHostInvoke.mock.calls.filter(([channel]) => channel === 'update-simfile-record')
+			).toHaveLength(1);
+			pending.resolve({ success: true, data: { title: 'Test Song' } });
+		});
+
+		it('shows a saved message after a successful Save', async () => {
+			stubSaveHost({
+				'update-simfile-record': { success: true, data: { title: 'Test Song' } }
+			});
+			const view = renderLinkedSong(makeLinkedSimFile());
+			await waitFor(() => expect(chartDetailProps()?.$$events?.onSave).toBeDefined());
+
+			await chartDetailProps()?.$$events?.onSave?.({
+				detail: {
+					displayId: 5,
+					publishDate: '2024-06-15',
 					isPublished: false,
 					downloadUrl: '',
 					videoPreviewUrl: ''
 				}
 			});
 
-			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
-		});
-
-		it('uses the newly returned create ID and merges only successful Drive fields', async () => {
-			mockHostInvoke.mockImplementation(async (channel: string) => {
-				if (channel === 'list-files') return { files: [] };
-				if (channel === 'get-next-display-id') return 42;
-				if (channel === 'parse-dtx-files') {
-					return { bpm: 120, artist: 'Artist', levels: [] };
-				}
-				if (channel === 'create-simfile-record') {
-					return {
-						success: true,
-						simfileId: '73',
-						data: {
-							...makeLinkedSimFile(),
-							id: 73,
-							title: 'Saved server title',
-							downloadUrl: 'https://example.com/old.zip',
-							googleDriveFileId: 'drive-old'
-						}
-					};
-				}
-				return { files: [] };
-			});
-			mockDesktopHost.uploadSongZipToGoogleDrive.mockResolvedValue({
-				success: true,
-				fileId: 'drive-new',
-				downloadUrl: 'https://drive.google.com/uc?id=drive-new'
-			});
-			const song = makeNode('Unsaved Renderer Title', '/test/TestSong', {
-				containsDtxFiles: true
-			});
-			render(SongDetails, { props: { song } });
-			await waitFor(() => {
-				expect(
-					getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail))?.simfile?.displayId
-				).toBe(42);
-			});
-
-			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			await props?.$$events?.onSave?.({
-				detail: {
-					displayId: 42,
-					publishDate: '2024-01-01',
-					isPublished: true,
-					downloadUrl: 'https://example.com/old.zip',
-					videoPreviewUrl: ''
-				}
-			});
-
-			expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenCalledWith({
-				operationId: 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8',
-				simfileId: '73',
-				songRelativePath: 'TestSong',
-				workspacePath: '/test'
-			});
-			expect(song.linkedSimFile).toMatchObject({
-				title: 'Saved server title',
-				googleDriveFileId: 'drive-new',
-				downloadUrl: 'https://drive.google.com/uc?id=drive-new'
-			});
-			expect(workspaceStore.mergeGoogleDriveFields).toHaveBeenCalledWith(
-				'/test/TestSong',
-				'73',
-				{
-					googleDriveFileId: 'drive-new',
-					downloadUrl: 'https://drive.google.com/uc?id=drive-new'
-				}
-			);
-		});
-
-		it('updates metadata before Drive and preserves old binding fields when Drive fails', async () => {
-			mockHostInvoke.mockImplementation(async (channel: string) => {
-				if (channel === 'list-files') return { files: [] };
-				if (channel === 'update-simfile-record') {
-					return { success: true, data: { title: 'Fresh server title' } };
-				}
-				return { files: [] };
-			});
-			mockDesktopHost.uploadSongZipToGoogleDrive.mockResolvedValue({
-				success: false,
-				errorCode: 'NETWORK'
-			});
-			const song = makeNode('Unsaved Renderer Title', '/test/TestSong', {
-				linkedSimFile: {
-					...makeLinkedSimFile(),
-					googleDriveFileId: 'drive-old',
-					downloadUrl: 'https://example.com/old.zip'
-				},
-				linkedSimFileId: '42',
-				containsDtxFiles: true
-			});
-			render(SongDetails, { props: { song } });
-			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			googleDriveStore.setConnection({
-				connected: true,
-				folder: { id: 'folder-id', name: 'Exports' }
-			});
-			await waitFor(() => {
-				expect(
-					screen.getByRole('button', { name: 'Re-upload ZIP to Drive' })
-				).not.toBeDisabled();
-			});
-
-			await props?.$$events?.onSave?.({
-				detail: {
-					displayId: 5,
-					publishDate: '2024-06-15',
-					isPublished: true,
-					downloadUrl: 'https://example.com/old.zip',
-					videoPreviewUrl: ''
-				}
-			});
-
-			// onSave does not return the async handler's promise: wait for
-			// the server update to actually be issued before ordering it
-			// against the Drive upload.
-			await waitFor(() => {
-				expect(
-					mockHostInvoke.mock.calls.some(
-						([channel]) => channel === 'update-simfile-record'
-					)
-				).toBe(true);
-			});
-			const updateCallIndex = mockHostInvoke.mock.calls.findIndex(
-				([channel]) => channel === 'update-simfile-record'
-			);
-			expect(updateCallIndex).toBeGreaterThanOrEqual(0);
 			await waitFor(() =>
-				expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenCalledOnce()
+				expect(view.container.textContent).toContain(en.googleDrive.songDetails.saved)
 			);
-			expect(mockHostInvoke.mock.invocationCallOrder[updateCallIndex]).toBeLessThan(
-				mockDesktopHost.uploadSongZipToGoogleDrive.mock.invocationCallOrder[0]
-			);
-			expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenCalledWith({
-				operationId: 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8',
-				simfileId: '42',
-				songRelativePath: 'TestSong',
-				workspacePath: '/test'
-			});
-			expect(song.linkedSimFile).toMatchObject({
-				title: 'Fresh server title',
-				googleDriveFileId: 'drive-old',
-				downloadUrl: 'https://example.com/old.zip'
-			});
-			expect(workspaceStore.mergeGoogleDriveFields).not.toHaveBeenCalled();
+			expect(view.container.textContent).not.toContain('published successfully');
 		});
 
-		it('guards duplicate update events until Drive cancellation completes', async () => {
-			mockHostInvoke.mockImplementation(async (channel: string) => {
-				if (channel === 'list-files') return { files: [] };
-				if (channel === 'update-simfile-record') {
-					return { success: true, data: { title: 'Saved title' } };
+		it('keeps a publish date the owner typed when visibility changes', async () => {
+			stubSaveHost({
+				'update-simfile-record': {
+					success: true,
+					data: { ...publishedDriveSimfile(), isPublished: false }
 				}
-				return { files: [] };
 			});
-			let resolveUpload!: (result: { success: boolean; errorCode: string }) => void;
-			mockDesktopHost.uploadSongZipToGoogleDrive.mockReturnValue(
-				new Promise((resolve) => {
-					resolveUpload = resolve;
+			renderLinkedSong(publishedDriveSimfile());
+			await waitFor(() => expect(chartDetailProps()?.desktop_info).toBeDefined());
+			setFormValue('publishDate', '2026-05-01');
+			const status = render(SnippetHost, {
+				props: { content: chartDetailProps()?.desktop_info as never }
+			});
+			const toggle = within(status.container).getByRole('switch', {
+				name: en.googleDrive.songDetails.visibilityLabel
+			});
+
+			await fireEvent.click(toggle);
+
+			await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
+			expect(chartDetailProps()?.publishDate).toBe('2026-05-01');
+			expect(chartDetailProps()?.simfile?.publishDate).toBe('2026-05-01');
+		});
+
+		it('takes the reloaded record value for a field the owner has not edited', async () => {
+			const reloadedPreview = 'https://www.youtube.com/watch?v=reloaded';
+			stubSaveHost({
+				'update-simfile-record': {
+					success: true,
+					data: {
+						...publishedDriveSimfile(),
+						isPublished: false,
+						videoPreviewUrl: reloadedPreview
+					}
+				}
+			});
+			renderLinkedSong(publishedDriveSimfile());
+			await waitFor(() => expect(chartDetailProps()?.desktop_info).toBeDefined());
+			const status = render(SnippetHost, {
+				props: { content: chartDetailProps()?.desktop_info as never }
+			});
+			const toggle = within(status.container).getByRole('switch', {
+				name: en.googleDrive.songDetails.visibilityLabel
+			});
+
+			await fireEvent.click(toggle);
+
+			await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
+			expect(chartDetailProps()?.videoPreviewUrl).toBe(reloadedPreview);
+		});
+
+		it('hides a published song by changing only isPublished and says the Drive link stays', async () => {
+			stubSaveHost({
+				'update-simfile-record': {
+					success: true,
+					data: { ...publishedDriveSimfile(), isPublished: false }
+				}
+			});
+			renderLinkedSong(publishedDriveSimfile());
+			await waitFor(() => expect(chartDetailProps()?.desktop_info).toBeDefined());
+			const status = render(SnippetHost, {
+				props: { content: chartDetailProps()?.desktop_info as never }
+			});
+			const toggle = within(status.container).getByRole('switch', {
+				name: en.googleDrive.songDetails.visibilityLabel
+			});
+			expect(toggle.tagName).toBe('BUTTON');
+			expect(toggle).toHaveAttribute('aria-checked', 'true');
+			expect(status.container.textContent).toContain(
+				en.googleDrive.songDetails.visibilityHelp
+			);
+
+			await fireEvent.click(toggle);
+
+			await waitFor(() =>
+				expect(mockHostInvoke).toHaveBeenCalledWith('update-simfile-record', {
+					simfileId: '42',
+					updateData: { isPublished: false }
 				})
 			);
-			mockDesktopHost.cancelGoogleDriveUpload.mockImplementation(async () => {
-				resolveUpload({ success: false, errorCode: 'CANCELED' });
-				return true;
-			});
-			const song = makeNode('TestSong', '/test/TestSong', {
-				linkedSimFile: makeLinkedSimFile(),
-				linkedSimFileId: '42',
-				containsDtxFiles: true
-			});
-			render(SongDetails, { props: { song } });
-			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			const event = {
-				detail: {
-					displayId: 5,
-					publishDate: '2024-06-15',
-					isPublished: true,
-					downloadUrl: '',
-					videoPreviewUrl: ''
-				}
-			};
-
-			const first = props?.$$events?.onSave?.(event);
-			await waitFor(() =>
-				expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenCalledOnce()
-			);
-			await props?.$$events?.onSave?.(event);
-			expect(mockDesktopHost.updateSimfileRecord).toHaveBeenCalledOnce();
-
-			await fireEvent.click(await screen.findByRole('button', { name: 'Cancel upload' }));
-			await first;
-
-			await props?.$$events?.onSave?.(event);
-			// onSave does not return the async handler's promise: the
-			// retried update lands a few microtasks later.
-			await waitFor(() => {
-				expect(mockDesktopHost.updateSimfileRecord).toHaveBeenCalledTimes(2);
-			});
-			expect(song.linkedSimFile?.title).toBe('Saved title');
+			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
+			await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
 		});
 
-		it('isolates linked automatic-save locks by originating simfile', async () => {
-			mockHostInvoke.mockImplementation(async (channel: string, params?: unknown) => {
-				if (channel === 'list-files') return { files: [] };
-				if (channel === 'update-simfile-record') {
-					const simfileId = (params as { simfileId: string }).simfileId;
-					return { success: true, data: { title: `Saved ${simfileId}` } };
+		it('takes a reloaded Display ID when the owner typed the same number', async () => {
+			stubSaveHost({
+				'update-simfile-record': {
+					success: true,
+					data: { ...publishedDriveSimfile(), isPublished: false, displayId: 9 }
 				}
-				return { files: [] };
 			});
-			const uploadA = deferred<{ success: boolean }>();
-			const uploadB = deferred<{ success: boolean }>();
-			vi.mocked(crypto.randomUUID)
-				.mockReturnValueOnce('11111111-1111-4111-8111-111111111111')
-				.mockReturnValueOnce('22222222-2222-4222-8222-222222222222');
-			mockDesktopHost.uploadSongZipToGoogleDrive.mockImplementation(({ simfileId }) =>
-				simfileId === '41' ? uploadA.promise : uploadB.promise
-			);
-			const songA = makeNode('SongA', '/test/SongA', {
-				linkedSimFile: { ...makeLinkedSimFile(), id: 41 },
-				linkedSimFileId: '41',
-				containsDtxFiles: true
+			renderLinkedSong(publishedDriveSimfile());
+			await waitFor(() => expect(chartDetailProps()?.desktop_info).toBeDefined());
+			setFormValue('displayId', '1');
+			const status = render(SnippetHost, {
+				props: { content: chartDetailProps()?.desktop_info as never }
 			});
-			const songB = makeNode('SongB', '/test/SongB', {
-				linkedSimFile: { ...makeLinkedSimFile(), id: 42 },
-				linkedSimFileId: '42',
-				containsDtxFiles: true
+			const toggle = within(status.container).getByRole('switch', {
+				name: en.googleDrive.songDetails.visibilityLabel
 			});
-			const event = {
-				detail: {
-					displayId: 5,
-					publishDate: '2024-06-15',
-					isPublished: true,
-					downloadUrl: '',
-					videoPreviewUrl: ''
-				}
-			};
-			const view = render(SongDetails, { props: { song: songA } });
 
-			const pendingA = getLastProps<ChartDetailTestProps>(
-				vi.mocked(ChartDetail)
-			)?.$$events?.onSave?.(event);
+			await fireEvent.click(toggle);
+
+			await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
+			expect(chartDetailProps()?.simfile?.displayId).toBe(9);
+		});
+
+		it('keeps the saved visibility and shows the error when hiding fails', async () => {
+			stubSaveHost({ 'update-simfile-record': { success: false, error: 'Database error' } });
+			renderLinkedSong(publishedDriveSimfile());
+			await waitFor(() => expect(chartDetailProps()?.desktop_info).toBeDefined());
+			const status = render(SnippetHost, {
+				props: { content: chartDetailProps()?.desktop_info as never }
+			});
+			const toggle = within(status.container).getByRole('switch', {
+				name: en.googleDrive.songDetails.visibilityLabel
+			});
+
+			await fireEvent.click(toggle);
+
+			await waitFor(() => expect(status.container.textContent).toContain('Database error'));
+			expect(toggle).toHaveAttribute('aria-checked', 'true');
+		});
+
+		it('shows a Drive-backed song by changing only isPublished', async () => {
+			const hidden = { ...publishedDriveSimfile(), isPublished: false };
+			stubSaveHost({
+				'update-simfile-record': { success: true, data: { ...hidden, isPublished: true } }
+			});
+			renderLinkedSong(hidden);
+			await waitFor(() => expect(chartDetailProps()?.desktop_info).toBeDefined());
+			const status = render(SnippetHost, {
+				props: { content: chartDetailProps()?.desktop_info as never }
+			});
+
+			await fireEvent.click(
+				within(status.container).getByRole('switch', {
+					name: en.googleDrive.songDetails.visibilityLabel
+				})
+			);
+
 			await waitFor(() =>
-				expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenCalledWith(
-					expect.objectContaining({ simfileId: '41' })
-				)
+				expect(mockHostInvoke).toHaveBeenCalledWith('update-simfile-record', {
+					simfileId: '42',
+					updateData: { isPublished: true }
+				})
 			);
+		});
 
-			await view.rerender({ props: { song: songB } });
-			const pendingB = getLastProps<ChartDetailTestProps>(
-				vi.mocked(ChartDetail)
-			)?.$$events?.onSave?.(event);
-			await waitFor(() => {
-				expect(mockDesktopHost.updateSimfileRecord).toHaveBeenCalledTimes(2);
-				expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenCalledWith(
-					expect.objectContaining({ simfileId: '42' })
+		it('shows a song that has no Drive archive yet, because the server is the authority', async () => {
+			const unarchived = {
+				...makeLinkedSimFile(),
+				isPublished: false,
+				googleDriveFileId: null
+			};
+			stubSaveHost({
+				'update-simfile-record': {
+					success: true,
+					data: { ...unarchived, isPublished: true }
+				}
+			});
+			renderLinkedSong(unarchived);
+			await waitFor(() => expect(chartDetailProps()?.desktop_info).toBeDefined());
+			const status = render(SnippetHost, {
+				props: { content: chartDetailProps()?.desktop_info as never }
+			});
+			const toggle = within(status.container).getByRole('switch', {
+				name: en.googleDrive.songDetails.visibilityLabel
+			});
+
+			expect(toggle).toBeEnabled();
+			expect(status.container.textContent).not.toContain(
+				'Back up this song to Google Drive before showing it.'
+			);
+			await fireEvent.click(toggle);
+			await waitFor(() =>
+				expect(mockHostInvoke).toHaveBeenCalledWith('update-simfile-record', {
+					simfileId: '42',
+					updateData: { isPublished: true }
+				})
+			);
+		});
+
+		describe('publish from the publication panel', () => {
+			const idlePublication = {
+				status: null,
+				errorCode: null,
+				errorPaths: [],
+				errorPathCount: 0,
+				publishedAt: null,
+				archiveFileId: null,
+				canPublish: true,
+				isRepublish: false
+			};
+			const manualLinkSimfile = () => ({
+				...makeLinkedSimFile(),
+				isPublished: true,
+				googleDriveFileId: null,
+				downloadUrl: 'https://drive.google.com/file/d/old-zip/view'
+			});
+			const hostChannels = (): string[] =>
+				mockHostInvoke.mock.calls.map(([channel]) => String(channel));
+
+			const renderPanel = async () => {
+				await waitFor(() => expect(chartDetailProps()?.desktop_info).toBeDefined());
+				const panel = render(SnippetHost, {
+					props: { content: chartDetailProps()?.desktop_info as never }
+				});
+				const publish = await within(panel.container).findByRole('button', {
+					name: en.googleDrive.publication.publish
+				});
+				await waitFor(() => expect(publish).toBeEnabled());
+				return { panel, publish };
+			};
+
+			it('saves the edited link, then publishes the link the owner sees', async () => {
+				const typedLink = 'https://drive.google.com/file/d/typed/view';
+				stubSaveHost({
+					'simfile-publication': { success: true, data: idlePublication },
+					'update-simfile-record': {
+						success: true,
+						data: {
+							...manualLinkSimfile(),
+							downloadUrl: 'https://drive.google.com/file/d/other/view'
+						}
+					},
+					'publish-simfile': {
+						success: true,
+						data: { ...idlePublication, status: 'PREPARING' }
+					}
+				});
+				renderLinkedSong(manualLinkSimfile());
+				const { publish } = await renderPanel();
+				setFormValue('downloadUrl', typedLink);
+
+				await fireEvent.click(publish);
+
+				await waitFor(() => expect(hostChannels()).toContain('publish-simfile'));
+				expect(hostChannels().indexOf('update-simfile-record')).toBeLessThan(
+					hostChannels().indexOf('publish-simfile')
+				);
+				expect(mockHostInvoke).toHaveBeenCalledWith('update-simfile-record', {
+					simfileId: '42',
+					updateData: { downloadUrl: typedLink }
+				});
+				expect(mockHostInvoke).toHaveBeenCalledWith(
+					'publish-simfile',
+					expect.objectContaining({
+						simfileId: '42',
+						expectedDownloadUrl: typedLink,
+						expectedOwnerId: 'user-1'
+					})
 				);
 			});
 
-			uploadA.resolve({ success: true });
-			uploadB.resolve({ success: true });
-			await Promise.all([pendingA, pendingB]);
+			it('saves only the fields the owner changed before publishing', async () => {
+				stubSaveHost({
+					'simfile-publication': { success: true, data: idlePublication },
+					'update-simfile-record': { success: true, data: manualLinkSimfile() },
+					'publish-simfile': {
+						success: true,
+						data: { ...idlePublication, status: 'PREPARING' }
+					}
+				});
+				renderLinkedSong(manualLinkSimfile());
+				const { publish } = await renderPanel();
+				setFormValue('publishDate', '2026-05-01');
+
+				await fireEvent.click(publish);
+
+				await waitFor(() => expect(hostChannels()).toContain('publish-simfile'));
+				expect(mockHostInvoke).toHaveBeenCalledWith('update-simfile-record', {
+					simfileId: '42',
+					updateData: { publishDate: '2026-05-01' }
+				});
+				expect(mockHostInvoke).toHaveBeenCalledWith(
+					'publish-simfile',
+					expect.objectContaining({
+						expectedDownloadUrl: manualLinkSimfile().downloadUrl
+					})
+				);
+			});
+
+			it('does not update the record when Publish has nothing to save', async () => {
+				stubSaveHost({
+					'simfile-publication': { success: true, data: idlePublication },
+					'publish-simfile': {
+						success: true,
+						data: { ...idlePublication, status: 'PREPARING' }
+					}
+				});
+				renderLinkedSong(manualLinkSimfile());
+				const { publish } = await renderPanel();
+
+				await fireEvent.click(publish);
+
+				await waitFor(() => expect(hostChannels()).toContain('publish-simfile'));
+				expect(hostChannels()).not.toContain('update-simfile-record');
+				expect(mockHostInvoke).toHaveBeenCalledWith(
+					'publish-simfile',
+					expect.objectContaining({
+						expectedDownloadUrl: manualLinkSimfile().downloadUrl
+					})
+				);
+			});
+
+			it('does not publish when the save fails', async () => {
+				stubSaveHost({
+					'simfile-publication': { success: true, data: idlePublication },
+					'update-simfile-record': { success: false, error: 'Database error' }
+				});
+				renderLinkedSong(manualLinkSimfile());
+				const { panel, publish } = await renderPanel();
+
+				setFormValue('publishDate', '2026-05-01');
+				await fireEvent.click(publish);
+
+				await waitFor(() =>
+					expect(panel.container.textContent).toContain(
+						en.googleDrive.publication.saveFailed
+					)
+				);
+				expect(hostChannels()).not.toContain('publish-simfile');
+			});
+
+			it('reloads the song record when the server reports that the link changed', async () => {
+				const refreshed = {
+					...manualLinkSimfile(),
+					downloadUrl: 'https://drive.google.com/file/d/newer/view'
+				};
+				stubSaveHost({
+					'simfile-publication': { success: true, data: idlePublication },
+					'update-simfile-record': { success: true, data: manualLinkSimfile() },
+					'publish-simfile': {
+						success: false,
+						data: null,
+						error: 'changed',
+						code: 'TARGET_CHANGED'
+					},
+					'fetch-cloud-song': { success: true, cloudSongData: refreshed }
+				});
+				const song = makeNode('TestSong', '/test/TestSong', {
+					containsDtxFiles: true,
+					linkedSimFileId: '42',
+					linkedSimFile: manualLinkSimfile() as never
+				});
+				workspaceState = { ...workspaceState, selectedSong: song };
+				render(SongDetails, { props: { song } });
+				const { publish } = await renderPanel();
+
+				await fireEvent.click(publish);
+
+				await waitFor(() =>
+					expect(workspaceStore.linkSimFileToFolder).toHaveBeenCalledWith(
+						'/test/TestSong',
+						refreshed
+					)
+				);
+			});
+			it('reads the publication again once the song backup folder is linked', async () => {
+				let backupLinked = false;
+				mockHostInvoke.mockImplementation(async (channel: string) => {
+					if (channel === 'simfile-publication') {
+						return {
+							success: true,
+							data: { ...idlePublication, canPublish: backupLinked }
+						};
+					}
+					return { files: [] };
+				});
+				mockDesktopHost.simfileDriveBackup.mockResolvedValue(null);
+				renderLinkedSong(manualLinkSimfile());
+				await waitFor(() => expect(chartDetailProps()?.desktop_info).toBeDefined());
+				const panel = render(SnippetHost, {
+					props: { content: chartDetailProps()?.desktop_info as never }
+				});
+				expect(
+					await within(panel.container).findByText(en.googleDrive.publication.setupHint)
+				).toBeInTheDocument();
+
+				backupLinked = true;
+				mockDesktopHost.simfileDriveBackup.mockResolvedValue({
+					simfileId: '42',
+					folderId: 'folder-1',
+					folderName: 'Backup Folder',
+					status: 'LINKED'
+				});
+				workspaceStore.bumpDriveLinkMutationSeq();
+
+				await waitFor(() =>
+					expect(
+						within(panel.container).getByRole('button', {
+							name: en.googleDrive.publication.publish
+						})
+					).toBeEnabled()
+				);
+			});
+
+			it('reloads a publication that finished while the owner was away, and caches the record', async () => {
+				const refreshed = {
+					...manualLinkSimfile(),
+					googleDriveFileId: 'drive-9',
+					downloadUrl: 'https://drive.google.com/file/d/finished/view'
+				};
+				stubSaveHost({
+					'simfile-publication': {
+						success: true,
+						data: { ...idlePublication, status: 'PUBLISHED', isRepublish: true }
+					},
+					'fetch-cloud-song': { success: true, cloudSongData: refreshed }
+				});
+				const song = makeNode('TestSong', '/test/TestSong', {
+					containsDtxFiles: true,
+					linkedSimFileId: '42',
+					linkedSimFile: manualLinkSimfile() as never
+				});
+				workspaceState = { ...workspaceState, selectedSong: song };
+				render(SongDetails, { props: { song } });
+				await waitFor(() => expect(chartDetailProps()?.desktop_info).toBeDefined());
+				render(SnippetHost, {
+					props: { content: chartDetailProps()?.desktop_info as never }
+				});
+
+				await waitFor(() =>
+					expect(workspaceStore.linkSimFileToFolder).toHaveBeenCalledWith(
+						'/test/TestSong',
+						refreshed
+					)
+				);
+			});
+
+			it('keeps a publish date the owner typed when a finished publication reloads the record', async () => {
+				const refreshed = {
+					...manualLinkSimfile(),
+					googleDriveFileId: 'drive-9',
+					downloadUrl: 'https://drive.google.com/file/d/finished/view'
+				};
+				stubSaveHost({
+					'simfile-publication': {
+						success: true,
+						data: { ...idlePublication, status: 'PUBLISHED', isRepublish: true }
+					},
+					'fetch-cloud-song': { success: true, cloudSongData: refreshed }
+				});
+				const song = makeNode('TestSong', '/test/TestSong', {
+					containsDtxFiles: true,
+					linkedSimFileId: '42',
+					linkedSimFile: manualLinkSimfile() as never
+				});
+				render(SongDetails, { props: { song } });
+				await waitFor(() => expect(chartDetailProps()?.desktop_info).toBeDefined());
+				setFormValue('publishDate', '2026-05-01');
+				render(SnippetHost, {
+					props: { content: chartDetailProps()?.desktop_info as never }
+				});
+
+				await waitFor(() =>
+					expect(chartDetailProps()?.downloadUrl).toBe(refreshed.downloadUrl)
+				);
+				expect(chartDetailProps()?.publishDate).toBe('2026-05-01');
+			});
+
+			const TYPED_LINK = 'https://drive.google.com/file/d/typed/view';
+
+			it('publishes the record link of a Drive-bound song when the owner edited the link', async () => {
+				const archiveLink = publishedDriveSimfile().downloadUrl;
+				stubSaveHost({
+					'simfile-publication': { success: true, data: idlePublication },
+					'publish-simfile': {
+						success: true,
+						data: { ...idlePublication, status: 'PREPARING' }
+					}
+				});
+				renderLinkedSong(publishedDriveSimfile());
+				const { publish } = await renderPanel();
+				setFormValue('downloadUrl', TYPED_LINK);
+
+				await fireEvent.click(publish);
+
+				await waitFor(() => expect(hostChannels()).toContain('publish-simfile'));
+				expect(hostChannels()).not.toContain('update-simfile-record');
+				expect(mockHostInvoke).toHaveBeenCalledWith(
+					'publish-simfile',
+					expect.objectContaining({ expectedDownloadUrl: archiveLink })
+				);
+				expect(chartDetailProps()?.downloadUrl).toBe(archiveLink);
+			});
+
+			it('publishes the archive link the saved record returns when the song became bound on another device', async () => {
+				const serverLink = 'https://drive.google.com/uc?id=bound-elsewhere';
+				stubSaveHost({
+					'simfile-publication': { success: true, data: idlePublication },
+					'update-simfile-record': {
+						success: true,
+						data: { ...publishedDriveSimfile(), downloadUrl: serverLink }
+					},
+					'publish-simfile': {
+						success: true,
+						data: { ...idlePublication, status: 'PREPARING' }
+					}
+				});
+				renderLinkedSong(manualLinkSimfile());
+				const { publish } = await renderPanel();
+				setFormValue('downloadUrl', TYPED_LINK);
+
+				await fireEvent.click(publish);
+
+				await waitFor(() => expect(hostChannels()).toContain('publish-simfile'));
+				expect(mockHostInvoke).toHaveBeenCalledWith(
+					'publish-simfile',
+					expect.objectContaining({ expectedDownloadUrl: serverLink })
+				);
+				expect(chartDetailProps()?.downloadUrl).toBe(serverLink);
+			});
+
+			it('retries with the record link after a refused publish reloads a song that became bound', async () => {
+				const serverLink = 'https://drive.google.com/uc?id=bound-elsewhere';
+				const boundRecord = { ...publishedDriveSimfile(), downloadUrl: serverLink };
+				let publishCalls = 0;
+				mockHostInvoke.mockImplementation(async (channel: string) => {
+					if (channel === 'simfile-publication') {
+						return { success: true, data: idlePublication };
+					}
+					if (channel === 'update-simfile-record') {
+						return { success: true, data: { title: 'Test Song' } };
+					}
+					if (channel === 'fetch-cloud-song') {
+						return { success: true, cloudSongData: boundRecord };
+					}
+					if (channel === 'publish-simfile') {
+						publishCalls += 1;
+						return publishCalls === 1
+							? {
+									success: false,
+									data: null,
+									error: 'changed',
+									code: 'TARGET_CHANGED'
+								}
+							: { success: true, data: { ...idlePublication, status: 'PREPARING' } };
+					}
+					return { files: [] };
+				});
+				const song = makeNode('TestSong', '/test/TestSong', {
+					containsDtxFiles: true,
+					linkedSimFileId: '42',
+					linkedSimFile: manualLinkSimfile() as never
+				});
+				workspaceState = { ...workspaceState, selectedSong: song };
+				render(SongDetails, { props: { song } });
+				const { publish } = await renderPanel();
+				setFormValue('downloadUrl', TYPED_LINK);
+
+				await fireEvent.click(publish);
+				await waitFor(() =>
+					expect(workspaceStore.linkSimFileToFolder).toHaveBeenCalledWith(
+						'/test/TestSong',
+						boundRecord
+					)
+				);
+				await waitFor(() => expect(chartDetailProps()?.downloadUrl).toBe(serverLink));
+				await fireEvent.click(publish);
+
+				await waitFor(() => expect(publishCalls).toBe(2));
+				expect(mockHostInvoke).toHaveBeenLastCalledWith(
+					'publish-simfile',
+					expect.objectContaining({ expectedDownloadUrl: serverLink })
+				);
+			});
+
+			it('shows the record link again after Save on a Drive-bound song, and sends no link', async () => {
+				const archiveLink = publishedDriveSimfile().downloadUrl;
+				stubSaveHost({
+					'update-simfile-record': { success: true, data: { title: 'Test Song' } }
+				});
+				renderLinkedSong(publishedDriveSimfile());
+				await waitFor(() => expect(chartDetailProps()?.$$events?.onSave).toBeDefined());
+				setFormValue('downloadUrl', TYPED_LINK);
+
+				await chartDetailProps()?.$$events?.onSave?.({
+					detail: {
+						displayId: 1,
+						publishDate: '2024-01-01',
+						isPublished: true,
+						downloadUrl: TYPED_LINK,
+						videoPreviewUrl: ''
+					}
+				});
+
+				await waitFor(() =>
+					expect(mockHostInvoke).toHaveBeenCalledWith(
+						'update-simfile-record',
+						expect.any(Object)
+					)
+				);
+				expect(updateDataSent()).not.toHaveProperty('downloadUrl');
+				expect(chartDetailProps()?.downloadUrl).toBe(archiveLink);
+			});
+
+			it('shows the archive link after Save when the saved record shows the song became bound', async () => {
+				const serverLink = 'https://drive.google.com/uc?id=bound-elsewhere';
+				stubSaveHost({
+					'update-simfile-record': {
+						success: true,
+						data: { ...publishedDriveSimfile(), downloadUrl: serverLink }
+					}
+				});
+				renderLinkedSong(manualLinkSimfile());
+				await waitFor(() => expect(chartDetailProps()?.$$events?.onSave).toBeDefined());
+				setFormValue('downloadUrl', TYPED_LINK);
+
+				await chartDetailProps()?.$$events?.onSave?.({
+					detail: {
+						displayId: 1,
+						publishDate: '2024-01-01',
+						isPublished: true,
+						downloadUrl: TYPED_LINK,
+						videoPreviewUrl: ''
+					}
+				});
+
+				await waitFor(() => expect(chartDetailProps()?.downloadUrl).toBe(serverLink));
+			});
+
+			it('does not resend a Display ID the owner typed and saved before publishing', async () => {
+				stubSaveHost({
+					'simfile-publication': { success: true, data: idlePublication },
+					'update-simfile-record': {
+						success: true,
+						data: { ...manualLinkSimfile(), displayId: 7 }
+					},
+					'publish-simfile': {
+						success: true,
+						data: { ...idlePublication, status: 'PREPARING' }
+					}
+				});
+				renderLinkedSong(manualLinkSimfile());
+				const { publish } = await renderPanel();
+				// The Display ID input yields a string, so the form holds '7', not 7.
+				setFormValue('displayId', '7');
+				await chartDetailProps()?.$$events?.onSave?.({
+					detail: {
+						displayId: '7',
+						publishDate: '2024-01-01',
+						isPublished: true,
+						downloadUrl: manualLinkSimfile().downloadUrl,
+						videoPreviewUrl: ''
+					}
+				});
+				await waitFor(() => expect(hostChannels()).toContain('update-simfile-record'));
+
+				await fireEvent.click(publish);
+
+				await waitFor(() => expect(hostChannels()).toContain('publish-simfile'));
+				expect(
+					mockHostInvoke.mock.calls.filter(
+						([channel]) => channel === 'update-simfile-record'
+					)
+				).toHaveLength(1);
+			});
+
+			it('approves no link when the owner typed only spaces into the link of an unbound song', async () => {
+				const unbound = { ...makeLinkedSimFile(), isPublished: true, downloadUrl: '' };
+				stubSaveHost({
+					'simfile-publication': { success: true, data: idlePublication },
+					'update-simfile-record': { success: true, data: unbound },
+					'publish-simfile': {
+						success: true,
+						data: { ...idlePublication, status: 'PREPARING' }
+					}
+				});
+				renderLinkedSong(unbound);
+				const { publish } = await renderPanel();
+				setFormValue('downloadUrl', '   ');
+
+				await fireEvent.click(publish);
+
+				await waitFor(() => expect(hostChannels()).toContain('publish-simfile'));
+				expect(hostChannels()).not.toContain('update-simfile-record');
+				expect(mockHostInvoke).toHaveBeenCalledWith(
+					'publish-simfile',
+					expect.objectContaining({ expectedDownloadUrl: null })
+				);
+			});
+
+			it('keeps a save from writing its link into the song the owner selected while it was in flight', async () => {
+				const songBLink = 'https://drive.google.com/file/d/song-b/view';
+				let finishSave!: (value: unknown) => void;
+				const pendingSave = new Promise((resolve) => {
+					finishSave = resolve;
+				});
+				stubSaveHost({
+					'simfile-publication': { success: true, data: idlePublication },
+					'update-simfile-record': pendingSave,
+					'publish-simfile': {
+						success: true,
+						data: { ...idlePublication, status: 'PREPARING' }
+					}
+				});
+				const songA = makeNode('TestSong', '/test/TestSong', {
+					containsDtxFiles: true,
+					linkedSimFileId: '42',
+					linkedSimFile: manualLinkSimfile() as never
+				});
+				const songB = makeNode('OtherSong', '/test/OtherSong', {
+					containsDtxFiles: true,
+					linkedSimFileId: '43',
+					linkedSimFile: {
+						...makeLinkedSimFile(),
+						id: 43,
+						isPublished: true,
+						downloadUrl: songBLink
+					} as never
+				});
+				const { rerender } = render(SongDetails, { props: { song: songA } });
+				const { panel, publish } = await renderPanel();
+				setFormValue('publishDate', '2026-05-01');
+
+				await fireEvent.click(publish);
+				await waitFor(() => expect(hostChannels()).toContain('update-simfile-record'));
+				await rerender({ props: { song: songB } });
+				await waitFor(() => expect(chartDetailProps()?.downloadUrl).toBe(songBLink));
+
+				// Song A's save finishes after the owner has selected song B.
+				finishSave({
+					success: true,
+					data: { ...manualLinkSimfile(), publishDate: '2026-05-01' }
+				});
+				await flushAsync();
+				await tick();
+				expect(chartDetailProps()?.downloadUrl).toBe(songBLink);
+
+				await waitFor(() =>
+					expect(
+						within(panel.container).getByRole('button', {
+							name: en.googleDrive.publication.publish
+						})
+					).toBeEnabled()
+				);
+				await fireEvent.click(
+					within(panel.container).getByRole('button', {
+						name: en.googleDrive.publication.publish
+					})
+				);
+
+				await waitFor(() => expect(hostChannels()).toContain('publish-simfile'));
+				expect(mockHostInvoke).toHaveBeenCalledWith(
+					'publish-simfile',
+					expect.objectContaining({ expectedDownloadUrl: songBLink })
+				);
+				expect(
+					mockHostInvoke.mock.calls.filter(
+						([channel, payload]) =>
+							channel === 'update-simfile-record' &&
+							(payload as { updateData?: { downloadUrl?: string } }).updateData
+								?.downloadUrl === manualLinkSimfile().downloadUrl
+					)
+				).toHaveLength(0);
+			});
+
+			it('does not save an older link over a newer one when Publish runs again after the link changed elsewhere', async () => {
+				const oldLink = manualLinkSimfile().downloadUrl;
+				const newerLink = 'https://drive.google.com/file/d/newer-zip/view';
+				let publishCalls = 0;
+				mockHostInvoke.mockImplementation(async (channel: string) => {
+					if (channel === 'simfile-publication') {
+						return { success: true, data: idlePublication };
+					}
+					if (channel === 'update-simfile-record') {
+						return {
+							success: true,
+							data: {
+								...manualLinkSimfile(),
+								publishDate: '2026-05-01',
+								downloadUrl: newerLink
+							}
+						};
+					}
+					if (channel === 'publish-simfile') {
+						publishCalls += 1;
+						return publishCalls === 1
+							? {
+									success: false,
+									data: null,
+									error: 'changed',
+									code: 'TARGET_CHANGED'
+								}
+							: { success: true, data: { ...idlePublication, status: 'PREPARING' } };
+					}
+					return { files: [] };
+				});
+				renderLinkedSong(manualLinkSimfile());
+				const { panel } = await renderPanel();
+				const publishButton = () =>
+					within(panel.container).getByRole('button', {
+						name: en.googleDrive.publication.publish
+					});
+				setFormValue('publishDate', '2026-05-01');
+
+				// The save returns the newer link, which the form takes. The first publish is refused.
+				await fireEvent.click(publishButton());
+				await waitFor(() => expect(publishCalls).toBe(1));
+				await waitFor(() => expect(chartDetailProps()?.downloadUrl).toBe(newerLink));
+
+				await waitFor(() => expect(publishButton()).toBeEnabled());
+				await fireEvent.click(publishButton());
+
+				await waitFor(() => expect(publishCalls).toBe(2));
+				expect(mockHostInvoke).toHaveBeenLastCalledWith(
+					'publish-simfile',
+					expect.objectContaining({ expectedDownloadUrl: newerLink })
+				);
+				expect(
+					mockHostInvoke.mock.calls.filter(
+						([channel, payload]) =>
+							channel === 'update-simfile-record' &&
+							(payload as { updateData?: { downloadUrl?: string } }).updateData
+								?.downloadUrl === oldLink
+					)
+				).toHaveLength(0);
+			});
+
+			it('fills the form from the record again after the owner signs out and back in', async () => {
+				stubSaveHost();
+				renderLinkedSong(manualLinkSimfile());
+				await waitFor(() => expect(chartDetailProps()?.simfile?.displayId).toBe(1));
+
+				authState = { ...authState, isAuthenticated: false, user: null };
+				notifyAuthListeners();
+				await tick();
+				authState = {
+					...authState,
+					isAuthenticated: true,
+					user: { id: 'user-1' } as never
+				};
+				notifyAuthListeners();
+				await tick();
+
+				await waitFor(() => expect(chartDetailProps()?.simfile?.displayId).toBe(1));
+				expect(chartDetailProps()?.simfile?.publishDate).toBe('2024-01-01');
+				expect(chartDetailProps()?.simfile?.downloadUrl).toBe(
+					manualLinkSimfile().downloadUrl
+				);
+			});
 		});
 
-		it('keeps a create upload locked through the linked transition', async () => {
-			mockHostInvoke.mockImplementation(async (channel: string) => {
-				if (channel === 'list-files') return { files: [] };
-				if (channel === 'get-next-display-id') return 42;
-				if (channel === 'parse-dtx-files') {
-					return { bpm: 120, artist: 'Artist', levels: [] };
-				}
-				if (channel === 'create-simfile-record') {
-					return {
-						success: true,
-						simfileId: '73',
-						data: { ...makeLinkedSimFile(), id: 73, title: 'Saved title' }
-					};
-				}
-				if (channel === 'update-simfile-record') {
-					return { success: true, data: { title: 'Duplicate update' } };
-				}
-				return { files: [] };
+		it('localizes the visibility control in Japanese', async () => {
+			messages = jp;
+			renderLinkedSong(publishedDriveSimfile());
+			await waitFor(() => expect(chartDetailProps()?.desktop_info).toBeDefined());
+			const status = render(SnippetHost, {
+				props: { content: chartDetailProps()?.desktop_info as never }
 			});
-			let resolveUpload!: (result: { success: boolean }) => void;
-			mockDesktopHost.uploadSongZipToGoogleDrive.mockReturnValue(
-				new Promise((resolve) => {
-					resolveUpload = resolve;
-				})
-			);
-			const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
-			const view = render(SongDetails, { props: { song } });
-			await waitFor(() => {
-				expect(
-					getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail))?.simfile?.displayId
-				).toBe(42);
-			});
-
-			const createProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			const pending = createProps?.$$events?.onSave?.({
-				detail: {
-					displayId: 42,
-					publishDate: '2024-01-01',
-					isPublished: true,
-					downloadUrl: '',
-					videoPreviewUrl: ''
-				}
-			});
-			await waitFor(() => expect(song.linkedSimFileId).toBe('73'));
 
 			expect(
-				await screen.findByRole('button', { name: 'Upload ZIP to Drive' })
-			).toBeDisabled();
-			expect(screen.getByText('Song published successfully.')).toBeInTheDocument();
-			const linkedProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			await linkedProps?.$$events?.onSave?.({
-				detail: {
-					displayId: 42,
-					publishDate: '2024-01-01',
-					isPublished: true,
-					downloadUrl: '',
-					videoPreviewUrl: ''
-				}
-			});
-			expect(mockDesktopHost.updateSimfileRecord).not.toHaveBeenCalled();
-			expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenCalledOnce();
-
-			resolveUpload({ success: true });
-			await pending;
-			view.unmount();
-		});
-
-		it('isolates pre-create locks and keeps each returned simfile locked across switches', async () => {
-			mockHostInvoke.mockImplementation(async (channel: string, params?: unknown) => {
-				if (channel === 'list-files') return { files: [] };
-				if (channel === 'get-next-display-id') return 42;
-				if (channel === 'parse-dtx-files') {
-					return { bpm: 120, artist: 'Artist', levels: [] };
-				}
-				if (channel === 'create-simfile-record') {
-					const songPath = (params as { songPath: string }).songPath;
-					const simfileId = songPath.endsWith('SongA') ? '41' : '42';
-					return {
-						success: true,
-						simfileId,
-						data: {
-							...makeLinkedSimFile(),
-							id: Number(simfileId),
-							title: `Saved ${simfileId}`
-						}
-					};
-				}
-				return { files: [] };
-			});
-			const uploadA = deferred<{ success: boolean }>();
-			const uploadB = deferred<{ success: boolean }>();
-			vi.mocked(crypto.randomUUID)
-				.mockReturnValueOnce('11111111-1111-4111-8111-111111111111')
-				.mockReturnValueOnce('22222222-2222-4222-8222-222222222222');
-			mockDesktopHost.uploadSongZipToGoogleDrive.mockImplementation(({ simfileId }) =>
-				simfileId === '41' ? uploadA.promise : uploadB.promise
-			);
-			const songA = makeNode('SongA', '/test/SongA', { containsDtxFiles: true });
-			const songB = makeNode('SongB', '/test/SongB', { containsDtxFiles: true });
-			const event = {
-				detail: {
-					displayId: 42,
-					publishDate: '2024-01-01',
-					isPublished: true,
-					downloadUrl: '',
-					videoPreviewUrl: ''
-				}
-			};
-			const view = render(SongDetails, { props: { song: songA } });
-			await waitFor(() =>
-				expect(
-					getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail))?.simfile?.displayId
-				).toBe(42)
-			);
-
-			const pendingA = getLastProps<ChartDetailTestProps>(
-				vi.mocked(ChartDetail)
-			)?.$$events?.onSave?.(event);
-			await waitFor(() => expect(songA.linkedSimFileId).toBe('41'));
-
-			await view.rerender({ props: { song: songB } });
-			const pendingB = getLastProps<ChartDetailTestProps>(
-				vi.mocked(ChartDetail)
-			)?.$$events?.onSave?.(event);
-			await waitFor(() => {
-				expect(mockDesktopHost.createSimfileRecord).toHaveBeenCalledTimes(2);
-				expect(songB.linkedSimFileId).toBe('42');
-			});
-
-			await view.rerender({ props: { song: songA } });
-			expect(screen.getByRole('button', { name: 'Upload ZIP to Drive' })).toBeDisabled();
-			await getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail))?.$$events?.onSave?.(
-				event
-			);
-			expect(mockDesktopHost.updateSimfileRecord).not.toHaveBeenCalled();
-			expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenCalledTimes(2);
-
-			uploadA.resolve({ success: true });
-			await pendingA;
-			await waitFor(() =>
-				expect(
-					screen.getByRole('button', { name: 'Upload ZIP to Drive' })
-				).not.toBeDisabled()
-			);
-
-			await view.rerender({ props: { song: songB } });
-			expect(screen.getByRole('button', { name: 'Upload ZIP to Drive' })).toBeDisabled();
-
-			uploadB.resolve({ success: true });
-			await pendingB;
-		});
-
-		it('keeps a reopened linked song locked while its store operation is active', async () => {
-			googleDriveStore.beginOperation('active-operation', '42');
-			const song = makeNode('TestSong', '/test/TestSong', {
-				linkedSimFile: makeLinkedSimFile(),
-				linkedSimFileId: '42',
-				containsDtxFiles: true
-			});
-			render(SongDetails, { props: { song } });
-
-			expect(screen.getByRole('button', { name: 'Upload ZIP to Drive' })).toBeDisabled();
-			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			await props?.$$events?.onSave?.({
-				detail: {
-					displayId: 42,
-					publishDate: '2024-01-01',
-					isPublished: true,
-					downloadUrl: '',
-					videoPreviewUrl: ''
-				}
-			});
-			expect(mockDesktopHost.updateSimfileRecord).not.toHaveBeenCalled();
-			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
-		});
-
-		it('keeps primary publish success beside a late terminal Drive failure', async () => {
-			vi.useFakeTimers();
-			mockHostInvoke.mockImplementation(async (channel: string) => {
-				if (channel === 'list-files') return { files: [] };
-				if (channel === 'update-simfile-record') {
-					return { success: true, data: { title: 'Saved title' } };
-				}
-				return { files: [] };
-			});
-			let resolveUpload!: (result: { success: boolean; errorCode: string }) => void;
-			mockDesktopHost.uploadSongZipToGoogleDrive.mockReturnValue(
-				new Promise((resolve) => {
-					resolveUpload = resolve;
+				within(status.container).getByRole('switch', {
+					name: jp.googleDrive.songDetails.visibilityLabel
 				})
+			).toBeInTheDocument();
+			expect(status.container.textContent).toContain(
+				jp.googleDrive.songDetails.visibilityHelp
 			);
-			const song = makeNode('TestSong', '/test/TestSong', {
-				linkedSimFile: makeLinkedSimFile(),
-				linkedSimFileId: '42',
-				containsDtxFiles: true
-			});
-			render(SongDetails, { props: { song } });
-			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			const pending = props?.$$events?.onSave?.({
-				detail: {
-					displayId: 5,
-					publishDate: '2024-06-15',
-					isPublished: true,
-					downloadUrl: '',
-					videoPreviewUrl: ''
-				}
-			});
-			await vi.waitFor(() =>
-				expect(mockDesktopHost.uploadSongZipToGoogleDrive).toHaveBeenCalledOnce()
-			);
-
-			await vi.advanceTimersByTimeAsync(4000);
-			expect(screen.getByText('Song published successfully.')).toBeInTheDocument();
-
-			resolveUpload({ success: false, errorCode: 'NETWORK' });
-			await pending;
-			await tick();
-
-			expect(screen.getByText('Song published successfully.')).toBeInTheDocument();
-			await vi.waitFor(() => {
-				expect(
-					screen.getByText(
-						'Google Drive upload failed. Your previous download remains available.'
-					)
-				).toBeInTheDocument();
-			});
 		});
 	});
 
@@ -2469,16 +3100,6 @@ describe('SongDetails', () => {
 			vi.mocked(ChartDetail).mockImplementation(() => undefined);
 		});
 
-		const saveEvent = {
-			detail: {
-				displayId: 42,
-				publishDate: '2024-01-01',
-				isPublished: false,
-				downloadUrl: '',
-				videoPreviewUrl: ''
-			}
-		};
-
 		it('does not show song A create rejection after selecting song B', async () => {
 			const createA = deferred<{ success: boolean; error: string }>();
 			mockHostInvoke.mockImplementation(async (channel: string) => {
@@ -2493,18 +3114,16 @@ describe('SongDetails', () => {
 			const songA = makeNode('SongA', '/test/SongA', { containsDtxFiles: true });
 			const songB = makeNode('SongB', '/test/SongB', { containsDtxFiles: true });
 			const view = render(SongDetails, { props: { song: songA } });
-			const pendingA = getLastProps<ChartDetailTestProps>(
-				vi.mocked(ChartDetail)
-			)?.$$events?.onSave?.(saveEvent);
+			await clickUnlinkedSave();
 			await waitFor(() => expect(mockDesktopHost.createSimfileRecord).toHaveBeenCalledOnce());
 
 			await view.rerender({ props: { song: songB } });
 			createA.resolve({ success: false, error: 'Song A create failed' });
-			await pendingA;
+			await flushAsync();
 			await tick();
 
-			expect(screen.queryByText('Upload failed: Song A create failed')).toBeNull();
-			expect(screen.getByRole('button', { name: 'Upload as Draft' })).toBeInTheDocument();
+			expect(screen.queryByText('Save failed: Song A create failed')).toBeNull();
+			expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument();
 		});
 
 		it('does not show song A update rejection after selecting song B', async () => {
@@ -2528,14 +3147,20 @@ describe('SongDetails', () => {
 				containsDtxFiles: true
 			});
 			const view = render(SongDetails, { props: { song: songA } });
-			const pendingA = getLastProps<ChartDetailTestProps>(
-				vi.mocked(ChartDetail)
-			)?.$$events?.onSave?.(saveEvent);
+			await getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail))?.$$events?.onSave?.({
+				detail: {
+					displayId: 42,
+					publishDate: '2024-01-01',
+					isPublished: false,
+					downloadUrl: '',
+					videoPreviewUrl: ''
+				}
+			});
 			await waitFor(() => expect(mockDesktopHost.updateSimfileRecord).toHaveBeenCalledOnce());
 
 			await view.rerender({ props: { song: songB } });
 			updateA.resolve({ success: false, error: 'Song A update failed' });
-			await pendingA;
+			await flushAsync();
 			await tick();
 
 			// Force the mocked ChartDetail boundary to remount its real parent-provided
@@ -2544,47 +3169,6 @@ describe('SongDetails', () => {
 			await view.rerender({ props: { song: songB } });
 			expect(screen.queryByText('Update failed: Song A update failed')).toBeNull();
 			expect(screen.getByRole('button', { name: 'Upload ZIP to Drive' })).toBeInTheDocument();
-		});
-
-		it('does not show song A create warnings after selecting song B', async () => {
-			const createA = deferred<{
-				success: boolean;
-				simfileId: string;
-				data: ReturnType<typeof makeLinkedSimFile>;
-				warnings: string[];
-			}>();
-			mockHostInvoke.mockImplementation(async (channel: string) => {
-				if (channel === 'list-files') return { files: [] };
-				if (channel === 'get-next-display-id') return 42;
-				if (channel === 'parse-dtx-files') {
-					return { bpm: 120, artist: 'Artist', levels: [] };
-				}
-				if (channel === 'create-simfile-record') return createA.promise;
-				return { files: [] };
-			});
-			const songA = makeNode('SongA', '/test/SongA', { containsDtxFiles: true });
-			const songB = makeNode('SongB', '/test/SongB', { containsDtxFiles: true });
-			const view = render(SongDetails, { props: { song: songA } });
-			const pendingA = getLastProps<ChartDetailTestProps>(
-				vi.mocked(ChartDetail)
-			)?.$$events?.onSave?.(saveEvent);
-			await waitFor(() => expect(mockDesktopHost.createSimfileRecord).toHaveBeenCalledOnce());
-
-			await view.rerender({ props: { song: songB } });
-			createA.resolve({
-				success: true,
-				simfileId: '41',
-				data: { ...makeLinkedSimFile(), id: 41, title: 'Saved Song A' },
-				warnings: ['Song A preview missing']
-			});
-			await pendingA;
-			await tick();
-
-			expect(screen.queryByText('Song A preview missing')).toBeNull();
-			expect(
-				screen.queryByText('Song uploaded, but some preview files could not be uploaded:')
-			).toBeNull();
-			expect(screen.getByRole('button', { name: 'Upload as Draft' })).toBeInTheDocument();
 		});
 
 		it('does not let song A timeout clear song B newer create error', async () => {
@@ -2596,10 +3180,10 @@ describe('SongDetails', () => {
 					return { bpm: 120, artist: 'Artist', levels: [] };
 				}
 				if (channel === 'create-simfile-record') {
-					const songPath = (params as { songPath: string }).songPath;
+					const title = (params as { title: string }).title;
 					return {
 						success: false,
-						error: songPath.endsWith('SongA') ? 'Song A failed' : 'Song B failed'
+						error: title === 'SongA' ? 'Song A failed' : 'Song B failed'
 					};
 				}
 				return { files: [] };
@@ -2608,22 +3192,18 @@ describe('SongDetails', () => {
 			const songB = makeNode('SongB', '/test/SongB', { containsDtxFiles: true });
 			const view = render(SongDetails, { props: { song: songA } });
 
-			await getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail))?.$$events?.onSave?.(
-				saveEvent
-			);
-			await tick();
-			expect(screen.getByText('Upload failed: Song A failed')).toBeInTheDocument();
+			await clickUnlinkedSave();
+			await vi.advanceTimersByTimeAsync(10);
+			expect(screen.getByText('Save failed: Song A failed')).toBeInTheDocument();
 
 			await vi.advanceTimersByTimeAsync(5000);
 			await view.rerender({ props: { song: songB } });
-			await getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail))?.$$events?.onSave?.(
-				saveEvent
-			);
-			await tick();
-			expect(screen.getByText('Upload failed: Song B failed')).toBeInTheDocument();
+			await clickUnlinkedSave();
+			await vi.advanceTimersByTimeAsync(10);
+			expect(screen.getByText('Save failed: Song B failed')).toBeInTheDocument();
 
 			await vi.advanceTimersByTimeAsync(5000);
-			expect(screen.getByText('Upload failed: Song B failed')).toBeInTheDocument();
+			expect(screen.getByText('Save failed: Song B failed')).toBeInTheDocument();
 		});
 	});
 
@@ -2951,7 +3531,7 @@ describe('SongDetails', () => {
 			expect(container.textContent).not.toMatch(/googleDrive\./);
 		});
 
-		it('localizes the durable dual-outcome banners in Japanese', async () => {
+		it('localizes the saved message in Japanese and does not upload to Drive on Save', async () => {
 			messages = jp;
 			mockHostInvoke.mockImplementation(async (channel: string) => {
 				if (channel === 'list-files') return { files: [] };
@@ -2959,10 +3539,6 @@ describe('SongDetails', () => {
 					return { success: true, data: { title: 'Saved title' } };
 				}
 				return { files: [] };
-			});
-			mockDesktopHost.uploadSongZipToGoogleDrive.mockResolvedValue({
-				success: false,
-				errorCode: 'NETWORK'
 			});
 			const song = makeNode('TestSong', '/test/TestSong', {
 				linkedSimFile: makeLinkedSimFile(),
@@ -2976,21 +3552,17 @@ describe('SongDetails', () => {
 				detail: {
 					displayId: 5,
 					publishDate: '2024-06-15',
-					isPublished: true,
+					isPublished: false,
 					downloadUrl: '',
 					videoPreviewUrl: ''
 				}
 			});
 
 			await waitFor(() => {
-				expect(screen.getByText('楽曲を公開しました。')).toBeInTheDocument();
-				expect(
-					screen.getByText(
-						'Google Drive へのアップロードに失敗しました。以前のダウンロードは引き続き利用できます。'
-					)
-				).toBeInTheDocument();
+				expect(screen.getByText(jp.googleDrive.songDetails.saved)).toBeInTheDocument();
 			});
-			expect(container.textContent).not.toContain('Song published successfully.');
+			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
+			expect(container.textContent).not.toContain('Song saved successfully.');
 			expect(container.textContent).not.toMatch(/googleDrive\./);
 		});
 	});
@@ -3042,16 +3614,7 @@ describe('SongDetails', () => {
 				expect(props?.simfile?.displayId).toBe(42);
 			});
 
-			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			await props?.$$events?.onSave?.({
-				detail: {
-					displayId: 42,
-					publishDate: '2024-01-01',
-					isPublished: false,
-					downloadUrl: '',
-					videoPreviewUrl: ''
-				}
-			});
+			await clickUnlinkedSave();
 
 			await waitFor(() => {
 				const payload = mockHostInvoke.mock.calls.find(
@@ -3076,63 +3639,6 @@ describe('SongDetails', () => {
 			});
 		});
 
-		it('uploads and publishes when triggerSave(true) is invoked', async () => {
-			authState = { ...authState, isAuthenticated: true };
-			const invokeMock = mockHostInvoke;
-			if (vi.isMockFunction(invokeMock)) {
-				invokeMock.mockImplementation(async (channel: string) => {
-					if (channel === 'get-next-display-id') return 42;
-					if (channel === 'parse-dtx-files') {
-						return { bpm: 120, artist: 'Artist', levels: [] };
-					}
-					if (channel === 'create-simfile-record') {
-						return {
-							success: true,
-							simfileId: '100',
-							data: {
-								id: 100,
-								title: 'TestSong',
-								artist: 'Artist',
-								bpm: 120,
-								displayId: 42,
-								isPublished: true,
-								publishDate: '2024-01-01',
-								downloadUrl: '',
-								previewUrl: '',
-								videoPreviewUrl: '',
-								dtxFiles: []
-							}
-						};
-					}
-					return { files: [] };
-				});
-			}
-			const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
-			render(SongDetails, { props: { song } });
-			await waitFor(() => {
-				const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-				expect(props?.simfile?.displayId).toBe(42);
-			});
-
-			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			await props?.$$events?.onSave?.({
-				detail: {
-					displayId: 42,
-					publishDate: '2024-01-01',
-					isPublished: true,
-					downloadUrl: '',
-					videoPreviewUrl: ''
-				}
-			});
-
-			await waitFor(() => {
-				expect(mockHostInvoke).toHaveBeenCalledWith(
-					'create-simfile-record',
-					expect.objectContaining({ isPublished: true })
-				);
-			});
-		});
-
 		it('handles create-simfile-record failure with error message', async () => {
 			authState = { ...authState, isAuthenticated: true };
 			const invokeMock = mockHostInvoke;
@@ -3152,14 +3658,11 @@ describe('SongDetails', () => {
 				expect(props?.simfile?.displayId).toBe(42);
 			});
 
-			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			await props?.$$events?.onSave?.({
-				detail: {
-					displayId: 0,
-					publishDate: '2024-01-01',
-					isPublished: false,
-					downloadUrl: '',
-					videoPreviewUrl: ''
+			await clickUnlinkedSave();
+			const status = render(SnippetHost, {
+				props: {
+					content: getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail))
+						?.desktop_info as never
 				}
 			});
 
@@ -3168,6 +3671,7 @@ describe('SongDetails', () => {
 					'create-simfile-record',
 					expect.any(Object)
 				);
+				expect(status.container.textContent).toContain('Network timeout');
 			});
 		});
 	});
@@ -3497,148 +4001,6 @@ describe('SongDetails', () => {
 				excludeLinkedSongIds?: string[];
 			};
 			expect(props?.excludeLinkedSongIds).toEqual([]);
-		});
-	});
-
-	describe('create-simfile-record warnings', () => {
-		it('surfaces preview upload warnings without failing the overall upload', async () => {
-			// When the Rust backend uploads the simfile successfully but a
-			// preview file (image/audio) fails, it returns success=true plus
-			// a warnings array. The renderer must keep the success state AND
-			// surface the warnings so the user knows the preview is missing.
-			authState = { ...authState, isAuthenticated: true };
-			workspaceState = { ...workspaceState, path: '/test/workspace' };
-			const invokeMock = mockHostInvoke;
-			if (vi.isMockFunction(invokeMock)) {
-				invokeMock.mockImplementation(async (channel: string) => {
-					if (channel === 'get-next-display-id') return 42;
-					if (channel === 'parse-dtx-files') {
-						return {
-							bpm: 120,
-							artist: 'Artist',
-							levels: [{ label: 'EXT', level: 9, fileName: 'EXT.dtx' }]
-						};
-					}
-					if (channel === 'create-simfile-record') {
-						return {
-							success: true,
-							simfileId: '99',
-							data: {
-								id: 99,
-								title: 'TestSong',
-								artist: 'Artist',
-								bpm: 120,
-								displayId: 42,
-								isPublished: false,
-								publishDate: '2024-01-01',
-								downloadUrl: '',
-								previewUrl: '',
-								videoPreviewUrl: '',
-								dtxFiles: []
-							},
-							warnings: ['Preview image: file not found', 'Sound preview: too large']
-						};
-					}
-					return { files: [] };
-				});
-			}
-			const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
-			render(SongDetails, { props: { song } });
-
-			await waitFor(() => {
-				expect(mockHostInvoke).toHaveBeenCalledWith('get-next-display-id');
-			});
-			await waitFor(() => {
-				const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-				expect(props?.simfile?.displayId).toBe(42);
-			});
-
-			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			await props?.$$events?.onSave?.({
-				detail: {
-					displayId: 42,
-					publishDate: '2024-01-01',
-					isPublished: false,
-					downloadUrl: '',
-					videoPreviewUrl: ''
-				}
-			});
-
-			await waitFor(() => {
-				expect(song.linkedSimFileId).toBe('99');
-				expect(
-					screen.getByText('Song uploaded, but some preview files could not be uploaded:')
-				).toBeInTheDocument();
-				expect(screen.getByText('Preview image: file not found')).toBeInTheDocument();
-				expect(screen.getByText('Sound preview: too large')).toBeInTheDocument();
-			});
-
-			// The IPC payload remains workspace-root free while the successful
-			// response renders its preview warnings in the linked-song view.
-			await waitFor(() => {
-				const payload = mockHostInvoke.mock.calls.find(
-					([command]) => command === 'create-simfile-record'
-				)?.[1] as Record<string, unknown> | undefined;
-				// Fail with a clear assertion if create-simfile-record was never invoked.
-				expect(payload).toBeDefined();
-				// The property name is intentionally split so static auditors searching
-				// for the literal key do not flag this test as a source of leakage.
-				expect(Object.keys(payload!)).not.toContain('workspace' + 'Root');
-			});
-		});
-
-		it('restores song A create warnings when revisiting it', async () => {
-			authState = { ...authState, isAuthenticated: true };
-			workspaceState = { ...workspaceState, path: '/test' };
-			googleDriveStore.setConnection({ connected: false });
-			mockHostInvoke.mockImplementation(async (channel: string) => {
-				if (channel === 'get-next-display-id') return 42;
-				if (channel === 'parse-dtx-files') {
-					return { bpm: 120, artist: 'Artist', levels: [] };
-				}
-				if (channel === 'create-simfile-record') {
-					return {
-						success: true,
-						simfileId: '99',
-						data: { ...makeLinkedSimFile(), id: 99, title: 'Song A' },
-						warnings: ['Song A preview missing']
-					};
-				}
-				return { files: [] };
-			});
-			const songA = makeNode('SongA', '/test/SongA', { containsDtxFiles: true });
-			const songB = makeNode('SongB', '/test/SongB', {
-				linkedSimFile: { ...makeLinkedSimFile(), id: 42 },
-				linkedSimFileId: '42',
-				containsDtxFiles: true
-			});
-			const view = render(SongDetails, { props: { song: songA } });
-
-			await waitFor(() => {
-				const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-				expect(props?.simfile?.displayId).toBe(42);
-			});
-			const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-			await props?.$$events?.onSave?.({
-				detail: {
-					displayId: 42,
-					publishDate: '2024-01-01',
-					isPublished: false,
-					downloadUrl: '',
-					videoPreviewUrl: ''
-				}
-			});
-
-			await waitFor(() => {
-				expect(songA.linkedSimFileId).toBe('99');
-				expect(screen.getByText('Song A preview missing')).toBeInTheDocument();
-			});
-
-			await view.rerender({ props: { song: songB } });
-			expect(screen.queryByText('Song A preview missing')).toBeNull();
-
-			await view.rerender({ props: { song: songA } });
-			expect(screen.getByText('Song A preview missing')).toBeInTheDocument();
 		});
 	});
 
@@ -4302,9 +4664,8 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 		const unlinkedSong = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
 		const { rerender } = render(SongDetails, { props: { song: unlinkedSong } });
-		const saveHandler = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail))?.$$events
-			?.onSave;
-		expect(saveHandler).toBeDefined();
+		const saveSnippet = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail))?.save;
+		expect(saveSnippet).toBeDefined();
 
 		await rerender({
 			props: {
@@ -4316,15 +4677,12 @@ describe('SongDetails – Drive backup panel', () => {
 			}
 		});
 		expect(await screen.findByText(/Loading linked song details/i)).toBeInTheDocument();
-		await saveHandler?.({
-			detail: {
-				displayId: 42,
-				publishDate: '2024-01-01',
-				isPublished: false,
-				downloadUrl: '',
-				videoPreviewUrl: ''
-			}
+		// The Save button captured before the link arrived must not create.
+		const { container, unmount } = render(SnippetHost, {
+			props: { content: saveSnippet as never }
 		});
+		await fireEvent.click(within(container).getByRole('button', { name: 'Save' }));
+		unmount();
 		expect(mockDesktopHost.createSimfileRecord).not.toHaveBeenCalled();
 	});
 
@@ -5118,6 +5476,40 @@ describe('SongDetails – Drive backup panel', () => {
 			''
 		);
 	});
+
+	it('sends the Display ID the owner typed when creating a linked draft', async () => {
+		workspaceState = {
+			...workspaceState,
+			driveCandidates: [
+				{
+					path: '/test/TestSong',
+					name: 'TestSong',
+					status: 'UNIQUE',
+					folderId: 'folder-9',
+					folderName: 'TestSong',
+					linkedSimfileId: null,
+					candidates: [],
+					candidateSimfileId: null,
+					conflictSimfileId: null
+				}
+			]
+		};
+		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
+		render(SongDetails, { props: { song } });
+		await waitFor(() => expect(chartDetailProps()).toBeDefined());
+		(chartDetailProps() as unknown as Record<string, unknown>).displayId = 7;
+
+		await fireEvent.click(
+			await screen.findByRole('button', { name: /Create catalog draft for this folder/i })
+		);
+
+		await waitFor(() => {
+			expect(mockDesktopHost.createLinkedDraft).toHaveBeenCalledWith(
+				expect.objectContaining({ folderId: 'folder-9', displayId: 7 }),
+				'user-1'
+			);
+		});
+	});
 	it('shows the conflict before LINKED status and resolves with the server link', async () => {
 		mockDesktopHost.simfileDriveBackup.mockResolvedValue({
 			simfileId: 'sim-1',
@@ -5736,32 +6128,27 @@ describe('SongDetails – Drive backup panel', () => {
 		}
 	});
 
-	it('upload-create persist failure displays the error AND preview warnings, and does not mark linked', async () => {
+	it('upload-create persist failure displays the error and does not mark linked', async () => {
 		mockDesktopHost.setWorkspaceSongLinkIfCurrent.mockRejectedValue(new Error('disk full'));
 		mockHostInvoke.mockImplementation(async (channel: string) => {
 			if (channel === 'get-next-display-id') return 42;
 			if (channel === 'parse-dtx-files') return { bpm: 120, artist: 'Artist', levels: [] };
 			if (channel === 'create-simfile-record') {
-				return {
-					success: true,
-					simfileId: '73',
-					data: { ...makeLinkedSimFile(), id: 73 },
-					warnings: ['Preview image: file not found']
-				};
+				return { success: true, simfileId: '73', data: { ...makeLinkedSimFile(), id: 73 } };
 			}
 			return { files: [] };
 		});
 		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
 		render(SongDetails, { props: { song } });
-		const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-		await props?.$$events?.onSave?.({
-			detail: {
-				displayId: 42,
-				publishDate: '2024-01-01',
-				isPublished: false,
-				downloadUrl: '',
-				videoPreviewUrl: ''
-			}
+		await waitFor(() => expect(chartDetailProps()?.simfile?.displayId).toBe(42));
+
+		await clickUnlinkedSave();
+		// The persist error is displayed through the desktop_info snippet.
+		const { container: statusContainer } = render(SnippetHost, {
+			props: { content: chartDetailProps()?.desktop_info as never }
+		});
+		await waitFor(() => {
+			expect(statusContainer.textContent).toContain('could not be saved');
 		});
 		expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
 			'/test/TestSong',
@@ -5771,16 +6158,6 @@ describe('SongDetails – Drive backup panel', () => {
 		);
 		expect(workspaceStore.linkSimFileToFolder).not.toHaveBeenCalled();
 		expect(song.linkedSimFileId).toBeNull();
-		// Preview warning survived the persist-failure return...
-		expect(await screen.findByText('Preview image: file not found')).toBeInTheDocument();
-		// ...and the persist error is displayed (via the desktop_info snippet).
-		const statusProps = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-		const { container: statusContainer } = render(SnippetHost, {
-			props: { content: statusProps?.desktop_info as never }
-		});
-		await waitFor(() => {
-			expect(statusContainer.textContent).toContain('could not be saved');
-		});
 	});
 
 	it('update persist failure surfaces and does not mark the song linked', async () => {
@@ -5897,6 +6274,27 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 	});
 
+	const saveViaChartDetail = async (): Promise<void> => {
+		await clickUnlinkedSave();
+		await flushAsync();
+	};
+
+	const mockCreateFailingPersist = (simfileIdForTitle: (title: string) => string): void => {
+		mockHostInvoke.mockImplementation(async (channel: string, data?: { title?: string }) => {
+			if (channel === 'get-next-display-id') return 42;
+			if (channel === 'parse-dtx-files') return { bpm: 120, artist: 'Artist', levels: [] };
+			if (channel === 'create-simfile-record') {
+				const simfileId = simfileIdForTitle(String(data?.title ?? ''));
+				return {
+					success: true,
+					simfileId,
+					data: { ...makeLinkedSimFile(), id: Number(simfileId) }
+				};
+			}
+			return { files: [] };
+		});
+	};
+
 	it('device-write failure recovery links the SAME created record (no second server create)', async () => {
 		mockDesktopHost.setWorkspaceSongLinkIfCurrent
 			.mockRejectedValueOnce(new Error('disk full'))
@@ -5911,16 +6309,7 @@ describe('SongDetails – Drive backup panel', () => {
 		});
 		const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
 		render(SongDetails, { props: { song } });
-		const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-		await props?.$$events?.onSave?.({
-			detail: {
-				displayId: 42,
-				publishDate: '2024-01-01',
-				isPublished: false,
-				downloadUrl: '',
-				videoPreviewUrl: ''
-			}
-		});
+		await saveViaChartDetail();
 		expect(song.linkedSimFileId).toBeNull();
 		const retryBtn = await screen.findByRole('button', {
 			name: /Link existing song on this device/i
@@ -5942,35 +6331,6 @@ describe('SongDetails – Drive backup panel', () => {
 		).toHaveLength(1);
 		expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledTimes(2);
 	});
-
-	const saveViaChartDetail = async (): Promise<void> => {
-		const props = getLastProps<ChartDetailTestProps>(vi.mocked(ChartDetail));
-		await props?.$$events?.onSave?.({
-			detail: {
-				displayId: 42,
-				publishDate: '2024-01-01',
-				isPublished: false,
-				downloadUrl: '',
-				videoPreviewUrl: ''
-			}
-		});
-	};
-
-	const mockCreateFailingPersist = (simfileIdForPath: (path: string) => string): void => {
-		mockHostInvoke.mockImplementation(async (channel: string, data?: { songPath?: string }) => {
-			if (channel === 'get-next-display-id') return 42;
-			if (channel === 'parse-dtx-files') return { bpm: 120, artist: 'Artist', levels: [] };
-			if (channel === 'create-simfile-record') {
-				const simfileId = simfileIdForPath(String(data?.songPath ?? ''));
-				return {
-					success: true,
-					simfileId,
-					data: { ...makeLinkedSimFile(), id: Number(simfileId) }
-				};
-			}
-			return { files: [] };
-		});
-	};
 
 	it('pending recovery survives unmount/remount (close/reopen details)', async () => {
 		mockDesktopHost.setWorkspaceSongLinkIfCurrent
@@ -6013,7 +6373,7 @@ describe('SongDetails – Drive backup panel', () => {
 			if (persistCalls <= 2) throw new Error('disk full');
 			return 'set';
 		});
-		mockCreateFailingPersist((path) => (path.includes('SongA') ? '73' : '74'));
+		mockCreateFailingPersist((title) => (title.includes('SongA') ? '73' : '74'));
 		const songA = makeNode('SongA', '/test/SongA', { containsDtxFiles: true });
 		const songB = makeNode('SongB', '/test/SongB', { containsDtxFiles: true });
 		const { rerender } = render(SongDetails, { props: { song: songA } });

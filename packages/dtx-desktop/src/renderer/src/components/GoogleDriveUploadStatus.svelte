@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { _ } from 'svelte-i18n';
-	import { googleDriveService, type SongSaveOutcome } from '../services/googleDriveService';
+	import { googleDriveService, type DriveUploadOutcome } from '../services/googleDriveService';
 	import { googleDriveStore, type GoogleDriveOperation } from '../stores/googleDriveStore';
 	import { authStore } from '../stores/authStore';
 
@@ -11,7 +11,7 @@
 		onCreateReplacement
 	}: {
 		simfileId?: string;
-		outcome?: { simfileId: string; result: SongSaveOutcome['driveUpload'] };
+		outcome?: { simfileId: string; result: DriveUploadOutcome };
 		onRetry?: () => void;
 		onCreateReplacement?: () => void;
 	} = $props();

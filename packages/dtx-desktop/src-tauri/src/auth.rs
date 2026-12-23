@@ -529,25 +529,33 @@ pub async fn open_external_url(app: AppHandle, url: String) -> Result<()> {
 
 /// Opens the fixed web account page (Drive backup setup lives there) in the
 /// user's browser, where the existing browser auth flow applies. The URL is
-/// assembled natively from the configured web origin — the renderer supplies
-/// nothing, and no session/bearer token is ever placed in the URL.
+/// assembled natively from the configured web origin. The renderer supplies no
+/// URL and no token. With a song id, the page is asked to authorize that
+/// song's archive; anything other than digits is ignored.
 #[tauri::command]
-pub async fn open_account_drive_settings(app: AppHandle) -> Result<()> {
-    open_account_drive_settings_impl(&app)
+pub async fn open_account_drive_settings(app: AppHandle, simfile_id: Option<String>) -> Result<()> {
+    open_account_drive_settings_impl(&app, simfile_id.as_deref())
 }
 
-pub(crate) fn open_account_drive_settings_impl<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
-    let url = account_drive_settings_url()?;
+pub(crate) fn open_account_drive_settings_impl<R: Runtime>(
+    app: &AppHandle<R>,
+    simfile_id: Option<&str>,
+) -> Result<()> {
+    let url = account_drive_settings_url(simfile_id)?;
     open_external_url_impl(app, &url)
 }
 
-pub(crate) fn account_drive_settings_url() -> Result<String> {
+pub(crate) fn account_drive_settings_url(simfile_id: Option<&str>) -> Result<String> {
     let base_url = api_base_url_from_values(config_env!("VITE_DTX_API_URL").as_deref())?;
     let origin = match config_env!("VITE_DTX_WEB_URL") {
         Some(web_url) => web_origin_from_values(Some(&web_url))?,
         None => infer_web_origin_from_api_url(&base_url)?,
     };
-    Ok(format!("{origin}/app/account"))
+    let account_url = format!("{origin}/app/account");
+    match simfile_id.filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())) {
+        Some(id) => Ok(format!("{account_url}?authorizeArchive={id}")),
+        None => Ok(account_url),
+    }
 }
 
 pub(crate) fn open_external_url_impl<R: Runtime>(app: &AppHandle<R>, raw_url: &str) -> Result<()> {

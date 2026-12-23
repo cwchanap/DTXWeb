@@ -4,7 +4,7 @@
  * Metadata-only draft input. Deliberately has no song path: creating a
  * linked draft never reads local files or uploads previews.
  */
-export type CreateLinkedDraftInput = { title: string, artist: string, bpm: number, displayId: number | null, folderId: string, levels: Array<CreateSimfileLevelInput>, };
+export type CreateLinkedDraftInput = { title: string, artist: string, bpm: number, displayId: number | null, folderId: string, levels: Array<CreateSimfileLevelInput>, publishDate?: string, downloadUrl?: string, videoPreviewUrl?: string, };
 
 /**
  * Envelope for `create_linked_draft`, mirroring `CreateSimfileRecordResult`
@@ -14,9 +14,9 @@ export type CreateLinkedDraftResult = { success: boolean, simfileId?: string, da
 
 export type CreateSimfileLevelInput = { label: string, level: number, fileName: string, };
 
-export type CreateSimfileRecordInput = { title: string, artist: string, bpm: number, displayId: number | null, isPublished: boolean, publishDate: string, downloadUrl: string, videoPreviewUrl: string, levels: Array<CreateSimfileLevelInput>, songPath: string, };
+export type CreateSimfileRecordInput = { title: string, artist: string, bpm: number, displayId: number | null, publishDate: string, downloadUrl: string, videoPreviewUrl: string, levels: Array<CreateSimfileLevelInput>, };
 
-export type CreateSimfileRecordResult = { success: boolean, simfileId?: string, data?: NativeSimfile, error?: string, warnings?: Array<string>, };
+export type CreateSimfileRecordResult = { success: boolean, simfileId?: string, data?: NativeSimfile, error?: string, };
 
 export type DesktopAuthSession = { sessionToken: string, user: DesktopAuthUser, };
 
@@ -55,6 +55,11 @@ export type DriveBackupStatusInfo = { status: string, hasGoogleAccount: boolean,
  */
 export type DriveFolderCandidate = { folderId: string, folderName: string, linkedSimfileId: string | null, };
 
+/**
+ * Archive choice for `publishSimfile`, sent as the GraphQL enum name.
+ */
+export type DrivePublishArchive = "CREATE_NEW" | "REPLACE_LINKED";
+
 export type DtxLevel = { label: string, level: number, fileName: string, };
 
 export type DtxParseResult = { bpm: number | null, artist: string | null, levels: Array<DtxLevel>, parseFailures?: number, };
@@ -78,6 +83,21 @@ export type NativeSimfileDtxFile = { id: number, label: string, level: number, }
  * Dedicated owner-only backup linkage for one simfile.
  */
 export type SimfileDriveBackupInfo = { simfileId: string, folderId: string, folderName: string | null, status: string, };
+
+/**
+ * Owner-only publication state of one song. Status and error codes are the
+ * server's enum names, passed through as strings like the other Drive backup
+ * envelopes.
+ */
+export type SimfilePublicationInfo = { status: string | null, errorCode: string | null, errorPaths: Array<string>, errorPathCount: number, publishedAt: string | null, archiveFileId: string | null, canPublish: boolean, isRepublish: boolean, };
+
+/**
+ * Envelope for `publish_simfile` and `simfile_publication`. Failures carry
+ * the GraphQL `extensions.code` (for example `TARGET_CHANGED`) in `code`.
+ * `data` is null on failure, and `simfile_publication` answers null when the
+ * song has no publication yet.
+ */
+export type SimfilePublicationResult = { success: boolean, data: SimfilePublicationInfo | null, error: string | null, code: string | null, };
 
 export type UpdateSimfileRecordInput = { title?: string, artist?: string, bpm?: number, displayId?: number | null, isPublished?: boolean, publishDate?: string, downloadUrl?: string | null, videoPreviewUrl?: string | null, };
 

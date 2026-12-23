@@ -42,10 +42,7 @@ describe('googleDriveService', () => {
 			songPath: '/Users/test/DTX/songs/alpha'
 		});
 
-		expect(outcome).toEqual({
-			simfileSave: { success: true },
-			driveUpload: { status: 'success' }
-		});
+		expect(outcome).toEqual({ status: 'success' });
 		expect(mockHost.onGoogleDriveUploadProgress).toHaveBeenCalledWith(expect.any(Function));
 		expect(mockHost.uploadSongZipToGoogleDrive).toHaveBeenCalledWith({
 			operationId: 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8',
@@ -65,10 +62,7 @@ describe('googleDriveService', () => {
 				workspacePath: '/Users/test/DTX',
 				songPath: '/Users/test/Elsewhere/song'
 			})
-		).resolves.toEqual({
-			simfileSave: { success: true },
-			driveUpload: { status: 'failed', errorCode: 'INVALID_RESPONSE' }
-		});
+		).resolves.toEqual({ status: 'failed', errorCode: 'INVALID_RESPONSE' });
 		expect(mockHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
 	});
 
@@ -126,10 +120,7 @@ describe('googleDriveService', () => {
 				workspacePath: '/Users/test/DTX',
 				songPath: '/Users/test/DTX/songs/alpha'
 			})
-		).resolves.toEqual({
-			simfileSave: { success: true },
-			driveUpload: { status: 'failed', errorCode: 'UNKNOWN' }
-		});
+		).resolves.toEqual({ status: 'failed', errorCode: 'UNKNOWN' });
 		expect(unlisten).toHaveBeenCalledOnce();
 	});
 
@@ -209,111 +200,6 @@ describe('googleDriveService', () => {
 		expect(get(googleDriveStore).publicDownloadVerified).toBe(true);
 	});
 
-	it('does not attempt Drive when the primary save fails', async () => {
-		googleDriveStore.setConnection({
-			connected: true,
-			folder: { id: 'folder-id', name: 'Exports' }
-		});
-
-		await expect(
-			googleDriveService.saveAndUpload({
-				save: async () => ({ success: false, error: 'Database error' }),
-				workspacePath: '/Users/test/DTX',
-				songPath: '/Users/test/DTX/songs/alpha'
-			})
-		).resolves.toEqual({
-			simfileSave: { success: false, error: 'Database error' },
-			driveUpload: { status: 'skipped' }
-		});
-		expect(mockHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
-	});
-
-	it('keeps a successful save and skips Drive when it is disconnected', async () => {
-		const save = vi.fn(async () => ({ success: true, simfileId: 'created-73' }));
-
-		await expect(
-			googleDriveService.saveAndUpload({
-				save,
-				workspacePath: '/Users/test/DTX',
-				songPath: '/Users/test/DTX/songs/alpha'
-			})
-		).resolves.toEqual({
-			simfileSave: { success: true },
-			driveUpload: { status: 'skipped' }
-		});
-		expect(save).toHaveBeenCalledOnce();
-		expect(mockHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
-	});
-
-	it('uploads only after save and uses the ID returned by a successful create', async () => {
-		const order: string[] = [];
-		googleDriveStore.setConnection({
-			connected: true,
-			folder: { id: 'folder-id', name: 'Exports' }
-		});
-		mockHost.uploadSongZipToGoogleDrive.mockImplementation(async (input) => {
-			order.push(`drive:${input.simfileId}`);
-			return {
-				success: true,
-				fileId: 'drive-new',
-				downloadUrl: 'https://drive.google.com/uc?id=drive-new'
-			};
-		});
-
-		const outcome = await googleDriveService.saveAndUpload({
-			save: async () => {
-				order.push('save');
-				return { success: true, simfileId: 'created-73' };
-			},
-			workspacePath: '/Users/test/DTX',
-			songPath: '/Users/test/DTX/songs/alpha'
-		});
-
-		expect(order).toEqual(['save', 'drive:created-73']);
-		expect(outcome).toEqual({
-			simfileSave: { success: true },
-			driveUpload: {
-				status: 'success',
-				fileId: 'drive-new',
-				downloadUrl: 'https://drive.google.com/uc?id=drive-new'
-			}
-		});
-		expect(mockHost.uploadSongZipToGoogleDrive).toHaveBeenCalledWith({
-			operationId: 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8',
-			simfileId: 'created-73',
-			songRelativePath: 'songs/alpha',
-			workspacePath: '/Users/test/DTX'
-		});
-	});
-
-	it('preserves primary success when Drive fails and sends no renderer title authority', async () => {
-		googleDriveStore.setConnection({
-			connected: true,
-			folder: { id: 'folder-id', name: 'Exports' }
-		});
-		mockHost.uploadSongZipToGoogleDrive.mockResolvedValue({
-			success: false,
-			errorCode: 'NETWORK'
-		});
-
-		const outcome = await googleDriveService.saveAndUpload({
-			save: async () => ({ success: true, simfileId: 'existing-42' }),
-			workspacePath: '/Users/test/DTX',
-			songPath: '/Users/test/DTX/songs/unsaved-renderer-title'
-		});
-
-		expect(outcome).toEqual({
-			simfileSave: { success: true },
-			driveUpload: { status: 'failed', errorCode: 'NETWORK' }
-		});
-		expect(mockHost.uploadSongZipToGoogleDrive).toHaveBeenCalledWith({
-			operationId: 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8',
-			simfileId: 'existing-42',
-			songRelativePath: 'songs/unsaved-renderer-title',
-			workspacePath: '/Users/test/DTX'
-		});
-	});
-
 	it('explicit replacement differs from a normal upload only by forceCreateReplacement', async () => {
 		await googleDriveService.uploadSongZip({
 			simfileId: 'simfile-42',
@@ -331,7 +217,7 @@ describe('googleDriveService', () => {
 		});
 	});
 
-	it('releases save orchestration after native cancellation is accepted without rolling back save', async () => {
+	it('releases the upload after native cancellation is accepted', async () => {
 		googleDriveStore.setConnection({
 			connected: true,
 			folder: { id: 'folder-id', name: 'Exports' }
@@ -347,8 +233,8 @@ describe('googleDriveService', () => {
 			return true;
 		});
 
-		const pending = googleDriveService.saveAndUpload({
-			save: async () => ({ success: true, simfileId: 'existing-42' }),
+		const pending = googleDriveService.uploadSongZip({
+			simfileId: 'simfile-42',
 			workspacePath: '/Users/test/DTX',
 			songPath: '/Users/test/DTX/songs/alpha'
 		});
@@ -356,10 +242,7 @@ describe('googleDriveService', () => {
 
 		await googleDriveService.cancelUpload('f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8');
 
-		await expect(pending).resolves.toEqual({
-			simfileSave: { success: true },
-			driveUpload: { status: 'failed', errorCode: 'CANCELED' }
-		});
+		await expect(pending).resolves.toEqual({ status: 'failed', errorCode: 'CANCELED' });
 	});
 
 	it('skips the native upload when the scope goes stale during listener setup', async () => {
@@ -378,10 +261,7 @@ describe('googleDriveService', () => {
 			isCurrent: () => current
 		});
 
-		expect(outcome).toEqual({
-			simfileSave: { success: true },
-			driveUpload: { status: 'skipped' }
-		});
+		expect(outcome).toEqual({ status: 'skipped' });
 		expect(mockHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
 		// The skip is renderer-local — the native upload never ran — so NO
 		// operation may exist at all: a stale skip must not render as a
@@ -401,33 +281,6 @@ describe('googleDriveService', () => {
 		});
 
 		expect(mockHost.uploadSongZipToGoogleDrive).toHaveBeenCalledOnce();
-	});
-
-	it('saveAndUpload skips Drive when the scope goes stale after a successful save', async () => {
-		googleDriveStore.setConnection({
-			connected: true,
-			folder: { id: 'folder-id', name: 'Exports' }
-		});
-		let current = true;
-
-		const outcome = await googleDriveService.saveAndUpload({
-			save: async () => {
-				current = false;
-				return { success: true, simfileId: 'created-73' };
-			},
-			workspacePath: '/Users/test/DTX',
-			songPath: '/Users/test/DTX/songs/alpha',
-			isCurrent: () => current
-		});
-
-		expect(outcome).toEqual({
-			simfileSave: { success: true },
-			driveUpload: { status: 'skipped' }
-		});
-		expect(mockHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
-		// The pre-upload skip happens before uploadSongZip: no operation
-		// may be visible for it either.
-		expect(get(googleDriveStore).operations).toEqual({});
 	});
 
 	it('retains a partial disconnect error across refreshes until a clean disconnect or connect', async () => {

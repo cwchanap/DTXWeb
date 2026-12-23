@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import { workspaceStore, type TreeNode } from '../../stores/workspaceStore';
@@ -9,6 +9,7 @@ import { googleDriveStore } from '../../stores/googleDriveStore';
 import { linkingService } from '../../services/linkingService';
 import { workspaceService } from '../../services/workspaceService';
 import { linkageCacheService } from '../../services/linkageCacheService';
+import SnippetHost from '../../test/SnippetHost.svelte';
 
 vi.mock('@lucide/svelte');
 vi.mock('../CloudSongAutocomplete.svelte', () => ({ default: vi.fn() }));
@@ -98,11 +99,18 @@ const getLastChartDetailProps = () => {
 	const lastCall = calls[calls.length - 1];
 	return (lastCall?.[1] ?? lastCall?.[0]) as
 		| {
-				$$events?: {
-					onSave?: (event: { detail: Record<string, unknown> }) => Promise<void> | void;
-				};
+				save?: (anchor: Node) => void;
 		  }
 		| undefined;
+};
+
+// Unlinked songs save through the Save button in ChartDetail's save snippet.
+// The click starts the create; callers await the outcome they need.
+const clickUnlinkedSave = async (): Promise<void> => {
+	const save = getLastChartDetailProps()?.save;
+	const { container, unmount } = render(SnippetHost, { props: { content: save as never } });
+	await fireEvent.click(within(container).getByRole('button', { name: 'Save' }));
+	unmount();
 };
 
 const mockStatefulDeviceLinks = (): void => {
@@ -221,17 +229,9 @@ describe('DetailPane with real workspace store', () => {
 
 		await waitFor(() => {
 			expect(mockDesktopHost.parseDtxFiles).toHaveBeenCalledWith('/test/TestSong');
-			expect(getLastChartDetailProps()?.$$events?.onSave).toBeDefined();
+			expect(getLastChartDetailProps()?.save).toBeDefined();
 		});
-		const save = getLastChartDetailProps()?.$$events?.onSave?.({
-			detail: {
-				displayId: 42,
-				publishDate: '2024-01-01',
-				isPublished: false,
-				downloadUrl: '',
-				videoPreviewUrl: ''
-			}
-		});
+		const save = clickUnlinkedSave();
 
 		workspaceStore.applySongLinkIds({ '/test/TestSong': 'existing-9' }, new Map());
 		await waitFor(() => {
@@ -310,17 +310,9 @@ describe('DetailPane with real workspace store', () => {
 		render(DetailPane);
 
 		await waitFor(() => {
-			expect(getLastChartDetailProps()?.$$events?.onSave).toBeDefined();
+			expect(getLastChartDetailProps()?.save).toBeDefined();
 		});
-		const save = getLastChartDetailProps()?.$$events?.onSave?.({
-			detail: {
-				displayId: 42,
-				publishDate: '2024-01-01',
-				isPublished: false,
-				downloadUrl: '',
-				videoPreviewUrl: ''
-			}
-		});
+		const save = clickUnlinkedSave();
 		await waitFor(() => {
 			expect(mockDesktopHost.createSimfileRecord).toHaveBeenCalled();
 		});
@@ -366,17 +358,9 @@ describe('DetailPane with real workspace store', () => {
 		render(DetailPane);
 
 		await waitFor(() => {
-			expect(getLastChartDetailProps()?.$$events?.onSave).toBeDefined();
+			expect(getLastChartDetailProps()?.save).toBeDefined();
 		});
-		await getLastChartDetailProps()?.$$events?.onSave?.({
-			detail: {
-				displayId: 42,
-				publishDate: '2024-01-01',
-				isPublished: false,
-				downloadUrl: '',
-				videoPreviewUrl: ''
-			}
-		});
+		await clickUnlinkedSave();
 		const retryButton = await screen.findByRole('button', {
 			name: /Link existing song on this device/i
 		});
@@ -416,17 +400,9 @@ describe('DetailPane with real workspace store', () => {
 		render(DetailPane);
 
 		await waitFor(() => {
-			expect(getLastChartDetailProps()?.$$events?.onSave).toBeDefined();
+			expect(getLastChartDetailProps()?.save).toBeDefined();
 		});
-		const save = getLastChartDetailProps()?.$$events?.onSave?.({
-			detail: {
-				displayId: 42,
-				publishDate: '2024-01-01',
-				isPublished: false,
-				downloadUrl: '',
-				videoPreviewUrl: ''
-			}
-		});
+		const save = clickUnlinkedSave();
 		await waitFor(() => {
 			expect(mockDesktopHost.createSimfileRecord).toHaveBeenCalled();
 		});
@@ -532,17 +508,9 @@ describe('DetailPane with real workspace store', () => {
 		render(DetailPane);
 
 		await waitFor(() => {
-			expect(getLastChartDetailProps()?.$$events?.onSave).toBeDefined();
+			expect(getLastChartDetailProps()?.save).toBeDefined();
 		});
-		const save = getLastChartDetailProps()?.$$events?.onSave?.({
-			detail: {
-				displayId: 42,
-				publishDate: '2024-01-01',
-				isPublished: false,
-				downloadUrl: '',
-				videoPreviewUrl: ''
-			}
-		});
+		const save = clickUnlinkedSave();
 		await waitFor(() => {
 			expect(mockDesktopHost.createSimfileRecord).toHaveBeenCalled();
 		});
@@ -609,17 +577,9 @@ describe('DetailPane with real workspace store', () => {
 		render(DetailPane);
 
 		await waitFor(() => {
-			expect(getLastChartDetailProps()?.$$events?.onSave).toBeDefined();
+			expect(getLastChartDetailProps()?.save).toBeDefined();
 		});
-		const save = getLastChartDetailProps()?.$$events?.onSave?.({
-			detail: {
-				displayId: 42,
-				publishDate: '2024-01-01',
-				isPublished: false,
-				downloadUrl: '',
-				videoPreviewUrl: ''
-			}
-		});
+		const save = clickUnlinkedSave();
 		await waitFor(() => {
 			expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
 				'/test/TestSong',
@@ -667,17 +627,9 @@ describe('DetailPane with real workspace store', () => {
 		render(DetailPane);
 
 		await waitFor(() => {
-			expect(getLastChartDetailProps()?.$$events?.onSave).toBeDefined();
+			expect(getLastChartDetailProps()?.save).toBeDefined();
 		});
-		const save = getLastChartDetailProps()?.$$events?.onSave?.({
-			detail: {
-				displayId: 42,
-				publishDate: '2024-01-01',
-				isPublished: false,
-				downloadUrl: '',
-				videoPreviewUrl: ''
-			}
-		});
+		const save = clickUnlinkedSave();
 		await waitFor(() => {
 			expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
 				'/test/TestSong',
@@ -713,17 +665,9 @@ describe('DetailPane with real workspace store', () => {
 		render(DetailPane);
 
 		await waitFor(() => {
-			expect(getLastChartDetailProps()?.$$events?.onSave).toBeDefined();
+			expect(getLastChartDetailProps()?.save).toBeDefined();
 		});
-		const save = getLastChartDetailProps()?.$$events?.onSave?.({
-			detail: {
-				displayId: 42,
-				publishDate: '2024-01-01',
-				isPublished: false,
-				downloadUrl: '',
-				videoPreviewUrl: ''
-			}
-		});
+		const save = clickUnlinkedSave();
 		await waitFor(() => {
 			expect(mockDesktopHost.setWorkspaceSongLinkIfCurrent).toHaveBeenCalledWith(
 				'/test/TestSong',
@@ -743,51 +687,6 @@ describe('DetailPane with real workspace store', () => {
 		expect(get(workspaceStore).treeStructure).toEqual([]);
 		expect(get(workspaceStore).selectedSong).toBeNull();
 		expect(linkageCacheService.getLinkage('/test/TestSong')).toBeNull();
-	});
-
-	it('skips the draft upload when details unmounts and the user logs out during listener setup', async () => {
-		const listenerPending = deferred<() => void>();
-		const unlisten = vi.fn();
-		mockDesktopHost.onGoogleDriveUploadProgress.mockReturnValue(listenerPending.promise);
-		mockDesktopHost.createSimfileRecord.mockResolvedValue({
-			success: true,
-			simfileId: '73',
-			data: { ...makeLinkedSimFile(73), id: 73 }
-		});
-		mockDesktopHost.fetchCloudSong.mockReturnValue(new Promise(() => {}));
-		googleDriveStore.setConnection({ connected: true });
-		const song = makeNode('TestSong', '/test/TestSong');
-		workspaceStore.setPath('/test');
-		workspaceStore.setTreeStructure([song]);
-		workspaceStore.selectSong(song);
-		render(DetailPane);
-
-		await waitFor(() => {
-			expect(getLastChartDetailProps()?.$$events?.onSave).toBeDefined();
-		});
-		const save = getLastChartDetailProps()?.$$events?.onSave?.({
-			detail: {
-				displayId: 42,
-				publishDate: '2024-01-01',
-				isPublished: false,
-				downloadUrl: '',
-				videoPreviewUrl: ''
-			}
-		});
-		await waitFor(() => {
-			expect(mockDesktopHost.onGoogleDriveUploadProgress).toHaveBeenCalledOnce();
-		});
-
-		workspaceStore.closeSongDetails();
-		await tick();
-		authStore.logout();
-		googleDriveStore.reset();
-		listenerPending.resolve(unlisten);
-		await save;
-		await new Promise((resolve) => setTimeout(resolve, 0));
-
-		expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
-		expect(get(googleDriveStore).operations).toEqual({});
 	});
 
 	it('skips a manual upload when details unmounts and the user logs out during listener setup', async () => {

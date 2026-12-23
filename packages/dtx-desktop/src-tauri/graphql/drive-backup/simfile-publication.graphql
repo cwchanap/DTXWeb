@@ -1,0 +1,12 @@
+query DesktopSimfilePublication($id: ID!) {
+	simfilePublication(id: $id) {
+		status
+		errorCode
+		errorPaths
+		errorPathCount
+		publishedAt
+		archiveFileId
+		canPublish
+		isRepublish
+	}
+}

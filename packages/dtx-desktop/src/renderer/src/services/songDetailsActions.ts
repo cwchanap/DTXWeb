@@ -1,4 +1,4 @@
-import type { SongSaveOutcome } from '$lib/services/googleDriveService';
+import type { DriveUploadOutcome } from '$lib/services/googleDriveService';
 import type { DriveFolderCandidateVm, DriveLinkCandidate } from '$lib/stores/workspaceStore';
 
 export type LocalSongAction = {
@@ -68,7 +68,7 @@ export const isSelectionCurrent = (params: {
 }): boolean => params.generation === params.token && params.currentPath === params.targetPath;
 
 export const computeDriveFieldMerge = (
-	outcome: SongSaveOutcome['driveUpload']
+	outcome: DriveUploadOutcome
 ): { googleDriveFileId?: string; downloadUrl?: string } | null => {
 	if (outcome.status !== 'success') return null;
 

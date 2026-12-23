@@ -1,6 +1,7 @@
 use crate::api_contracts::{
     CreateLinkedDraftInput, CreateLinkedDraftResult, DriveBackupDiscoveryResult,
-    DriveBackupStatusInfo, DriveFolderCandidate, LinkBackupFolderResult, SimfileDriveBackupInfo,
+    DriveBackupStatusInfo, DriveFolderCandidate, DrivePublishArchive, LinkBackupFolderResult,
+    SimfileDriveBackupInfo, SimfilePublicationInfo, SimfilePublicationResult,
 };
 use crate::auth::AuthState;
 pub(crate) use crate::device_auth::api_base_url_from_values;
@@ -120,6 +121,12 @@ const UNLINK_BACKUP_FOLDER_MUTATION: &str =
 
 const CREATE_LINKED_DRAFT_MUTATION: &str =
     include_str!("../graphql/drive-backup/create-linked-draft.graphql");
+
+const PUBLISH_SIMFILE_MUTATION: &str =
+    include_str!("../graphql/drive-backup/publish-simfile.graphql");
+
+const SIMFILE_PUBLICATION_QUERY: &str =
+    include_str!("../graphql/drive-backup/simfile-publication.graphql");
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ApiResultValue {
@@ -661,11 +668,11 @@ pub async fn upload_file_to_api(
     simfile_id: &str,
     target_file_name: Option<&str>,
 ) -> Value {
-    // Enforce song-folder-within-workspace before any file access, mirroring
-    // read_preview_within_workspace. Without this, a compromised renderer could
-    // pass song_folder_path=/etc and exfiltrate arbitrary readable files to the
-    // Drumery API. Routes through the canonical containment primitive so the
-    // symlink-safe invariant lives in one tested place.
+    // Enforce song-folder-within-workspace before any file access. Without
+    // this, a compromised renderer could pass song_folder_path=/etc and
+    // exfiltrate arbitrary readable files to the Drumery API. Routes through
+    // the canonical containment primitive so the symlink-safe invariant lives
+    // in one tested place.
     let canonical_song_folder = match crate::filesystem::canonicalize_within_workspace(
         song_folder_path,
         Some(workspace_root),
@@ -1282,6 +1289,9 @@ pub(crate) async fn create_linked_draft_impl(
             "displayId": draft.display_id,
             "folderId": draft.folder_id,
             "dtxFiles": draft.levels,
+            "publishDate": draft.publish_date,
+            "downloadUrl": draft.download_url,
+            "videoPreviewUrl": draft.video_preview_url,
         }),
     )
     .await;
@@ -1339,6 +1349,162 @@ pub async fn create_linked_draft(
         .current_session_token_for_user(&expected_owner_id)
         .await?;
     create_linked_draft_impl(&base_url, &token, draft).await
+}
+
+fn drive_required_count(value: &Value, field: &str) -> Result<u32> {
+    value
+        .get(field)
+        .and_then(Value::as_u64)
+        .and_then(|count| u32::try_from(count).ok())
+        .ok_or_else(|| drive_field_error(value, field))
+}
+
+fn drive_required_string_list(value: &Value, field: &str) -> Result<Vec<String>> {
+    value
+        .get(field)
+        .and_then(Value::as_array)
+        .ok_or_else(|| drive_field_error(value, field))?
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| drive_field_error(value, field))
+        })
+        .collect()
+}
+
+fn simfile_publication_from_graphql(value: &Value) -> Result<SimfilePublicationInfo> {
+    Ok(SimfilePublicationInfo {
+        status: drive_nullable_string(value, "status")?,
+        error_code: drive_nullable_string(value, "errorCode")?,
+        error_paths: drive_required_string_list(value, "errorPaths")?,
+        error_path_count: drive_required_count(value, "errorPathCount")?,
+        published_at: drive_nullable_string(value, "publishedAt")?,
+        archive_file_id: drive_nullable_string(value, "archiveFileId")?,
+        can_publish: drive_required_bool(value, "canPublish")?,
+        is_republish: drive_required_bool(value, "isRepublish")?,
+    })
+}
+
+fn simfile_publication_failure(error: String, code: Option<String>) -> SimfilePublicationResult {
+    SimfilePublicationResult {
+        success: false,
+        data: None,
+        error: Some(error),
+        code,
+    }
+}
+
+pub(crate) async fn publish_simfile_impl(
+    base_url: &str,
+    token: &str,
+    simfile_id: &str,
+    expected_download_url: Option<String>,
+    archive: Option<DrivePublishArchive>,
+) -> Result<SimfilePublicationResult> {
+    let result = run_graphql_value(
+        base_url,
+        token,
+        PUBLISH_SIMFILE_MUTATION,
+        // The server refuses an omitted expectedDownloadUrl, so a song with no
+        // link sends an explicit null instead of leaving the key out.
+        json!({
+            "id": simfile_id,
+            "expectedDownloadUrl": expected_download_url,
+            "archive": archive,
+        }),
+    )
+    .await;
+    match result.success_data() {
+        Ok(data) => {
+            let publication = data
+                .get("publishSimfile")
+                .filter(|publication| !publication.is_null())
+                .ok_or_else(|| {
+                    DesktopError::Message("Invalid publishSimfile in API response".to_string())
+                })?;
+            Ok(SimfilePublicationResult {
+                success: true,
+                data: Some(simfile_publication_from_graphql(publication)?),
+                error: None,
+                code: None,
+            })
+        }
+        Err((error, code)) => Ok(simfile_publication_failure(error, code)),
+    }
+}
+
+#[tauri::command]
+pub async fn publish_simfile(
+    app: AppHandle,
+    simfile_id: String,
+    expected_download_url: Option<String>,
+    archive: Option<DrivePublishArchive>,
+    expected_owner_id: String,
+) -> Result<SimfilePublicationResult> {
+    let base_url = api_base_url_from_env()?;
+    // Bound to the expected owner exactly as create_linked_draft is: a
+    // switch between the renderer invoke and token acquisition refuses here.
+    let token = app
+        .state::<AuthState>()
+        .current_session_token_for_user(&expected_owner_id)
+        .await?;
+    publish_simfile_impl(
+        &base_url,
+        &token,
+        &simfile_id,
+        expected_download_url,
+        archive,
+    )
+    .await
+}
+
+pub(crate) async fn simfile_publication_impl(
+    base_url: &str,
+    token: &str,
+    simfile_id: &str,
+) -> Result<SimfilePublicationResult> {
+    let result = run_graphql_value(
+        base_url,
+        token,
+        SIMFILE_PUBLICATION_QUERY,
+        json!({ "id": simfile_id }),
+    )
+    .await;
+    match result.success_data() {
+        Ok(data) => {
+            let publication = data.get("simfilePublication").ok_or_else(|| {
+                DesktopError::Message("Missing simfilePublication in API response".to_string())
+            })?;
+            // Explicit null is the answer for a song with no publication yet.
+            let publication = if publication.is_null() {
+                None
+            } else {
+                Some(simfile_publication_from_graphql(publication)?)
+            };
+            Ok(SimfilePublicationResult {
+                success: true,
+                data: publication,
+                error: None,
+                code: None,
+            })
+        }
+        Err((error, code)) => Ok(simfile_publication_failure(error, code)),
+    }
+}
+
+#[tauri::command]
+pub async fn simfile_publication(
+    app: AppHandle,
+    simfile_id: String,
+    expected_owner_id: String,
+) -> Result<SimfilePublicationResult> {
+    let base_url = api_base_url_from_env()?;
+    let token = app
+        .state::<AuthState>()
+        .current_session_token_for_user(&expected_owner_id)
+        .await?;
+    simfile_publication_impl(&base_url, &token, &simfile_id).await
 }
 
 /// Cheap defense-in-depth validation of the upload_scores payload at the IPC

@@ -1,6 +1,6 @@
 use crate::api::{
     api_base_url_from_env, current_session_token, graphql_data_with_url, graphql_document,
-    graphql_result_with_url, run_graphql_value, upload_bytes_to_api, ApiResultValue,
+    graphql_result_with_url, run_graphql_value, ApiResultValue,
 };
 use crate::api_contracts::{
     CreateSimfileRecordInput, CreateSimfileRecordResult, FetchCloudSongResult,
@@ -9,11 +9,8 @@ use crate::api_contracts::{
 };
 use crate::auth::AuthState;
 use crate::error::{DesktopError, Result};
-use crate::workspace::WorkspaceRootState;
 use serde_json::{json, Value};
-use std::path::Path;
-use tauri::{AppHandle, Manager, State};
-use tokio::fs;
+use tauri::{AppHandle, Manager};
 
 const LIST_SIMFILES_QUERY: &str = include_str!("../graphql/simfiles/list-simfiles.graphql");
 
@@ -119,99 +116,6 @@ pub fn native_simfile_from_graphql(simfile: &Value) -> Result<NativeSimfile> {
         updated_at: required_string(simfile, "updatedAt")?,
         dtx_files,
     })
-}
-
-async fn upload_preview_if_present(
-    base_url: &str,
-    token: &str,
-    song_path: &str,
-    workspace_root: &str,
-    simfile_id: &str,
-    file_name: &str,
-    content_type: &str,
-) -> Option<String> {
-    let bytes = match read_preview_within_workspace(song_path, workspace_root, file_name).await {
-        Ok(Some(bytes)) => bytes,
-        Ok(None) => return None,
-        Err(error) => return Some(error),
-    };
-    let result = upload_bytes_to_api(
-        base_url,
-        token,
-        bytes,
-        file_name,
-        simfile_id,
-        Some(content_type),
-    )
-    .await;
-    if result.get("success").and_then(Value::as_bool) == Some(true) {
-        None
-    } else {
-        Some(
-            result
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("Unknown error")
-                .to_string(),
-        )
-    }
-}
-
-/// Reads a preview file from `song_path/file_name` only after confirming
-/// `song_path` is contained within `workspace_root`. Returns:
-/// - `Ok(Some(bytes))` when the file exists and is within the workspace,
-/// - `Ok(None)` when the file is absent (no preview to upload, not an error),
-/// - `Err(message)` when containment fails, the workspace root is missing,
-///   or reading the preview file fails.
-async fn read_preview_within_workspace(
-    song_path: &str,
-    workspace_root: &str,
-    file_name: &str,
-) -> std::result::Result<Option<Vec<u8>>, String> {
-    if workspace_root.trim().is_empty() {
-        return Err("A workspace root is required to upload previews".to_string());
-    }
-    // Verify root exists with an actionable message before routing the
-    // containment check through canonicalize_within_workspace (which would
-    // surface a generic I/O error otherwise).
-    if fs::canonicalize(workspace_root).await.is_err() {
-        return Err(format!("Workspace root not found: {workspace_root}"));
-    }
-    // Route the song-folder containment check through the canonical primitive
-    // so the symlink-safe invariant lives in one tested place.
-    let canonical_song =
-        match crate::filesystem::canonicalize_within_workspace(song_path, Some(workspace_root))
-            .await
-        {
-            Ok(path) => path,
-            Err(DesktopError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(format!("Song folder not found: {song_path}"));
-            }
-            Err(error) => return Err(error.to_string()),
-        };
-    // Canonicalize the preview file through the same primitive so a symlinked
-    // preview.jpg/mp3 cannot exfiltrate bytes from outside the workspace. A
-    // missing preview is not an error — map NotFound to Ok(None).
-    let preview_path = canonical_song.join(file_name);
-    let preview_path_str = preview_path
-        .to_str()
-        .ok_or_else(|| "Preview path is not valid UTF-8".to_string())?;
-    let canonical_preview = match crate::filesystem::canonicalize_within_workspace(
-        preview_path_str,
-        Some(workspace_root),
-    )
-    .await
-    {
-        Ok(path) => path,
-        Err(DesktopError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(None);
-        }
-        Err(error) => return Err(error.to_string()),
-    };
-    match fs::read(&canonical_preview).await {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) => Err(error.to_string()),
-    }
 }
 
 pub(crate) async fn fetch_user_simfiles_impl(
@@ -391,15 +295,15 @@ pub async fn update_simfile_record(
     update_simfile_record_impl(&base_url, &token, simfile_id, update_data).await
 }
 
+/// Metadata-only catalog create. Local song files are never read and no
+/// previews are uploaded, so this works without a trusted workspace root.
 pub(crate) async fn create_simfile_record_impl(
     base_url: &str,
     token: &str,
     simfile_data: CreateSimfileRecordInput,
-    workspace_root: &Path,
 ) -> Result<CreateSimfileRecordResult> {
     let mut input = serde_json::to_value(&simfile_data)?;
     if let Value::Object(input) = &mut input {
-        input.remove("songPath");
         if let Some(levels) = input.remove("levels") {
             input.insert("dtxFiles".to_string(), levels);
         }
@@ -419,51 +323,18 @@ pub(crate) async fn create_simfile_record_impl(
                 simfile_id: None,
                 data: None,
                 error: Some(error),
-                warnings: None,
             });
         }
     };
 
     let simfile = &data["createSimfile"];
     let simfile_id = number_id(&simfile["id"])?.to_string();
-    let mut warnings = Vec::new();
-
-    let workspace_root = workspace_root.to_string_lossy();
-    if !simfile_data.song_path.is_empty() {
-        if let Some(error) = upload_preview_if_present(
-            base_url,
-            token,
-            &simfile_data.song_path,
-            &workspace_root,
-            &simfile_id,
-            "preview.jpg",
-            "image/jpeg",
-        )
-        .await
-        {
-            warnings.push(format!("Preview image: {error}"));
-        }
-        if let Some(error) = upload_preview_if_present(
-            base_url,
-            token,
-            &simfile_data.song_path,
-            &workspace_root,
-            &simfile_id,
-            "preview.mp3",
-            "audio/mpeg",
-        )
-        .await
-        {
-            warnings.push(format!("Sound preview: {error}"));
-        }
-    }
 
     Ok(CreateSimfileRecordResult {
         success: true,
         simfile_id: Some(simfile_id),
         data: Some(native_simfile_from_graphql(simfile)?),
         error: None,
-        warnings: (!warnings.is_empty()).then_some(warnings),
     })
 }
 
@@ -471,23 +342,10 @@ pub(crate) async fn create_simfile_record_impl(
 pub async fn create_simfile_record(
     app: AppHandle,
     simfile_data: CreateSimfileRecordInput,
-    state: State<'_, WorkspaceRootState>,
 ) -> Result<CreateSimfileRecordResult> {
-    let workspace_root = state.current()?;
     let base_url = api_base_url_from_env()?;
     let token = current_session_token(&app.state::<AuthState>()).await?;
-    create_simfile_record_impl(&base_url, &token, simfile_data, &workspace_root).await
-}
-
-#[cfg(test)]
-pub(crate) async fn create_simfile_record_with_workspace_state(
-    base_url: &str,
-    token: &str,
-    simfile_data: CreateSimfileRecordInput,
-    state: &WorkspaceRootState,
-) -> Result<CreateSimfileRecordResult> {
-    let workspace_root = state.current()?;
-    create_simfile_record_impl(base_url, token, simfile_data, &workspace_root).await
+    create_simfile_record_impl(&base_url, &token, simfile_data).await
 }
 
 #[cfg(test)]

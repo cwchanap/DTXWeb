@@ -308,12 +308,10 @@ describe('desktopHost', () => {
 					artist: 'Artist',
 					bpm: 120,
 					displayId: null,
-					isPublished: false,
 					publishDate: '',
 					downloadUrl: '',
 					videoPreviewUrl: '',
-					levels: [],
-					songPath: '/songs'
+					levels: []
 				}),
 			'create_simfile_record',
 			{
@@ -322,12 +320,10 @@ describe('desktopHost', () => {
 					artist: 'Artist',
 					bpm: 120,
 					displayId: null,
-					isPublished: false,
 					publishDate: '',
 					downloadUrl: '',
 					videoPreviewUrl: '',
-					levels: [],
-					songPath: '/songs'
+					levels: []
 				}
 			}
 		);
@@ -616,7 +612,7 @@ describe('desktopHost', () => {
 					expectedOwnerId: 'user-1'
 				}
 			],
-			['open_account_drive_settings']
+			['open_account_drive_settings', { simfileId: null }]
 		]);
 		// The draft payload carries no local path and no identity/root fields:
 		// native owns workspace containment and the publisher stays untouched.
@@ -626,6 +622,89 @@ describe('desktopHost', () => {
 		expect(Object.keys(draftPayload)).not.toContain('songPath');
 		expect(Object.keys(draftPayload)).not.toContain('userId');
 		expect(Object.keys(draftPayload)).not.toContain('workspaceRoot');
+	});
+
+	it('forwards the optional publish date and links on a linked draft', async () => {
+		vi.mocked(runtime.invoke).mockResolvedValueOnce({ success: true, simfileId: '99' });
+
+		await desktopHost.createLinkedDraft(
+			{
+				title: 'Draft',
+				artist: 'Artist',
+				bpm: 140,
+				displayId: null,
+				folderId: 'song-2',
+				levels: [],
+				publishDate: '2026-12-01',
+				downloadUrl: 'https://drive.google.com/uc?id=zip-1',
+				videoPreviewUrl: 'https://www.youtube.com/watch?v=preview'
+			},
+			'user-1'
+		);
+
+		expect(runtime.invoke).toHaveBeenLastCalledWith('create_linked_draft', {
+			draft: {
+				title: 'Draft',
+				artist: 'Artist',
+				bpm: 140,
+				displayId: null,
+				folderId: 'song-2',
+				levels: [],
+				publishDate: '2026-12-01',
+				downloadUrl: 'https://drive.google.com/uc?id=zip-1',
+				videoPreviewUrl: 'https://www.youtube.com/watch?v=preview'
+			},
+			expectedOwnerId: 'user-1'
+		});
+	});
+
+	it('sends publish, publication and archive-authorization requests with explicit nulls', async () => {
+		const envelope = { success: true, data: null, error: null, code: null };
+		vi.mocked(runtime.invoke)
+			.mockResolvedValueOnce(envelope)
+			.mockResolvedValueOnce(envelope)
+			.mockResolvedValueOnce(envelope)
+			.mockResolvedValueOnce(undefined)
+			.mockResolvedValueOnce(undefined);
+
+		await desktopHost.publishSimfile({
+			simfileId: '42',
+			expectedDownloadUrl: null,
+			expectedOwnerId: 'user-1'
+		});
+		await desktopHost.publishSimfile({
+			simfileId: '42',
+			expectedDownloadUrl: 'https://drive.google.com/uc?id=zip-1',
+			archive: 'REPLACE_LINKED',
+			expectedOwnerId: 'user-1'
+		});
+		await desktopHost.simfilePublication('42', 'user-1');
+		await desktopHost.openAccountDriveSettings();
+		await desktopHost.openAccountDriveSettings('7');
+
+		expect(runtime.invoke.mock.calls).toEqual([
+			[
+				'publish_simfile',
+				{
+					simfileId: '42',
+					expectedDownloadUrl: null,
+					archive: null,
+					expectedOwnerId: 'user-1'
+				}
+			],
+			[
+				'publish_simfile',
+				{
+					simfileId: '42',
+					expectedDownloadUrl: 'https://drive.google.com/uc?id=zip-1',
+					archive: 'REPLACE_LINKED',
+					expectedOwnerId: 'user-1'
+				}
+			],
+			['simfile_publication', { simfileId: '42', expectedOwnerId: 'user-1' }],
+			['open_account_drive_settings', { simfileId: null }],
+			['open_account_drive_settings', { simfileId: '7' }]
+		]);
 	});
 
 	it('maps workspace song-link commands; writes carry expected scope for native comparison only', async () => {

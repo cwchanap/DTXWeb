@@ -992,6 +992,21 @@ async fn resolve_writable_path_never_resolves_the_final_component() {
     assert_eq!(resolved, canonical_root.join("link.dtx"));
 }
 
+#[tokio::test]
+async fn resolve_writable_path_rebuilds_a_missing_multi_level_tail_inside_the_workspace() {
+    let root = tempdir().expect("tempdir");
+    let canonical_root = std::fs::canonicalize(root.path()).expect("canonical root");
+
+    // `a/b/c` does not exist yet: the whole tail is rebuilt under the
+    // canonical root, and the containment check must see the FULL rebuilt
+    // path (`<root>/a/b/c/new.dtx`), not only the canonical ancestor.
+    let resolved = resolve_writable_path(&root.path().join("a/b/c/new.dtx"), &canonical_root)
+        .await
+        .expect("resolved");
+
+    assert_eq!(resolved, canonical_root.join("a/b/c/new.dtx"));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn write_file_refuses_a_symlink_at_the_target_even_when_it_points_inside() {

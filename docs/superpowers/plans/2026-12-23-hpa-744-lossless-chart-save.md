@@ -10,39 +10,43 @@
 
 ### 1. Shared reader and encoder (`packages/common`, `packages/dtx-web`)
 
-- [ ] Add the single chart reader on top of `decodeChartText`, and make `DTXFile` use it. Replace the test that expects Shift-JIS first.
+- [ ] Add the single chart reader on top of `decodeChartText`, and make `DTXFile` use it. It reports when damaged bytes were read tolerantly. Replace the test that expects Shift-JIS first.
 - [ ] Extend `parseDtxDirective` to return the comment, and read header and sound lines by exact command, with labels, pan and the older command names.
-- [ ] Move the Shift-JIS encoder out of `workspaceService` into common, and switch the workspace export to it.
+- [ ] Move the Shift-JIS encoder out of `workspaceService` into common with the read-back check, and switch the workspace export to it.
 - [ ] Switch web Import File and workspace import to the shared reader, and delete their own decoding.
-- [ ] Unit tests: byte order mark, UTF-8 without one, Shift-JIS and damaged bytes, plus encoding for both outputs.
+- [ ] Unit tests: byte order mark, UTF-8 without one, Shift-JIS and damaged bytes. Encoding for both outputs, and `ﾂｱ` falling back to UTF-8 with a byte order mark.
 
 ### 2. Lossless writer and sound model (`packages/common`, `packages/dtx-web`)
 
-- [ ] Keep the raw source text on `DTXFile`, and make `toDtxText` patch it by the design's patch rules. Keep the full write for charts without a source.
+- [ ] Keep the raw source text on `DTXFile`, and make `toDtxText` patch it by the design's patch rules. Keep the full write for charts without a source, and keep the source text when the chart is cloned.
+- [ ] Drop comments before reading note patterns, and check rewritten bars by reading them back.
 - [ ] Pass the current sounds to the writer from the store, for both Save and Export File.
 - [ ] Split `SoundChip` into authored name and lookup path, and rename `position` to `pan` in the model, Sound tab and playback.
-- [ ] Set the lookup path in `parseSoundChips`, and use it in the preview audio engine, `workspaceService` and the Sound tab.
+- [ ] Set the lookup path in `parseSoundChips`, and use it in the preview audio engine, `workspaceService`, `editorSession` and the Sound tab.
 - [ ] Make web Export File and MIDI to DTX write through the shared encoder.
-- [ ] Unit tests: an unedited chart comes back identical, and each kind of edit changes only its own lines. Cover comments, `DTXC_*`, repeated lines for one bar and lane, deleting the last note in a bar, BPM lane edits, untouched BGA and guitar lanes, mixed line endings, `#PATH_WAV`, labels, and volume and pan set back to the default.
-- [ ] Unit tests: a sound with capital letters in its name loads on the web preview page and in a web workspace.
+- [ ] Unit tests: an unedited chart comes back identical, and each kind of edit changes only its own lines. Cover comments, `DTXC_*`, repeated lines for one bar and lane, deleting the last note in a bar, BPM lane edits, untouched BGA and guitar lanes, mixed line endings, `#PATH_WAV`, labels, volume and pan set back to the default, a note line with a comment, and a 1/64 hit added next to a 1/13 hit. Keep the existing merged-cell case.
+- [ ] Unit tests: a sound with capital letters in its name loads on the web preview page, in a web workspace, and in the web editor for a chart in a sub-folder. It is looked up in lowercase and exported as written.
 
 ### 3. Unsaved state, save flow and editor keys (`packages/common`)
 
 - [ ] Track edits and the last saved edit in `editorSession`, with `markUnsaved()` and `hasUnsavedChanges`.
 - [ ] Replace the store write-back in `MainTab` and the in-place changes in `SoundTab` with explicit edit handlers. Report note edits from `Editor` and `NoteManager`.
-- [ ] Add `editorSession.save(target)`, including the refresh of the stored difficulty.
+- [ ] Add `editorSession.save(target)`. It saves a copy taken at the start, runs one save at a time, refuses charts with damaged bytes, and refreshes the stored difficulty.
 - [ ] Add the shared typing check and use it in `Editor`, `NoteManager` and the key bindings.
+- [ ] Give new sounds the first free number from `01` to `ZZ`.
 - [ ] Limit the sound picker to the four supported types and 10 MB.
-- [ ] Unit tests: a failed save stays unsaved, an edit during a save stays unsaved, loading a chart and playback do not mark it unsaved, and switching difficulty and back gives the saved version.
+- [ ] Unit tests: a failed save stays unsaved, a failed import restores the earlier state, loading a chart and playback do not mark it unsaved, and switching difficulty and back gives the saved version.
+- [ ] Unit test with a delayed write: make a second edit and press Save again while the first write is held. The file ends with the newest version, and the live edits are kept.
+- [ ] Unit tests for sound numbers: a chart that already uses `ZZ`, and a full chart.
 
 ### 4. Native file access (`packages/dtx-desktop/src-tauri`)
 
 - [ ] Return `.dtx` files as raw bytes.
 - [ ] Add the workspace write command with normal file permissions, and regenerate the native types.
-- [ ] Create `bas.dtx` in New Song, with a level and the right encoding.
+- [ ] Create `bas.dtx` in New Song, with a level and the same encoding rules as Save.
 - [ ] Add the window destroy permission, and swap the macOS Quit item while keeping the rest of the default menu.
 - [ ] Add a debug-only E2E command in `e2e.rs` that fires the Quit menu item, because WebDriver cannot click native menus.
-- [ ] Rust tests: writing outside the workspace is refused, unsupported types are refused, charts are replaced, existing sounds are reported and left alone, a missing `#PATH_WAV` folder is created, and folder permissions do not change. `bas.dtx` is created only when the folder has no chart, and a Japanese title in it reads back correctly.
+- [ ] Rust tests: writing outside the workspace is refused, unsupported types are refused, charts are replaced, existing sounds are reported and left alone, a missing `#PATH_WAV` folder is created, and folder permissions do not change. A chart just under the size limit that grows past it as UTF-8 is refused, and the original file survives. `bas.dtx` is created only when the folder has no chart, and a Japanese title in it reads back correctly.
 
 ### 5. Desktop Save and prompt (`packages/dtx-desktop/src/renderer`)
 
@@ -50,7 +54,7 @@
 - [ ] Add the Save button, unsaved dot and Ctrl+S or Cmd+S.
 - [ ] Add the dark theme and footer to the shared `Modal`, and use one prompt for Back, difficulty switch and window close.
 - [ ] Unit tests for the save target: free names, reuse of an identical copy after a failed save, and the `#PATH_WAV` folder.
-- [ ] Unit tests for the prompt: each choice from each of the three triggers, and the difficulty picker returning to the current chart on Cancel.
+- [ ] Unit tests for the prompt: each choice from each of the three triggers, the difficulty picker returning to the current chart on Cancel, and an edit made while saving keeping the prompt open.
 
 ### 6. End-to-end tests
 
@@ -59,7 +63,7 @@
 
 ## E2E acceptance criteria
 
-An agent runs every check. Desktop checks use the WebdriverIO suite (`bun run e2e:desktop`), web checks use Playwright (`bun run e2e`), and file checks compare bytes on disk.
+An agent runs every check. Desktop checks use the WebdriverIO suite (`bun run e2e:desktop`), web checks use Playwright (`bun run e2e`), and file checks compare bytes on disk. "Reopen" means loading from disk with a new file provider, so the editor's cache cannot hide a bad save.
 
 The desktop fixture is a Shift-JIS chart with a Japanese title, comments, `DTXC_*` settings, images, bar lengths, BPM changes, a labelled and panned sound, and a `#PATH_WAV` folder.
 
@@ -75,6 +79,7 @@ The desktop fixture is a Shift-JIS chart with a Japanese title, comments, `DTXC_
 - [ ] Make a song with New Song and a Japanese title. The library shows the title and a BASIC difficulty. Open it, add notes, save and reopen it. The notes are there.
 - [ ] Press Backspace in the Title box and in a number box with notes selected. No note is deleted.
 - [ ] With unsaved changes, try Back, difficulty switch and window close. Each shows the prompt, and Save, Don't save and Cancel each do what they say.
+- [ ] Open a chart with damaged bytes. It shows, but Save is refused with a message and the file is unchanged.
 - [ ] Delete the song folder on disk, then save. An error is shown and the orange dot stays.
 
 **macOS only**

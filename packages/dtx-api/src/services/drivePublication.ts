@@ -724,6 +724,10 @@ export const prepareAndUpload = async (
 			}
 			const problem = archiveProblem(archive, row.destinationFolderId, target.role);
 			if (problem) throw failure(problem);
+			// A reserved ID is ours only while its bytes are the ones the plan approved.
+			if (target.role === 'reserved' && archive.md5 !== observedMd5) {
+				throw failure('ARCHIVE_CONFLICT');
+			}
 		}
 
 		// Save the attempt before any write: fingerprint, the pending digest and the digest the archive held.

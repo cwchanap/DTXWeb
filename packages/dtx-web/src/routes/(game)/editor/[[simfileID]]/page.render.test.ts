@@ -1093,6 +1093,28 @@ describe('Editor Page – functions via EditorNavigation props', () => {
 		});
 	});
 
+	it('onExportFile reports a rejected export through the toast store', async () => {
+		const exportMock = vi.fn().mockRejectedValue(new Error('Cannot write measure 1 lane 11'));
+		render(EditorPage, { props: { data: defaultData } });
+		const navProps = getLastMockProps<Record<string, () => void>>(
+			vi.mocked(EditorNavigationModule)
+		);
+		// exportFile calls get() twice: currentDtxFile then editorNotes.
+		vi.mocked(get)
+			.mockReturnValueOnce({ export: exportMock } as never)
+			.mockReturnValueOnce(null);
+
+		navProps!.onExportFile();
+		vi.mocked(get).mockReturnValue(null);
+
+		await vi.waitFor(() => {
+			expect(vi.mocked(toastStore.error)).toHaveBeenCalledWith({
+				title: 'Export failed',
+				description: 'Cannot write measure 1 lane 11'
+			});
+		});
+	});
+
 	it('onNewFile prop resets through editorSession when no editor scene is dirty', () => {
 		render(EditorPage, { props: { data: defaultData } });
 		// onMount already reset once for the empty workspace; scope to the click.

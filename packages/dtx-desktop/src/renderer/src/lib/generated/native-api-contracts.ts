@@ -96,3 +96,11 @@ export type SimfilePublicationResult = { success: boolean, data: SimfilePublicat
 export type UpdateSimfileRecordInput = { title?: string, artist?: string, bpm?: number, displayId?: number | null, isPublished?: boolean, publishDate?: string, downloadUrl?: string | null, videoPreviewUrl?: string | null, };
 
 export type UpdateSimfileRecordResult = { success: boolean, data?: NativeSimfile, error?: string, };
+
+/**
+ * Result of the `write_file` command. Rejections (workspace containment,
+ * file type, size limit) reject the command promise; `alreadyExists` is its
+ * own success variant so the renderer can pick another name for a sound
+ * instead of overwriting a different file.
+ */
+export type WriteFileResult = { "kind": "written" } | { "kind": "alreadyExists" };

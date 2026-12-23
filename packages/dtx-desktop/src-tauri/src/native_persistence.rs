@@ -220,6 +220,50 @@ where
     result
 }
 
+/// Atomically replaces a file's bytes: temp file + fsync + rename, reusing
+/// only the file replacement step of `write_json_atomic`. Deliberately does
+/// NOT apply that module's user-private permissions — song-folder files must
+/// keep the normal permissions a plain write would produce.
+/// The parent directory must already exist.
+pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().ok_or_else(|| {
+        DesktopError::Message(format!(
+            "Could not resolve a parent directory for {}",
+            path.display()
+        ))
+    })?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            DesktopError::Message(format!(
+                "Could not resolve a file name for {}",
+                path.display()
+            ))
+        })?;
+    let (temp_path, mut temp_file) = create_temp_file(parent, file_name)?;
+    let write_result = (|| -> Result<()> {
+        temp_file.write_all(bytes)?;
+        temp_file.flush()?;
+        temp_file.sync_all()?;
+        // Temp files are created user-private (0600); the replacement must
+        // keep the normal file permissions a plain write produces.
+        #[cfg(unix)]
+        fs::set_permissions(
+            &temp_path,
+            std::os::unix::fs::PermissionsExt::from_mode(0o644),
+        )?;
+        Ok(())
+    })();
+    drop(temp_file);
+    let result = write_result.and_then(|()| replace_file(&temp_path, path, parent));
+
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result
+}
+
 pub(crate) fn lock_unpoisoned(lock: &'static OnceLock<Mutex<()>>) -> MutexGuard<'static, ()> {
     lock.get_or_init(|| Mutex::new(()))
         .lock()

@@ -1198,6 +1198,13 @@
 
 	const handleManualFolderLink = (): void => {
 		if (!manualFolderId) return;
+		// Save's "link that song first" message is done with once the owner does so.
+		if (manualLinkPlan.kind !== 'relink') {
+			uploadErrorsBySong = withoutMapKey(
+				uploadErrorsBySong,
+				getPrimaryOutcomeKey(song, currentWorkspacePath, currentOwnerId)
+			);
+		}
 		switch (manualLinkPlan.kind) {
 			case 'relink':
 				// Explicit relink always grants replace intent;
@@ -1331,6 +1338,8 @@
 	// owner links that record first, so Save cannot duplicate the song.
 	const handleSaveNewSong = (): void => {
 		if (!song.containsDtxFiles || song.linkedSimFile || song.linkedSimFileId) return;
+		const outcomeKey = getPrimaryOutcomeKey(song, currentWorkspacePath, currentOwnerId);
+		uploadErrorsBySong = withoutMapKey(uploadErrorsBySong, outcomeKey);
 		if (!manualFolderId) {
 			void createCatalogRecord();
 			return;
@@ -1339,14 +1348,12 @@
 			handleCreateLinkedDraftForFolder(manualFolderId);
 			return;
 		}
-		uploadErrorsBySong = new Map(uploadErrorsBySong).set(
-			getPrimaryOutcomeKey(song, currentWorkspacePath, currentOwnerId),
-			{
-				id: ++primaryOutcomeSequence,
-				message:
-					'That Drive folder already belongs to a saved song. Press “Link by folder ID/URL” first, then save your changes.'
-			}
-		);
+		// Linking refills the form from the saved record, so the edits have to be typed again.
+		uploadErrorsBySong = new Map(uploadErrorsBySong).set(outcomeKey, {
+			id: ++primaryOutcomeSequence,
+			message:
+				'That Drive folder already belongs to a saved song. Press “Link by folder ID/URL” first, then enter your changes again.'
+		});
 	};
 
 	const createCatalogRecord = async (): Promise<void> => {

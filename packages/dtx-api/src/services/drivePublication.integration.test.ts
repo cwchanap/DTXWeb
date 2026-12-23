@@ -971,6 +971,42 @@ describe('retrying a first archive and republish guards', () => {
 		});
 	});
 
+	it('a first archive whose link the owner pastes is not overwritten by CREATE_NEW', async () => {
+		const world = await makeWorld();
+		const simfileId = await seedSong();
+		const first = await startJob(world, simfileId);
+		await prepareAndUpload(world.deps, first.ref);
+		const archiveId = (await publicationOf(simfileId))!.archiveFileId!;
+		failNextBatch = true;
+		await expect(verifyAndBind(world.deps, first.ref)).rejects.toThrow('D1 unavailable');
+		await recordDrivePublicationFailure(world.env, first.ref, { code: 'INTERNAL_ERROR' });
+		// The owner pastes that ZIP's link into the still-unbound song, then edits the ZIP in Drive.
+		await setSimfileRow(simfileId, 'download_url', driveDownloadUrl(archiveId));
+		world.fixture.setBytes(archiveId, text('edited by the owner'));
+
+		const retry = await startJob(world, simfileId, {
+			expectedDownloadUrl: driveDownloadUrl(archiveId),
+			archive: 'CREATE_NEW'
+		});
+		await runJob(world, retry.ref);
+
+		expect(new TextDecoder().decode(world.fixture.entries.get(archiveId)!.bytes!)).toBe(
+			'edited by the owner'
+		);
+		const boundId = (await simfileRow(simfileId))!.google_drive_file_id!;
+		expect(boundId).not.toBe(archiveId);
+		expect(
+			archiveFiles(world.fixture)
+				.map((file) => file.id)
+				.sort()
+		).toEqual([archiveId, boundId].sort());
+		expect(await simfileRow(simfileId)).toMatchObject({
+			google_drive_file_id: boundId,
+			download_url: driveDownloadUrl(boundId),
+			is_published: 1
+		});
+	});
+
 	it('a reserved ID that holds unexpected bytes fails the job with ARCHIVE_CONFLICT and no Drive write', async () => {
 		const world = await makeWorld();
 		world.container.hooks.beforeUpload = async () => {

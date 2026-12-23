@@ -133,7 +133,7 @@ Each step has three attempts and a 30-minute limit. The first step sets one abso
 
 ### First archive, republish and adoption
 
-- **First archive:** reserve an ID with `files.generateIds`, save it on the row, then create with that ID. A later job reuses an unbound reserved ID, unless the destination changed.
+- **First archive:** reserve an ID with `files.generateIds`, save it on the row, then create with that ID. A later job reuses an unbound reserved ID, unless the destination changed or the owner's link names that file. Only `REPLACE_LINKED` may write a manually linked ZIP.
 - **Retrying a first archive:** after a timeout, a `409` or an earlier failed job, inspect that exact ID. If it is absent, create it. If it is in the expected folder and its MD5 equals `pending_md5` or `archive_md5`, it is our upload: bind it when the source is unchanged, or update the same file when the source has changed. Before `pending_md5` is replaced, a matching value is copied to `archive_md5`, so the evidence is never lost. Any other content or folder fails without writing.
 - **Republish:** update the bound `google_drive_file_id` in place, so its link is stable. Drive replaces the content only when the upload completes. The archive must be app-authorized, public and in the configured destination. If it is elsewhere, `ARCHIVE_OUTSIDE_DESTINATION` asks the owner to select its folder again or move the ZIP.
 - **Manual Drive ZIP link without a file ID:** publishing returns `ARCHIVE_CHOICE_REQUIRED`. The user chooses to replace that ZIP or create a new one. Replacing requires that exact file to be an app-authorized ZIP in the destination folder. Files are never matched by title.

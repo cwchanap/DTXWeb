@@ -274,6 +274,9 @@ describe('editorSession', () => {
 		let chips = get(store.currentSoundChip);
 		expect(chips[0]?.fileName).toBe('Kick.WAV');
 		expect(chips[0]?.path).toBe('song/kick.wav');
+		// Export writes the authored spelling, not the lowercase lookup path,
+		// while the sub-folder chart is the current chart.
+		expect(get(store.currentDtxFile)?.toDtxText()).toContain('#WAV01: Kick.WAV');
 
 		await editorSession.switchDifficulty('other-slot');
 		chips = get(store.currentSoundChip);
@@ -289,9 +292,6 @@ describe('editorSession', () => {
 		// Without a sampleDir the path stays what parseSoundChips set: the
 		// lowercase lookup key.
 		expect(chips[0]?.path).toBe('kick.wav');
-
-		// Export writes the authored spelling, not the lowercase lookup path.
-		expect(get(store.currentDtxFile)?.toDtxText()).toContain('#WAV01: Kick.WAV');
 	});
 
 	it('does not publish a failed first open, but can reopen it at a selected level', async () => {

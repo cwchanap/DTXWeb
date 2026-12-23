@@ -15,6 +15,12 @@ vi.mock('./transport', () => ({
 
 import { getPublishArchiveSimfile } from './driveBackup';
 
+/** A GraphQL failure shaped like graphql-request's ClientError. */
+const graphQlError = (code: string) =>
+	Object.assign(new Error('GraphQL request failed'), {
+		response: { errors: [{ message: code, extensions: { code } }] }
+	});
+
 beforeEach(() => {
 	requestMock.mockReset();
 });
@@ -50,5 +56,20 @@ describe('getPublishArchiveSimfile', () => {
 		requestMock.mockResolvedValue({ simfile: null, simfilePublication: null });
 
 		expect(await getPublishArchiveSimfile('7')).toBeNull();
+	});
+
+	it('returns null when the signed-in account does not own the song', async () => {
+		requestMock.mockRejectedValue(graphQlError('FORBIDDEN'));
+
+		expect(await getPublishArchiveSimfile('7')).toBeNull();
+	});
+
+	it('rethrows other failures so the page keeps its retry', async () => {
+		const graphQlFailure = graphQlError('INTERNAL_SERVER_ERROR');
+		const networkFailure = new TypeError('Failed to fetch');
+		requestMock.mockRejectedValueOnce(graphQlFailure).mockRejectedValueOnce(networkFailure);
+
+		await expect(getPublishArchiveSimfile('7')).rejects.toBe(graphQlFailure);
+		await expect(getPublishArchiveSimfile('7')).rejects.toBe(networkFailure);
 	});
 });

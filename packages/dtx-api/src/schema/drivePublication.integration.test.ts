@@ -604,6 +604,33 @@ describe('simfilePublication: archive for authorization and the stored code enum
 		expect(stranger.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
 	});
 
+	it('stops naming the archive once the song links to another URL or to none', async () => {
+		const simfileId = await insertSong({ downloadUrl: MANUAL_DRIVE_LINK });
+		await publish(ctxFor(OWNER), simfileId, {
+			expectedDownloadUrl: MANUAL_DRIVE_LINK,
+			archive: 'REPLACE_LINKED'
+		});
+		await failDrivePublication(db, simfileId, (await publicationRow(simfileId))!.jobId, {
+			errorCode: 'ARCHIVE_NOT_AUTHORIZED'
+		});
+
+		for (const downloadUrl of [DROPBOX_LINK, null]) {
+			await db
+				.prepare('UPDATE simfiles SET download_url = ? WHERE id = ?')
+				.bind(downloadUrl, simfileId)
+				.run();
+			const result = await runQuery(ctxFor(OWNER), {
+				query: archiveQuery,
+				variables: { id: String(simfileId) }
+			});
+			expect(result.errors).toBeUndefined();
+			expect(result.data?.simfilePublication).toEqual({
+				errorCode: 'ARCHIVE_NOT_AUTHORIZED',
+				archiveFileId: null
+			});
+		}
+	});
+
 	it('lists only the codes a job can store, without the ones it remaps first', async () => {
 		const result = await runQuery(ctxFor(OWNER), {
 			query: `{ __type(name: "DrivePublicationErrorCode") { enumValues { name } } }`

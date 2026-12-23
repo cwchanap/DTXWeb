@@ -65,3 +65,12 @@ pub fn read_e2e_session_nonce() -> Result<String> {
         .filter(|nonce| !nonce.is_empty())
         .ok_or_else(|| DesktopError::Message("E2E session nonce is unavailable".to_string()))
 }
+
+/// Fires the same code path as choosing the Quit menu item: a close request
+/// on the main window, which reaches the renderer's close prompt. WebDriver
+/// cannot click native menus, so debug E2E builds expose this seam instead.
+#[cfg(all(feature = "e2e", debug_assertions))]
+#[tauri::command]
+pub fn trigger_quit_menu_item(app: AppHandle) -> Result<()> {
+    crate::menu::quit_via_close_request(&app)
+}

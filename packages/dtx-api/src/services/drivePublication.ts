@@ -718,7 +718,10 @@ export const prepareAndUpload = async (
 		if (!preUpload.value.valid) throw failure('SOURCE_CHANGED');
 		if (operation === 'update' && target.kind === 'existing') {
 			const archive = preUpload.value.archive;
-			if (archive === null) throw failure('ARCHIVE_GONE');
+			// A reserved ID Drive no longer holds is a conflict: the next start reserves a new one.
+			if (archive === null) {
+				throw failure(target.role === 'reserved' ? 'ARCHIVE_CONFLICT' : 'ARCHIVE_GONE');
+			}
 			const problem = archiveProblem(archive, row.destinationFolderId, target.role);
 			if (problem) throw failure(problem);
 		}
@@ -849,7 +852,10 @@ export const verifyAndBind = async (
 		const verified = checked.value;
 		if (!verified.sourceValid) throw failure('SOURCE_CHANGED');
 		const file = verified.file;
-		if (file === null) throw failure('ARCHIVE_GONE');
+		// A reserved ID Drive no longer holds is a conflict: the next start reserves a new one.
+		if (file === null) {
+			throw failure(target.role === 'reserved' ? 'ARCHIVE_CONFLICT' : 'ARCHIVE_GONE');
+		}
 		const problem = archiveProblem(file, row.destinationFolderId, target.role);
 		if (problem) throw failure(problem);
 		if (file.md5 !== expectedMd5) throw failure('ARCHIVE_CONFLICT');

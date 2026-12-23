@@ -120,8 +120,17 @@ const putToSession = async (
 		if (response.status === 429 || response.status >= 500) {
 			return { kind: 'interrupted' };
 		}
-		// Google's guide: any other 4xx on a session means the session is gone or refused. A new
-		// session tells a real denial or ID conflict apart with its own code.
+		// A 401 or 403 is judged by its reason. failureFor reports a transient 403 (a rate limit is
+		// one) as DRIVE_UNAVAILABLE, and that is retried like a 429. Any other refusal (an access
+		// denial, a full Drive or a rejected token) would fail again on a new session, so it ends
+		// the upload here.
+		if (response.status === 401 || response.status === 403) {
+			const failure = await failureFor(response, [], 'DRIVE_NOT_FOUND');
+			if (failure.code !== 'DRIVE_UNAVAILABLE') throw failure;
+			return { kind: 'interrupted' };
+		}
+		// Google's guide: any other 4xx on a session (401 and 403 were handled above) means the
+		// session is gone. A new session tells a real denial or ID conflict apart with its own code.
 		if (response.status >= 400 && response.status < 500) {
 			return { kind: 'expired' };
 		}

@@ -211,17 +211,38 @@ describe('uploadArchive', () => {
 		expect(drive.sessionsStarted).toBe(3);
 	});
 
-	it('starts a new session when a chunk is refused with a rate limit, instead of failing the upload', async () => {
+	it('resumes the same session after a chunk is refused with a rate limit', async () => {
 		drive.faults.push('rate-limited');
 
 		await upload(createTarget('rate-limited-0001'));
 
-		expect(drive.sessionsStarted).toBe(2);
+		expect(drive.sessionsStarted).toBe(1);
+		expect(drive.statusQueries).toBeGreaterThanOrEqual(1);
 		expect(drive.files.get('rate-limited-0001')?.bytes).toEqual(ARCHIVE_BYTES);
 	});
 
+	it('ends the upload at once when a chunk is refused for a full Drive, without re-sending the archive', async () => {
+		drive.faults.push('quota-exceeded');
+
+		expect(await errorCodeOf(upload(createTarget('full-drive-id-001')))).toBe(
+			'DRIVE_STORAGE_QUOTA_EXCEEDED'
+		);
+		expect(drive.sessionsStarted).toBe(1);
+		expect(drive.requests.filter((request) => request.method === 'PUT')).toHaveLength(1);
+	});
+
+	it('ends the upload at once when a chunk is refused with 401, without re-sending the archive', async () => {
+		drive.faults.push('unauthorized');
+
+		expect(await errorCodeOf(upload(createTarget('unauthorized-chunk1')))).toBe(
+			'DRIVE_UNAUTHORIZED'
+		);
+		expect(drive.sessionsStarted).toBe(1);
+		expect(drive.requests.filter((request) => request.method === 'PUT')).toHaveLength(1);
+	});
+
 	it('reports a real denial from the new session with its own code', async () => {
-		drive.faults.push('rate-limited');
+		drive.faults.push('expire-session');
 		drive.startFaults.push('ok', { status: 403, reason: 'insufficientFilePermissions' });
 
 		expect(await errorCodeOf(upload(createTarget('denied-session-01')))).toBe(
@@ -230,12 +251,22 @@ describe('uploadArchive', () => {
 	});
 
 	it('reports a full Drive from the new session as DRIVE_STORAGE_QUOTA_EXCEEDED', async () => {
-		drive.faults.push('rate-limited');
+		drive.faults.push('expire-session');
 		drive.startFaults.push('ok', { status: 403, reason: 'storageQuotaExceeded' });
 
 		expect(await errorCodeOf(upload(createTarget('full-drive-id-001')))).toBe(
 			'DRIVE_STORAGE_QUOTA_EXCEEDED'
 		);
+	});
+
+	it('finishes with one session when the final chunk was stored but its response was lost', async () => {
+		drive.faults.push('ok', 'ok', 'store-then-unavailable');
+
+		await upload(createTarget('lost-final-id-01'));
+
+		expect(drive.sessionsStarted).toBe(1);
+		expect(drive.statusQueries).toBe(1);
+		expect(drive.files.get('lost-final-id-01')?.bytes).toEqual(ARCHIVE_BYTES);
 	});
 
 	it('stops a recovery wait at once when its signal aborts', async () => {

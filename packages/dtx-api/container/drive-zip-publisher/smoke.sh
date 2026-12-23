@@ -64,3 +64,10 @@ SMOKE_SERVER_URL="http://127.0.0.1:${server_port}" \
 	SMOKE_FIXTURE_PORT="$fixture_port" \
 	SMOKE_DRIVE_ORIGIN="$drive_origin" \
 	bun "$script_dir/smokeCheck.ts"
+
+# The checks above reach whatever listens on the port. When the server this script started has
+# already exited (another publisher holds the port, for example), they tested that other process.
+if [[ -n "$server_pid" ]] && ! kill -0 "$server_pid" 2>/dev/null; then
+	echo "smoke.sh: the server it started is no longer running; port ${server_port} may be held by another process" >&2
+	exit 1
+fi

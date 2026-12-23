@@ -109,11 +109,14 @@ interface ImportOutcome {
 
 // One save request: its caller's target plus the chart it was requested
 // for, captured at call time. A queued follow-up runs only if this chart
-// is still the active working instance when the attempt starts.
+// is still the active working instance when the attempt starts, and the
+// level list it captured tells a remount's re-apply whether this save is
+// its own chart's.
 interface SaveRequest {
 	target: ChartSaveTarget;
 	levelId: string | null;
 	dtx: DTXFile | null;
+	levels: ChartLevel[];
 }
 
 const state = writable<EditorSessionState>({
@@ -160,9 +163,14 @@ let saveQueued: {
 // in-flight save work (including a queued follow-up) to settle before it
 // applies the stored copy the save may be about to replace.
 let saveAttempt: Promise<void> | null = null;
-// A remount re-apply deferred until the in-flight save settles; further
-// remount signals while it waits are covered by the pending one.
-let reapplyDeferred = false;
+// The chart the running attempt captured: a remount re-apply defers only
+// for a save bound to its own chart, never for a foreign one.
+let saveRequest: SaveRequest | null = null;
+// Level ids with a remount re-apply deferred until that chart's own
+// in-flight save settles. A repeated remount while deferred is covered by
+// the pending one; each entry is removed when its waiter applies or drops,
+// so none can outlive the wait and swallow a later remount.
+const reapplyDeferred = new Set<string>();
 let pendingImport: PendingImport | null = null;
 // Selected for dispatch: ready:false has been published but NOTE_IMPORT has
 // not been emitted yet. A reset/disconnect (importSeq bump) or a newer
@@ -390,17 +398,23 @@ const reapplyCommittedChart = () => {
 	const chart = sessionChart;
 	const levelId = current;
 	const level = chart?.levels.find((candidate) => candidate.id === levelId);
-	if (!chart || !level?.dtx) return;
-	if (!saveRunning || !saveAttempt) {
+	if (!chart || !level?.dtx || levelId === null) return;
+	// A remount re-apply defers only when the in-flight save belongs to the
+	// chart being re-applied — the level identity and level list the save
+	// captured. A remount of a different chart applies immediately and never
+	// waits on a foreign save.
+	const saveHoldsThisChart =
+		saveRunning && saveRequest?.levelId === levelId && saveRequest.levels === chart.levels;
+	if (!saveHoldsThisChart) {
 		applyLevel(level, level.dtx, chart);
 		return;
 	}
-	// A level chart: an in-flight save may be about to replace the stored
-	// copy this re-apply would show (its written text lands in level.dtx).
-	// Wait for the save chain to settle — success or failure — before
-	// applying, so the fresh editor shows exactly what the file now holds.
-	if (reapplyDeferred) return;
-	reapplyDeferred = true;
+	// This chart's own save may be about to replace the stored copy this
+	// re-apply would show (its written text lands in level.dtx). Wait for
+	// the save chain to settle — success or failure — before applying, so
+	// the fresh editor shows exactly what the file now holds.
+	if (reapplyDeferred.has(levelId)) return;
+	reapplyDeferred.add(levelId);
 	void (async () => {
 		try {
 			while (saveRunning && saveAttempt) {
@@ -411,7 +425,9 @@ const reapplyCommittedChart = () => {
 				}
 			}
 			// A load, reset, newer chart or disconnect took over while waiting:
-			// its own import fills the fresh scene instead.
+			// its own import fills the fresh scene instead. The deferred
+			// re-apply belongs to this chart only — a chart change drops it
+			// without side effects (the switch already applied the new chart).
 			if (
 				loading ||
 				sessionChart !== chart ||
@@ -428,7 +444,7 @@ const reapplyCommittedChart = () => {
 			if (!appliedDtx) return;
 			applyLevel(level, appliedDtx, chart);
 		} finally {
-			reapplyDeferred = false;
+			reapplyDeferred.delete(levelId);
 		}
 	})();
 };
@@ -881,13 +897,19 @@ const runAttempt = (request: SaveRequest): Promise<void> => {
 		}
 	})();
 	saveAttempt = attempt;
+	saveRequest = request;
 	return attempt;
 };
 
 const save = (target: ChartSaveTarget): Promise<void> => {
 	// The request binds to the chart open right now, so a queued follow-up
 	// can never write a different chart through this target.
-	const request: SaveRequest = { target, levelId: current, dtx: get(store.currentDtxFile) };
+	const request: SaveRequest = {
+		target,
+		levelId: current,
+		dtx: get(store.currentDtxFile),
+		levels
+	};
 	if (saveRunning) {
 		// Only one follow-up is ever queued: later presses while one waits
 		// share it, and it snapshots at its own start, so it still writes the

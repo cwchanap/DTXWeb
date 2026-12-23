@@ -1988,6 +1988,15 @@ describe('editorSession', () => {
 
 		// Connects and stands in for the Editor scene's NOTE_IMPORT listener so
 		// imports reach the stores like the real scene's handleNoteImport does.
+		// A save held past the test's end proves a remount is not blocked by
+		// it; the hold is released and drained here so the module's save chain
+		// never leaks into the next test.
+		let releaseHeldWrite: (() => Promise<void>) | null = null;
+		afterEach(async () => {
+			if (releaseHeldWrite) await releaseHeldWrite();
+			releaseHeldWrite = null;
+		});
+
 		const openChart = async (id: string, extra: string[] = []): Promise<ChartLevel> => {
 			disconnect = editorSession.connect();
 			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
@@ -2428,6 +2437,134 @@ describe('editorSession', () => {
 			expect(get(store.currentDtxFile)).not.toBe(draft);
 			expect(get(store.currentDtxFile)?.title).toBe('One');
 			expect(state().hasUnsavedChanges).toBe(false);
+		});
+
+		it('a remount of a different chart during a held save applies immediately and is not dropped', async () => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			const { level: one } = await parsedLevel('one', chartText('One'), 'ONE');
+			const { level: two } = await parsedLevel('two', chartText('Two'), 'TWO');
+			await editorSession.open({ levels: [one, two] });
+			EventBus.emit(EventType.EDITOR_LOADED);
+			get(store.currentDtxFile)!.title = 'Edited One';
+			editorSession.markUnsaved();
+
+			const draft = get(store.currentDtxFile)!;
+			const heldWrite = deferred();
+			const target = makeTarget({
+				writeChart: vi.fn(async (_fileName: string, text: string) => {
+					expect(text).toContain('#TITLE: Edited One');
+					await heldWrite.promise;
+				})
+			});
+			const saving = editorSession.save(target);
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await saving;
+			};
+
+			// Remount of the chart being saved: the re-apply defers, the fresh
+			// scene stays empty while the save holds the newer version back.
+			EventBus.emit(EventType.EDITOR_LOADED, {});
+			expect(get(store.currentDtxFile)).toBe(draft);
+
+			// Switch to the other chart and remount IT while the first chart's
+			// save is still held: this remount belongs to a chart the save does
+			// not cover, so it applies immediately — it must not be swallowed by
+			// the pending deferral for the other chart.
+			await editorSession.switchDifficulty('two');
+			const twoDraft = get(store.currentDtxFile)!;
+			EventBus.emit(EventType.EDITOR_LOADED, {});
+			const applied = get(store.currentDtxFile)!;
+			expect(applied).not.toBe(twoDraft);
+			expect(applied.title).toBe('Two');
+			expect(get(store.currentDifficulty)).toBe('TWO');
+
+			heldWrite.resolve();
+			await saving;
+
+			// The settle refreshed only the first chart's stored copy and
+			// touched nothing live.
+			expect(one.dtx?.title).toBe('Edited One');
+			expect(two.dtx?.title).toBe('Two');
+			expect(get(store.currentDtxFile)).toBe(applied);
+			expect(state().hasUnsavedChanges).toBe(false);
+		});
+
+		it('repeated remounts while deferred produce exactly one re-apply with the written text', async () => {
+			await openChart('bas');
+			get(store.currentDtxFile)!.title = 'Edited';
+			editorSession.markUnsaved();
+
+			const draft = get(store.currentDtxFile)!;
+			const heldWrite = deferred();
+			const target = makeTarget({
+				writeChart: vi.fn(async (_fileName: string, text: string) => {
+					expect(text).toContain('#TITLE: Edited');
+					await heldWrite.promise;
+				})
+			});
+			const saving = editorSession.save(target);
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await saving;
+			};
+
+			// Every remount while deferred keeps its need: the pending waiter
+			// covers them, so exactly one re-apply runs after settle.
+			const imports = vi.fn();
+			EventBus.on(EventType.NOTE_IMPORT, imports);
+			EventBus.emit(EventType.EDITOR_LOADED, {});
+			EventBus.emit(EventType.EDITOR_LOADED, {});
+			expect(get(store.currentDtxFile)).toBe(draft);
+
+			heldWrite.resolve();
+			await saving;
+
+			expect(imports).toHaveBeenCalledTimes(1);
+			const applied = get(store.currentDtxFile)!;
+			expect(applied).not.toBe(draft);
+			expect(applied.title).toBe('Edited');
+			expect(applied.sourceText).toBe(vi.mocked(target.writeChart).mock.calls[0][1]);
+			expect(state().hasUnsavedChanges).toBe(false);
+		});
+
+		it('a remount of a different chart never waits on a foreign save', async () => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			const { level: one } = await parsedLevel('one', chartText('One'), 'ONE');
+			const { level: two } = await parsedLevel('two', chartText('Two'), 'TWO');
+			await editorSession.open({ levels: [one, two] });
+			EventBus.emit(EventType.EDITOR_LOADED);
+			get(store.currentDtxFile)!.title = 'Edited One';
+			editorSession.markUnsaved();
+
+			const heldWrite = deferred();
+			const target = makeTarget({
+				writeChart: vi.fn(async () => {
+					await heldWrite.promise;
+				})
+			});
+			const saving = editorSession.save(target);
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await saving;
+			};
+
+			await editorSession.switchDifficulty('two');
+			// The scene acknowledges the switch's import before the fresh
+			// instance arrives, like the real lifecycle does.
+			EventBus.emit(EventType.EDITOR_LOADED);
+			const twoDraft = get(store.currentDtxFile)!;
+
+			// The first chart's write is held from here on: the remount of the
+			// now-active chart must complete without it — synchronously, from
+			// this chart's own stored copy.
+			EventBus.emit(EventType.EDITOR_LOADED, {});
+			expect(get(store.currentDtxFile)).not.toBe(twoDraft);
+			expect(get(store.currentDtxFile)?.title).toBe('Two');
+			expect(get(store.currentDifficulty)).toBe('TWO');
+			expect(vi.mocked(target.writeChart)).toHaveBeenCalledTimes(1);
 		});
 
 		it('a queued save runs with its own target and chart', async () => {

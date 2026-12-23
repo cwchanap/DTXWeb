@@ -81,6 +81,8 @@
 	let authorizeSimfileId = $state<string | null>(null);
 	let archiveSong = $state<PublishArchiveSimfile | null>(null);
 	let archiveSongMissing = $state(false);
+	let isLoadingArchiveSong = $state(false);
+	let archiveSongLoadFailed = $state(false);
 	let isChoosingFile = $state(false);
 	let backupRootInput = $state('');
 	let error = $state('');
@@ -245,7 +247,8 @@
 	const handleSaveBackupRoot = async (): Promise<void> => {
 		const accountId = rootAccountId;
 		const folderIdOrUrl = backupRootInput.trim();
-		if (!accountId || !folderIdOrUrl || isSavingRoot || isChoosingFolder) return;
+		if (!accountId || !folderIdOrUrl || isSavingRoot || isChoosingFolder || isChoosingFile)
+			return;
 		isSavingRoot = true;
 		error = '';
 		message = '';
@@ -282,7 +285,14 @@
 
 	const handleChoosePublishFolder = async (): Promise<void> => {
 		const accountId = rootAccountId;
-		if (!accountId || !pickerApiKey || !cloudProjectNumber || isChoosingFolder || isSavingRoot)
+		if (
+			!accountId ||
+			!pickerApiKey ||
+			!cloudProjectNumber ||
+			isChoosingFolder ||
+			isSavingRoot ||
+			isChoosingFile
+		)
 			return;
 		isChoosingFolder = true;
 		error = '';
@@ -328,20 +338,37 @@
 	};
 
 	const loadArchiveSong = async (simfileId: string): Promise<void> => {
+		isLoadingArchiveSong = true;
+		archiveSongLoadFailed = false;
 		try {
 			archiveSong = await getPublishArchiveSimfile(simfileId);
 			archiveSongMissing = archiveSong === null;
 		} catch {
 			archiveSong = null;
-			archiveSongMissing = true;
+			archiveSongLoadFailed = true;
+		} finally {
+			isLoadingArchiveSong = false;
 		}
+	};
+
+	const handleRetryArchiveSong = (): void => {
+		if (authorizeSimfileId) void loadArchiveSong(authorizeSimfileId);
 	};
 
 	// Picker shows only the one bound ZIP, so the app is granted that file and no other.
 	const handleAuthorizeArchive = async (): Promise<void> => {
 		const accountId = rootAccountId;
 		const fileId = archiveSong?.archiveFileId;
-		if (!accountId || !fileId || !pickerApiKey || !cloudProjectNumber || isChoosingFile) return;
+		if (
+			!accountId ||
+			!fileId ||
+			!pickerApiKey ||
+			!cloudProjectNumber ||
+			isChoosingFile ||
+			isChoosingFolder ||
+			isSavingRoot
+		)
+			return;
 		isChoosingFile = true;
 		error = '';
 		message = '';
@@ -358,7 +385,10 @@
 				error = 'Choose the ZIP named on this page.';
 				return;
 			}
-			message = 'ZIP authorized. Publish the song again from the desktop app.';
+			message =
+				statusInfo?.publishStatus === DrivePublishStatus.Ready
+					? 'ZIP authorized. Publish the song again from the desktop app.'
+					: 'ZIP authorized. Choose a publish folder, then publish the song again from the desktop app.';
 		} catch {
 			if (rootAccountId !== accountId) return;
 			error = 'Google Drive file selection could not be opened. Please try again.';
@@ -693,6 +723,7 @@
 										type="submit"
 										disabled={isSavingRoot ||
 											isChoosingFolder ||
+											isChoosingFile ||
 											backupRootInput.trim().length === 0}
 										class="connect-google-btn"
 									>
@@ -784,7 +815,7 @@
 							<button
 								type="button"
 								onclick={handleChoosePublishFolder}
-								disabled={isChoosingFolder || isSavingRoot}
+								disabled={isChoosingFolder || isSavingRoot || isChoosingFile}
 								class="connect-google-btn"
 							>
 								{statusInfo.publishStatus === DrivePublishStatus.Ready
@@ -799,7 +830,20 @@
 						{#if authorizeSimfileId}
 							<div class="mt-4 border-t border-slate-700 pt-4">
 								<h3 class="mb-2 font-semibold">Authorize a song's ZIP</h3>
-								{#if archiveSongMissing}
+								{#if isLoadingArchiveSong}
+									<p class="text-sm text-slate-300">Loading song…</p>
+								{:else if archiveSongLoadFailed}
+									<p class="mb-3 text-sm text-amber-300">
+										Could not load this song. Please try again.
+									</p>
+									<button
+										type="button"
+										onclick={handleRetryArchiveSong}
+										class="connect-google-btn"
+									>
+										Try again
+									</button>
+								{:else if archiveSongMissing}
 									<p class="text-sm text-amber-300">
 										This song was not found in your account.
 									</p>
@@ -813,7 +857,9 @@
 										<button
 											type="button"
 											onclick={handleAuthorizeArchive}
-											disabled={isChoosingFile}
+											disabled={isChoosingFile ||
+												isChoosingFolder ||
+												isSavingRoot}
 											class="connect-google-btn"
 										>
 											Choose ZIP

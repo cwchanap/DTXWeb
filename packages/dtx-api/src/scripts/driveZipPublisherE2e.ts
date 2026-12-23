@@ -23,6 +23,7 @@
  */
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import {
+	closeSync,
 	cpSync,
 	existsSync,
 	mkdirSync,
@@ -398,10 +399,9 @@ const prepareImageDirectory = (runDir: string): string => {
 };
 
 const deriveConfig = (runDir: string, dockerfile: string): string => {
-	const source = JSON.parse(readFileSync(join(API_ROOT, 'wrangler.jsonc'), 'utf8')) as Record<
-		string,
-		unknown
-	>;
+	// Bun reads JSONC through require(), so comments and trailing commas in wrangler.jsonc parse.
+	// eslint-disable-next-line @typescript-eslint/no-require-imports
+	const source = require(join(API_ROOT, 'wrangler.jsonc')) as Record<string, unknown>;
 	const derived = deriveE2eWranglerConfig(source, {
 		apiRoot: API_ROOT,
 		driveOrigin: DRIVE_ORIGIN
@@ -985,7 +985,10 @@ const scenarios = async (world: World): Promise<Outcome[]> => {
 			async (checks) => {
 				const song = songs.busy;
 				const zipsBefore = destinationZips(world).length;
-				await publish(song.id, (await simfile(song.id)).downloadUrl);
+				// Both publishes send the link read before the first one. A first job that finishes
+				// first changes the stored link, so the second publish is refused (TARGET_CHANGED).
+				const expectedDownloadUrl = (await simfile(song.id)).downloadUrl;
+				await publish(song.id, expectedDownloadUrl);
 				const midway = await publication(song.id);
 				if (!midway.status || TERMINAL.has(midway.status)) {
 					throw new Inconclusive(
@@ -994,12 +997,20 @@ const scenarios = async (world: World): Promise<Outcome[]> => {
 				}
 				let refusal: { code: string | null; message: string } | null = null;
 				try {
-					await publish(song.id, (await simfile(song.id)).downloadUrl);
+					await publish(song.id, expectedDownloadUrl);
 				} catch (error) {
 					refusal =
 						error instanceof GraphqlError
 							? { code: error.code, message: error.message }
 							: null;
+				}
+				if (refusal?.code !== 'CONFLICT') {
+					const current = await publication(song.id);
+					if (current.status && TERMINAL.has(current.status)) {
+						throw new Inconclusive(
+							`the first job settled (${current.status}) before the second publish`
+						);
+					}
 				}
 				checks.push(
 					check(
@@ -1316,6 +1327,7 @@ const main = async (): Promise<number> => {
 	let fixtureServer: Server | undefined;
 	let wrangler: ChildProcess | undefined;
 	let outcomes: Outcome[] = [];
+	let readDb: Database | undefined;
 
 	try {
 		const fixture = createDriveProtocolFixture({ accessToken: ACCESS_TOKEN });
@@ -1413,12 +1425,14 @@ const main = async (): Promise<number> => {
 				}
 			}
 		);
+		closeSync(logFd);
 		await waitForHealthz(wrangler, logPath);
 		ownerCookie = await signInAs(OWNER_EMAIL, OWNER_PASSWORD);
 
+		readDb = openD1(statePath);
 		const world: World = {
 			fixture,
-			db: openD1(statePath),
+			db: readDb,
 			songs: {
 				nested: { id: '9001', fixture: nested },
 				republish: { id: '9002', fixture: republish },
@@ -1455,6 +1469,7 @@ const main = async (): Promise<number> => {
 		console.error(`run directory: ${runDir}`);
 		return 1;
 	} finally {
+		readDb?.close();
 		if (wrangler) await stopProcessGroup(wrangler);
 		fixtureServer?.close();
 		const created = (await dockerContainers()).filter(

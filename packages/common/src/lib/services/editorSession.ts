@@ -117,8 +117,9 @@ interface SaveRequest {
 	levelId: string | null;
 	dtx: DTXFile | null;
 	levels: ChartLevel[];
-	// Assigned when this request's attempt starts; settles with that
-	// attempt's own outcome, success or failure.
+	// Assigned before this request's attempt starts, and resolved from that
+	// attempt's finally — slightly before the attempt promise itself
+	// settles. It marks the attempt's settlement, success or failure.
 	settled?: Promise<void>;
 }
 
@@ -169,8 +170,8 @@ let saveQueued: {
 } | null = null;
 // The running attempt's request: a remount re-apply defers only for a
 // save bound to its own chart — the level id and level list it captured —
-// and waits on that request's own settled promise, never on a follow-up
-// queued behind it.
+// and waits on that request's settled promise, then on any same-chart
+// follow-up that started behind it, never on a foreign chart's request.
 let saveRequest: SaveRequest | null = null;
 let pendingImport: PendingImport | null = null;
 // Selected for dispatch: ready:false has been published but NOTE_IMPORT has
@@ -386,6 +387,9 @@ const queueImport = (imp: PendingImport) => {
 // a remount rebuilt the scene from the committed file.
 const reapplyCommittedChart = () => {
 	if (sessionChart !== null && sessionChart.levels.length === 0) {
+		// The blank re-apply is an apply: it supersedes remount re-apply
+		// waiters captured before it, like any other apply.
+		applySeq++;
 		store.currentDtxFile.set(sessionChart.blank?.dtx?.clone() ?? null);
 		store.currentDifficulty.set(sessionChart.blank?.difficulty ?? null);
 		store.currentSoundChip.set([]);
@@ -405,23 +409,34 @@ const reapplyCommittedChart = () => {
 	// captured. A remount of a different chart applies immediately and never
 	// waits on a foreign save.
 	const request = saveRunning ? saveRequest : null;
-	const settled = request?.settled;
-	if (!request || request.levelId !== levelId || request.levels !== chart.levels || !settled) {
+	if (!request || request.levelId !== levelId || request.levels !== chart.levels) {
 		applyLevel(level, level.dtx, chart);
 		return;
 	}
 	// This chart's own save may be about to replace the stored copy this
-	// re-apply would show (its written text lands in level.dtx). Wait for
-	// THAT request to settle — success or failure — before applying, so the
-	// fresh editor shows exactly what the file now holds. A follow-up queued
-	// behind it is not waited on: it snapshots the re-applied content at its
-	// own start, which is the newest state after a remount.
+	// re-apply would show (its written text lands in level.dtx). Wait on
+	// THIS chart's whole save chain — the running request, then any
+	// same-chart follow-up that started behind it, success or failure — so
+	// what is applied is exactly what the file ends up holding: an edit
+	// made during the window that the user also saved is on disk and
+	// therefore shown; an unsaved one follows the remount semantic. A
+	// request of another chart is never awaited.
 	const seq = applySeq;
 	void (async () => {
-		try {
-			await settled;
-		} catch {
-			// A failed save still leaves the stored copy to re-apply.
+		let pending: SaveRequest | null = request;
+		while (pending) {
+			try {
+				await pending.settled;
+			} catch {
+				// A failed save still leaves the stored copy to re-apply.
+			}
+			// A same-chart follow-up that started meanwhile is part of this
+			// chart's chain and is waited on too. The request just awaited is
+			// gone from saveRequest at this point — its handoff replaced it or
+			// the chain ended — so this never re-awaits a settled request.
+			const next = saveRunning ? saveRequest : null;
+			pending =
+				next && next.levelId === levelId && next.levels === chart.levels ? next : null;
 		}
 		// A later apply — a load, a reset, the fresh scene's own re-apply,
 		// a disconnect — superseded this waiter: drop it silently, there is
@@ -880,6 +895,16 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 // it starts, and a queued follow-up — which carries its own target and
 // chart — starts right after it, whether it passed or failed.
 const runAttempt = (request: SaveRequest): Promise<void> => {
+	// The request and its settled promise are published BEFORE the attempt
+	// starts: a remount triggered synchronously from inside the target (for
+	// example from copyAddedSounds) already sees the running request and
+	// waits on it instead of applying the pre-save stored copy.
+	let settle!: () => void;
+	const settled = new Promise<void>((resolve) => {
+		settle = resolve;
+	});
+	request.settled = settled;
+	saveRequest = request;
 	const attempt = (async () => {
 		try {
 			// The chart this request captured must still be the active
@@ -899,10 +924,13 @@ const runAttempt = (request: SaveRequest): Promise<void> => {
 			} else {
 				saveRunning = false;
 			}
+			// Resolving `settled` here — while this body is still running, so
+			// before the attempt promise settles — queues a waiter's
+			// continuation ahead of every caller awaiting this attempt, and a
+			// remount re-apply therefore lands before the caller resumes.
+			settle();
 		}
 	})();
-	request.settled = attempt;
-	saveRequest = request;
 	return attempt;
 };
 

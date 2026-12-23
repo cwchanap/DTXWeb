@@ -425,7 +425,10 @@ const applyLevel = (
 	});
 	if (level.sampleDir) {
 		for (const chip of chips) {
-			chip.path = `${level.sampleDir}/${chip.fileName}`;
+			// parseSoundChips set the lookup path (bare lowercase name on the
+			// web, contained #PATH_WAV folder with localPaths); the chart's
+			// sub-folder goes in front of it — never rebuilt from fileName.
+			if (chip.path) chip.path = `${level.sampleDir}/${chip.path}`;
 		}
 	}
 	// A queued import has not reached the scene, so its optimistic stores are

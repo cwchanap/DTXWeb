@@ -44,7 +44,8 @@ const deriveChartDir = (chartFileUrl: string): string => {
 
 interface ScheduledEvent {
 	timeSec: number;
-	fileName: string;
+	/** The chip's lookup path — what the sample is fetched and keyed by. */
+	path: string;
 	gain: number;
 	pan: number;
 	/**
@@ -160,12 +161,13 @@ export class PreviewAudioEngine {
 				for (const note of measureNote.notes) {
 					if (note.noteID === '00') continue;
 					const chip = chipById.get(parseInt(note.noteID, 36));
-					if (!chip || !chip.fileName) continue;
+					// Lookups go through the chip's path, never its authored name.
+					if (!chip || !chip.path) continue;
 					this.events.push({
 						timeSec: params.timing.positionToTime(measureNote.measure, note.position),
-						fileName: chip.fileName,
+						path: chip.path,
 						gain: (chip.volume ?? 100) / 100,
-						pan: Math.max(-1, Math.min(1, (chip.position ?? 0) / 100)),
+						pan: Math.max(-1, Math.min(1, (chip.pan ?? 0) / 100)),
 						isBgm: laneId === '01'
 					});
 				}
@@ -174,18 +176,18 @@ export class PreviewAudioEngine {
 		this.events.sort((a, b) => a.timeSec - b.timeSec);
 
 		const failedFiles: string[] = [];
-		const uniqueNames = [...new Set(this.events.map((e) => e.fileName))];
+		const uniqueNames = [...new Set(this.events.map((e) => e.path))];
 		const sampleBaseUrl = params.chartFileUrl
 			? deriveChartDir(params.chartFileUrl)
 			: `${params.bucketUrl}/${params.simfileID}`;
 
-		const fetchOne = async (fileName: string): Promise<void> => {
+		const fetchOne = async (path: string): Promise<void> => {
 			try {
-				// The buffer stays keyed by the original `fileName` so playback
-				// lookups (this.buffers.get(event.fileName)) still match.
-				const normalized = normalizeAudioReference(fileName);
+				// The buffer stays keyed by the lookup path so playback lookups
+				// (this.buffers.get(event.path)) still match.
+				const normalized = normalizeAudioReference(path);
 				if (normalized === null) {
-					failedFiles.push(fileName);
+					failedFiles.push(path);
 					return;
 				}
 				// Encode each path segment to match the API's R2 URL construction
@@ -199,10 +201,10 @@ export class PreviewAudioEngine {
 				const res = await doFetch(url);
 				if (!res.ok) throw new Error(`HTTP ${res.status}`);
 				const data = await res.arrayBuffer();
-				const buffer = await this.decode(fileName, data);
-				this.buffers.set(fileName, buffer);
+				const buffer = await this.decode(path, data);
+				this.buffers.set(path, buffer);
 			} catch {
-				failedFiles.push(fileName);
+				failedFiles.push(path);
 			}
 		};
 
@@ -223,14 +225,14 @@ export class PreviewAudioEngine {
 		return { loaded: this.buffers.size, failedFiles };
 	}
 
-	private async decode(fileName: string, data: ArrayBuffer): Promise<AudioBuffer> {
+	private async decode(path: string, data: ArrayBuffer): Promise<AudioBuffer> {
 		// ctx is created in load() and nulled in dispose(). decode() is only ever
 		// called mid-load, so ctx should always exist — but fail explicitly rather
 		// than crash inside decodeAudioData with a cryptic null-deref if the engine
 		// was disposed concurrently.
 		if (!this.ctx) throw new Error('PreviewAudioEngine.decode called after dispose');
 		const ctx = this.ctx;
-		if (fileName.toLowerCase().endsWith('.xa')) {
+		if (path.toLowerCase().endsWith('.xa')) {
 			return ctx.decodeAudioData(data);
 		}
 		// Native (non-XA) decode. A production XAAudioContext's decodeAudioData is
@@ -261,7 +263,7 @@ export class PreviewAudioEngine {
 			this.events[this.nextEventIdx].timeSec < this.startOffset
 		) {
 			const event = this.events[this.nextEventIdx];
-			const buffer = this.buffers.get(event.fileName);
+			const buffer = this.buffers.get(event.path);
 			if (buffer && event.timeSec + buffer.duration > this.startOffset) {
 				this.startSource(event, this.ctx.currentTime, this.startOffset - event.timeSec);
 			}
@@ -312,7 +314,7 @@ export class PreviewAudioEngine {
 
 	private startSource(event: ScheduledEvent, when: number, bufferOffset: number): void {
 		if (!this.ctx) return;
-		const buffer = this.buffers.get(event.fileName);
+		const buffer = this.buffers.get(event.path);
 		if (!buffer) return;
 		const source = this.ctx.createBufferSource();
 		source.buffer = buffer;

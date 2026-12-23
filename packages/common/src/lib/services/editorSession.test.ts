@@ -258,7 +258,9 @@ describe('editorSession', () => {
 
 	it('prefixes chip.path with sampleDir while fileName stays authored', async () => {
 		disconnect = editorSession.connect();
-		const text = chartText('Song', ['#WAV01: kick.wav']);
+		// Capital letters in the chart: the authored name keeps them, the
+		// lookup path is lowercase.
+		const text = chartText('Song', ['#WAV01: Kick.WAV']);
 		const { level: song } = await parsedLevel('song-slot', text);
 		song.sampleDir = 'song';
 		const { level: other } = await parsedLevel('other-slot', text);
@@ -270,7 +272,7 @@ describe('editorSession', () => {
 		await editorSession.open({ levels: [song, other, emptySegment, plain] });
 
 		let chips = get(store.currentSoundChip);
-		expect(chips[0]?.fileName).toBe('kick.wav');
+		expect(chips[0]?.fileName).toBe('Kick.WAV');
 		expect(chips[0]?.path).toBe('song/kick.wav');
 
 		await editorSession.switchDifficulty('other-slot');
@@ -283,8 +285,10 @@ describe('editorSession', () => {
 
 		await editorSession.switchDifficulty('plain-slot');
 		chips = get(store.currentSoundChip);
-		expect(chips[0]?.fileName).toBe('kick.wav');
-		expect(chips[0]?.path).toBeUndefined();
+		expect(chips[0]?.fileName).toBe('Kick.WAV');
+		// Without a sampleDir the path stays what parseSoundChips set: the
+		// lowercase lookup key.
+		expect(chips[0]?.path).toBe('kick.wav');
 	});
 
 	it('does not publish a failed first open, but can reopen it at a selected level', async () => {
@@ -354,7 +358,10 @@ describe('editorSession', () => {
 		await editorSession.open({ levels: [level], localSamplePaths: true });
 
 		const chips = get(store.currentSoundChip);
-		expect(chips[0]?.fileName).toBe('samples/kick.wav');
+		// The authored name keeps its spelling; the lookup path carries the
+		// contained #PATH_WAV folder.
+		expect(chips[0]?.fileName).toBe('kick.wav');
+		expect(chips[0]?.path).toBe('samples/kick.wav');
 	});
 
 	it('switchDifficulty emits STOP_PREVIEW and clears isPreviewing', async () => {

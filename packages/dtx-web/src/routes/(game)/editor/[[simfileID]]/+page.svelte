@@ -102,7 +102,11 @@
 	function exportFile() {
 		const dtxFile = get(store.currentDtxFile);
 		const notes = get(store.editorNotes);
+		// The store's chips are authoritative: sounds added in the Sound tab
+		// exist only here, never on the parsed file.
+		const sounds = get(store.currentSoundChip);
 		dtxFile?.export(notes, {
+			sounds,
 			onWarning: (message) =>
 				toastStore.warning({ title: 'Export warning', description: message })
 		});

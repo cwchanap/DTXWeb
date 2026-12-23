@@ -1,11 +1,12 @@
 import { LaneMeasureNote } from './note';
-import { readChartText } from './encoding-utils';
+import { readChartText, encodeChartText } from './encoding-utils';
 import { containedPathWavDirectory, parseDtxDirective, parseDtxPathWav } from './dtxReferences';
+import { patchChartText } from './dtxWriter';
 
 /**
- * Optional controls for {@link DTXFile.toDtxText}. Editor save omits them so
- * values are recovered from the parsed file lines; MIDI import supplies them
- * explicitly on a fresh DTXFile.
+ * Optional controls for {@link DTXFile.toDtxText}. Editor save omits the
+ * chart-derived ones so values are recovered from the source lines; MIDI
+ * import supplies them explicitly on a fresh DTXFile.
  */
 export interface DtxExportControls {
 	/** Extended `#BPMxx` definitions keyed by two-char ID — same shape as parseBPMChanges(). */
@@ -14,32 +15,38 @@ export interface DtxExportControls {
 	measureLengths?: Map<number, number>;
 	/** Receives nonfatal serialization warnings (e.g. merged note cells). Defaults to console.warn. */
 	onWarning?: (message: string) => void;
+	/** The current sounds, passed from the editor store so sounds added or
+	 * edited in the Sound tab are written; falls back to the parsed chips. */
+	sounds?: SoundChip[];
 }
 
 export class SoundChip {
 	label: string;
 	id: number;
 	volume: number;
-	position: number;
+	/** Stereo placement in the written `#PAN` line, -100 (left) to 100 (right). */
+	pan: number;
+	/** The authored name with its original spelling — what the writer emits. */
 	fileName: string;
-	/** Provider lookup path set by editorSession (e.g. the simfile's sample
-	 * folder); fileName stays the authored name that export writes. */
-	path?: string;
+	/** Lookup path set by parseSoundChips: the lowercase key on the web, or
+	 * the contained `#PATH_WAV` folder plus authored name with localPaths
+	 * (desktop). Every file lookup uses this, never fileName. */
+	path = '';
 	file?: File;
 
 	constructor(
 		label: string,
 		id: number,
 		volume: number,
-		position: number,
+		pan: number,
 		fileName: string,
 		file?: File
 	) {
 		this.label = label;
 		this.id = id;
 		this.volume = volume;
-		this.position = position;
-		this.fileName = fileName.toLowerCase();
+		this.pan = pan;
+		this.fileName = fileName;
 
 		if (file) {
 			this.file = file;
@@ -60,6 +67,10 @@ export class DTXFile {
 	// Initialized empty so a fresh `new DTXFile()` used for MIDI import can
 	// call the control parsers and serializer without a prior parse().
 	lines: string[] = [];
+	/** The raw source text with its line endings; the writer patches it
+	 * instead of rebuilding the file. Empty for charts without a source
+	 * (new file, MIDI import), which keep the full write. */
+	sourceText = '';
 	/** The chart reader could only decode the source bytes tolerantly (no
 	 * strict encoding reads them); a lossless write-back would destroy the
 	 * bytes it could not read. String sources are never damaged. */
@@ -82,17 +93,17 @@ export class DTXFile {
 		copy.pathWav = this.pathWav;
 		copy.comment = this.comment;
 		copy.lines = [...this.lines];
+		copy.sourceText = this.sourceText;
 		if (this.soundChips) {
 			copy.soundChips = this.soundChips.map((chip) => {
 				const chipCopy = new SoundChip(
 					chip.label,
 					chip.id,
 					chip.volume,
-					chip.position,
+					chip.pan,
 					chip.fileName,
 					chip.file
 				);
-				chipCopy.fileName = chip.fileName;
 				chipCopy.path = chip.path;
 				return chipCopy;
 			});
@@ -139,6 +150,7 @@ export class DTXFile {
 	}
 
 	async parseFromText(text: string) {
+		this.sourceText = text;
 		const lines = text.split(/\r?\n/);
 
 		// Header values are read by exact command via parseDtxDirective, so a
@@ -186,7 +198,7 @@ export class DTXFile {
 
 		// Sound lines are matched by exact command, so the older volume/pan
 		// spellings (#WAVVOL/#WAVPAN) no longer turn up as sounds. #PAN and its
-		// older name #WAVPAN feed position; #POSITION stays an unknown line.
+		// older name #WAVPAN feed pan; #POSITION stays an unknown line.
 		this.soundChips = this.lines.flatMap((line) => {
 			// The command carries the ID (#WAV01, #WAVA1). The value is read the way
 			// DTXMania reads it: after a colon or a space, ending at a `;` comment;
@@ -196,13 +208,17 @@ export class DTXFile {
 			if (!/^WAV[0-9A-Z]{2}$/.test(name)) return [];
 			const id = name.slice(3);
 			const volume = soundValue(`VOLUME${id}`) ?? soundValue(`WAVVOL${id}`) ?? 100;
-			const position = soundValue(`PAN${id}`) ?? soundValue(`WAVPAN${id}`) ?? 0;
-			const chip = new SoundChip(comment, parseInt(id, 36), volume, position, soundFile);
-			// Remote sample keys are lowercase. On disk keep the original spelling
-			// and resolve #PATH_WAV inside the local provider's containment checks.
-			if (localPaths && soundFile) {
-				chip.fileName = dir ? `${dir}/${soundFile}` : soundFile;
-			}
+			const pan = soundValue(`PAN${id}`) ?? soundValue(`WAVPAN${id}`) ?? 0;
+			const chip = new SoundChip(comment, parseInt(id, 36), volume, pan, soundFile);
+			// fileName keeps the authored spelling; path is the one lookup key:
+			// lowercase on the web (uploads and workspace files are stored
+			// lowercase), or the contained #PATH_WAV folder plus the authored
+			// name with localPaths for the local provider's containment checks.
+			chip.path = localPaths
+				? dir
+					? `${dir}/${soundFile}`
+					: soundFile
+				: soundFile.toLowerCase();
 			return [chip];
 		});
 
@@ -313,8 +329,19 @@ export class DTXFile {
 	/**
 	 * Serialize this chart to DTX text. Pure counterpart of export() — safe
 	 * to call without a DOM, e.g. for MIDI import on a fresh DTXFile.
+	 *
+	 * A chart parsed from source is written by patching that source (see
+	 * dtxWriter.ts); a chart without a source keeps the full write.
 	 */
 	toDtxText(notes?: Record<string, LaneMeasureNote[]>, controls?: DtxExportControls): string {
+		if (this.sourceText) {
+			return patchChartText(this, {
+				notes,
+				sounds: controls?.sounds ?? this.soundChips ?? []
+			});
+		}
+
+		const sounds = controls?.sounds ?? this.soundChips ?? [];
 		const content: string[] = [];
 
 		// Add header information
@@ -337,15 +364,15 @@ export class DTXFile {
 		if (this.comment) content.push(`#COMMENT: ${this.comment}`);
 
 		// Add sound chips
-		if (this.soundChips && this.soundChips.length > 0) {
-			this.soundChips.forEach((chip) => {
+		if (sounds.length > 0) {
+			sounds.forEach((chip) => {
 				const id = chip.id.toString(36).toUpperCase().padStart(2, '0');
 				content.push(`#WAV${id}: ${chip.fileName}`);
 				if (chip.volume !== 100) {
 					content.push(`#VOLUME${id}: ${chip.volume}`);
 				}
-				if (chip.position !== 0) {
-					content.push(`#POSITION${id}: ${chip.position}`);
+				if (chip.pan !== 0) {
+					content.push(`#PAN${id}: ${chip.pan}`);
 				}
 			});
 		}
@@ -400,8 +427,11 @@ export class DTXFile {
 	): Promise<void> {
 		const fileContent = this.toDtxText(notes, controls);
 
-		// Always export as UTF-8 for consistency and compatibility
-		const blob = new Blob([fileContent], { type: 'text/plain;charset=utf-8' });
+		// Written through the shared encoder: Shift-JIS bytes, or UTF-8 with a
+		// byte order mark when a character does not fit (the BOM string is
+		// UTF-8-encoded by the Blob).
+		const encoded = encodeChartText(fileContent) as BlobPart;
+		const blob = new Blob([encoded], { type: 'text/plain;charset=utf-8' });
 
 		const url = URL.createObjectURL(blob);
 		const a = document.createElement('a');

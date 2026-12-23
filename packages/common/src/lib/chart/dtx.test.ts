@@ -3,17 +3,26 @@ import { DTXFile, SoundChip } from './dtx';
 import { LaneMeasureNote } from './note';
 import { readChartText } from './encoding-utils';
 
-// Mock encoding utilities
-vi.mock('./encoding-utils', () => ({
+// Mock encoding utilities; the encoder stays real so export() writes the
+// bytes the shared encoder produces.
+vi.mock('./encoding-utils', async (importOriginal) => ({
+	...(await importOriginal<object>()),
 	readChartText: vi.fn()
 }));
 
-// Mock DOM APIs for export functionality
+// Mock DOM APIs for export functionality. export() writes through the shared
+// encoder (Shift-JIS bytes), so the capture decodes them back to text.
 let capturedBlobContent = '';
 
 class MockBlob {
 	constructor(parts: any[]) {
-		capturedBlobContent = parts.join('');
+		capturedBlobContent = parts
+			.map((part) =>
+				part instanceof Uint8Array
+					? new TextDecoder('shift-jis').decode(part)
+					: String(part)
+			)
+			.join('');
 	}
 }
 
@@ -54,14 +63,14 @@ describe('SoundChip', () => {
 			expect(soundChip.label).toBe('kick');
 			expect(soundChip.id).toBe(1);
 			expect(soundChip.volume).toBe(100);
-			expect(soundChip.position).toBe(0);
+			expect(soundChip.pan).toBe(0);
 			expect(soundChip.fileName).toBe('kick.wav');
 		});
 
-		it('should lowercase the filename', () => {
+		it('keeps the authored spelling of the file name', () => {
 			const soundChip = new SoundChip('kick', 1, 100, 0, 'KICK.WAV');
 
-			expect(soundChip.fileName).toBe('kick.wav');
+			expect(soundChip.fileName).toBe('KICK.WAV');
 		});
 
 		it('should store the file if provided', () => {
@@ -122,6 +131,17 @@ describe('DTXFile', () => {
 			expect(source.title).toBe('Original');
 			expect(source.lines).not.toContain('#WAV02: snare.wav');
 			expect(source.soundChips[0].path).toBe('song/kick.wav');
+		});
+
+		it('keeps the source text so a cloned chart still patches instead of rebuilding', async () => {
+			const source = new DTXFile();
+			await source.parseFromText('; keeps unknown lines\r\n#TITLE: Original\r\n');
+
+			const copy = source.clone();
+			copy.title = 'Draft';
+
+			// A patched write, not the rebuilt full form: the unknown line survives.
+			expect(copy.toDtxText()).toBe('; keeps unknown lines\r\n#TITLE: Draft\r\n');
 		});
 	});
 
@@ -329,12 +349,15 @@ describe('DTXFile', () => {
 			expect(soundChips[0].id).toBe(1);
 			expect(soundChips[0].fileName).toBe('kick.wav');
 			expect(soundChips[0].volume).toBe(80);
-			expect(soundChips[0].position).toBe(0);
+			expect(soundChips[0].pan).toBe(0);
+			// The web lookup path is lowercase; the authored name keeps its spelling.
+			expect(soundChips[0].path).toBe('kick.wav');
 
 			expect(soundChips[1].id).toBe(2);
 			expect(soundChips[1].fileName).toBe('snare.wav');
 			expect(soundChips[1].volume).toBe(100);
-			expect(soundChips[1].position).toBe(50);
+			expect(soundChips[1].pan).toBe(50);
+			expect(soundChips[1].path).toBe('snare.wav');
 		});
 
 		it('reads the text after the semicolon as the label', () => {
@@ -352,7 +375,7 @@ describe('DTXFile', () => {
 
 			expect(soundChips).toHaveLength(1);
 			expect(soundChips[0].volume).toBe(70);
-			expect(soundChips[0].position).toBe(-40);
+			expect(soundChips[0].pan).toBe(-40);
 		});
 
 		it('no longer reads #POSITION, and #WAVVOL is not a sound', () => {
@@ -362,7 +385,7 @@ describe('DTXFile', () => {
 
 			expect(soundChips).toHaveLength(1);
 			expect(soundChips[0].volume).toBe(70);
-			expect(soundChips[0].position).toBe(0);
+			expect(soundChips[0].pan).toBe(0);
 		});
 
 		it('should handle base-36 IDs', () => {
@@ -402,7 +425,9 @@ describe('DTXFile', () => {
 
 			const soundChips = dtxFile.parseSoundChips({ localPaths: true });
 
-			expect(soundChips[0].fileName).toBe(expected);
+			// The authored name keeps its spelling; the lookup path carries the folder.
+			expect(soundChips[0].fileName).toBe('KICK.wav');
+			expect(soundChips[0].path).toBe(expected);
 		});
 
 		it('reads the sound file after a space that follows the command (#WAV01 kick.wav)', () => {
@@ -430,7 +455,7 @@ describe('DTXFile', () => {
 			expect(soundChips).toHaveLength(1);
 			expect(soundChips[0].fileName).toBe('kick.wav');
 			expect(soundChips[0].volume).toBe(80);
-			expect(soundChips[0].position).toBe(50);
+			expect(soundChips[0].pan).toBe(50);
 		});
 	});
 
@@ -821,7 +846,7 @@ describe('DTXFile', () => {
 			expect(content).toContain('#WAV01: kick.wav');
 			expect(content).toContain('#WAV02: snare.wav');
 			expect(content).toContain('#VOLUME02: 80');
-			expect(content).toContain('#POSITION02: 50');
+			expect(content).toContain('#PAN02: 50');
 		});
 
 		it('should export DTX file with notes', async () => {
@@ -1189,21 +1214,21 @@ describe('DTXFile', () => {
 			expect(validChip.label).toBe('test');
 			expect(validChip.id).toBe(1);
 			expect(validChip.volume).toBe(100);
-			expect(validChip.position).toBe(0);
+			expect(validChip.pan).toBe(0);
 			expect(validChip.fileName).toBe('test.wav');
 
 			// Test edge case values
-			const chipWithNegativePosition = new SoundChip('test', 2, 0, -100, 'test2.wav');
-			expect(chipWithNegativePosition.volume).toBe(0);
-			expect(chipWithNegativePosition.position).toBe(-100);
+			const chipWithNegativePan = new SoundChip('test', 2, 0, -100, 'test2.wav');
+			expect(chipWithNegativePan.volume).toBe(0);
+			expect(chipWithNegativePan.pan).toBe(-100);
 
 			const chipWithHighValues = new SoundChip('test', 3, 200, 100, 'test3.wav');
 			expect(chipWithHighValues.volume).toBe(200);
-			expect(chipWithHighValues.position).toBe(100);
+			expect(chipWithHighValues.pan).toBe(100);
 
-			// Test filename normalization
+			// The authored spelling survives; lookups go through path.
 			const chipWithUppercaseFile = new SoundChip('test', 4, 100, 0, 'TEST.WAV');
-			expect(chipWithUppercaseFile.fileName).toBe('test.wav');
+			expect(chipWithUppercaseFile.fileName).toBe('TEST.WAV');
 		});
 
 		it('should handle export with corrupted note data', async () => {

@@ -585,10 +585,10 @@ describe('WorkspaceService', () => {
 			const { DTXFile, SimFile } = await import('@dtx/common');
 			const { setFile } = await import('@dtx/common/services/fileManager');
 
-			const soundChips: { fileName: string; file?: File }[] = [
-				{ fileName: 'kick.wav' },
-				{ fileName: 'large.wav' },
-				{ fileName: 'missing.wav' }
+			const soundChips: { fileName: string; path: string; file?: File }[] = [
+				{ fileName: 'kick.wav', path: 'kick.wav' },
+				{ fileName: 'large.wav', path: 'large.wav' },
+				{ fileName: 'missing.wav', path: 'missing.wav' }
 			];
 			const mockDTXFile = {
 				parseFromText: vi.fn().mockResolvedValue(undefined),
@@ -647,10 +647,63 @@ describe('WorkspaceService', () => {
 			expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('test.dtx'));
 		});
 
+		it('registers a capital-letter sample under its lowercase lookup path', async () => {
+			// The chart says `#WAV01: Kick.WAV`: parseSoundChips keeps the
+			// authored name and sets the lowercase web lookup path, and the
+			// workspace registers the resolved file under that path so every
+			// later lookup finds it in lowercase.
+			const { DTXFile, SimFile } = await import('@dtx/common');
+			const { setFile } = await import('@dtx/common/services/fileManager');
+			const soundChips: { fileName: string; path: string; file?: File }[] = [
+				{ fileName: 'Kick.WAV', path: 'kick.wav' }
+			];
+			vi.mocked(DTXFile).mockImplementation(function () {
+				return {
+					parseFromText: vi.fn().mockResolvedValue(undefined),
+					parseSoundChips: vi.fn().mockReturnValue(soundChips),
+					title: 'Caps',
+					pathWav: undefined
+				} as any;
+			});
+			vi.mocked(SimFile).mockImplementation(function () {
+				return { files: [], title: '' } as any;
+			});
+			vi.mocked(SoundLibrary.getAll).mockReturnValue([
+				{ hash: 'hash-caps', fileName: 'kick.wav', fileData: 'caps-bytes' } as any
+			]);
+			vi.mocked(SoundLibrary.toFile).mockImplementation(
+				(record) => new File([record.fileData], record.fileName, { type: 'audio/wav' })
+			);
+			mockLocalStorage.getItem.mockReturnValue('[]');
+
+			const workspace: Workspace = {
+				name: 'Caps Workspace',
+				path: 'caps',
+				dtxFiles: [{ name: 'caps.dtx', content: '#WAV01: Kick.WAV', path: 'caps.dtx' }],
+				audioFiles: [
+					{ name: 'kick.wav', path: 'kick.wav', isLarge: false, hash: 'hash-caps' }
+				],
+				currentDTX: 'caps.dtx',
+				lastModified: Date.now()
+			};
+
+			const result = await workspaceService.parseDTXFile(workspace, 'caps.dtx');
+
+			expect(result).not.toBeNull();
+			const registered = vi
+				.mocked(setFile)
+				.mock.calls.find(([key]) => key === 'local:kick.wav')?.[1];
+			expect(registered).toBeDefined();
+			expect(await registered!.text()).toBe('caps-bytes');
+			expect(soundChips[0].fileName).toBe('Kick.WAV');
+		});
+
 		it('should resolve small audio by stored hash and expose it under the workspace file name', async () => {
 			const { DTXFile, SimFile } = await import('@dtx/common');
 			const { setFile } = await import('@dtx/common/services/fileManager');
-			const soundChips: { fileName: string; file?: File }[] = [{ fileName: 'kick.wav' }];
+			const soundChips: { fileName: string; path: string; file?: File }[] = [
+				{ fileName: 'kick.wav', path: 'kick.wav' }
+			];
 			vi.mocked(DTXFile).mockImplementation(function () {
 				return {
 					parseFromText: vi.fn().mockResolvedValue(undefined),
@@ -709,7 +762,9 @@ describe('WorkspaceService', () => {
 			vi.mocked(DTXFile).mockImplementation(function () {
 				return {
 					parseFromText: vi.fn().mockResolvedValue(undefined),
-					parseSoundChips: vi.fn().mockReturnValue([{ fileName: 'kick.wav' }]),
+					parseSoundChips: vi
+						.fn()
+						.mockReturnValue([{ fileName: 'kick.wav', path: 'kick.wav' }]),
 					title: 'x'
 				} as any;
 			});
@@ -759,7 +814,9 @@ describe('WorkspaceService', () => {
 			vi.mocked(DTXFile).mockImplementation(function () {
 				return {
 					parseFromText: vi.fn().mockResolvedValue(undefined),
-					parseSoundChips: vi.fn().mockReturnValue([{ fileName: 'kick.wav' }]),
+					parseSoundChips: vi
+						.fn()
+						.mockReturnValue([{ fileName: 'kick.wav', path: 'kick.wav' }]),
 					title: 'x'
 				} as any;
 			});
@@ -951,7 +1008,9 @@ describe('WorkspaceService', () => {
 			vi.mocked(DTXFile).mockImplementation(function () {
 				return {
 					parseFromText: vi.fn().mockResolvedValue(undefined),
-					parseSoundChips: vi.fn().mockReturnValue([{ fileName: 'kick.wav' }]),
+					parseSoundChips: vi
+						.fn()
+						.mockReturnValue([{ fileName: 'kick.wav', path: 'kick.wav' }]),
 					title: 'x'
 				} as any;
 			});
@@ -996,7 +1055,9 @@ describe('WorkspaceService', () => {
 			vi.mocked(DTXFile).mockImplementation(function () {
 				return {
 					parseFromText: vi.fn().mockResolvedValue(undefined),
-					parseSoundChips: vi.fn().mockReturnValue([{ fileName: 'kick.wav' }]),
+					parseSoundChips: vi
+						.fn()
+						.mockReturnValue([{ fileName: 'kick.wav', path: 'kick.wav' }]),
 					title: 'x'
 				} as any;
 			});
@@ -1037,7 +1098,10 @@ describe('WorkspaceService', () => {
 					.split('\n')
 					.filter((line) => line.startsWith('#WAV'))
 					.map((line) => ({
-						fileName: line
+						fileName: line.slice(line.indexOf(':') + 1).trim(),
+						// parseSoundChips keeps the authored name and lowercases the
+						// web lookup path.
+						path: line
 							.slice(line.indexOf(':') + 1)
 							.trim()
 							.toLowerCase()

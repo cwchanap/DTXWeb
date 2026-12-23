@@ -78,7 +78,7 @@
 		if (typeof file === 'string') {
 			soundFile =
 				chip?.file ??
-				(await getFileProvider().getFile(simfileID ?? null, chip?.path ?? file)) ??
+				(await getFileProvider().getFile(simfileID ?? null, chip?.path || file)) ??
 				simfile?.files.find((f) => f.name.toLowerCase() === file.toLowerCase());
 			if (!soundFile) {
 				showToastMessage(`Could not load sound file "${file}"`, 'error');
@@ -135,21 +135,22 @@
 			chip.label,
 			chip.id,
 			chip.volume,
-			chip.position,
+			chip.pan,
 			nextFileName,
 			file
 		);
 		if (compact) updated.fileName = nextFileName;
-		// chip.path is <sampleDir>/<fileName>; rebase its directory prefix onto
-		// the current authored name so provider lookups stay chart-relative
-		// after a pick-then-remove cycle. An empty fileName means path is the
-		// bare directory prefix (e.g. "song/") and is kept whole.
+		// chip.path is the lookup path (lowercase name, with any directory
+		// prefix); rebase its prefix onto the picked name's lowercase form so
+		// provider lookups stay chart-relative after a pick-then-remove cycle.
+		// An empty fileName means path is the bare directory prefix (e.g.
+		// "song/") and is kept whole.
 		if (chip.path) {
 			const nameLength = chip.fileName.length;
 			const keepsPrefix =
 				nameLength === 0 || chip.path.toLowerCase().endsWith(chip.fileName.toLowerCase());
 			updated.path = keepsPrefix
-				? chip.path.slice(0, chip.path.length - nameLength) + updated.fileName
+				? chip.path.slice(0, chip.path.length - nameLength) + updated.fileName.toLowerCase()
 				: chip.path;
 		}
 		store.currentSoundChip.set(soundChips.map((c) => (c.id === chip.id ? updated : c)));
@@ -277,11 +278,7 @@
 								/>
 							</label>
 							<label>
-								Position<input
-									class="music-input"
-									type="number"
-									bind:value={chip.position}
-								/>
+								Pan<input class="music-input" type="number" bind:value={chip.pan} />
 							</label>
 							<label>
 								Key binding<input
@@ -333,7 +330,7 @@
 							Volume
 						</td>
 						<td class="w-[12%] border text-center {classes.border} {classes.text}">
-							Position
+							Pan
 						</td>
 						<td class="w-[12%] border text-center {classes.border} {classes.text}">
 							Key Binding
@@ -394,10 +391,10 @@
 							<td class="border px-2 py-1 {classes.border}">
 								<input
 									type="number"
-									value={chip.position}
+									value={chip.pan}
 									onchange={(e) => {
 										const target = e.target as HTMLInputElement;
-										chip.position = parseInt(target.value);
+										chip.pan = parseInt(target.value);
 									}}
 									class="w-full text-center {classes.input}"
 								/>

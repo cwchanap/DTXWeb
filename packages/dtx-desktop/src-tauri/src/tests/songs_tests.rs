@@ -37,6 +37,120 @@ async fn create_song_writes_utf16le_set_def_with_bom() {
 }
 
 #[tokio::test]
+async fn create_song_writes_bas_dtx_with_title_bpm_and_level() {
+    // New folders without a chart get bas.dtx (the BASIC level SET.def already
+    // lists), so the library shows the difficulty.
+    let root = tempdir().expect("tempdir");
+    let options = CreateSongOptions {
+        selected_path: root.path().to_string_lossy().into_owned(),
+        sanitized_folder_name: "DTXFiles.Song".to_string(),
+        sanitized_song_name: "Song Title".to_string(),
+        template_folder_path: None,
+    };
+
+    create_song_folder(options).await.expect("create song");
+
+    let bytes = fs::read(root.path().join("DTXFiles.Song").join("bas.dtx"))
+        .await
+        .expect("bas.dtx");
+    // ASCII content is identical in Shift-JIS and UTF-8, so the exact text
+    // pins the directive format and the trailing newline.
+    assert_eq!(
+        String::from_utf8(bytes).expect("utf8 content"),
+        "#TITLE: Song Title\n#BPM: 120\n#DLEVEL: 10\n"
+    );
+}
+
+#[tokio::test]
+async fn create_song_skips_bas_dtx_when_the_new_folder_has_a_chart() {
+    let template = tempdir().expect("template");
+    fs::write(template.path().join("main.dtx"), "#TITLE: Template")
+        .await
+        .expect("template chart");
+    let root = tempdir().expect("tempdir");
+    let options = CreateSongOptions {
+        selected_path: root.path().to_string_lossy().into_owned(),
+        sanitized_folder_name: "DTXFiles.New".to_string(),
+        sanitized_song_name: "New Song".to_string(),
+        template_folder_path: Some(template.path().to_string_lossy().into_owned()),
+    };
+
+    create_song_folder(options).await.expect("create song");
+
+    let new_folder = root.path().join("DTXFiles.New");
+    assert!(!new_folder.join("bas.dtx").exists());
+    assert!(new_folder.join("main.dtx").is_file());
+}
+
+#[tokio::test]
+async fn create_song_writes_bas_dtx_when_the_template_has_no_chart() {
+    let template = tempdir().expect("template");
+    fs::write(template.path().join("kick.wav"), b"sound")
+        .await
+        .expect("template sound");
+    let root = tempdir().expect("tempdir");
+    let options = CreateSongOptions {
+        selected_path: root.path().to_string_lossy().into_owned(),
+        sanitized_folder_name: "DTXFiles.New".to_string(),
+        sanitized_song_name: "New Song".to_string(),
+        template_folder_path: Some(template.path().to_string_lossy().into_owned()),
+    };
+
+    create_song_folder(options).await.expect("create song");
+
+    assert!(root.path().join("DTXFiles.New").join("bas.dtx").is_file());
+}
+
+#[tokio::test]
+async fn create_song_encodes_a_japanese_bas_dtx_title_as_shift_jis() {
+    let root = tempdir().expect("tempdir");
+    let options = CreateSongOptions {
+        selected_path: root.path().to_string_lossy().into_owned(),
+        sanitized_folder_name: "DTXFiles.Song".to_string(),
+        sanitized_song_name: "ドラム太郎".to_string(),
+        template_folder_path: None,
+    };
+
+    create_song_folder(options).await.expect("create song");
+
+    let bytes = fs::read(root.path().join("DTXFiles.Song").join("bas.dtx"))
+        .await
+        .expect("bas.dtx");
+    let expected_text = "#TITLE: ドラム太郎\n#BPM: 120\n#DLEVEL: 10\n";
+    let (expected_bytes, _, had_errors) = SHIFT_JIS.encode(expected_text);
+    assert!(!had_errors);
+    // The file holds exactly the standard Shift-JIS byte forms, and a strict
+    // read gives the title back unchanged.
+    assert_eq!(bytes, expected_bytes.to_vec());
+    assert_eq!(
+        decode_chart_text_strict(&bytes).as_deref(),
+        Some(expected_text)
+    );
+}
+
+#[tokio::test]
+async fn create_song_falls_back_to_utf8_bom_bas_dtx_for_unencodable_title() {
+    let root = tempdir().expect("tempdir");
+    let options = CreateSongOptions {
+        selected_path: root.path().to_string_lossy().into_owned(),
+        sanitized_folder_name: "DTXFiles.Song".to_string(),
+        sanitized_song_name: "Drums 🥁".to_string(),
+        template_folder_path: None,
+    };
+
+    create_song_folder(options).await.expect("create song");
+
+    let bytes = fs::read(root.path().join("DTXFiles.Song").join("bas.dtx"))
+        .await
+        .expect("bas.dtx");
+    assert_eq!(&bytes[..3], &[0xef, 0xbb, 0xbf], "UTF-8 BOM fallback");
+    assert_eq!(
+        String::from_utf8(bytes[3..].to_vec()).expect("utf8 content"),
+        "#TITLE: Drums 🥁\n#BPM: 120\n#DLEVEL: 10\n"
+    );
+}
+
+#[tokio::test]
 async fn create_song_uses_the_managed_workspace_for_successful_writes() {
     // Replacing managed state with the renderer's selectedPath would make this
     // command write to a caller-controlled directory.

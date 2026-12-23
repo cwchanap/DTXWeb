@@ -146,11 +146,105 @@ pub async fn create_song_folder(options: CreateSongOptions) -> Result<CreateSong
 
     let set_def_content = generate_set_def_content(&options.sanitized_song_name);
     write_utf16le_with_bom(&song_folder_path.join("SET.def"), &set_def_content).await?;
+    write_bas_dtx_when_folder_has_no_chart(&song_folder_path, &options.sanitized_song_name).await?;
 
     Ok(CreateSongResult {
         success: true,
         song_folder_path: song_folder_path.to_string_lossy().into_owned(),
     })
+}
+
+const BAS_DTX_FILE_NAME: &str = "bas.dtx";
+
+/// New Song adds `bas.dtx` (title, BPM 120, level 10 — shown as 1.00) when
+/// the new folder has no chart, because the library hides difficulties
+/// without a level. SET.def already lists that name as the BASIC level.
+async fn write_bas_dtx_when_folder_has_no_chart(
+    song_folder_path: &Path,
+    song_title: &str,
+) -> Result<()> {
+    if folder_contains_chart(song_folder_path).await? {
+        return Ok(());
+    }
+    let content = generate_bas_dtx_content(song_title);
+    fs::write(
+        song_folder_path.join(BAS_DTX_FILE_NAME),
+        encode_chart_text(&content),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn folder_contains_chart(folder_path: &Path) -> Result<bool> {
+    let mut entries = fs::read_dir(folder_path).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        if entry.file_type().await?.is_file()
+            && entry
+                .file_name()
+                .to_string_lossy()
+                .to_lowercase()
+                .ends_with(".dtx")
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn generate_bas_dtx_content(song_title: &str) -> String {
+    let mut lines = Vec::new();
+    if !song_title.is_empty() {
+        lines.push(format!("#TITLE: {song_title}"));
+    }
+    lines.push("#BPM: 120".to_string());
+    lines.push("#DLEVEL: 10".to_string());
+    let mut content = lines.join("\n");
+    content.push('\n');
+    content
+}
+
+/// Rust port of the shared chart encoder (`encodeChartText` in `@dtx/common`):
+/// Shift-JIS in the web Encoding Standard's byte forms (encoding_rs's
+/// encoder skips lead bytes ED/EE), or UTF-8 with a byte order mark when a
+/// character does not fit — or when the Shift-JIS bytes would not read back
+/// as the same text (a few short Shift-JIS texts are also valid UTF-8).
+fn encode_chart_text(content: &str) -> Vec<u8> {
+    let text = content.strip_prefix('\u{feff}').unwrap_or(content);
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let (encoded, _, had_errors) = SHIFT_JIS.encode(text);
+    if had_errors || decode_chart_text_strict(&encoded).as_deref() != Some(text) {
+        let mut bytes = vec![0xef, 0xbb, 0xbf];
+        bytes.extend_from_slice(text.as_bytes());
+        return bytes;
+    }
+    encoded.into_owned()
+}
+
+/// Strict half of the shared chart reader, used for the encode read-back
+/// check: byte order mark first, then strict UTF-8, then strict Shift-JIS.
+/// `None` maps to the reader's damaged fallback, which never reproduces the
+/// original text. The BOM-less UTF-16 sniff of the shared reader cannot fire
+/// here: encoder output never contains NUL bytes.
+fn decode_chart_text_strict(bytes: &[u8]) -> Option<String> {
+    let (encoding, body) = if bytes.starts_with(&[0xff, 0xfe]) {
+        (UTF_16LE, &bytes[2..])
+    } else if bytes.starts_with(&[0xfe, 0xff]) {
+        (UTF_16BE, &bytes[2..])
+    } else if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
+        (UTF_8, &bytes[3..])
+    } else if let Some(text) = decode_strict(UTF_8, bytes) {
+        return Some(text);
+    } else {
+        (SHIFT_JIS, bytes)
+    };
+    decode_strict(encoding, body)
+}
+
+fn decode_strict(encoding: &'static Encoding, bytes: &[u8]) -> Option<String> {
+    let text = encoding.decode_without_bom_handling_and_without_replacement(bytes)?;
+    Some(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
 }
 
 #[tauri::command]

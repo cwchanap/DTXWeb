@@ -13,6 +13,7 @@ mod error;
 mod filesystem;
 #[allow(dead_code)]
 mod google_drive;
+mod menu;
 mod models;
 mod native_persistence;
 mod preferences;
@@ -115,6 +116,22 @@ pub fn run() {
             if let Ok(cache_dir) = app.path().app_cache_dir() {
                 google_drive::upload::cleanup_stale_upload_archives(&cache_dir);
             }
+
+            // On macOS the default Quit item ends the process without a close
+            // request, so the renderer's unsaved-changes prompt is never
+            // reached. Swap only that item (keep the rest of the default
+            // menu); its activation closes the window instead.
+            #[cfg(target_os = "macos")]
+            {
+                menu::install_default_menu_with_close_request_quit(app.handle())?;
+                app.on_menu_event(|app, event| {
+                    if event.id() == "quit-close-window" {
+                        if let Err(error) = menu::quit_via_close_request(app) {
+                            eprintln!("[menu] quit request failed: {error}");
+                        }
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -201,7 +218,9 @@ pub fn run() {
             #[cfg(all(feature = "e2e", debug_assertions))]
             e2e::snapshot_google_drive_e2e,
             #[cfg(all(feature = "e2e", debug_assertions))]
-            e2e::restore_e2e_auth_session
+            e2e::restore_e2e_auth_session,
+            #[cfg(all(feature = "e2e", debug_assertions))]
+            e2e::trigger_quit_menu_item
         ])
         .run(tauri::generate_context!())
         .expect("error while running Drumery desktop");

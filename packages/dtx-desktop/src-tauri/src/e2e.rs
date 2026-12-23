@@ -91,3 +91,12 @@ pub async fn snapshot_google_drive_e2e(app: AppHandle) -> Result<E2eDriveSnapsho
         .snapshot()
         .await
 }
+
+/// Fires the same code path as choosing the Quit menu item: a close request
+/// on the main window, which reaches the renderer's close prompt. WebDriver
+/// cannot click native menus, so debug E2E builds expose this seam instead.
+#[cfg(all(feature = "e2e", debug_assertions))]
+#[tauri::command]
+pub fn trigger_quit_menu_item(app: AppHandle) -> Result<()> {
+    crate::menu::quit_via_close_request(&app)
+}

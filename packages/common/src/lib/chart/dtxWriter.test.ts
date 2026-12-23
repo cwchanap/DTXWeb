@@ -265,6 +265,45 @@ describe('lossless writer (patching)', () => {
 		expect(dtx.toDtxText(notes, { sounds })).toBe('#TITLE: t');
 	});
 
+	it('keeps the blank line when a mixed-ending chart loses its final note line', async () => {
+		// `\r\n` is the blank line's own terminator: only the deleted line goes.
+		const source = '#TITLE: t\n\r\n#00111: 01';
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const notes = groupByLane(dtx);
+		const sounds = dtx.parseSoundChips();
+		delete notes['11'];
+
+		expect(dtx.toDtxText(notes, { sounds })).toBe('#TITLE: t\n\r\n');
+	});
+
+	it('treats a bare CR as line content, like the reader, on an unrelated edit', async () => {
+		// The reader splits only on LF/CRLF, so `01\r02` is ONE line of the
+		// shown lane 11 with the CR as content — the writer must not see two
+		// lines here, or it would rewrite the pattern into a different line.
+		const source = '#TITLE: t\n#00111: 01\r02\n';
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		dtx.title = 'New';
+		const notes = groupByLane(dtx);
+		const sounds = dtx.parseSoundChips();
+
+		expect(dtx.toDtxText(notes, { sounds })).toBe('#TITLE: New\n#00111: 01\r02\n');
+	});
+
+	it('sees one line across a bare CR, so no shown-lane line is deleted', async () => {
+		// The reader sees ONE line: lane 20, whose content runs to `#00111: 01`.
+		// The old writer split at the CR and managed the `#00111: 01` rest as a
+		// shown-lane line, deleting it whenever notes were supplied.
+		const source = '#TITLE: t\n#00120: 00\r#00111: 01\n';
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const notes = groupByLane(dtx); // the reader parses lane 20 only
+		const sounds = dtx.parseSoundChips();
+
+		expect(dtx.toDtxText(notes, { sounds })).toBe(source);
+	});
+
 	it('preserves duplicate sound definitions of one id when nothing was edited', async () => {
 		const source = L('#TITLE: t') + L('#WAV01: a.wav') + L('#WAV01: b.wav');
 		const dtx = new DTXFile(source);

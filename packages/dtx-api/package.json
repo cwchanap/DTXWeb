@@ -38,7 +38,7 @@
 		"@pothos/plugin-dataloader": "^4.5.0",
 		"@pothos/plugin-errors": "^4.9.4",
 		"@pothos/plugin-scope-auth": "^4.6.0",
-		"better-auth": "1.7.30",
+		"better-auth": "1.7.31",
 		"dataloader": "^2.2.3",
 		"drizzle-orm": "^0.45.4",
 		"graphql": "^17.1.0",
@@ -46,13 +46,13 @@
 		"zod": "^4.6.7"
 	},
 	"devDependencies": {
-		"@cloudflare/workers-types": "^5.20261210.1",
+		"@cloudflare/workers-types": "^5.20261217.1",
 		"@vitest/coverage-v8": "^5.1.2",
-		"auth": "1.7.30",
+		"auth": "1.7.31",
 		"drizzle-kit": "^0.31.11",
 		"miniflare": "^4.20260730.0",
 		"typescript": "^5.8.3",
 		"vitest": "^5.1.2",
-		"wrangler": "^4.173.1"
+		"wrangler": "^4.176.0"
 	}
 }

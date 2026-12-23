@@ -324,14 +324,21 @@ const publishingGrant = async (
 	return grant;
 };
 
-/** Fails with TARGET_CHANGED unless the row, settings and the given grant snapshot still match. */
+/**
+ * Fails with TARGET_CHANGED unless the row, settings and grant snapshot still match. A
+ * refresh by another operation rewrites the stored token, so a stale snapshot is re-read
+ * once with publishingGrant before the change counts as real. Returns the grant to continue with.
+ */
 const assertTargetCurrent = async (
 	deps: DrivePublicationDeps,
 	ref: DrivePublicationJobRef,
+	row: DrivePublicationRow,
 	grant: GoogleAccountRow
-): Promise<void> => {
-	const current = await isDrivePublicationTargetCurrent(deps.env.DB, { ...ref, grant });
-	if (!current) throw failure('TARGET_CHANGED');
+): Promise<GoogleAccountRow> => {
+	if (await isDrivePublicationTargetCurrent(deps.env.DB, { ...ref, grant })) return grant;
+	const fresh = await publishingGrant(deps, row);
+	if (await isDrivePublicationTargetCurrent(deps.env.DB, { ...ref, grant: fresh })) return fresh;
+	throw failure('TARGET_CHANGED');
 };
 
 const readCatalog = async (
@@ -601,7 +608,7 @@ export const prepareAndUpload = async (
 		grant = prepared.snapshot;
 		// A refresh in that pass may have narrowed the grant: stop before any container work.
 		if (!isPublishingAllowed(grant)) throw failure('PERMISSION_REQUIRED');
-		await assertTargetCurrent(deps, ref, grant);
+		grant = await assertTargetCurrent(deps, ref, row, grant);
 		const read = prepared.value;
 		if (!read.sourceValid) throw failure('SOURCE_CHANGED');
 		if (!read.destinationValid) throw failure('DESTINATION_INVALID');
@@ -707,8 +714,7 @@ export const prepareAndUpload = async (
 			}
 			return { kind: 'ok' as const, value: { valid: ancestry.value.valid, archive: null } };
 		});
-		grant = preUpload.snapshot;
-		await assertTargetCurrent(deps, ref, grant);
+		grant = await assertTargetCurrent(deps, ref, row, preUpload.snapshot);
 		if (!preUpload.value.valid) throw failure('SOURCE_CHANGED');
 		if (operation === 'update' && target.kind === 'existing') {
 			const archive = preUpload.value.archive;

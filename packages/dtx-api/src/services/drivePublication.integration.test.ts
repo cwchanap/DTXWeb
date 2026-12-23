@@ -38,6 +38,28 @@ import { bindDrivePublication, getDrivePublication } from '../db/queries';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
 
+// Race hook: runs once, just before the next target check, as a refresh by another
+// operation landing between the job's read and its check would.
+const targetHook = vi.hoisted(() => ({
+	beforeNextCheck: null as null | (() => Promise<void>)
+}));
+vi.mock('../db/queries', async () => {
+	const actual = await vi.importActual<typeof import('../db/queries')>('../db/queries');
+	return {
+		...actual,
+		isDrivePublicationTargetCurrent: async (
+			...args: Parameters<typeof actual.isDrivePublicationTargetCurrent>
+		) => {
+			const hook = targetHook.beforeNextCheck;
+			if (hook) {
+				targetHook.beforeNextCheck = null;
+				await hook();
+			}
+			return actual.isDrivePublicationTargetCurrent(...args);
+		}
+	};
+});
+
 const MIGRATIONS_DIR = join(__dirname, '..', '..', 'd1-migrations');
 const MIGRATIONS = readdirSync(MIGRATIONS_DIR)
 	.filter((fileName) => /^\d{4}_.+\.sql$/.test(fileName))
@@ -330,9 +352,18 @@ const driveWrites = (fixture: DriveProtocolFixture) =>
 const tokenRefreshes = (fixture: DriveProtocolFixture) =>
 	fixture.requests.filter((request) => request.host === TOKEN_HOST).length;
 
+/** A refresh by another operation: the stored access token and its expiry are rewritten. */
+const refreshStoredToken = async (fixture: DriveProtocolFixture): Promise<void> => {
+	await db
+		.prepare('UPDATE account SET access_token = ?, access_token_expires_at = ? WHERE id = ?')
+		.bind(await setTokenUtil(fixture.accessToken, tokenContext), Date.now() + HOUR_MS, ACCOUNT)
+		.run();
+};
+
 beforeEach(async () => {
 	await resetAndMigrate();
 	failNextBatch = false;
+	targetHook.beforeNextCheck = null;
 });
 
 describe('first publication and republish (real D1, Drive fixture)', () => {
@@ -1325,6 +1356,50 @@ describe('token freshness and the attempt deadline', () => {
 		expect(failure.code).toBe('DEADLINE_EXCEEDED');
 		expect(driveWrites(world.fixture)).toHaveLength(writesBefore);
 		expect(world.fixture.requestCount('PATCH', /^\/upload\/drive\/v3\/files\//)).toBe(0);
+	});
+
+	it('re-reads the grant once when another operation refreshes the token before the first target check', async () => {
+		const world = await makeWorld();
+		const simfileId = await seedSong();
+		const { ref } = await startJob(world, simfileId);
+		targetHook.beforeNextCheck = () => refreshStoredToken(world.fixture);
+
+		await runJob(world, ref);
+
+		expect(world.fixture.sessionStarts()).toBe(1);
+		expect(await simfileRow(simfileId)).toMatchObject({ is_published: 1 });
+	});
+
+	it('re-reads the grant once when another operation refreshes the token before the pre-upload check', async () => {
+		const world = await makeWorld();
+		const simfileId = await seedSong();
+		const { ref } = await startJob(world, simfileId);
+		world.container.hooks.afterPackage = async () => {
+			targetHook.beforeNextCheck = () => refreshStoredToken(world.fixture);
+		};
+
+		await runJob(world, ref);
+
+		expect(world.fixture.sessionStarts()).toBe(1);
+		expect(await simfileRow(simfileId)).toMatchObject({ is_published: 1 });
+	});
+
+	it('still fails with TARGET_CHANGED when a refresh is followed by a changed destination', async () => {
+		const world = await makeWorld();
+		const simfileId = await seedSong();
+		const { ref } = await startJob(world, simfileId);
+		targetHook.beforeNextCheck = async () => {
+			await refreshStoredToken(world.fixture);
+			await db
+				.prepare('UPDATE drive_backup_settings SET publish_folder_id = ? WHERE user_id = ?')
+				.bind(DEST_TWO, OWNER)
+				.run();
+		};
+
+		const failure = await failureOf(prepareAndUpload(world.deps, ref));
+
+		expect(failure.code).toBe('TARGET_CHANGED');
+		expect(driveWrites(world.fixture)).toEqual([]);
 	});
 });
 

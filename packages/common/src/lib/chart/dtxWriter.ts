@@ -29,7 +29,9 @@ const EDITOR_LANES = new Set([
 	'1C'
 ]);
 
-const NOTE_HEADER = /^#(\d{3})([0-9A-Z]{2})$/;
+// Lane letters match case-insensitively, as the reader does: `#0011a` is
+// lane 1A and must be patched in place, not duplicated.
+const NOTE_HEADER = /^#(\d{3})([0-9A-Za-z]{2})$/;
 const SOUND_COMMAND = /^(WAV|VOLUME|WAVVOL|PAN|WAVPAN)([0-9A-Z]{2})$/;
 /** Everything before a directive's value: `#TITLE: `, `#WAV01  `, `#BPM:`. */
 const VALUE_PREFIX = /^\s*#[^\s:;]*(?:\s*:|\s)?/;
@@ -83,6 +85,24 @@ const rewriteValue = (line: string, value: string): string => {
 	const leading = valuePart.slice(0, valuePart.length - valuePart.trimStart().length);
 	const trailing = valuePart.slice(valuePart.trimEnd().length);
 	return prefix + leading + value + trailing + rest.slice(semi);
+};
+
+/** The line with `label` replacing the `;` comment (removed when empty). */
+const setLabel = (line: string, label: string): string => {
+	const semi = line.indexOf(';');
+	if (label === '') return semi === -1 ? line : line.slice(0, semi).trimEnd();
+	if (semi === -1) return `${line} ; ${label}`;
+	return `${line.slice(0, semi + 1)} ${label}`;
+};
+
+/** The line carrying the comments of every replaced line, joined with one
+ * space in source order. */
+const withComments = (line: string, comments: string[]): string => {
+	const joined = comments.filter((comment) => comment !== '').join(' ');
+	if (joined === '') return line;
+	const semi = line.indexOf(';');
+	if (semi === -1) return `${line} ; ${joined}`;
+	return `${line.slice(0, semi + 1)} ${joined}`;
 };
 
 const byPosition = (a: NoteShape, b: NoteShape): number => a.position - b.position;
@@ -160,45 +180,73 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		else prefixLines.push(...headerInserts.map((line) => line + '\r\n'));
 	}
 
-	// --- Sound lines: #WAV carries the authored name; volume/pan rewrite in
-	// place; nothing is ever deleted. ---
-	const chips = new Map<number, SoundChip>();
-	for (const chip of options.sounds) chips.set(chip.id, chip);
+	// --- Sound lines: #WAV carries the authored name and its label;
+	// volume/pan rewrite in place; nothing is ever deleted. ---
+	// parseSoundChips emits one chip per #WAV line, so duplicate source
+	// definitions arrive as several chips of one id.
+	const chipsById = new Map<number, SoundChip[]>();
+	for (const chip of options.sounds) {
+		const chips = chipsById.get(chip.id);
+		if (chips) chips.push(chip);
+		else chipsById.set(chip.id, [chip]);
+	}
 	const hasVolumeLine = new Set<number>();
 	const hasPanLine = new Set<number>();
-	const wavLineIndex = new Map<number, number>();
+	const wavLineIndexes = new Map<number, number[]>();
 	let lastSoundLine = -1;
 	lines.forEach((line, idx) => {
 		const match = SOUND_COMMAND.exec(directives[idx].command.toUpperCase());
 		if (!match) return;
 		lastSoundLine = Math.max(lastSoundLine, idx);
-		const chip = chips.get(parseInt(match[2], 36));
-		if (!chip) return;
+		const id = parseInt(match[2], 36);
+		const chips = chipsById.get(id);
+		if (!chips) return;
 		const kind = match[1];
 		if (kind === 'WAV') {
-			wavLineIndex.set(chip.id, idx);
-			if (directives[idx].value !== chip.fileName) {
-				edits.set(idx, rewriteValue(line.text, chip.fileName));
-			}
+			const idxs = wavLineIndexes.get(id);
+			if (idxs) idxs.push(idx);
+			else wavLineIndexes.set(id, [idx]);
 			return;
 		}
+		// Volume and pan are one value per id; the store keeps every chip of
+		// an id in sync, so the last chip speaks for all of them.
+		const chip = chips[chips.length - 1];
 		const isVolume = kind === 'VOLUME' || kind === 'WAVVOL';
-		(isVolume ? hasVolumeLine : hasPanLine).add(chip.id);
+		(isVolume ? hasVolumeLine : hasPanLine).add(id);
 		const desired = isVolume ? chip.volume : chip.pan;
 		if (parseInt(directives[idx].value, 10) !== desired) {
 			edits.set(idx, rewriteValue(line.text, `${desired}`));
 		}
 	});
 
+	// Each #WAV line pairs with the chips of its id in order, so duplicate
+	// source definitions survive untouched unless their own chip was edited.
+	// A line is rewritten when its file name or its label differs.
+	for (const [id, idxs] of wavLineIndexes) {
+		const chips = chipsById.get(id) ?? [];
+		idxs.forEach((idx, i) => {
+			const chip = chips[i] ?? chips[chips.length - 1];
+			const nameEdited = directives[idx].value !== chip.fileName;
+			const labelEdited = directives[idx].comment !== chip.label;
+			if (!nameEdited && !labelEdited) return;
+			let updated = rewriteValue(lines[idx].text, chip.fileName);
+			if (labelEdited) updated = setLabel(updated, chip.label);
+			edits.set(idx, updated);
+		});
+	}
+
 	// New lines go next to lines of the same kind. Defaults (100 / 0) and
 	// nameless chips without a source line add nothing.
 	const chipLine = (chip: SoundChip, command: string, value: string | number): string =>
 		`#${command}${chip.id.toString(36).toUpperCase().padStart(2, '0')}: ${value}`;
-	for (const chip of [...chips.values()].sort((a, b) => a.id - b.id)) {
-		const wavIdx = wavLineIndex.get(chip.id);
+	for (const [id, chips] of [...chipsById].sort((a, b) => a[0] - b[0])) {
+		const chip = chips[chips.length - 1];
+		const wavIdx = wavLineIndexes.get(id)?.[0];
 		if (wavIdx === undefined) {
 			if (chip.fileName === '') continue;
-			const added = [chipLine(chip, 'WAV', chip.fileName)];
+			const added = [
+				chipLine(chip, 'WAV', chip.fileName) + (chip.label ? ` ; ${chip.label}` : '')
+			];
 			if (chip.volume !== 100) added.push(chipLine(chip, 'VOLUME', chip.volume));
 			if (chip.pan !== 0) added.push(chipLine(chip, 'PAN', chip.pan));
 			if (lastSoundLine >= 0) appendInserts(lastSoundLine, added);
@@ -207,10 +255,10 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 			continue;
 		}
 		const added: string[] = [];
-		if (chip.volume !== 100 && !hasVolumeLine.has(chip.id)) {
+		if (chip.volume !== 100 && !hasVolumeLine.has(id)) {
 			added.push(chipLine(chip, 'VOLUME', chip.volume));
 		}
-		if (chip.pan !== 0 && !hasPanLine.has(chip.id)) {
+		if (chip.pan !== 0 && !hasPanLine.has(id)) {
 			added.push(chipLine(chip, 'PAN', chip.pan));
 		}
 		appendInserts(wavIdx, added);
@@ -234,9 +282,12 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		}
 	}
 
-	// A lane in the notes map is authoritative: every source line of that
-	// lane is collected, so a bar the map no longer holds loses its line.
-	const managedLanes = new Set([...desired.keys()].map((key) => key.split(':')[1]));
+	// Whenever notes are supplied, the lanes the editor shows are managed:
+	// the editor's record covers every shown lane and deletes a lane's key
+	// when its last note goes, so a bar+lane with no entry in the notes lost
+	// its notes and its lines must go. Lanes the editor does not show stay
+	// untouched. Without notes no line is managed.
+	const notesSupplied = options.notes !== undefined;
 	const sourceGroups = new Map<string, number[]>();
 	let lastNoteLine = -1;
 	lines.forEach((line, idx) => {
@@ -247,7 +298,7 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		const lane = match[2].toUpperCase();
 		if (!EDITOR_LANES.has(lane)) return;
 		lastNoteLine = Math.max(lastNoteLine, idx);
-		if (!managedLanes.has(lane)) return;
+		if (!notesSupplied) return;
 		const key = `${parseInt(match[1], 10)}:${lane}`;
 		const group = sourceGroups.get(key) ?? [];
 		group.push(idx);
@@ -313,7 +364,13 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		const [measure, lane] = key.split(':');
 		const patternLines = buildPatternLines(notes, measureLength, parseInt(measure, 10), lane);
 		if (idxs.length > 0) {
-			edits.set(idxs[0], rewriteValue(lines[idxs[0]].text, patternLines[0]));
+			// The rewritten line carries the comments of every replaced line,
+			// joined with one space in source order.
+			const comments = idxs.map((idx) => directives[idx].comment);
+			edits.set(
+				idxs[0],
+				withComments(rewriteValue(lines[idxs[0]].text, patternLines[0]), comments)
+			);
 			// The first line is replaced, not deleted; only the extras go.
 			deletions.delete(idxs[0]);
 			appendInserts(
@@ -338,9 +395,20 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 	// (a deleted anchor still delivers its inserts). ---
 	const out: string[] = [...prefixLines];
 	for (let i = 0; i < lines.length; i++) {
-		if (!deletions.has(i)) out.push((edits.get(i) ?? lines[i].text) + lines[i].eol);
 		const inserted = insertsAfter.get(i);
-		if (inserted) out.push(...inserted);
+		// The source's last line may have no terminator: separate it from the
+		// inserts with a newline and keep the final insert bare, so the output
+		// preserves the source's final-newline state.
+		const unterminated = inserted !== undefined && lines[i].eol === '';
+		if (!deletions.has(i)) {
+			out.push((edits.get(i) ?? lines[i].text) + (unterminated ? '\r\n' : lines[i].eol));
+		}
+		if (inserted) {
+			if (unterminated) {
+				inserted[inserted.length - 1] = inserted[inserted.length - 1].replace(/\r\n$/, '');
+			}
+			out.push(...inserted);
+		}
 	}
 	return out.join('');
 };

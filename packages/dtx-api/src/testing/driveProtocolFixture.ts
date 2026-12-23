@@ -9,7 +9,7 @@
  * same fixture can run behind Bun.serve for end-to-end tests. Faults are injected per
  * request: a status with an optional reason, a dropped connection before Drive applies
  * the request, or a lost response after it does. A dropped socket can only be
- * approximated over HTTP, so `handle` answers 503 for both.
+ * approximated over HTTP, so `handle` answers 503 for both, and applies a lost response first.
  *
  * Test-only. It is never part of a build output.
  */
@@ -394,16 +394,18 @@ export const createDriveProtocolFixture = (options: { accessToken?: string } = {
 		return response;
 	};
 
-	/** The same routes over a standard Request, for a standalone server. */
+	/**
+	 * The same routes over a standard Request, for a standalone server. A lost response is
+	 * applied first, then answered 503, as `fetch` applies it and then throws.
+	 */
 	const handle = async (request: Request): Promise<Response> => {
 		const url = new URL(request.url);
 		record(request, url);
 		if (url.hostname === 'oauth2.googleapis.com') return tokenEndpoint();
 		const rule = takeRule(request.method, url.pathname);
-		if (rule?.fault === 'drop' || rule?.fault === 'lose-response') {
-			return errorResponse(503);
-		}
-		return route(request, url, rule);
+		if (rule?.fault === 'drop') return errorResponse(503);
+		const response = await route(request, url, rule);
+		return rule?.fault === 'lose-response' ? errorResponse(503) : response;
 	};
 
 	const addFolder = (input: DriveFixtureFolderInput): void => {

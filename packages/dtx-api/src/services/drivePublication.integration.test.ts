@@ -1500,6 +1500,40 @@ describe('token freshness and the attempt deadline', () => {
 		expect(failure.code).toBe('TARGET_CHANGED');
 		expect(driveWrites(world.fixture)).toEqual([]);
 	});
+
+	it('stops with PERMISSION_REQUIRED when a refresh after packaging drops drive.file, with no Drive write', async () => {
+		const world = await makeWorld();
+		const simfileId = await seedSong();
+		const { ref } = await startJob(world, simfileId);
+		// Drive refuses the first call after packaging with 401, so the job refreshes its token,
+		// and that refresh returns only drive.readonly.
+		let packaged = false;
+		const fetchDrive = world.deps.fetchImpl;
+		world.deps.fetchImpl = async (input, init) => {
+			const url = new URL(input);
+			if (url.hostname === TOKEN_HOST) {
+				return Response.json({
+					access_token: world.fixture.accessToken,
+					expires_in: 3600,
+					scope: 'https://www.googleapis.com/auth/drive.readonly'
+				});
+			}
+			if (packaged && url.pathname === '/drive/v3/files') {
+				packaged = false;
+				return Response.json({ error: { code: 401 } }, { status: 401 });
+			}
+			return fetchDrive(input, init);
+		};
+		world.container.hooks.afterPackage = async () => {
+			packaged = true;
+		};
+
+		const failure = await failureOf(prepareAndUpload(world.deps, ref));
+
+		expect(failure.code).toBe('PERMISSION_REQUIRED');
+		expect(driveWrites(world.fixture)).toEqual([]);
+		expect(archiveFiles(world.fixture)).toHaveLength(0);
+	});
 });
 
 describe('lost Workflow instances', () => {

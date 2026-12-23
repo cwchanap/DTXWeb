@@ -715,6 +715,8 @@ export const prepareAndUpload = async (
 			return { kind: 'ok' as const, value: { valid: ancestry.value.valid, archive: null } };
 		});
 		grant = await assertTargetCurrent(deps, ref, row, preUpload.snapshot);
+		// Right before the upload: a refresh after packaging may have dropped drive.file.
+		if (!isPublishingAllowed(grant)) throw failure('PERMISSION_REQUIRED');
 		if (!preUpload.value.valid) throw failure('SOURCE_CHANGED');
 		if (operation === 'update' && target.kind === 'existing') {
 			const archive = preUpload.value.archive;

@@ -212,6 +212,21 @@ describe('SimfilePublicationPanel', () => {
 			expect(await screen.findByRole('button', { name: copy.publish })).toBeInTheDocument();
 		});
 
+		it('shows loading and hides Reload status while the status is read again', async () => {
+			let finishRead!: (value: unknown) => void;
+			mockDesktopHost.simfilePublication
+				.mockResolvedValueOnce({ success: false, data: null, error: 'offline', code: null })
+				.mockReturnValueOnce(new Promise((resolve) => (finishRead = resolve)));
+			renderPanel();
+
+			await fireEvent.click(await screen.findByRole('button', { name: copy.reload }));
+
+			expect(await screen.findByText(copy.loading)).toBeInTheDocument();
+			expect(screen.queryByRole('button', { name: copy.reload })).not.toBeInTheDocument();
+			finishRead(readOk());
+			expect(await screen.findByRole('button', { name: copy.publish })).toBeEnabled();
+		});
+
 		it('disables Publish and explains the setup when the song cannot publish yet', async () => {
 			mockDesktopHost.simfilePublication.mockResolvedValue(
 				readOk(publication({ canPublish: false }))
@@ -339,6 +354,25 @@ describe('SimfilePublicationPanel', () => {
 			expect(mockDesktopHost.publishSimfile).toHaveBeenCalledTimes(1);
 		});
 
+		it('shows the song as loading until the record reload after a changed link settles', async () => {
+			let finishReload!: () => void;
+			const onRecordChanged = vi.fn(
+				() =>
+					new Promise<void>((resolve) => {
+						finishReload = resolve;
+					})
+			);
+			mockDesktopHost.publishSimfile.mockResolvedValue(publishRefused('TARGET_CHANGED'));
+			renderPanel({ onRecordChanged });
+
+			await clickPublish();
+
+			expect(await screen.findByText(copy.loading)).toBeInTheDocument();
+			expect(screen.queryByRole('button', { name: copy.publish })).not.toBeInTheDocument();
+			finishReload();
+			expect(await screen.findByRole('button', { name: copy.publish })).toBeEnabled();
+		});
+
 		it('reads the status again when a job is already running', async () => {
 			mockDesktopHost.publishSimfile.mockResolvedValue(publishRefused('CONFLICT'));
 			renderPanel();
@@ -453,6 +487,27 @@ describe('SimfilePublicationPanel', () => {
 				expect(mockDesktopHost.publishSimfile.mock.calls[2][0].archive).toBeUndefined();
 			}
 		);
+
+		it('forgets a ZIP choice that a refusal hides, so a later Publish sends no archive', async () => {
+			mockDesktopHost.publishSimfile
+				.mockResolvedValueOnce(publishRefused('ARCHIVE_CHOICE_REQUIRED'))
+				.mockResolvedValueOnce(publishRefused('PERMISSION_REQUIRED'))
+				.mockResolvedValueOnce(publishOk(publication({ status: 'PREPARING' })));
+			renderPanel();
+
+			await clickPublish();
+			await fireEvent.click(await screen.findByRole('radio', { name: copy.archiveReplace }));
+			await clickPublish();
+
+			expect(await screen.findByText(copy.error.PERMISSION_REQUIRED)).toBeInTheDocument();
+			expect(
+				screen.queryByRole('radio', { name: copy.archiveReplace })
+			).not.toBeInTheDocument();
+			await clickPublish();
+
+			expect(mockDesktopHost.publishSimfile).toHaveBeenCalledTimes(3);
+			expect(mockDesktopHost.publishSimfile.mock.calls[2][0].archive).toBeUndefined();
+		});
 
 		it('asks for the ZIP choice again when the owner changes the download link before publishing', async () => {
 			const CHANGED_LINK = 'https://drive.google.com/file/d/changed/view';
@@ -939,6 +994,19 @@ describe('SimfilePublicationPanel', () => {
 				expect(mockDesktopHost.simfilePublication).toHaveBeenCalledTimes(2)
 			);
 			expect(mockDesktopHost.simfilePublication).toHaveBeenLastCalledWith('42', 'user-2');
+		});
+
+		it('reads the status once when the song switches, even though its backup folder changes too', async () => {
+			const { rerender } = renderPanel({ backupFolderId: 'folder-a' });
+			await waitFor(() =>
+				expect(mockDesktopHost.simfilePublication).toHaveBeenCalledTimes(1)
+			);
+
+			rerender({ simfileId: '43', backupFolderId: 'folder-b' });
+			await flush();
+
+			expect(mockDesktopHost.simfilePublication).toHaveBeenCalledTimes(2);
+			expect(mockDesktopHost.simfilePublication).toHaveBeenLastCalledWith('43', 'user-1');
 		});
 
 		it('drops a status read sent before the publish answered, so a job just started is not overwritten', async () => {

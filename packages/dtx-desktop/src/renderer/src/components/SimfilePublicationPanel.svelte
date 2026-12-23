@@ -235,13 +235,12 @@
 			refusal = null;
 			return;
 		}
+		// A refusal hides the ZIP choice, so the choice is dropped with it: a hidden one is never sent.
 		needsArchiveChoice = false;
+		archiveChoice = null;
 		refusal = { code: result.code };
-		if (result.code === 'BAD_USER_INPUT' || result.code === 'TARGET_CHANGED') {
-			archiveChoice = null;
-		}
 		if (result.code === 'CONFLICT') void readStatus();
-		if (result.code === 'TARGET_CHANGED') void onRecordChanged();
+		if (result.code === 'TARGET_CHANGED') void reloadRecord();
 	};
 
 	// A new ZIP is offered only when the bound ZIP is gone. Its download link changes.
@@ -300,6 +299,11 @@
 		}
 	};
 
+	// The backup folder the last status read was for. A change to it means the folder was
+	// linked or unlinked, which can change whether the song can publish, so the status is read
+	// again. A song switch records its folder in the scope effect below, so it reads only once.
+	let readForBackupFolderId = untrack(() => backupFolderId);
+
 	// A new owner, workspace or song starts from nothing and reads its own status.
 	$effect(() => {
 		void scopeKey();
@@ -313,13 +317,11 @@
 			needsArchiveChoice = false;
 			archiveChoice = null;
 			reloads = 0;
+			readForBackupFolderId = backupFolderId;
 			void readStatus();
 		});
 	});
 
-	// Linking or unlinking the backup folder can change whether the song can publish. The
-	// value the panel started with is covered by the scope read above.
-	let readForBackupFolderId = untrack(() => backupFolderId);
 	$effect(() => {
 		const folderId = backupFolderId;
 		untrack(() => {
@@ -432,7 +434,10 @@
 			<button
 				type="button"
 				class="bg-surface-3 hover:bg-surface-2 text-cyan focus-visible:ring-cyan min-h-9 rounded-lg px-3 transition-colors focus:outline-none focus-visible:ring-2"
-				onclick={() => void readStatus()}
+				onclick={() => {
+					readFailed = false;
+					void readStatus();
+				}}
 			>
 				{$_('googleDrive.publication.reload')}
 			</button>

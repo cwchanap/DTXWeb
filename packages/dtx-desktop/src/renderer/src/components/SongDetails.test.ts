@@ -2065,6 +2065,73 @@ describe('SongDetails', () => {
 			expect(mockDesktopHost.uploadSongZipToGoogleDrive).not.toHaveBeenCalled();
 		});
 
+		const SAVED_FOLDER_MESSAGE =
+			'That Drive folder already belongs to a saved song. Press “Link by folder ID/URL” first, then save your changes.';
+
+		// Types a Drive folder that an owned saved record already holds, then clicks Save.
+		const saveTypedFolderHeldBySavedSong = async (candidate: Record<string, unknown>) => {
+			workspaceState = { ...workspaceState, driveCandidates: [candidate] };
+			stubSaveHost({ 'create-simfile-record': createdRecord(100) });
+			const { container } = await renderUnlinkedSong();
+			setFormValue('publishDate', '2024-06-15');
+			setFormValue('downloadUrl', 'https://example.com/song.zip');
+			await tick();
+			await fireEvent.input(container.querySelector('#manual-drive-folder-input')!, {
+				target: { value: DRIVE_FOLDER_URL }
+			});
+
+			await clickUnlinkedSave();
+
+			const status = render(SnippetHost, {
+				props: { content: chartDetailProps()?.desktop_info as never }
+			});
+			await waitFor(() =>
+				expect(status.container.textContent).toContain(SAVED_FOLDER_MESSAGE)
+			);
+			expect(mockDesktopHost.createSimfileRecord).not.toHaveBeenCalled();
+			expect(mockDesktopHost.createLinkedDraft).not.toHaveBeenCalled();
+			expect(chartDetailProps()?.publishDate).toBe('2024-06-15');
+			expect(chartDetailProps()?.downloadUrl).toBe('https://example.com/song.zip');
+			expect(
+				(container.querySelector('#manual-drive-folder-input') as HTMLInputElement).value
+			).toBe(DRIVE_FOLDER_URL);
+		};
+
+		it('creates no record or draft when the typed folder is the UNIQUE folder of a saved song', async () => {
+			await saveTypedFolderHeldBySavedSong({
+				path: '/test/TestSong',
+				name: 'TestSong',
+				status: 'UNIQUE',
+				folderId: DRIVE_FOLDER_ID,
+				folderName: 'TestSong',
+				linkedSimfileId: 'sim-existing',
+				candidates: [],
+				candidateSimfileId: null,
+				conflictSimfileId: null
+			});
+		});
+
+		it('creates no record or draft when the typed folder is an AMBIGUOUS option of a saved song', async () => {
+			await saveTypedFolderHeldBySavedSong({
+				path: '/test/TestSong',
+				name: 'TestSong',
+				status: 'AMBIGUOUS',
+				folderId: null,
+				folderName: null,
+				linkedSimfileId: null,
+				candidates: [
+					{
+						folderId: DRIVE_FOLDER_ID,
+						folderName: 'TestSong',
+						linkedSimfileId: 'sim-existing'
+					},
+					{ folderId: 'folder-other', folderName: 'Other', linkedSimfileId: null }
+				],
+				candidateSimfileId: null,
+				conflictSimfileId: null
+			});
+		});
+
 		it('shows the create error and does not link the song when Save fails', async () => {
 			stubSaveHost({ 'create-simfile-record': { success: false, error: 'Network timeout' } });
 			const song = makeNode('TestSong', '/test/TestSong', { containsDtxFiles: true });
@@ -2706,7 +2773,7 @@ describe('SongDetails', () => {
 				expect(chartDetailProps()?.downloadUrl).toBe(archiveLink);
 			});
 
-			it('publishes the archive link the saved record returns when the song became bound on another device', async () => {
+			it('publishes the link the owner saw, not the one the saved record returns, when another device bound the song', async () => {
 				const serverLink = 'https://drive.google.com/uc?id=bound-elsewhere';
 				stubSaveHost({
 					'simfile-publication': { success: true, data: idlePublication },
@@ -2728,8 +2795,9 @@ describe('SongDetails', () => {
 				await waitFor(() => expect(hostChannels()).toContain('publish-simfile'));
 				expect(mockHostInvoke).toHaveBeenCalledWith(
 					'publish-simfile',
-					expect.objectContaining({ expectedDownloadUrl: serverLink })
+					expect.objectContaining({ expectedDownloadUrl: TYPED_LINK })
 				);
+				// The saved record is shown, so the owner sees the link now stored.
 				expect(chartDetailProps()?.downloadUrl).toBe(serverLink);
 			});
 
@@ -2767,7 +2835,11 @@ describe('SongDetails', () => {
 				});
 				workspaceState = { ...workspaceState, selectedSong: song };
 				render(SongDetails, { props: { song } });
-				const { publish } = await renderPanel();
+				const { panel, publish } = await renderPanel();
+				const publishButton = () =>
+					within(panel.container).getByRole('button', {
+						name: en.googleDrive.publication.publish
+					});
 				setFormValue('downloadUrl', TYPED_LINK);
 
 				await fireEvent.click(publish);
@@ -2778,7 +2850,9 @@ describe('SongDetails', () => {
 					)
 				);
 				await waitFor(() => expect(chartDetailProps()?.downloadUrl).toBe(serverLink));
-				await fireEvent.click(publish);
+				// The reload hid the button, so it is queried again once it is back.
+				await waitFor(() => expect(publishButton()).toBeEnabled());
+				await fireEvent.click(publishButton());
 
 				await waitFor(() => expect(publishCalls).toBe(2));
 				expect(mockHostInvoke).toHaveBeenLastCalledWith(

@@ -1327,14 +1327,26 @@
 	// the Drive backup panel creates a linked draft that carries the form's
 	// publish fields; without one the song gets a catalog-only record. Neither
 	// path uploads previews, and creation is never published (server default).
+	// A typed folder that an owned saved record already holds creates nothing: the
+	// owner links that record first, so Save cannot duplicate the song.
 	const handleSaveNewSong = (): void => {
 		if (!song.containsDtxFiles || song.linkedSimFile || song.linkedSimFileId) return;
-		const draftFolderId = manualLinkPlan.kind === 'createDraft' ? manualFolderId : null;
-		if (draftFolderId) {
-			handleCreateLinkedDraftForFolder(draftFolderId);
+		if (!manualFolderId) {
+			void createCatalogRecord();
 			return;
 		}
-		void createCatalogRecord();
+		if (manualLinkPlan.kind === 'createDraft') {
+			handleCreateLinkedDraftForFolder(manualFolderId);
+			return;
+		}
+		uploadErrorsBySong = new Map(uploadErrorsBySong).set(
+			getPrimaryOutcomeKey(song, currentWorkspacePath, currentOwnerId),
+			{
+				id: ++primaryOutcomeSequence,
+				message:
+					'That Drive folder already belongs to a saved song. Press “Link by folder ID/URL” first, then save your changes.'
+			}
+		);
 	};
 
 	const createCatalogRecord = async (): Promise<void> => {
@@ -1851,12 +1863,19 @@
 	};
 
 	// Publish saves only the fields the owner changed, and nothing when none changed.
-	// It resolves with the link Publish approves: the link on screen, or for a Drive-bound
-	// song the record's link, since an edit to the archive's link is never saved. The
-	// server refuses the approved link when the stored one differs. Null means the save failed.
+	// It resolves with the link Publish approves: the link the owner saw when Publish was
+	// clicked, or for a Drive-bound song that record's link, since an edit to the archive's
+	// link is never saved. It is decided before the save is awaited: the saved record can
+	// show a song another device has meanwhile bound to a different ZIP, and approving that
+	// one would let Publish overwrite a ZIP the owner never saw. The server refuses the
+	// approved link when the stored one differs, and the owner publishes again from the
+	// record shown. Null means the save failed.
 	const savePendingEdits = async (): Promise<{ downloadUrl: string } | null> => {
 		// The server stores a blank link as none, so a blank one is approved as none too.
 		const linkOnScreen = downloadUrl.trim();
+		const approved = song.linkedSimFile?.googleDriveFileId
+			? (song.linkedSimFile.downloadUrl ?? '')
+			: linkOnScreen;
 		const changes: Partial<LinkedSaveDetail> = {};
 		// The Display ID input yields a string, so it is compared as a number.
 		if (Number(displayId) !== suppliedForm.displayId) changes.displayId = displayId;
@@ -1867,17 +1886,13 @@
 		if (!song.linkedSimFile?.googleDriveFileId && linkOnScreen !== suppliedForm.downloadUrl) {
 			changes.downloadUrl = linkOnScreen;
 		}
-		let record: SimfileModel | null = song.linkedSimFile ?? null;
 		// Set before the save is awaited. A write after the await could land on another song
 		// the owner has selected meanwhile, or undo a newer link the form has just taken.
-		downloadUrl = record?.googleDriveFileId ? (record.downloadUrl ?? '') : linkOnScreen;
+		downloadUrl = approved;
 		if (Object.keys(changes).length > 0) {
-			record = await saveLinkedSimfile(changes, false);
-			if (!record) return null;
+			const saved = await saveLinkedSimfile(changes, false);
+			if (!saved) return null;
 		}
-		// The saved record shows whether the song is bound, which may be news from another
-		// device. A bound song's link is the record's, so that is the one approved.
-		const approved = record?.googleDriveFileId ? (record.downloadUrl ?? '') : linkOnScreen;
 		return { downloadUrl: approved };
 	};
 

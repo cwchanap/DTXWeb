@@ -41,7 +41,8 @@ const { mockEmit, mockStore } = vi.hoisted(() => {
 
 vi.mock('@dtx/common', () => ({
 	store: mockStore,
-	DTXFile: vi.fn()
+	DTXFile: vi.fn(),
+	editorSession: { markUnsaved: vi.fn() }
 }));
 
 vi.mock('../../game/EventBus', () => ({
@@ -59,6 +60,7 @@ vi.mock('../../game/EventType', () => ({
 }));
 
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
+import { editorSession } from '@dtx/common';
 import MainTab from './MainTab.svelte';
 
 describe('MainTab', () => {
@@ -253,57 +255,65 @@ describe('MainTab', () => {
 		expect(mockEmit).toHaveBeenCalledWith('measure-update', 1000);
 	});
 
-	it('syncs dtxFile properties to store when dtxFile is non-null', async () => {
-		const mockDtxFile: MockDtxFile = {
-			title: 'Test Title',
-			artist: 'Test Artist',
-			comment: 'Test Comment',
-			bpm: 130,
-			level: 7
-		};
-
-		mockStore.currentDtxFile.subscribe.mockImplementation(
-			(cb: (v: typeof mockDtxFile | null) => void) => {
-				cb(mockDtxFile);
-				return () => {};
-			}
-		);
-
-		render(MainTab);
-
-		await waitFor(() => {
-			expect(mockStore.currentDtxFile.set).toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Test Title', artist: 'Test Artist' })
-			);
-		});
-	});
-
-	it('updates dtxFile title property when title input changes', async () => {
+	const renderWithDtxFile = (overrides: Partial<MockDtxFile> = {}): MockDtxFile => {
 		const mockDtxFile: MockDtxFile = {
 			title: 'Original Title',
 			artist: 'Artist',
 			comment: '',
 			bpm: 120,
-			level: 0
+			level: 0,
+			...overrides
 		};
-
 		mockStore.currentDtxFile.subscribe.mockImplementation(
 			(cb: (v: typeof mockDtxFile | null) => void) => {
 				cb(mockDtxFile);
 				return () => {};
 			}
 		);
-
 		render(MainTab);
+		return mockDtxFile;
+	};
+
+	it('updates dtxFile title property when title input changes', async () => {
+		renderWithDtxFile();
 
 		const titleInput = screen.getByLabelText('Title:');
 		mockStore.currentDtxFile.set.mockClear();
+		// Typing feeds the bind; leaving the field commits the edit.
 		await fireEvent.input(titleInput, { target: { value: 'New Title' } });
+		await fireEvent.change(titleInput);
 
-		await waitFor(() => {
-			expect(mockStore.currentDtxFile.set).toHaveBeenLastCalledWith(
-				expect.objectContaining({ title: 'New Title' })
-			);
+		// The store receives the edited chart — MainTab edits its $state copy
+		// of the dtx file in place, so the published value carries the change.
+		const written = mockStore.currentDtxFile.set.mock.calls.at(-1)?.[0] as MockDtxFile;
+		expect(written.title).toBe('New Title');
+		expect(editorSession.markUnsaved).toHaveBeenCalledTimes(1);
+	});
+
+	it('reports a committed field edit to the session as unsaved', async () => {
+		renderWithDtxFile();
+
+		const bpmInput = screen.getByLabelText('BPM:');
+		await fireEvent.input(bpmInput, { target: { value: '160' } });
+		await fireEvent.change(bpmInput);
+
+		expect(editorSession.markUnsaved).toHaveBeenCalled();
+	});
+
+	it('loading a chart writes nothing back and does not mark the session unsaved', () => {
+		renderWithDtxFile({ title: 'Loaded', artist: 'Loaded Artist' });
+
+		expect(mockStore.currentDtxFile.set).not.toHaveBeenCalled();
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+	});
+
+	it('a measure count change is a scene setting, not a saved field', async () => {
+		renderWithDtxFile();
+
+		await fireEvent.change(screen.getByLabelText('Number of Measures:'), {
+			target: { value: '20' }
 		});
+
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
 	});
 });

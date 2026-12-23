@@ -104,7 +104,8 @@ const setWritableSoundChips = (initial: MockSoundChipInstance[]): void => {
 
 vi.mock('@dtx/common', () => ({
 	store: mockStore,
-	SoundChip: MockSoundChip
+	SoundChip: MockSoundChip,
+	editorSession: { markUnsaved: vi.fn() }
 }));
 
 vi.mock('../../browser/audioDecoder', () => ({
@@ -112,6 +113,7 @@ vi.mock('../../browser/audioDecoder', () => ({
 }));
 
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { editorSession } from '@dtx/common';
 import { setFileProvider, type IFileProvider } from '../../services/fileProvider';
 import SoundTab from './SoundTab.svelte';
 
@@ -182,29 +184,6 @@ describe('SoundTab utilities', () => {
 			expect(isXAFile('testxa')).toBe(false);
 		});
 	});
-
-	describe('sound chip ID generation', () => {
-		const generateNextId = (existingChips: Array<{ id: number }>): number => {
-			if (existingChips.length === 0) return 1;
-			return Math.max(...existingChips.map((chip) => chip.id)) + 1;
-		};
-
-		it('should generate sequential IDs for sound chips', () => {
-			expect(generateNextId([])).toBe(1);
-			expect(generateNextId([{ id: 1 }])).toBe(2);
-			expect(generateNextId([{ id: 1 }, { id: 3 }])).toBe(4);
-			expect(generateNextId([{ id: 5 }, { id: 2 }, { id: 8 }])).toBe(9);
-		});
-
-		it('should handle gaps in ID sequences', () => {
-			expect(generateNextId([{ id: 1 }, { id: 5 }, { id: 10 }])).toBe(11);
-			expect(generateNextId([{ id: 100 }])).toBe(101);
-		});
-
-		it('should handle duplicate IDs', () => {
-			expect(generateNextId([{ id: 1 }, { id: 1 }, { id: 2 }])).toBe(3);
-		});
-	});
 });
 
 // ── component rendering tests ────────────────────────────────────────────────
@@ -264,14 +243,41 @@ describe('SoundTab component', () => {
 		);
 	});
 
-	it('clicking New Sound with existing chips uses next id', async () => {
+	it('clicking New Sound takes the first free number', async () => {
 		const chip = new MockSoundChip('kick', 3, 100, 0, 'kick.wav');
 		setCurrentSoundChips([chip]);
 		render(SoundTab);
 		await fireEvent.click(screen.getByText('New Sound'));
 		expect(mockStore.currentSoundChip.set).toHaveBeenCalledWith(
-			expect.arrayContaining([expect.objectContaining({ id: 4 })])
+			expect.arrayContaining([expect.objectContaining({ id: 1 })])
 		);
+		expect(editorSession.markUnsaved).toHaveBeenCalled();
+	});
+
+	it('a chart that already uses ZZ takes the first free number below it', async () => {
+		const chips = [
+			new MockSoundChip('kick', 1, 100, 0, 'kick.wav'),
+			new MockSoundChip('zz', 1295, 100, 0, 'zz.wav')
+		];
+		setCurrentSoundChips(chips);
+		render(SoundTab);
+		await fireEvent.click(screen.getByText('New Sound'));
+		expect(mockStore.currentSoundChip.set).toHaveBeenCalledWith(
+			expect.arrayContaining([expect.objectContaining({ id: 2 })])
+		);
+	});
+
+	it('a full chart says so and adds nothing', async () => {
+		const chips = Array.from(
+			{ length: 1295 },
+			(_, i) => new MockSoundChip('', i + 1, 100, 0, '')
+		);
+		setCurrentSoundChips(chips);
+		render(SoundTab);
+		await fireEvent.click(screen.getByText('New Sound'));
+		expect(mockStore.currentSoundChip.set).not.toHaveBeenCalled();
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+		expect(screen.getByRole('alert').textContent).toContain('already in use');
 	});
 
 	it('renders a chip row with correct ID (base-36)', () => {
@@ -612,6 +618,59 @@ describe('SoundTab component', () => {
 				})
 			])
 		);
+		expect(editorSession.markUnsaved).toHaveBeenCalled();
+	});
+
+	it('reports a removed file to the session', async () => {
+		const file = new File(['content'], 'kick.wav', { type: 'audio/wav' });
+		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav', file);
+		setCurrentSoundChips([chip]);
+		render(SoundTab);
+		editorSession.markUnsaved.mockClear();
+		await fireEvent.click(screen.getByTitle('Remove file'));
+		expect(editorSession.markUnsaved).toHaveBeenCalled();
+	});
+
+	it('limits the wide-layout sound picker to the four supported types', () => {
+		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav');
+		setCurrentSoundChips([chip]);
+		render(SoundTab);
+		const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+		expect(fileInput).toHaveAttribute('accept', '.wav,.ogg,.mp3,.xa');
+	});
+
+	it('limits the compact sound picker to the four supported types', async () => {
+		const chip = new MockSoundChip('', 1, 100, 0, '');
+		setCurrentSoundChips([chip]);
+		render(SoundTab, { props: { compact: true } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Sound 01 settings' }));
+		const fileInput = screen.getByLabelText('Choose sound 01 file');
+		expect(fileInput).toHaveAttribute('accept', '.wav,.ogg,.mp3,.xa');
+	});
+
+	it('refuses sound files that are not .wav, .ogg, .mp3 or .xa', async () => {
+		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav');
+		setCurrentSoundChips([chip]);
+		render(SoundTab);
+		const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+		await fireEvent.change(fileInput, {
+			target: { files: [new File(['x'], 'noise.txt')] }
+		});
+		expect(mockStore.currentSoundChip.set).not.toHaveBeenCalled();
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+		expect(screen.getByRole('alert').textContent).toContain('not a supported sound file');
+	});
+
+	it('refuses sound files larger than 10 MB', async () => {
+		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav');
+		setCurrentSoundChips([chip]);
+		render(SoundTab);
+		const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+		const bigFile = new File(['x'], 'big.wav', { type: 'audio/wav' });
+		Object.defineProperty(bigFile, 'size', { value: 10 * 1024 * 1024 + 1 });
+		await fireEvent.change(fileInput, { target: { files: [bigFile] } });
+		expect(mockStore.currentSoundChip.set).not.toHaveBeenCalled();
+		expect(screen.getByRole('alert').textContent).toContain('10 MB');
 	});
 
 	it('sets fileName from the chosen file for a new desktop sound, preserving case', async () => {
@@ -745,8 +804,13 @@ describe('SoundTab key binding', () => {
 			'input[type="text"]:not([placeholder])'
 		) as HTMLInputElement;
 		await fireEvent.change(labelInput, { target: { value: 'snare' } });
-		// chip.label should be updated
-		expect(chip.label).toBe('snare');
+		// The store receives the edited chip; the session hears the edit.
+		const updated = mockStore.currentSoundChip.set.mock.calls
+			.at(-1)?.[0]
+			.find((c: MockSoundChipInstance) => c.id === 1);
+		expect(updated.label).toBe('snare');
+		expect(chip.label).toBe('kick');
+		expect(editorSession.markUnsaved).toHaveBeenCalled();
 	});
 
 	it('updates chip volume via input change', async () => {
@@ -755,7 +819,11 @@ describe('SoundTab key binding', () => {
 		render(SoundTab);
 		const inputs = document.querySelectorAll('input[type="number"]');
 		await fireEvent.change(inputs[0], { target: { value: '90' } });
-		expect(chip.volume).toBe(90);
+		const updated = mockStore.currentSoundChip.set.mock.calls
+			.at(-1)?.[0]
+			.find((c: MockSoundChipInstance) => c.id === 1);
+		expect(updated.volume).toBe(90);
+		expect(editorSession.markUnsaved).toHaveBeenCalled();
 	});
 
 	it('updates chip pan via input change', async () => {
@@ -763,8 +831,33 @@ describe('SoundTab key binding', () => {
 		setCurrentSoundChips([chip]);
 		render(SoundTab);
 		const inputs = document.querySelectorAll('input[type="number"]');
-		await fireEvent.change(inputs[1], { target: { value: '5' } });
-		expect(chip.pan).toBe(5);
+		await fireEvent.change(inputs[1], { target: { value: '50' } });
+		const updated = mockStore.currentSoundChip.set.mock.calls
+			.at(-1)?.[0]
+			.find((c: MockSoundChipInstance) => c.id === 1);
+		expect(updated.pan).toBe(50);
+		expect(editorSession.markUnsaved).toHaveBeenCalled();
+	});
+
+	it('clamps pan edits to -100..100 and bounds both pan inputs', async () => {
+		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav');
+		setCurrentSoundChips([chip]);
+		render(SoundTab);
+		const inputs = document.querySelectorAll('input[type="number"]');
+		expect(inputs[1]).toHaveAttribute('min', '-100');
+		expect(inputs[1]).toHaveAttribute('max', '100');
+
+		await fireEvent.change(inputs[1], { target: { value: '150' } });
+		let updated = mockStore.currentSoundChip.set.mock.calls
+			.at(-1)?.[0]
+			.find((c: MockSoundChipInstance) => c.id === 1);
+		expect(updated.pan).toBe(100);
+
+		await fireEvent.change(inputs[1], { target: { value: '-150' } });
+		updated = mockStore.currentSoundChip.set.mock.calls
+			.at(-1)?.[0]
+			.find((c: MockSoundChipInstance) => c.id === 1);
+		expect(updated.pan).toBe(-100);
 	});
 
 	it('plays a remote chip file held in memory without a provider lookup', async () => {

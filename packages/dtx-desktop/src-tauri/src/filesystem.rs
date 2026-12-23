@@ -342,14 +342,22 @@ async fn write_file_path(
     }
 }
 
-/// Resolves `file_path` to the path to write. Existing targets canonicalize
-/// (symlinks resolved); a missing target is rebuilt under its nearest
-/// existing ancestor's canonical path, so a directory symlink cannot be
-/// repointed between validation and write. Refuses any target outside
+/// Resolves `file_path` to the path to write. Only the ANCESTORS are
+/// canonicalized; the final component is appended verbatim and never
+/// resolved, so a symlink at the target can neither point the write outside
+/// the workspace (the parent is canonical and contained, and neither the
+/// exclusive create nor the atomic rename follows a final symlink) nor
+/// redirect it onto another in-workspace file. Refuses any target outside
 /// `canonical_root`.
 async fn resolve_writable_path(file_path: &Path, canonical_root: &Path) -> Result<PathBuf> {
+    let final_name = file_path
+        .file_name()
+        .ok_or_else(|| DesktopError::Message("Invalid file path".to_string()))?;
     let mut missing_tail: Vec<std::ffi::OsString> = Vec::new();
-    let mut current = file_path.to_path_buf();
+    let mut current = file_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
     let canonical_ancestor = loop {
         match fs::canonicalize(&current).await {
             Ok(canonical) => break canonical,
@@ -378,6 +386,7 @@ async fn resolve_writable_path(file_path: &Path, canonical_root: &Path) -> Resul
     while let Some(component) = missing_tail.pop() {
         resolved.push(component);
     }
+    resolved.push(final_name);
     Ok(simplify_canonical_path(resolved))
 }
 

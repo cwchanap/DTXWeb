@@ -975,6 +975,25 @@ async fn write_file_refuses_a_dangling_symlink_at_the_target_and_creates_nothing
 
 #[cfg(unix)]
 #[tokio::test]
+async fn resolve_writable_path_never_resolves_the_final_component() {
+    use std::os::unix::fs::symlink;
+    let root = tempdir().expect("tempdir");
+    let chart = root.path().join("song.dtx");
+    fs::write(&chart, b"#TITLE: Old").await.expect("seed");
+    symlink(&chart, root.path().join("link.dtx")).expect("symlink");
+    let canonical_root = std::fs::canonicalize(root.path()).expect("canonical root");
+
+    // The final component is appended verbatim: a symlink there must never
+    // redirect the resolution to the file it points at.
+    let resolved = resolve_writable_path(&root.path().join("link.dtx"), &canonical_root)
+        .await
+        .expect("resolved");
+
+    assert_eq!(resolved, canonical_root.join("link.dtx"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn write_file_refuses_a_symlink_at_the_target_even_when_it_points_inside() {
     use std::os::unix::fs::symlink;
     let root = tempdir().expect("tempdir");

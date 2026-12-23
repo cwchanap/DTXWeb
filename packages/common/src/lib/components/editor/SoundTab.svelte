@@ -302,7 +302,7 @@
 							{#if chip.file}
 								<button
 									class="music-btn-secondary"
-									onclick={() => changeFile(chip)}
+									onclick={() => removeFile(chip)}
 								>
 									Remove file
 								</button>

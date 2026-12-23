@@ -116,7 +116,7 @@ If a Workflow ends without recording a result, the row would stay active. Readin
 
 ## Publish job
 
-Workflow input is `{ jobId, simfileId, userId }`. Step results are small status values. File lists, tokens and upload session URIs are never step inputs or outputs.
+Workflow input is `{ jobId, simfileId, userId }`. Step results are small status values, and a failed step also returns the safe paths its failure names, which are recorded as `error_paths`. Tokens and upload session URIs are never step inputs or outputs.
 
 1. **Prepare.** Revalidate the owner, source ancestry, account, grant, destination and archive. Read SET.def and chart files in the Worker, one at a time, limited to 5 MiB each and 32 MiB in total. Build the manifest and its fingerprint.
 2. **Inspect the archive.** Compare any existing archive with the digests on the row, as described under "Retrying a first archive". If it already holds this source, go to step 6. This covers a lost create response and a failed bind.

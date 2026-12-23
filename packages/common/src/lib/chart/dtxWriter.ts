@@ -13,8 +13,8 @@ import type { DTXFile, SoundChip } from './dtx';
  */
 
 /** The lanes the editor shows and can rewrite: BGM, the drum lanes, BPM (08).
- * One source of truth with the scene: EDITOR_LANE_IDS are the ids of
- * BaseGame.laneConfigs (proved equal in BaseGame.test.ts). */
+ * One source of truth with the scene: both derive from LANE_CONFIGS in
+ * game/interface.ts. */
 const EDITOR_LANES = new Set<string>(EDITOR_LANE_IDS);
 
 const SOUND_COMMAND = /^(WAV|VOLUME|WAVVOL|PAN|WAVPAN)([0-9A-Z]{2})$/;

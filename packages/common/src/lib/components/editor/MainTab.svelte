@@ -1,11 +1,10 @@
 <script lang="ts">
-	import { run } from 'svelte/legacy';
 	import { get } from 'svelte/store';
 
 	import { EventBus } from '../../game/EventBus';
 	import EventType from '../../game/EventType';
 	import { onMount } from 'svelte';
-	import { store } from '@dtx/common';
+	import { store, editorSession } from '@dtx/common';
 	import { DTXFile } from '@dtx/common';
 
 	let { compact = false }: { compact?: boolean } = $props();
@@ -44,15 +43,31 @@
 	const MAX_MEASURE_COUNT = 1000;
 	const MAX_MEASURE_INDEX = MAX_MEASURE_COUNT - 1;
 
-	run(() => {
-		if (dtxFile) {
-			dtxFile.title = title;
-			dtxFile.artist = artist;
-			dtxFile.comment = comment;
-			dtxFile.bpm = bpm;
-			dtxFile.level = level;
+	// Explicit edit handlers: writing every field back to the store on each
+	// load would look like an edit, so only a committed field change reports
+	// itself to the session. The committed value comes from the change event.
+	const applySavedField =
+		(apply: (dtx: DTXFile, value: string) => void) =>
+		(event: Event): void => {
+			if (!dtxFile) return;
+			const value = (event.currentTarget as HTMLInputElement).value;
+			apply(dtxFile, value);
 			store.currentDtxFile.set(dtxFile);
-		}
+			editorSession.markUnsaved();
+		};
+
+	const handleTitleChange = applySavedField((dtx, value) => (dtx.title = value));
+	const handleArtistChange = applySavedField((dtx, value) => (dtx.artist = value));
+	const handleCommentChange = applySavedField((dtx, value) => (dtx.comment = value));
+	// An empty or non-numeric commit is not a value; the store keeps the last
+	// committed one.
+	const handleBpmChange = applySavedField((dtx, value) => {
+		const parsed = parseFloat(value);
+		if (Number.isFinite(parsed)) dtx.bpm = parsed;
+	});
+	const handleLevelChange = applySavedField((dtx, value) => {
+		const parsed = parseInt(value);
+		if (Number.isInteger(parsed)) dtx.level = parsed;
 	});
 
 	function handleMeasureChange() {
@@ -137,6 +152,7 @@
 			class="music-input w-[85%] 2xl:w-2/3"
 			type="text"
 			bind:value={title}
+			onchange={handleTitleChange}
 		/>
 	</div>
 	<div class="flex items-center space-x-2">
@@ -148,6 +164,7 @@
 			class="music-input w-[85%] 2xl:w-2/3"
 			type="text"
 			bind:value={artist}
+			onchange={handleArtistChange}
 		/>
 	</div>
 	<div class="flex items-center space-x-2">
@@ -159,6 +176,7 @@
 			class="music-input w-[85%] 2xl:w-2/3"
 			type="text"
 			bind:value={comment}
+			onchange={handleCommentChange}
 		/>
 	</div>
 
@@ -172,6 +190,7 @@
 			class="music-input w-24"
 			type="number"
 			bind:value={bpm}
+			onchange={handleBpmChange}
 			disabled={isPreviewing}
 		/>
 	</div>
@@ -186,6 +205,7 @@
 			min="0"
 			max="999"
 			bind:value={level}
+			onchange={handleLevelChange}
 		/>
 	</div>
 	<div class="flex items-center space-x-2">

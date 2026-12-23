@@ -57,17 +57,12 @@ vi.mock('jszip', async (importOriginal) => {
 	};
 });
 
-vi.mock('$lib/services/workspaceService', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('$lib/services/workspaceService')>();
-	return {
-		workspaceService: mockService,
-		// Use the real encoder so tests assert the bytes-level contract, not a copy of it
-		WorkspaceService: {
-			...mockWorkspaceServiceClass,
-			toExportContent: actual.WorkspaceService.toExportContent
-		}
-	};
-});
+vi.mock('$lib/services/workspaceService', () => ({
+	workspaceService: mockService,
+	// The DTX encoder itself comes from @dtx/common unmocked, so tests assert
+	// the bytes-level contract, not a copy of it
+	WorkspaceService: mockWorkspaceServiceClass
+}));
 
 vi.mock('$lib/services/soundLibrary', () => ({
 	SoundLibrary: soundLibMock

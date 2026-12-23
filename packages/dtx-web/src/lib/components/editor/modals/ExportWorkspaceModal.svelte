@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { encodeChartText } from '@dtx/common';
 	import {
 		workspaceService,
 		type Workspace,
@@ -162,8 +163,7 @@
 			// Only add to the ZIP once the export is known to proceed. Audio bytes
 			// are read now rather than letting JSZip defer each File read to
 			// generateAsync, which cannot name the file that failed.
-			for (const { name, content } of pendingDtx)
-				zip.file(name, WorkspaceService.toExportContent(content));
+			for (const { name, content } of pendingDtx) zip.file(name, encodeChartText(content));
 
 			const audioData: { name: string; data: ArrayBuffer }[] = [];
 			const unreadableAudio: string[] = [];

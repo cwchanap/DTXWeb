@@ -23,10 +23,6 @@ vi.mock('@dtx/common', async () => ({
 			files: [],
 			meta: {}
 		});
-	}),
-	decodeFileWithEncodingDetection: vi.fn().mockResolvedValue({
-		content: 'mocked dtx content',
-		encoding: 'utf-8'
 	})
 }));
 
@@ -83,12 +79,6 @@ describe('WorkspaceService', () => {
 		vi.clearAllMocks();
 		mockLocalStorage.getItem.mockReturnValue(null);
 		mockLocation.hash = '';
-		// Re-establish the decode mock after clearAllMocks
-		const { decodeFileWithEncodingDetection } = await vi.importMock('@dtx/common');
-		(decodeFileWithEncodingDetection as any).mockResolvedValue({
-			content: 'mocked dtx content',
-			encoding: 'utf-8'
-		});
 		vi.mocked(SoundLibrary.generateFileHash).mockResolvedValue('mock-file-hash');
 		vi.mocked(SoundLibrary.isLargeFile).mockImplementation((size) => size > 2 * 1024 * 1024);
 		vi.mocked(SoundLibrary.addFiles).mockResolvedValue({ added: 1, skipped: 0, errors: [] });
@@ -264,10 +254,20 @@ describe('WorkspaceService', () => {
 			expect(savedWorkspaces[0].audioFiles[0].libraryStorageFailed).toBe(true);
 		});
 
-		it('should decode a DTX file with a UTF-8 BOM as UTF-8 without trying Shift-JIS first', async () => {
-			const { decodeFileWithEncodingDetection } = await import('@dtx/common');
-			const bomFile = new File([new Uint8Array([0xef, 0xbb, 0xbf, 0x23, 0x54])], 'song.dtx');
-			const sjisFile = new File([new Uint8Array([0x23, 0x54])], 'plain.dtx');
+		it('decodes imported DTX files through the shared chart reader', async () => {
+			const utf8Text = '#TITLE: テスト';
+			const bomFile = new File(
+				[new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode(utf8Text)])],
+				'bom.dtx'
+			);
+			const sjisFile = new File(
+				[
+					new Uint8Array([
+						0x23, 0x54, 0x49, 0x54, 0x4c, 0x45, 0x3a, 0x20, 0x91, 0xbe, 0x8c, 0xdb
+					])
+				],
+				'sjis.dtx'
+			);
 			[bomFile, sjisFile].forEach((file) => {
 				Object.defineProperty(file, 'webkitRelativePath', {
 					value: `MyFolder/${file.name}`,
@@ -276,15 +276,15 @@ describe('WorkspaceService', () => {
 			});
 			mockLocalStorage.getItem.mockReturnValue('[]');
 
-			await workspaceService.importFolder([bomFile, sjisFile] as unknown as FileList);
+			const result = await workspaceService.importFolder([
+				bomFile,
+				sjisFile
+			] as unknown as FileList);
 
-			const calls = vi.mocked(decodeFileWithEncodingDetection).mock.calls;
-			expect(calls[0][0]).toBe(bomFile);
-			expect(calls[0][2]).toEqual(['utf-8']);
-			expect(calls[0][3]).toBe('utf-8');
-			expect(calls[1][0]).toBe(sjisFile);
-			expect(calls[1][2]?.[0]).toBe('shift-jis');
-			expect(calls[1][3]).toBe('shift-jis');
+			expect(result.dtxFiles.find((f) => f.name === 'bom.dtx')?.content).toBe(utf8Text);
+			expect(result.dtxFiles.find((f) => f.name === 'sjis.dtx')?.content).toBe(
+				'#TITLE: 太鼓'
+			);
 		});
 
 		it('should not record a hash when the sound library rejects the audio file', async () => {
@@ -374,32 +374,6 @@ describe('WorkspaceService', () => {
 			// Neither has a difficulty keyword, so alphabetical order applies
 			expect(result.dtxFiles[0].name).toBe('songA.dtx');
 			expect(result.dtxFiles[1].name).toBe('songB.dtx');
-		});
-
-		it('should call validateDtxContent callback when decoding DTX file', async () => {
-			const { decodeFileWithEncodingDetection } = await vi.importMock('@dtx/common');
-			(decodeFileWithEncodingDetection as any).mockImplementationOnce(
-				async (_file: File, validate: (content: string) => boolean) => {
-					// Call the callback with content that hits different branches
-					validate('#TITLE:Test');
-					validate('#ARTIST:Only');
-					validate('#BPM:120');
-					validate('#WAV01:kick.wav');
-					validate('non-empty content');
-					return { content: '#TITLE:Test', encoding: 'utf-8' };
-				}
-			);
-			const dtxFile = new File(['content'], 'song.dtx', { type: 'text/plain' });
-			Object.defineProperty(dtxFile, 'webkitRelativePath', {
-				value: 'Folder/song.dtx',
-				writable: false
-			});
-			mockLocalStorage.getItem.mockReturnValue('[]');
-
-			const result = await workspaceService.importFolder([dtxFile] as unknown as FileList);
-
-			expect(result.dtxFiles).toHaveLength(1);
-			expect(decodeFileWithEncodingDetection).toHaveBeenCalled();
 		});
 
 		it('should sort DTX files by difficulty', async () => {
@@ -1744,37 +1718,6 @@ describe('WorkspaceService', () => {
 			expect(formatFileSize(2097152)).toBe('2.0 MB');
 			expect(formatFileSize(1073741824)).toBe('1.0 GB');
 			expect(formatFileSize(0)).toBe('0.0 B');
-		});
-	});
-	describe('toExportContent', () => {
-		const decodeSjis = (value: string | Uint8Array) =>
-			new TextDecoder('shift-jis').decode(value as Uint8Array);
-
-		it('encodes Japanese text as Shift-JIS bytes that round-trip through the decoder', () => {
-			const text = '#TITLE: 太鼓の達人 ｶﾀｶﾅ ①\\path\r\n#ARTIST: テスト';
-			const encoded = WorkspaceService.toExportContent(text);
-
-			expect(encoded).toBeInstanceOf(Uint8Array);
-			expect(decodeSjis(encoded)).toBe(text);
-		});
-
-		it('produces the exact CP932 bytes for kanji', () => {
-			expect(Array.from(WorkspaceService.toExportContent('太鼓') as Uint8Array)).toEqual([
-				0x91, 0xbe, 0x8c, 0xdb
-			]);
-		});
-
-		it('ignores a leading BOM character when encoding', () => {
-			const encoded = WorkspaceService.toExportContent('\uFEFF#TITLE: x');
-			expect(decodeSjis(encoded)).toBe('#TITLE: x');
-		});
-
-		it('falls back to UTF-8 with a BOM when a character is not representable', () => {
-			expect(WorkspaceService.toExportContent('#TITLE: 🥁')).toBe('\uFEFF#TITLE: 🥁');
-		});
-
-		it('keeps an empty chart zero-byte', () => {
-			expect(WorkspaceService.toExportContent('')).toBe('');
 		});
 	});
 });

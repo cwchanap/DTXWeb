@@ -5,7 +5,9 @@ export { LaneMeasureNote } from './chart/note';
 export {
 	decodeFileWithEncodingDetection,
 	decodeFileWithSpecificEncoding,
-	decodeArrayBufferWithBomDetection
+	decodeArrayBufferWithBomDetection,
+	readChartText,
+	encodeChartText
 } from './chart/encoding-utils';
 export {
 	parseSetDef,

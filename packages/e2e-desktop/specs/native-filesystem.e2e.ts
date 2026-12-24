@@ -16,6 +16,7 @@ import {
 import {
 	fixtureFolderName,
 	fixtureSongTitle,
+	losslessFolderName,
 	getPreseededWorkspaceFixture,
 	type WorkspaceFixture
 } from '../support/workspace-fixture';
@@ -66,9 +67,12 @@ describe('Desktop native filesystem boundary', () => {
 
 	it('discovers SET.def metadata and exposes stable file metadata', async () => {
 		const tree = await loadTree(fixture.workspaceRoot);
-		expect(tree).toHaveLength(1);
-		expect(tree[0]).toMatchObject({
-			name: fixtureFolderName,
+		expect(tree.map((node) => node.name).sort()).toEqual([
+			fixtureFolderName,
+			losslessFolderName
+		]);
+		const songNode = tree.find((node) => node.name === fixtureFolderName);
+		expect(songNode).toMatchObject({
 			path: fixture.songFolder,
 			containsDtxFiles: true,
 			songTitle: fixtureSongTitle

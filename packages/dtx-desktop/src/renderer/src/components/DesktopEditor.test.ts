@@ -1671,6 +1671,96 @@ describe('DesktopEditor', () => {
 			expect(screen.queryByTestId('save-prompt')).toBeNull();
 		});
 
+		it('keeps the prompt open while a save pressed during the awaited follow-up is still pending', async () => {
+			await mountUnsavedChart();
+			window.location.hash = '#editor/ext';
+			await triggers.back();
+			let releaseFirst!: (value: { kind: 'written' }) => void;
+			let releaseSecond!: (value: { kind: 'written' }) => void;
+			let releaseThird!: (value: { kind: 'written' }) => void;
+			mockDesktopHost.writeFile
+				.mockImplementationOnce(
+					() =>
+						new Promise<{ kind: 'written' }>((resolve) => {
+							releaseFirst = resolve;
+						})
+				)
+				.mockImplementationOnce(
+					() =>
+						new Promise<{ kind: 'written' }>((resolve) => {
+							releaseSecond = resolve;
+						})
+				)
+				.mockImplementationOnce(
+					() =>
+						new Promise<{ kind: 'written' }>((resolve) => {
+							releaseThird = resolve;
+						})
+				);
+
+			await fireEvent.click(await screen.findByTestId('save-prompt-save'));
+			// First follow-up: a Ctrl/Cmd+S while the prompted save runs.
+			await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+
+			releaseFirst({ kind: 'written' });
+			await waitFor(() => expect(mockDesktopHost.writeFile).toHaveBeenCalledTimes(2));
+
+			// Second follow-up: another Ctrl/Cmd+S while the awaited follow-up's
+			// write is still held; after the second settles it runs as the third.
+			await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+
+			releaseSecond({ kind: 'written' });
+			await waitFor(() => expect(mockDesktopHost.writeFile).toHaveBeenCalledTimes(3));
+
+			// The third write is still in flight: the app must NOT have left.
+			expect(screen.getByTestId('save-prompt')).toBeInTheDocument();
+			expect(screen.getByTestId('save-prompt-save')).toBeDisabled();
+			expect(window.location.hash).toBe('#editor/ext');
+
+			releaseThird({ kind: 'written' });
+
+			// Only after the newest save settles does the app leave.
+			await waitFor(() => expect(window.location.hash).toBe(''));
+			expect(screen.queryByTestId('save-prompt')).toBeNull();
+		});
+
+		it('stays open when the newest save fails even though an earlier one succeeded', async () => {
+			await mountUnsavedChart();
+			window.location.hash = '#editor/ext';
+			await triggers.back();
+			let releaseFirst!: (value: { kind: 'written' }) => void;
+			mockDesktopHost.writeFile
+				.mockImplementationOnce(
+					() =>
+						new Promise<{ kind: 'written' }>((resolve) => {
+							releaseFirst = resolve;
+						})
+				)
+				.mockRejectedValueOnce(new Error('disk full'));
+			const errors: string[] = [];
+			const unsubscribe = toastStore.subscribe((toasts) => {
+				errors.length = 0;
+				errors.push(
+					...toasts.filter((toast) => toast.kind === 'error').map((t) => t.message)
+				);
+			});
+
+			await fireEvent.click(await screen.findByTestId('save-prompt-save'));
+			// The prompt's own save succeeds; a Ctrl/Cmd+S during it coalesces
+			// into a follow-up that fails.
+			await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+			releaseFirst({ kind: 'written' });
+
+			await waitFor(() => expect(errors).toHaveLength(1));
+			expect(errors[0]).toContain('disk full');
+			// The earlier success left the chart clean, but the newest attempt's
+			// rejection keeps the prompt open and the route unchanged.
+			expect(get(editorSession.state).hasUnsavedChanges).toBe(false);
+			expect(screen.getByTestId('save-prompt')).toBeInTheDocument();
+			expect(window.location.hash).toBe('#editor/ext');
+			unsubscribe();
+		});
+
 		it('returns the picker to the current chart when a close supersedes a difficulty prompt', async () => {
 			const selector = await mountUnsavedChart();
 			await triggers.difficulty(selector);
@@ -1708,6 +1798,7 @@ describe('DesktopEditor', () => {
 
 		it('shows a save failure as one notification and keeps the prompt open', async () => {
 			await mountUnsavedChart();
+			window.location.hash = '#editor/ext';
 			await triggers.back();
 			mockDesktopHost.writeFile.mockRejectedValue(new Error('disk full'));
 			const errors: string[] = [];
@@ -1724,6 +1815,8 @@ describe('DesktopEditor', () => {
 			expect(errors[0]).toContain('disk full');
 			expect(screen.getByTestId('save-prompt')).toBeInTheDocument();
 			expect(get(editorSession.state).hasUnsavedChanges).toBe(true);
+			// The route is unchanged too.
+			expect(window.location.hash).toBe('#editor/ext');
 			unsubscribe();
 		});
 

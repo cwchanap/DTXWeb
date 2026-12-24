@@ -36,11 +36,25 @@ describe('EditorContextBar', () => {
 	it('shows the save button after the difficulty picker', () => {
 		render(EditorContextBar, base);
 		const save = screen.getByTestId('save-button');
+		// The accessible name carries the state: clean chart reads plain Save.
 		expect(save).toHaveAttribute('aria-label', 'Save');
 		// Right end of the bar: the picker (ml-auto owner) sits before it.
 		const bar = screen.getByRole('banner');
 		expect(bar.lastElementChild).toContainElement(save);
 		expect(bar.lastElementChild).toContainElement(screen.getByRole('combobox'));
+	});
+
+	it('names the unsaved state on the save button', () => {
+		render(EditorContextBar, { ...base, hasUnsavedChanges: true });
+		expect(screen.getByTestId('save-button')).toHaveAttribute(
+			'aria-label',
+			'Save — unsaved changes'
+		);
+	});
+
+	it('keeps the unsaved dot decorative', () => {
+		render(EditorContextBar, { ...base, hasUnsavedChanges: true });
+		expect(screen.getByTestId('unsaved-dot')).toHaveAttribute('aria-hidden', 'true');
 	});
 
 	it('shows the unsaved dot only while there are unsaved changes', async () => {

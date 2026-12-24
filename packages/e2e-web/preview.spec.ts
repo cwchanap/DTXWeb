@@ -155,3 +155,48 @@ test.describe('Preview page', () => {
 		expect(xml).toContain('<per-minute>120</per-minute>');
 	});
 });
+
+// HPA-744: a chip's lookup path is the lowercase form parseSoundChips sets,
+// so a chart whose sound lines use capital letters must fetch the lowercased
+// name from the bucket — the authored spelling never hits the network — and
+// every sound must decode, not degrade to the visual-only fallback.
+test.describe('Preview page sound lookup', () => {
+	const capitalsFixture = path.join(__dirname, 'fixtures', 'preview-capitals.dtx');
+	let soundRequests: string[];
+
+	test.beforeEach(async ({ page }) => {
+		soundRequests = [];
+		await page.route('https://chart.hapadona.com/**', (route) => {
+			const url = route.request().url();
+			if (url.endsWith('.dtx')) {
+				return route.fulfill({ body: readFileSync(capitalsFixture, 'utf-8'), status: 200 });
+			}
+			if (/\.(wav|ogg|mp3|xa)$/i.test(url)) {
+				soundRequests.push(url);
+				return route.fulfill({
+					body: readFileSync(path.join(__dirname, 'fixtures', 'kick.wav')),
+					status: 200
+				});
+			}
+			return route.continue();
+		});
+		await page.goto(PAGES.PREVIEW(CHART_B_ID));
+		await page.waitForSelector('html[data-e2e-hydrated="true"]');
+	});
+
+	test('loads capital-letter sound names through the lowercased lookup path', async ({
+		page
+	}) => {
+		// Audio readiness includes every sound file decoding; a failed file
+		// raises the partial-audio toast instead.
+		const playButton = page.getByRole('button', { name: 'Play' });
+		await expect(playButton).toBeEnabled({ timeout: 15000 });
+
+		const lowercased = soundRequests.filter((url) => url.endsWith('/kickdrum.wav'));
+		const nonLowercased = soundRequests.filter((url) => !url.endsWith('/kickdrum.wav'));
+		expect(lowercased.length).toBeGreaterThan(0);
+		expect(nonLowercased).toEqual([]);
+
+		await expect(page.getByTestId('toast-title')).toHaveCount(0);
+	});
+});

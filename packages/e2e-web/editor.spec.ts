@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Route } from '@playwright/test';
+import { readFileSync } from 'fs';
 import { PAGES } from './constants';
 import { CHART_B_ID, CHART_D_ID, DTX_API_LOCAL_PORT } from './test-config';
 
@@ -246,6 +247,107 @@ test.describe('Editor page', () => {
 
 			await waitForDrawnChart(page);
 			await page.screenshot({ path: 'test-results/hpa-1042/web-editor-imported.png' });
+		});
+	});
+
+	// HPA-744: the shared reader/encoder round-trip. Import goes through
+	// readChartText (BOM, strict UTF-8, Shift-JIS); Export File goes through
+	// the lossless writer and encodeChartText, so an unedited Shift-JIS chart
+	// must come back byte-identical and an added sound must land as a new
+	// #WAV line next to the untouched original.
+	test.describe('Editor import/export round-trip', () => {
+		// Full editor boot + hydration + canvas draw exceeds the 30s default.
+		test.slow();
+		test.use({ viewport: { width: 1920, height: 1280 } });
+
+		const importChart = async (page: Page, fixturePath: string) => {
+			await page.getByRole('button', { name: 'File', exact: true }).click();
+			const chooserPromise = page.waitForEvent('filechooser');
+			await page
+				.getByRole('button', { name: 'Import File' })
+				.evaluate((element: HTMLElement) => element.click());
+			const chooser = await chooserPromise;
+			await recordToastTitles(page);
+			await chooser.setFiles(fixturePath);
+			await expect(page.locator('#title-input')).toHaveValue('ロストワード', {
+				timeout: 15000
+			});
+		};
+
+		const exportChart = async (page: Page): Promise<string> => {
+			await page.getByRole('button', { name: 'File', exact: true }).click();
+			const downloadPromise = page.waitForEvent('download');
+			await page
+				.getByRole('button', { name: 'Export File' })
+				.evaluate((element: HTMLElement) => element.click());
+			const download = await downloadPromise;
+			expect(download.suggestedFilename()).toMatch(/\.dtx$/);
+			return readFileSync((await download.path())!).toString('binary');
+		};
+
+		test('imports Shift-JIS and UTF-8 charts and shows the Japanese title', async ({
+			page
+		}) => {
+			await page.goto(PAGES.EDITOR);
+			await page.waitForLoadState('networkidle');
+			await page.waitForSelector('html[data-e2e-hydrated="true"]');
+			await waitForXaDecoder(page);
+			await expect(page.getByTestId('editor-root')).toBeVisible({ timeout: 15000 });
+
+			await importChart(page, 'fixtures/shift-jis.dtx');
+			// Both fixtures carry the same title; the second import replaces the
+			// first, so this one value proves both decoders.
+			await importChart(page, 'fixtures/utf8-japanese.dtx');
+
+			await waitForDrawnChart(page);
+		});
+
+		test('exports an imported Shift-JIS chart byte-identical without edits', async ({
+			page
+		}) => {
+			await page.goto(PAGES.EDITOR);
+			await page.waitForLoadState('networkidle');
+			await page.waitForSelector('html[data-e2e-hydrated="true"]');
+			await waitForXaDecoder(page);
+			await expect(page.getByTestId('editor-root')).toBeVisible({ timeout: 15000 });
+
+			await importChart(page, 'fixtures/shift-jis.dtx');
+			await waitForDrawnChart(page);
+
+			const exported = await exportChart(page);
+			const original = readFileSync('fixtures/shift-jis.dtx');
+			expect(exported.length).toBe(original.length);
+			expect(Buffer.compare(Buffer.from(exported, 'binary'), original)).toBe(0);
+		});
+
+		test('exports a chart with a sound added in the Sound tab and the new sound line is in the file', async ({
+			page
+		}) => {
+			await page.goto(PAGES.EDITOR);
+			await page.waitForLoadState('networkidle');
+			await page.waitForSelector('html[data-e2e-hydrated="true"]');
+			await waitForXaDecoder(page);
+			await expect(page.getByTestId('editor-root')).toBeVisible({ timeout: 15000 });
+
+			await importChart(page, 'fixtures/shift-jis.dtx');
+			await waitForDrawnChart(page);
+
+			// The Sound tab's New Sound takes the first free number (02) and
+			// expands its row, which carries the file input for a chip with no
+			// file. The parsed 01 chip keeps its authored line untouched.
+			await page.getByRole('button', { name: 'Sound', exact: true }).click();
+			await page.getByRole('button', { name: 'New Sound' }).click();
+			await page
+				.locator('tr', { hasText: '02' })
+				.locator('input[type="file"]')
+				.setInputFiles('fixtures/kick.wav');
+
+			const exported = await exportChart(page);
+			const text = new TextDecoder('shift-jis').decode(Buffer.from(exported, 'binary'));
+			expect(text).toContain('#WAV02: kick.wav');
+			// The original sound line — spelling, label and pan — survives.
+			expect(text).toContain('#WAV01: kick.wav ; Kick Drum');
+			expect(text).toContain('#PAN01: -50');
 		});
 	});
 });

@@ -52,3 +52,24 @@ export const openWorkspace = async (): Promise<void> => {
 		timeoutMsg: 'Expected the restored workspace library to become ready'
 	});
 };
+
+// Resolves only once WebDriver commands consistently fail — the window was
+// destroyed and the Tauri process with it. Used by the window-close exit
+// specs, which must not issue a browser command afterwards.
+export const waitForSessionGone = async (timeout = 30_000): Promise<void> => {
+	const deadline = Date.now() + timeout;
+	let consecutiveFailures = 0;
+	while (Date.now() < deadline) {
+		try {
+			await browser.getTitle();
+			consecutiveFailures = 0;
+		} catch {
+			consecutiveFailures += 1;
+			// One rejection could be transient; three in a row mean the
+			// session's webview is really gone.
+			if (consecutiveFailures >= 3) return;
+		}
+		await new Promise((resolve) => setTimeout(resolve, 500));
+	}
+	throw new Error('Expected the app window to be destroyed and the session to end');
+};

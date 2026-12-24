@@ -9,7 +9,9 @@ const base = {
 	difficulties: [{ name: 'mas.dtx' }, { name: 'bas.dtx' }],
 	currentDtx: 'mas.dtx',
 	onBack: vi.fn(),
-	onSwitchDifficulty: vi.fn()
+	onSwitchDifficulty: vi.fn(),
+	hasUnsavedChanges: false,
+	onSave: vi.fn()
 };
 
 describe('EditorContextBar', () => {
@@ -29,5 +31,30 @@ describe('EditorContextBar', () => {
 		render(EditorContextBar, base);
 		await fireEvent.change(screen.getByRole('combobox'), { target: { value: 'bas.dtx' } });
 		expect(base.onSwitchDifficulty).toHaveBeenCalledWith('bas.dtx');
+	});
+
+	it('shows the save button after the difficulty picker', () => {
+		render(EditorContextBar, base);
+		const save = screen.getByTestId('save-button');
+		expect(save).toHaveAttribute('aria-label', 'Save');
+		// Right end of the bar: the picker (ml-auto owner) sits before it.
+		const bar = screen.getByRole('banner');
+		expect(bar.lastElementChild).toContainElement(save);
+		expect(bar.lastElementChild).toContainElement(screen.getByRole('combobox'));
+	});
+
+	it('shows the unsaved dot only while there are unsaved changes', async () => {
+		const { rerender } = render(EditorContextBar, base);
+		expect(screen.queryByTestId('unsaved-dot')).not.toBeInTheDocument();
+
+		await rerender({ ...base, hasUnsavedChanges: true });
+
+		expect(screen.getByTestId('unsaved-dot')).toBeInTheDocument();
+	});
+
+	it('calls onSave when the save button is clicked', async () => {
+		render(EditorContextBar, base);
+		await fireEvent.click(screen.getByTestId('save-button'));
+		expect(base.onSave).toHaveBeenCalledTimes(1);
 	});
 });

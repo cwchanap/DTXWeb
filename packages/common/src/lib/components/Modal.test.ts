@@ -4,10 +4,15 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('@testing-library/svelte', async () => await vi.importActual('@testing-library/svelte'));
 
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { createRawSnippet } from 'svelte';
 import type { Snippet } from 'svelte';
 import Modal from './Modal.svelte';
 
 const noopSnippet = (() => null) as unknown as Snippet;
+
+const footerSnippet = createRawSnippet(() => ({
+	render: () => '<span>FOOTER</span>'
+}));
 
 describe('Modal', () => {
 	describe('visibility', () => {
@@ -327,6 +332,132 @@ describe('Modal', () => {
 
 			const confirmBtn = screen.getByRole('button', { name: 'Confirm' });
 			expect(confirmBtn.className).toContain('bg-blue-600');
+		});
+	});
+
+	describe('theme prop', () => {
+		it('stays light by default', () => {
+			render(Modal, { props: { open: true, title: 'T', children: noopSnippet } });
+
+			expect(screen.getByRole('dialog').querySelector('.bg-white')).toBeInTheDocument();
+		});
+
+		it('renders the card in the mockup dark colours with theme dark', () => {
+			render(Modal, {
+				props: { open: true, title: 'T', children: noopSnippet, theme: 'dark' }
+			});
+
+			// Mockup `.dg`: #12101f card, #413957 border, radius 10px, shadow 0 14px 40px #000a.
+			const card = screen.getByRole('dialog').firstElementChild as HTMLElement;
+			expect(card.className).toContain('bg-[#12101f]');
+			expect(card.className).toContain('border-[#413957]');
+			expect(card.className).toContain('rounded-[10px]');
+		});
+
+		it('renders the title in the mockup light colour with theme dark', () => {
+			render(Modal, {
+				props: {
+					open: true,
+					title: 'Save changes to EXT?',
+					children: noopSnippet,
+					theme: 'dark'
+				}
+			});
+
+			// Mockup `.dg h3`: #f4f2fb.
+			expect(screen.getByText('Save changes to EXT?').className).toContain('text-[#f4f2fb]');
+		});
+	});
+
+	describe('footer snippet', () => {
+		it('renders the footer snippet below the content', () => {
+			render(Modal, {
+				props: {
+					open: true,
+					title: 'T',
+					children: noopSnippet,
+					footer: footerSnippet
+				}
+			});
+
+			expect(screen.getByText('FOOTER')).toBeInTheDocument();
+		});
+
+		it('lays the footer out as the mockup dialog footer row', () => {
+			render(Modal, {
+				props: {
+					open: true,
+					title: 'T',
+					children: noopSnippet,
+					footer: footerSnippet
+				}
+			});
+
+			// Mockup `.df`: flex row, right-aligned, 10px gap, 20px above.
+			const row = screen.getByText('FOOTER').parentElement as HTMLElement;
+			expect(row.className).toContain('flex');
+			expect(row.className).toContain('justify-end');
+			expect(row.className).toContain('gap-2.5');
+			expect(row.className).toContain('mt-5');
+		});
+
+		it('keeps the legacy confirm/cancel buttons when no footer is given', () => {
+			render(Modal, {
+				props: { open: true, title: 'T', children: noopSnippet, onConfirm: vi.fn() }
+			});
+
+			expect(screen.getByRole('button', { name: 'Confirm' })).toBeInTheDocument();
+		});
+
+		it('hides the legacy confirm/cancel buttons when a footer is given', () => {
+			render(Modal, {
+				props: {
+					open: true,
+					title: 'T',
+					children: noopSnippet,
+					footer: footerSnippet,
+					onConfirm: vi.fn()
+				}
+			});
+
+			expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument();
+			expect(screen.getByText('FOOTER')).toBeInTheDocument();
+		});
+	});
+
+	describe('onClose callback', () => {
+		it('reports Escape, the close button and a backdrop click through onClose', async () => {
+			const onClose = vi.fn();
+			const { unmount } = render(Modal, {
+				props: { open: true, title: 'T', children: noopSnippet, onClose }
+			});
+
+			const dialog = screen.getByRole('dialog');
+			await waitFor(() => expect(dialog).toHaveFocus());
+			await fireEvent.keyDown(document.activeElement as Element, { key: 'Escape' });
+			expect(onClose).toHaveBeenCalledTimes(1);
+			unmount();
+
+			render(Modal, { props: { open: true, title: 'T', children: noopSnippet, onClose } });
+			await fireEvent.click(screen.getByLabelText('Close modal'));
+			expect(onClose).toHaveBeenCalledTimes(2);
+			unmount();
+
+			render(Modal, { props: { open: true, title: 'T', children: noopSnippet, onClose } });
+			const backdrop = screen.getByRole('dialog');
+			await fireEvent.click(backdrop, { target: backdrop, currentTarget: backdrop });
+			expect(onClose).toHaveBeenCalledTimes(3);
+			unmount();
+		});
+	});
+
+	describe('testId prop', () => {
+		it('puts the given data-testid on the dialog', () => {
+			render(Modal, {
+				props: { open: true, title: 'T', children: noopSnippet, testId: 'save-prompt' }
+			});
+
+			expect(screen.getByTestId('save-prompt')).toHaveAttribute('role', 'dialog');
 		});
 	});
 });

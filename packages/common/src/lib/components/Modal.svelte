@@ -96,7 +96,7 @@
 	// Card: mockup `.dg` values for dark — #12101f card, #413957 border, radius
 	// 10px, padding 22px, shadow 0 14px 40px rgba(0,0,0,0.63).
 	const cardClasses: Record<ModalTheme, string> = {
-		light: 'bg-white',
+		light: 'bg-white rounded-lg p-6',
 		dark: 'border-[#413957] bg-[#12101f] rounded-[10px] border p-[22px] shadow-[0_14px_40px_rgba(0,0,0,0.63)]'
 	} as const;
 	const titleClasses: Record<ModalTheme, string> = {
@@ -121,11 +121,7 @@
 		tabindex="-1"
 		data-testid={testId}
 	>
-		<div
-			class="relative mx-4 w-full rounded-lg p-6 shadow-xl {cardClasses[theme]} {sizeClasses[
-				size
-			]}"
-		>
+		<div class="relative mx-4 w-full shadow-xl {cardClasses[theme]} {sizeClasses[size]}">
 			<div class="mb-4 flex items-center justify-between">
 				<h3 id={titleId} class="text-lg font-semibold {titleClasses[theme]}">{title}</h3>
 				<button

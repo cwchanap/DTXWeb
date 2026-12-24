@@ -21,6 +21,7 @@
 
 	type ModalSize = 'sm' | 'md' | 'lg';
 	type ConfirmVariant = 'primary' | 'danger';
+	type ModalTheme = 'light' | 'dark';
 
 	interface Props {
 		open?: boolean;
@@ -31,6 +32,14 @@
 		cancelText?: string;
 		confirmVariant?: ConfirmVariant;
 		size?: ModalSize;
+		/** 'dark' matches the desktop editor dialog mockup; default stays light. */
+		theme?: ModalTheme;
+		/** Optional footer row (right-aligned flex); replaces the confirm/cancel buttons. */
+		footer?: Snippet;
+		/** Reports every close path (Escape, close button, backdrop) to the owner. */
+		onClose?: () => void;
+		/** data-testid for the dialog element. */
+		testId?: string;
 	}
 
 	let {
@@ -41,13 +50,18 @@
 		confirmText = 'Confirm',
 		cancelText = 'Cancel',
 		confirmVariant = 'primary',
-		size = 'md'
+		size = 'md',
+		theme = 'light',
+		footer,
+		onClose,
+		testId
 	}: Props = $props();
 
 	const titleId = $props.id();
 
 	function closeModal() {
 		open = false;
+		onClose?.();
 	}
 
 	function handleBackdropClick(event: MouseEvent) {
@@ -78,6 +92,21 @@
 			'rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2',
 		danger: 'rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2'
 	} as const;
+
+	// Card: mockup `.dg` values for dark — #12101f card, #413957 border, radius
+	// 10px, padding 22px, shadow 0 14px 40px rgba(0,0,0,0.63).
+	const cardClasses: Record<ModalTheme, string> = {
+		light: 'bg-white',
+		dark: 'border-[#413957] bg-[#12101f] rounded-[10px] border p-[22px] shadow-[0_14px_40px_rgba(0,0,0,0.63)]'
+	} as const;
+	const titleClasses: Record<ModalTheme, string> = {
+		light: 'text-gray-900',
+		dark: 'text-[#f4f2fb]'
+	} as const;
+	const closeButtonClasses: Record<ModalTheme, string> = {
+		light: 'text-gray-400 hover:bg-gray-100 hover:text-gray-600',
+		dark: 'text-[#c9c5de] hover:bg-[#221e3a] hover:text-[#f4f2fb]'
+	} as const;
 </script>
 
 {#if open}
@@ -90,14 +119,19 @@
 		aria-modal="true"
 		aria-labelledby={titleId}
 		tabindex="-1"
+		data-testid={testId}
 	>
-		<div class="relative mx-4 w-full rounded-lg bg-white p-6 shadow-xl {sizeClasses[size]}">
+		<div
+			class="relative mx-4 w-full rounded-lg p-6 shadow-xl {cardClasses[theme]} {sizeClasses[
+				size
+			]}"
+		>
 			<div class="mb-4 flex items-center justify-between">
-				<h3 id={titleId} class="text-lg font-semibold text-gray-900">{title}</h3>
+				<h3 id={titleId} class="text-lg font-semibold {titleClasses[theme]}">{title}</h3>
 				<button
 					type="button"
 					onclick={closeModal}
-					class="rounded-full p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
+					class="rounded-full p-1 {closeButtonClasses[theme]}"
 					aria-label="Close modal"
 				>
 					<svg class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
@@ -110,11 +144,16 @@
 				</button>
 			</div>
 
-			<div class="mb-6">
+			<div class={footer ? '' : 'mb-6'}>
 				{@render children()}
 			</div>
 
-			{#if onConfirm}
+			{#if footer}
+				<!-- Mockup `.df`: right-aligned row, 10px gap, 20px above. -->
+				<div class="mt-5 flex justify-end gap-2.5">
+					{@render footer()}
+				</div>
+			{:else if onConfirm}
 				<div class="flex justify-end gap-3">
 					<button
 						type="button"

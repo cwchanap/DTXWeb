@@ -14,8 +14,8 @@ import {
 	type WorkspaceFixture
 } from '../support/workspace-fixture';
 
-const CHART_FILE = 'lossless.dtx';
-const BASIC_FILE = 'basic.dtx';
+const CHART_FILE = 'ext.dtx';
+const BASIC_FILE = 'bas.dtx';
 const DAMAGED_FILE = 'damaged.dtx';
 // The chart's one note: measure 0, SN lane, 16th cell 1 — spelled as
 // `#00012: 0001` (cell 1 carries object 01, the labelled kick).
@@ -63,11 +63,12 @@ const waitForChart = async (
 
 const decodeShiftJis = (bytes: Buffer): string => new TextDecoder('shift-jis').decode(bytes);
 
-// Opens the fixture song from the library. lossless.dtx holds the folder's
-// highest #DLEVEL, so it opens first; every reopen below goes through a
+// Opens the fixture song from the library. The editor picks the first chart
+// by its filename priority list (real/mas/ext/adv/bas/nov), so ext.dtx — the
+// Shift-JIS chart under test — opens first; every reopen below goes through a
 // fresh page load, i.e. a brand-new file provider that cannot serve a stale
 // cached chart.
-const openLosslessEditor = async (): Promise<void> => {
+const openLosslessEditor = async (expectedTitle: string = losslessSongTitle): Promise<void> => {
 	await openWorkspace();
 	await waitForUiDisplayed('span', { text: losslessSongTitle });
 	await $(`//button[.//span[normalize-space()="${losslessSongTitle}"]]`).click();
@@ -81,7 +82,7 @@ const openLosslessEditor = async (): Promise<void> => {
 	const picker = $('select[aria-label="Difficulty"]');
 	await picker.waitForDisplayed();
 	await expect(picker).toHaveValue(CHART_FILE);
-	await expect($('#title-input')).toHaveValue(losslessSongTitle);
+	await expect($('#title-input')).toHaveValue(expectedTitle);
 };
 
 // wdio's selectBy* commands click the <option>, which the embedded webview
@@ -316,7 +317,7 @@ describe('Desktop lossless chart save', () => {
 		expect(text).toContain('#TITLE:한국어 제목');
 
 		// Reopen from disk through a new provider: the title reads back.
-		await openLosslessEditor();
+		await openLosslessEditor('한국어 제목');
 		await expect($('#title-input')).toHaveValue('한국어 제목');
 	});
 
@@ -423,8 +424,10 @@ describe('Desktop lossless chart save', () => {
 
 		// The library shows the title and the difficulty New Song wrote:
 		// bas.dtx with #DLEVEL 10 displays as 1.00.
-		await waitForUiDisplayed('span', { text: songName });
-		await waitForUiDisplayed('span', { text: 'Levels: 1.00' });
+		// The native workspace rescan after a New Song can take over 30s on a
+		// software-rendered host; give the library list a full minute.
+		await waitForUiDisplayed('span', { text: songName, timeout: 60_000 });
+		await waitForUiDisplayed('span', { text: 'Levels: 1.00', timeout: 60_000 });
 
 		// Open it and add a note: editing mode (Q) makes a left click place
 		// one at the measure-0 SN cell.
@@ -447,7 +450,7 @@ describe('Desktop lossless chart save', () => {
 
 		// Reopen: the notes are there.
 		await openWorkspace();
-		await waitForUiDisplayed('span', { text: songName });
+		await waitForUiDisplayed('span', { text: songName, timeout: 60_000 });
 		await $(`//button[.//span[normalize-space()="${songName}"]]`).click();
 		await waitForUiDisplayed('button[aria-label="Open Editor"]');
 		await $('button[aria-label="Open Editor"]').click();
@@ -531,7 +534,8 @@ describe('Desktop lossless chart save', () => {
 
 		// Difficulty switch + Save: writes, then switches. With unsaved
 		// changes the request lands in the prompt instead of switching.
-		await openLosslessEditor();
+		// The previous step saved 継続保存, so the reopen shows that title.
+		await openLosslessEditor('継続保存');
 		await editTitle('切替保存');
 		await requestDifficulty(BASIC_FILE);
 		await openPrompt();

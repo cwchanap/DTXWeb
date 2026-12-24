@@ -4,8 +4,9 @@ export const waitForUiDisplayed = async (
 	selector: string,
 	{
 		text,
+		timeout,
 		timeoutMsg = `Expected "${selector}" to be displayed`
-	}: { text?: string; timeoutMsg?: string } = {}
+	}: { text?: string; timeout?: number; timeoutMsg?: string } = {}
 ): Promise<void> => {
 	await browser.waitUntil(
 		async () =>
@@ -32,7 +33,7 @@ export const waitForUiDisplayed = async (
 				{ selector, text }
 			),
 		// WDIO's 10s default is too tight for macOS CI workspace restore after refresh.
-		{ timeout: 30_000, timeoutMsg }
+		{ timeout: timeout ?? 30_000, timeoutMsg }
 	);
 };
 

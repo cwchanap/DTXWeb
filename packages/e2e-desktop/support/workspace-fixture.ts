@@ -108,13 +108,13 @@ export const buildLosslessSongFiles = (): Record<string, Uint8Array> => {
 			[
 				`#TITLE ${losslessSongTitle}`,
 				'#L1LABEL BASIC',
-				'#L1FILE basic.dtx',
+				'#L1FILE bas.dtx',
 				'#L2LABEL EXT',
-				'#L2FILE lossless.dtx'
+				'#L2FILE ext.dtx'
 			].join('\n')
 		),
-		'basic.dtx': Buffer.from('#TITLE:Lost Song\n#BPM:120\n#DLEVEL:10\n', 'ascii'),
-		'lossless.dtx': encodeChartText(losslessChartLines.join('\r\n')) as Uint8Array,
+		'bas.dtx': Buffer.from('#TITLE:Lost Song\n#BPM:120\n#DLEVEL:10\n', 'ascii'),
+		'ext.dtx': encodeChartText(losslessChartLines.join('\r\n')) as Uint8Array,
 		// Trailing 0x81 0x7F is a Shift-JIS lead byte with an invalid trail, and
 		// 0x81 alone is an invalid UTF-8 continuation: no strict encoding reads
 		// the file, so the tolerant Shift-JIS read reports it as damaged.
@@ -209,8 +209,8 @@ export const createWorkspaceFixture = ({
 		songFolder,
 		exportRoot,
 		losslessSongFolder,
-		losslessChartPath: join(losslessSongFolder, 'lossless.dtx'),
-		losslessBasicPath: join(losslessSongFolder, 'basic.dtx'),
+		losslessChartPath: join(losslessSongFolder, 'ext.dtx'),
+		losslessBasicPath: join(losslessSongFolder, 'bas.dtx'),
 		losslessDamagedPath: join(losslessSongFolder, 'damaged.dtx'),
 		losslessKickPath: join(losslessSongFolder, '#PATH_WAV', 'kick.wav'),
 		escapeLinkPath: resolvedEscapeLinkPath,
@@ -247,8 +247,8 @@ export const getPreseededWorkspaceFixture = (): WorkspaceFixture => {
 		songFolder: join(canonicalWorkspaceRoot, fixtureFolderName),
 		exportRoot: join(canonicalWorkspaceRoot, 'exports'),
 		losslessSongFolder: join(canonicalWorkspaceRoot, losslessFolderName),
-		losslessChartPath: join(canonicalWorkspaceRoot, losslessFolderName, 'lossless.dtx'),
-		losslessBasicPath: join(canonicalWorkspaceRoot, losslessFolderName, 'basic.dtx'),
+		losslessChartPath: join(canonicalWorkspaceRoot, losslessFolderName, 'ext.dtx'),
+		losslessBasicPath: join(canonicalWorkspaceRoot, losslessFolderName, 'bas.dtx'),
 		losslessDamagedPath: join(canonicalWorkspaceRoot, losslessFolderName, 'damaged.dtx'),
 		losslessKickPath: join(canonicalWorkspaceRoot, losslessFolderName, '#PATH_WAV', 'kick.wav'),
 		escapeLinkPath,

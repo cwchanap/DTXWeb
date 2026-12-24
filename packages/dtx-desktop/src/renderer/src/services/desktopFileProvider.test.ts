@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DesktopFileProvider } from './desktopFileProvider';
 import { desktopHost } from './desktopHost';
-import { SoundChip } from '@dtx/common';
+import { DTXFile, SoundChip, store } from '@dtx/common';
 
 vi.mock('./desktopHost', () => ({
 	desktopHost: {
@@ -601,9 +601,19 @@ describe('DesktopFileProvider', () => {
 			return chip;
 		};
 
+		// The save copies sounds where the open chart resolves them; every
+		// test seeds its own chart, so clear the singleton between tests.
 		beforeEach(() => {
 			provider.setWorkspaceRoot('/workspace');
+			store.currentDtxFile.set(null);
 		});
+
+		/** Opens `text` as the chart a save would write through the target. */
+		const openChart = async (text: string) => {
+			const dtx = new DTXFile();
+			await dtx.parseFromText(text);
+			store.currentDtxFile.set(dtx);
+		};
 
 		it('writes the chart with replace allowed and Shift-JIS bytes', async () => {
 			host.writeFile.mockResolvedValue({ kind: 'written' });
@@ -640,34 +650,69 @@ describe('DesktopFileProvider', () => {
 			await expect(provider.saveTarget.writeChart('ext.dtx', 'x')).rejects.toThrow('ext.dtx');
 		});
 
-		it('copies a new sound into the song folder without a rename', async () => {
+		it('copies a new chip without a #PATH_WAV beside the chart', async () => {
+			// A chip added in the editor has an empty lookup path; without the
+			// directive the saved chart resolves it next to the .dtx.
+			await openChart('#TITLE: Sky');
 			host.writeFile.mockResolvedValue({ kind: 'written' });
 
-			const renames = await provider.saveTarget.copyAddedSounds([
-				makeChip('kick.wav', [1, 2, 3])
-			]);
+			const renames = await provider.saveTarget.copyAddedSounds([makeChip('', [1, 2, 3])]);
 
 			expect(renames.size).toBe(0);
 			expect(host.writeFile).toHaveBeenCalledWith('/workspace/kick.wav', [1, 2, 3], false);
 		});
 
-		it('copies into the contained #PATH_WAV folder from the lookup path', async () => {
+		it('copies a newly added chip into the contained #PATH_WAV folder', async () => {
+			// The saved chart resolves its sounds under #PATH_WAV, so the copy
+			// of a chip the editor added (empty lookup path) belongs there.
+			await openChart('#TITLE: Sky\n#PATH_WAV: samples');
 			host.writeFile.mockResolvedValue({ kind: 'written' });
 
-			await provider.saveTarget.copyAddedSounds([makeChip('sounds/kick.wav', [1, 2, 3])]);
+			await provider.saveTarget.copyAddedSounds([makeChip('', [1, 2, 3])]);
 
 			expect(host.writeFile).toHaveBeenCalledWith(
-				'/workspace/sounds/kick.wav',
+				'/workspace/samples/kick.wav',
+				[1, 2, 3],
+				false
+			);
+		});
+
+		it('copies a replaced chip into the contained #PATH_WAV folder', async () => {
+			// Remove-then-re-pick leaves the lookup path empty; the destination
+			// still comes from the chart's #PATH_WAV, not the chip path.
+			await openChart('#TITLE: Sky\n#PATH_WAV: samples');
+			host.writeFile.mockResolvedValue({ kind: 'written' });
+
+			await provider.saveTarget.copyAddedSounds([makeChip('', [1, 2, 3], 'snare.wav')]);
+
+			expect(host.writeFile).toHaveBeenCalledWith(
+				'/workspace/samples/snare.wav',
+				[1, 2, 3],
+				false
+			);
+		});
+
+		it('copies a chart-loaded chip into the contained #PATH_WAV folder', async () => {
+			// Loaded chips carry the folder in their lookup path; the saved
+			// chart resolves them under the same #PATH_WAV folder.
+			await openChart('#TITLE: Sky\n#PATH_WAV: samples');
+			host.writeFile.mockResolvedValue({ kind: 'written' });
+
+			await provider.saveTarget.copyAddedSounds([makeChip('samples/kick.wav', [1, 2, 3])]);
+
+			expect(host.writeFile).toHaveBeenCalledWith(
+				'/workspace/samples/kick.wav',
 				[1, 2, 3],
 				false
 			);
 		});
 
 		it('joins Windows roots with backslash separators', async () => {
+			await openChart('#TITLE: Sky\n#PATH_WAV: sounds');
 			host.writeFile.mockResolvedValue({ kind: 'written' });
 			const windowsProvider = new DesktopFileProvider('C:\\workspace');
 
-			await windowsProvider.saveTarget.copyAddedSounds([makeChip('sounds/kick.wav', [1])]);
+			await windowsProvider.saveTarget.copyAddedSounds([makeChip('', [1])]);
 
 			expect(host.writeFile).toHaveBeenCalledWith(
 				'C:\\workspace\\sounds\\kick.wav',
@@ -704,30 +749,43 @@ describe('DesktopFileProvider', () => {
 			expect(renames.get(chip.id)).toBe('kick_2.wav');
 		});
 
-		it('reuses the earlier copy on a retry instead of adding kick_3.wav', async () => {
-			// First save writes kick.wav; the retry finds it taken by the same
-			// content and reuses it — one write per attempt, never a new name.
-			host.writeFile
-				.mockResolvedValueOnce({ kind: 'written' })
-				.mockResolvedValue({ kind: 'alreadyExists' });
-			const chip = makeChip('kick.wav', [1, 2, 3]);
-			await provider.saveTarget.copyAddedSounds([chip]);
-			host.readFile.mockResolvedValue({
-				kind: 'binary',
-				error: null,
-				content: new Uint8Array([1, 2, 3])
+		it('reuses the identical copy on a retry after a failed save', async () => {
+			// kick.wav is taken by DIFFERENT content, so the first attempt's
+			// copy lands as kick_2.wav and the chart write then fails. The retry
+			// recognises its own bytes at kick_2.wav and reuses the copy — no
+			// rewrite, and never a kick_3.wav.
+			const taken = new Uint8Array([9, 9]);
+			const copied = new Uint8Array([1, 2, 3]);
+			const created = new Set<string>();
+			host.writeFile.mockImplementation(async (path: string) => {
+				const name = path.slice('/workspace/'.length);
+				if (name === 'ext.dtx') throw new Error('disk full');
+				if (name === 'kick.wav') return { kind: 'alreadyExists' };
+				if (created.has(name)) return { kind: 'alreadyExists' };
+				created.add(name);
+				return { kind: 'written' };
 			});
+			host.readFile.mockImplementation(async (path: string) => {
+				const name = path.slice('/workspace/'.length);
+				if (name === 'kick.wav') return { kind: 'binary', error: null, content: taken };
+				if (name === 'kick_2.wav') return { kind: 'binary', error: null, content: copied };
+				return { kind: 'error', error: 'not found', content: '' };
+			});
+			const chip = makeChip('kick.wav', [1, 2, 3]);
 
-			const renames = await provider.saveTarget.copyAddedSounds([chip]);
-
-			expect(host.writeFile).toHaveBeenCalledTimes(2);
-			expect(host.writeFile).toHaveBeenLastCalledWith(
-				'/workspace/kick.wav',
-				[1, 2, 3],
-				false
+			const firstRenames = await provider.saveTarget.copyAddedSounds([chip]);
+			expect(firstRenames.get(chip.id)).toBe('kick_2.wav');
+			await expect(provider.saveTarget.writeChart('ext.dtx', 'x')).rejects.toThrow(
+				'disk full'
 			);
-			expect(host.readFile).toHaveBeenCalledWith('/workspace/kick.wav');
-			expect(renames.size).toBe(0);
+
+			const retryRenames = await provider.saveTarget.copyAddedSounds([chip]);
+
+			expect(retryRenames.get(chip.id)).toBe('kick_2.wav');
+			// The retry's kick_2.wav create was rejected as taken and the bytes
+			// there matched: the file was created exactly once, never rewritten.
+			expect(created).toEqual(new Set(['kick_2.wav']));
+			expect(host.writeFile.mock.calls.some(([path]) => path.includes('kick_3'))).toBe(false);
 		});
 
 		it('never replaces an existing sound, moving on when the taken file cannot be read', async () => {

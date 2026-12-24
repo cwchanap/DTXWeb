@@ -3,6 +3,8 @@ import { $, browser, expect } from '@wdio/globals';
 import { openWorkspace, waitForUiDisplayed } from '../support/app';
 import { losslessSongTitle } from '../support/workspace-fixture';
 
+type E2eMenuEntry = { id: string; title: string; children: E2eMenuEntry[] | null };
+
 describe('Desktop Quit menu item', () => {
 	// The app menu (and its Quit item) exists only on macOS; CI runs this
 	// spec in the macOS leg of the desktop E2E workflow. The suite gates
@@ -26,9 +28,10 @@ describe('Desktop Quit menu item', () => {
 		await browser.keys('Tab');
 		await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
 
-		// The same code path the Quit menu item takes: a close request, which
-		// reaches the renderer's unsaved-changes prompt instead of ending the
-		// process.
+		// The same code path the Quit menu item takes — the dispatch goes
+		// through the menu handler with the real item id — a close request,
+		// which reaches the renderer's unsaved-changes prompt instead of
+		// ending the process.
 		await browser.tauri.execute(({ core }) => core.invoke('trigger_quit_menu_item'));
 		const prompt = $('[data-testid="save-prompt"]');
 		await prompt.waitForDisplayed();
@@ -40,11 +43,23 @@ describe('Desktop Quit menu item', () => {
 		await waitForUiDisplayed('#title-input');
 		await expect($('#title-input')).toHaveValue('終了前の変更');
 
-		// NOTE: the acceptance criteria also ask for "the app menu still has
-		// its Edit items". WebDriver drives the webview only and the suite
-		// has no seam for reading the native menu, so that one assertion has
-		// no automatable surface here; the Rust unit tests pin the menu
-		// structure (install_default_menu_with_close_request_quit builds the
-		// Edit submenu with undo/redo/cut/copy/paste/select all).
+		// The app menu still has its Edit items: the structure seam returns
+		// the installed menu (submenu ids/titles, item ids/titles as far as
+		// Tauri exposes them).
+		const menu = await browser.tauri.execute<E2eMenuEntry[], []>(
+			({ core }) => core.invoke('read_e2e_menu_structure') as unknown as E2eMenuEntry[]
+		);
+		const edit = menu.find((submenu) => submenu.title === 'Edit');
+		expect(edit, 'Expected the installed menu to have an Edit submenu').toBeTruthy();
+		const itemTitles = (edit?.children ?? []).map((item) => item.title.trim().toLowerCase());
+		for (const expected of ['undo', 'redo', 'cut', 'copy', 'paste', 'select all']) {
+			expect(itemTitles).toContain(expected);
+		}
+		// The Quit item is the close-request item the menu handler and the
+		// E2E command both dispatch through.
+		const quitItemIds = menu
+			.flatMap((submenu) => submenu.children ?? [])
+			.map((item) => item.id);
+		expect(quitItemIds).toContain('quit-close-window');
 	});
 });

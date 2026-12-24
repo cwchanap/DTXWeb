@@ -211,6 +211,9 @@ describe('DesktopEditor', () => {
 		mockDesktopHost.destroyWindow.mockReset();
 		mockDesktopHost.destroyWindow.mockResolvedValue(undefined);
 		workspaceStore.reset();
+		// Module-singleton stores must not leak toasts (6s TTL outlives the
+		// next test) between tests.
+		toastStore.reset();
 		vi.spyOn(Storage.prototype, 'getItem').mockReturnValue(null);
 
 		// Spy through to the real session: connect still performs its
@@ -1430,6 +1433,12 @@ describe('DesktopEditor', () => {
 			}
 		} as const;
 
+		// Tests here start from a real editor route so leave/no-leave is
+		// observable in the hash; clear it so nothing leaks between tests.
+		afterEach(() => {
+			window.location.hash = '';
+		});
+
 		it('opens the shared prompt with the mockup wording and button order from every trigger', async () => {
 			const selector = await mountUnsavedChart();
 
@@ -1478,6 +1487,7 @@ describe('DesktopEditor', () => {
 			['close', () => triggers.close()]
 		])('choosing Save saves and then leaves via %s', async (_trigger, fire) => {
 			await mountUnsavedChart();
+			window.location.hash = '#editor/ext';
 			await fire();
 
 			await fireEvent.click(await screen.findByTestId('save-prompt-save'));
@@ -1509,6 +1519,7 @@ describe('DesktopEditor', () => {
 			['close', () => triggers.close()]
 		])("choosing Don't save leaves via %s without writing", async (_trigger, fire) => {
 			await mountUnsavedChart();
+			window.location.hash = '#editor/ext';
 			await fire();
 
 			await fireEvent.click(await screen.findByTestId('save-prompt-dont-save'));
@@ -1536,13 +1547,15 @@ describe('DesktopEditor', () => {
 			['close', () => triggers.close()]
 		])('choosing Cancel via %s leaves everything as it was', async (_trigger, fire) => {
 			const selector = await mountUnsavedChart();
+			window.location.hash = '#editor/ext';
 			await fire();
 
 			await fireEvent.click(await screen.findByTestId('save-prompt-cancel'));
 
 			await waitFor(() => expect(screen.queryByTestId('save-prompt')).toBeNull());
 			expect(mockDesktopHost.writeFile).not.toHaveBeenCalled();
-			expect(window.location.hash).toBe('');
+			// Cancel never navigates: the editor route is unchanged.
+			expect(window.location.hash).toBe('#editor/ext');
 			expect(vi.mocked(editorSession.switchDifficulty)).not.toHaveBeenCalled();
 			expect(mockDesktopHost.destroyWindow).not.toHaveBeenCalled();
 			expect(get(editorSession.state).hasUnsavedChanges).toBe(true);
@@ -1594,6 +1607,7 @@ describe('DesktopEditor', () => {
 
 		it('keeps the prompt open when an edit lands while the prompted save runs', async () => {
 			await mountUnsavedChart();
+			window.location.hash = '#editor/ext';
 			await triggers.back();
 			let releaseWrite!: (value: { kind: 'written' }) => void;
 			mockDesktopHost.writeFile.mockImplementationOnce(
@@ -1609,11 +1623,69 @@ describe('DesktopEditor', () => {
 			editorSession.markUnsaved();
 			releaseWrite({ kind: 'written' });
 
-			await waitFor(() => expect(mockDesktopHost.writeFile).toHaveBeenCalled());
+			// The leave decision runs after the save settles — wait for it.
+			await waitFor(() => expect(screen.getByTestId('save-prompt-save')).toBeEnabled());
 			// The chart has newer edits: the app stays and the prompt stays.
 			expect(get(editorSession.state).hasUnsavedChanges).toBe(true);
 			expect(screen.getByTestId('save-prompt')).toBeInTheDocument();
-			expect(window.location.hash).toBe('');
+			expect(window.location.hash).toBe('#editor/ext');
+		});
+
+		it('waits for a coalesced follow-up save before leaving', async () => {
+			await mountUnsavedChart();
+			window.location.hash = '#editor/ext';
+			await triggers.back();
+			let releaseFirst!: (value: { kind: 'written' }) => void;
+			let releaseFollowUp!: (value: { kind: 'written' }) => void;
+			mockDesktopHost.writeFile
+				.mockImplementationOnce(
+					() =>
+						new Promise<{ kind: 'written' }>((resolve) => {
+							releaseFirst = resolve;
+						})
+				)
+				.mockImplementationOnce(
+					() =>
+						new Promise<{ kind: 'written' }>((resolve) => {
+							releaseFollowUp = resolve;
+						})
+				);
+
+			await fireEvent.click(await screen.findByTestId('save-prompt-save'));
+
+			// A Save pressed while the prompted save runs coalesces into one
+			// follow-up whose promise is the newest.
+			await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+
+			releaseFirst({ kind: 'written' });
+			await waitFor(() => expect(mockDesktopHost.writeFile).toHaveBeenCalledTimes(2));
+			// The follow-up's write is still in flight: no leave yet.
+			expect(screen.getByTestId('save-prompt')).toBeInTheDocument();
+			expect(screen.getByTestId('save-prompt-save')).toBeDisabled();
+			expect(window.location.hash).toBe('#editor/ext');
+
+			releaseFollowUp({ kind: 'written' });
+
+			// Only after the last requested write settles does the app leave.
+			await waitFor(() => expect(window.location.hash).toBe(''));
+			expect(screen.queryByTestId('save-prompt')).toBeNull();
+		});
+
+		it('returns the picker to the current chart when a close supersedes a difficulty prompt', async () => {
+			const selector = await mountUnsavedChart();
+			await triggers.difficulty(selector);
+			await screen.findByTestId('save-prompt');
+
+			// A window close requested while the difficulty prompt is open
+			// supersedes the attempted switch.
+			await triggers.close();
+
+			await fireEvent.click(await screen.findByTestId('save-prompt-cancel'));
+
+			await waitFor(() => expect(screen.queryByTestId('save-prompt')).toBeNull());
+			// Whatever superseded what: Cancel goes back to the current chart.
+			expect(selector).toHaveValue('ext.dtx');
+			expect(vi.mocked(editorSession.switchDifficulty)).not.toHaveBeenCalled();
 		});
 
 		it('does not prevent the close when the chart is clean', async () => {

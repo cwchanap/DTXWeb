@@ -226,8 +226,12 @@
 		replaceChip(chip, updated);
 	};
 
+	// A change event that re-reports the loaded value (the browser can fire
+	// one on blur after a programmatic value update during load) is no edit;
+	// compare before marking so the session starts clean.
 	const handleLabelChange = (chip: SoundChip, event: Event): void => {
 		const value = (event.currentTarget as HTMLInputElement).value;
+		if (chip.label === value) return;
 		editChip(chip, (updated) => (updated.label = value));
 	};
 

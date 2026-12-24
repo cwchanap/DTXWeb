@@ -1,5 +1,6 @@
 import { convertFileSrc, invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { getVersion, getTauriVersion } from '@tauri-apps/api/app';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import type {
 	CreateLinkedDraftInput,
 	CreateLinkedDraftResult,
@@ -49,6 +50,10 @@ export type DesktopHostRuntime = {
 	send: (command: string, ...args: unknown[]) => void | Promise<void>;
 	getPlatform: () => string;
 	getVersions: () => Promise<DesktopHostVersions>;
+	/** The verdict decides whether the close may proceed; false keeps the
+	 * window open (the renderer then shows the save prompt). */
+	onWindowCloseRequested: (shouldClose: () => Promise<boolean>) => Promise<() => void>;
+	destroyWindow: () => Promise<void>;
 };
 
 type SelectFolderResult = {
@@ -139,7 +144,18 @@ const createTauriRuntime = (): DesktopHostRuntime => ({
 	getVersions: async () => ({
 		app: await getVersion().catch(() => null),
 		tauri: await getTauriVersion().catch(() => null)
-	})
+	}),
+	onWindowCloseRequested: async (shouldClose): Promise<() => void> => {
+		const unlisten = await getCurrentWindow().onCloseRequested(async (event) => {
+			if (!(await shouldClose())) {
+				event.preventDefault();
+			}
+		});
+		return unlisten;
+	},
+	destroyWindow: async (): Promise<void> => {
+		await getCurrentWindow().destroy();
+	}
 });
 
 const getRuntime = (): DesktopHostRuntime => {
@@ -223,6 +239,13 @@ export const desktopHost = {
 		await invokeHost<WorkspaceBookmarkRef[]>('list_bookmarks'),
 
 	clearWorkspaceRoot: async (): Promise<void> => await invokeHost<void>('clear_workspace_root'),
+
+	// A false verdict prevents the close so the save prompt can be shown;
+	// leaving after the prompt calls destroyWindow.
+	onWindowCloseRequested: async (shouldClose: () => Promise<boolean>): Promise<() => void> =>
+		await getRuntime().onWindowCloseRequested(shouldClose),
+
+	destroyWindow: async (): Promise<void> => await getRuntime().destroyWindow(),
 
 	pathExists: async (basePath: string, ...pathParts: string[]): Promise<PathExistsResult> =>
 		await invokeHost<PathExistsResult>('path_exists', { basePath, pathParts }),

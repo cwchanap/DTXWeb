@@ -39,9 +39,11 @@
 		</span>
 		<span class="text-base-text truncate text-sm">{title}</span>
 	</h1>
-	<div class="ml-auto flex shrink-0 items-center gap-3">
+	<div class="ml-auto flex max-w-[40%] min-w-0 shrink-0 items-center gap-3">
 		{#if difficulties.length > 1}
-			<label class="text-base-text flex max-w-[40%] items-center gap-3 text-[13px]">
+			<!-- The wrapper carries the bar-relative 40% cap so the picker's
+				width behaviour is what it was before the Save button joined. -->
+			<label class="text-base-text flex min-w-0 items-center gap-3 text-[13px]">
 				Difficulty
 				<select
 					class="border-hairline bg-surface-2 font-mono-alt text-hi focus:border-cyan min-w-0 truncate rounded-md border px-3 py-1.5 text-sm font-semibold focus:outline-none"
@@ -60,7 +62,7 @@
 		<button
 			type="button"
 			data-testid="save-button"
-			aria-label="Save"
+			aria-label={hasUnsavedChanges ? 'Save — unsaved changes' : 'Save'}
 			title="Save"
 			class="relative flex h-9 w-auto min-w-[42px] shrink-0 items-center justify-center rounded-md bg-[#ff2d9b] px-2 text-[#190b19] hover:brightness-110"
 			onclick={onSave}
@@ -69,6 +71,7 @@
 			{#if hasUnsavedChanges}
 				<span
 					data-testid="unsaved-dot"
+					aria-hidden="true"
 					class="absolute -top-1 -right-1 h-3 w-3 rounded-full border-2 border-[#12101f] bg-[#ffb020]"
 				></span>
 			{/if}

@@ -66,15 +66,21 @@ describe('Desktop song creation', () => {
 	it('blocks creation when the target folder already exists', async () => {
 		// Ensure the target folder exists independently of the previous test, so
 		// this case passes whether run in isolation or after the creation test.
-		await mkdir(join(fixture.workspaceRoot, createdSongName), { recursive: true });
+		const createdFolder = join(fixture.workspaceRoot, createdSongName);
+		await mkdir(createdFolder, { recursive: true });
+		try {
+			await $('button[aria-label="Create new song"]').click();
+			await $('#songName').setValue(createdSongName);
 
-		await $('button[aria-label="Create new song"]').click();
-		await $('#songName').setValue(createdSongName);
-
-		const warning = await $(
-			`//div[contains(normalize-space(), 'A folder named "${createdSongName}" already exists')]`
-		);
-		await warning.waitForDisplayed();
-		await expect($('button[type="submit"]')).toBeDisabled();
+			const warning = await $(
+				`//div[contains(normalize-space(), 'A folder named "${createdSongName}" already exists')]`
+			);
+			await warning.waitForDisplayed();
+			await expect($('button[type="submit"]')).toBeDisabled();
+		} finally {
+			// This spec must not leave test-created folders in the shared
+			// workspace (native-filesystem asserts the fixture tree).
+			rmSync(createdFolder, { recursive: true, force: true });
+		}
 	});
 });

@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { mkdir } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
 
 import { expect, $ } from '@wdio/globals';
 
@@ -21,36 +22,45 @@ describe('Desktop song creation', () => {
 	});
 
 	it('creates a song and persists its generated SET.def through Rust', async () => {
-		await $('button[aria-label="Create new song"]').click();
+		try {
+			await $('button[aria-label="Create new song"]').click();
 
-		await waitForUiDisplayed('#songName');
-		const songName = await $('#songName');
-		await songName.setValue(createdSongName);
+			await waitForUiDisplayed('#songName');
+			const songName = await $('#songName');
+			await songName.setValue(createdSongName);
 
-		const createSong = await $('button[type="submit"]');
-		await createSong.waitForEnabled();
-		await createSong.click();
+			const createSong = await $('button[type="submit"]');
+			await createSong.waitForEnabled();
+			await createSong.click();
 
-		await waitForUiDisplayed('h2', { text: 'Library' });
-		expect(await pathExists(fixture.workspaceRoot, createdSongName)).toEqual({
-			exists: true,
-			error: null
-		});
+			await waitForUiDisplayed('h2', { text: 'Library' });
+			expect(await pathExists(fixture.workspaceRoot, createdSongName)).toEqual({
+				exists: true,
+				error: null
+			});
 
-		const setDef = await readFile(join(fixture.workspaceRoot, createdSongName, 'SET.def'));
-		expect(setDef.kind).toBe('text');
-		expect(setDef.error).toBeNull();
-		expect(setDef.content).toContain(`#TITLE ${createdSongName}`);
-		expect(setDef.content).toContain('#L1FILE bas.dtx');
+			const setDef = await readFile(join(fixture.workspaceRoot, createdSongName, 'SET.def'));
+			expect(setDef.kind).toBe('text');
+			expect(setDef.error).toBeNull();
+			expect(setDef.content).toContain(`#TITLE ${createdSongName}`);
+			expect(setDef.content).toContain('#L1FILE bas.dtx');
 
-		// New Song creates bas.dtx so the song opens right away, and gives it
-		// #DLEVEL: 10 because the library hides difficulties without a level.
-		const basDtx = await readFile(join(fixture.workspaceRoot, createdSongName, 'bas.dtx'));
-		expect(basDtx).toMatchObject({ kind: 'binary', error: null });
-		const basDtxText = Buffer.from(basDtx.content).toString('utf-8');
-		expect(basDtxText).toContain(`#TITLE: ${createdSongName}`);
-		expect(basDtxText).toContain('#BPM: 120');
-		expect(basDtxText).toContain('#DLEVEL: 10');
+			// New Song creates bas.dtx so the song opens right away, and gives it
+			// #DLEVEL: 10 because the library hides difficulties without a level.
+			const basDtx = await readFile(join(fixture.workspaceRoot, createdSongName, 'bas.dtx'));
+			expect(basDtx).toMatchObject({ kind: 'binary', error: null });
+			const basDtxText = Buffer.from(basDtx.content).toString('utf-8');
+			expect(basDtxText).toContain(`#TITLE: ${createdSongName}`);
+			expect(basDtxText).toContain('#BPM: 120');
+			expect(basDtxText).toContain('#DLEVEL: 10');
+		} finally {
+			// This spec must not leave test-created songs in the shared
+			// workspace (native-filesystem asserts the fixture entries).
+			rmSync(join(fixture.workspaceRoot, createdSongName), {
+				recursive: true,
+				force: true
+			});
+		}
 	});
 
 	it('blocks creation when the target folder already exists', async () => {

@@ -439,6 +439,14 @@
 
 					game = new Phaser.Game(gameConfig);
 					isGameInitialized = true;
+					if (import.meta.env.VITE_WDIO === 'true') {
+						// Debug-only E2E seam: the webview DOM cannot show Phaser
+						// state, so WDIO specs read the editor scene (loaded notes,
+						// note selection) through the game instance. Nothing is set
+						// outside WDIO builds.
+						(window as unknown as { __dtxEditorGame?: Phaser.Game }).__dtxEditorGame =
+							game;
+					}
 				} else {
 					throw new Error('Desktop editor game container was not available');
 				}
@@ -462,6 +470,9 @@
 			if (unlistenClose) {
 				unlistenClose();
 				unlistenClose = null;
+			}
+			if (import.meta.env.VITE_WDIO === 'true') {
+				delete (window as unknown as { __dtxEditorGame?: Phaser.Game }).__dtxEditorGame;
 			}
 			store.isPreviewing.set(false);
 			EventBus.off(EventType.VALIDATION_ERROR, handleValidationError);

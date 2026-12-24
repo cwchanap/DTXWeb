@@ -1,16 +1,16 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { rmSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 
 import { $, $$, browser, expect } from '@wdio/globals';
 
 import { openWorkspace, waitForUiDisplayed } from '../support/app';
 import { pathExists, readFile } from '../support/native';
 import {
-	buildLosslessSongFiles,
 	getPreseededWorkspaceFixture,
 	losslessFolderName,
 	losslessSongTitle,
 	makeWavBytes,
+	resetLosslessSong,
 	type WorkspaceFixture
 } from '../support/workspace-fixture';
 
@@ -21,6 +21,12 @@ const DAMAGED_FILE = 'damaged.dtx';
 // `#00012: 0001` (cell 1 carries object 01, the labelled kick).
 const NOTE_CELL = 1;
 const MOVE_TARGET_CELL = 3;
+// The exact bytes the move must replace: only this CRLF-terminated line
+// changes, everything else stays byte-identical.
+const NOTE_LINE = Buffer.from('#00012: 0001\r\n', 'ascii');
+const MOVED_LINE = Buffer.from('#00012: 00000010\r\n', 'ascii');
+// bas.dtx's authored title, shown when a switch to the BASIC level lands.
+const BASIC_TITLE = 'Lost Song';
 
 // Grid geometry mirrored from BaseGame/Editor: 13 lanes, 25 px cells, 16
 // cells per measure, a 40 px lane footer, and DesktopEditorScene's dynamic
@@ -30,14 +36,6 @@ const LANE_COUNT = 13;
 const CELL_HEIGHT = 25;
 const BOTTOM_MARGIN = 40;
 const SN_LANE_INDEX = 6;
-
-const resetLosslessSong = (fixture: WorkspaceFixture): void => {
-	rmSync(fixture.losslessSongFolder, { recursive: true, force: true });
-	mkdirSync(join(fixture.losslessSongFolder, '#PATH_WAV'), { recursive: true });
-	for (const [relativePath, bytes] of Object.entries(buildLosslessSongFiles())) {
-		writeFileSync(join(fixture.losslessSongFolder, relativePath), bytes);
-	}
-};
 
 const readChartBytes = async (filePath: string): Promise<Buffer> => {
 	const file = await readFile(filePath);
@@ -135,81 +133,63 @@ const canvasPoint = (
 	};
 };
 
-const dispatchPointers = async (points: { x: number; y: number; button: number }[]) => {
-	await browser.execute((events) => {
-		const canvas = document.querySelector('#game-container canvas') as HTMLElement | null;
-		if (!canvas) throw new Error('editor canvas not found');
-		for (const { x, y, button } of events) {
-			for (const type of ['pointerdown', 'pointerup'] as const) {
-				canvas.dispatchEvent(
-					new PointerEvent(type, {
-						clientX: x,
-						clientY: y,
-						button,
-						buttons: button === 0 ? 1 : 2,
-						pointerId: 1,
-						pointerType: 'mouse',
-						isPrimary: true,
-						bubbles: true
-					})
-				);
-			}
-		}
-	}, points);
-};
+// Canvas input goes through the WebDriver Actions API (R23): trusted motion
+// and button events, because WebKitGTK ignores synthetic PointerEvents on
+// the Phaser canvas. Coordinates are viewport-absolute, which is what both
+// the driver and the canvas rect report.
+const pointer = () => browser.action('pointer', { parameters: { pointerType: 'mouse' } });
 
 // Left-clicks a measure-0 cell in editing mode (a plain press places a note
-// there).
-const clickCell = async (cell: number): Promise<void> => {
-	const geometry = await getCanvasGeometry();
-	const point = canvasPoint(geometry, cell, 'centre');
-	await dispatchPointers([{ x: point.x, y: point.y, button: 0 }]);
+// there); outside editing mode a press on a note selects it.
+const clickCanvasPoint = async (point: { x: number; y: number }): Promise<void> => {
+	await pointer().move({ x: point.x, y: point.y }).down().up().perform();
 };
 
 // Drags the fixture's note to a target cell: a first click selects it, a
-// second press on the selected note starts the drag, one pointermove feeds
-// the drop position and the release completes the move.
+// second press on the selected note starts the drag, the move feeds the drop
+// position and the release completes the move.
 const dragNoteTo = async (targetCell: number): Promise<void> => {
 	const geometry = await getCanvasGeometry();
 	const from = canvasPoint(geometry, NOTE_CELL, 'centre');
 	const to = canvasPoint(geometry, targetCell, 'start');
-	await browser.execute(
-		({ from, to }) => {
-			const canvas = document.querySelector('#game-container canvas') as HTMLElement | null;
-			if (!canvas) throw new Error('editor canvas not found');
-			const dispatch = (type: string, x: number, y: number, buttons: number) =>
-				canvas.dispatchEvent(
-					new PointerEvent(type, {
-						clientX: x,
-						clientY: y,
-						button: 0,
-						buttons,
-						pointerId: 1,
-						pointerType: 'mouse',
-						isPrimary: true,
-						bubbles: true
-					})
-				);
-			dispatch('pointerdown', from.x, from.y, 1);
-			dispatch('pointerup', from.x, from.y, 0);
-			dispatch('pointerdown', from.x, from.y, 1);
-			canvas.dispatchEvent(
-				new PointerEvent('pointermove', {
-					clientX: to.x,
-					clientY: to.y,
-					button: 0,
-					buttons: 1,
-					pointerId: 1,
-					pointerType: 'mouse',
-					isPrimary: true,
-					bubbles: true
-				})
-			);
-			dispatch('pointerup', to.x, to.y, 0);
-		},
-		{ from, to }
-	);
+	await pointer()
+		.move({ x: from.x, y: from.y })
+		.down()
+		.up()
+		.pause(150)
+		.down()
+		.move({ x: to.x, y: to.y, duration: 200 })
+		.up()
+		.perform();
 };
+
+// The editor exposes its Phaser game to WDIO builds (DesktopEditor's
+// `__dtxEditorGame` seam): the webview DOM cannot show scene state, so the
+// editor's loaded notes and the current selection are read through it.
+const readEditorSceneState = async (): Promise<{
+	noteCount: number;
+	selectedNoteCount: number;
+}> =>
+	await browser.execute(() => {
+		const game = (
+			window as unknown as {
+				__dtxEditorGame?: { scene: { getScene: (key: string) => unknown } };
+			}
+		).__dtxEditorGame;
+		if (!game)
+			throw new Error('the editor game seam is not exposed (requires a VITE_WDIO build)');
+		const scene = game.scene.getScene('Editor') as {
+			notes?: Record<string, { notes: unknown[] }[]>;
+			selectedNotes?: Set<string>;
+		} | null;
+		if (!scene) throw new Error('the editor scene has not started');
+		const noteCount = Object.values(scene.notes ?? {}).reduce(
+			(total, groups) =>
+				total + groups.reduce((sum, group) => sum + (group.notes as unknown[]).length, 0),
+			0
+		);
+		return { noteCount, selectedNoteCount: scene.selectedNotes?.size ?? 0 };
+	});
 
 // Commits a dock field: WDIO setValue fires input events; MainTab commits on
 // change, which the browser raises on blur.
@@ -228,15 +208,106 @@ const saveAndAwait = async (): Promise<void> => {
 	await expect($('[data-testid="unsaved-dot"]')).not.toBeDisplayed();
 };
 
+// Blob-URL counter for the loading proof: SoundTab's play control resolves a
+// chip's file through the provider and only then creates the blob URL that
+// feeds the audio element. The webview exposes no other loaded-sound signal.
+const armBlobUrlCounter = async (): Promise<void> => {
+	await browser.execute(() => {
+		const win = window as typeof window & { __e2eBlobUrls?: string[] };
+		if (!win.__e2eBlobUrls) {
+			win.__e2eBlobUrls = [];
+			const original = URL.createObjectURL.bind(URL);
+			URL.createObjectURL = (object: Blob) => {
+				const url = original(object);
+				win.__e2eBlobUrls?.push(url);
+				return url;
+			};
+		}
+		win.__e2eBlobUrls.length = 0;
+	});
+};
+
+const blobUrlCount = async (): Promise<number> =>
+	await browser.execute(
+		() => (window as typeof window & { __e2eBlobUrls?: string[] }).__e2eBlobUrls?.length ?? 0
+	);
+
+// SoundTab's own toast — shown when a chip's file cannot be loaded. It
+// auto-hides after 4s, so poll the whole window before concluding absence.
+const assertNoLoadFailureToast = async (fileName: string): Promise<void> => {
+	const message = `Could not load sound file "${fileName}"`;
+	const deadline = Date.now() + 4500;
+	while (Date.now() < deadline) {
+		const shown = await browser.execute(
+			(expected) =>
+				Array.from(document.querySelectorAll('[role="alert"] p')).some(
+					(p) => p.textContent?.trim() === expected
+				),
+			message
+		);
+		expect(shown).toBe(false);
+		await new Promise((resolve) => setTimeout(resolve, 500));
+	}
+};
+
+// Proves a chip's sound loads (finding: a listed row does not): the row must
+// carry the expected file name, be playable, produce a provider-backed blob
+// URL within seconds, and never raise the load-failure toast.
+const assertSoundLoads = async (chipIndex: number, expectedName: string): Promise<void> => {
+	await armBlobUrlCounter();
+	const play = (await $$('.sound-row .sound-file'))[chipIndex];
+	await play.waitForDisplayed();
+	await expect(play).toBeEnabled();
+	expect(await play.getText()).toContain(expectedName);
+	const before = await blobUrlCount();
+	await play.click();
+	await browser.waitUntil(async () => (await blobUrlCount()) > before, {
+		timeout: 10_000,
+		interval: 200,
+		timeoutMsg: `Expected "${expectedName}" to load through the provider (a playback blob URL)`
+	});
+	await assertNoLoadFailureToast(expectedName);
+};
+
 // Adds a sound through the Sound dock: New Sound takes the first free
-// number and expands its row, which carries the file picker.
-const addSoundFromDisk = async (filePath: string): Promise<void> => {
+// number and expands its row, which carries the file picker. The driver's
+// native upload path is tried first (R23); when it rejects — WebKitGTK's
+// embedded WebDriver cannot send keys to file inputs — the picked file is
+// injected through a DataTransfer with the same bytes the native provider
+// returns and the same change event a real pick raises.
+const addSoundFromDisk = async (filePath: string): Promise<'setValue' | 'dataTransfer'> => {
 	const newSound = await $('button.music-btn-primary');
 	await newSound.waitForDisplayed();
 	await newSound.click();
 	const picker = $('[aria-label="Choose sound 02 file"]');
 	await picker.waitForDisplayed();
-	await picker.setValue(filePath);
+	try {
+		await picker.setValue(filePath);
+		return 'setValue';
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		if (!/not supported|file upload/i.test(message)) throw error;
+		const file = await readFile(filePath);
+		if (file.kind !== 'binary')
+			throw new Error(`Expected binary bytes for ${basename(filePath)}`);
+		expect(file.error).toBeNull();
+		await browser.execute(
+			({ bytes, fileName }) => {
+				const input = document.querySelector<HTMLInputElement>(
+					'input[aria-label="Choose sound 02 file"]'
+				);
+				if (!input) throw new Error('file input not found');
+				const transfer = new DataTransfer();
+				transfer.items.add(
+					new File([new Uint8Array(bytes)], fileName, { type: 'audio/wav' })
+				);
+				input.files = transfer.files;
+				input.dispatchEvent(new Event('change', { bubbles: true }));
+			},
+			{ bytes: file.content, fileName: basename(filePath) }
+		);
+		return 'dataTransfer';
+	}
 };
 
 const linesOf = (bytes: Buffer): string[] => decodeShiftJis(bytes).split('\r\n');
@@ -252,6 +323,13 @@ const waitForToast = async (prefix: string): Promise<void> => {
 			}, prefix),
 		{ timeoutMsg: `Expected an error toast starting with "${prefix}"` }
 	);
+};
+
+// The unsaved-changes prompt, naming the open chart's difficulty label.
+const promptFor = async (chartLabel: string): Promise<void> => {
+	const prompt = $('[data-testid="save-prompt"]');
+	await prompt.waitForDisplayed();
+	await expect(prompt).toHaveText(expect.stringContaining(`Save changes to ${chartLabel}?`));
 };
 
 describe('Desktop lossless chart save', () => {
@@ -281,12 +359,20 @@ describe('Desktop lossless chart save', () => {
 			(bytes) => !bytes.equals(original),
 			'Expected the moved note to change the saved chart bytes'
 		);
-		const before = linesOf(original);
-		const after = linesOf(saved);
-		expect(before.filter((line) => !after.includes(line))).toEqual(['#00012: 0001']);
-		expect(after.filter((line) => !before.includes(line))).toEqual(['#00012: 00000010']);
-		// Same line count apart from the swap: nothing else was touched.
-		expect(before.length).toBe(after.length);
+		// Lossless proof: the saved bytes must be the original bytes with
+		// ONLY the note line replaced. Splice the expected replacement and
+		// require exact equality — same line count, everything else
+		// byte-identical.
+		const start = original.indexOf(NOTE_LINE);
+		expect(start).toBeGreaterThanOrEqual(0);
+		expect(original.indexOf(NOTE_LINE, start + 1)).toBe(-1);
+		const expected = Buffer.concat([
+			original.subarray(0, start),
+			MOVED_LINE,
+			original.subarray(start + NOTE_LINE.length)
+		]);
+		expect(saved.equals(expected)).toBe(true);
+		expect(linesOf(saved).length).toBe(linesOf(original).length);
 	});
 
 	it('saves a Japanese title as Shift-JIS and the title reads back correctly', async () => {
@@ -333,6 +419,10 @@ describe('Desktop lossless chart save', () => {
 		expect(await options[0].getValue()).toBe('Kick Drum');
 		expect(await options[2].getValue()).toBe('-50');
 
+		// A listed row is not a loaded sound: play it and require the
+		// provider-backed playback blob URL with no failure toast.
+		await assertSoundLoads(0, 'kick.wav');
+
 		await saveAndAwait();
 		// The save itself must not change the file: label and pan survive.
 		const saved = await readChartBytes(fixture.losslessChartPath);
@@ -340,7 +430,8 @@ describe('Desktop lossless chart save', () => {
 		expect(text).toContain('#WAV01: kick.wav ; Kick Drum');
 		expect(text).toContain('#PAN01: -50');
 
-		// Reopen through a new provider: the dock reads the values back.
+		// Reopen through a new provider: the dock reads the values back and
+		// the sound still loads.
 		await openLosslessEditor();
 		const reopened = $('[aria-label="Sound 01 settings"]');
 		await reopened.waitForDisplayed();
@@ -348,28 +439,34 @@ describe('Desktop lossless chart save', () => {
 		const reopenedOptions = await $$('.sound-options input.music-input');
 		expect(await reopenedOptions[0].getValue()).toBe('Kick Drum');
 		expect(await reopenedOptions[2].getValue()).toBe('-50');
+		await assertSoundLoads(0, 'kick.wav');
 	});
 
 	it('adds a sound, saves it into the #PATH_WAV folder and reloads the song', async () => {
 		const addedPath = join(fixture.exportRoot, 'added.wav');
 		const addedBytes = makeWavBytes(700);
 		writeFileSync(addedPath, addedBytes);
+		try {
+			await openLosslessEditor();
+			const strategy = await addSoundFromDisk(addedPath);
+			console.info(`[save-chart] add-sound upload path: ${strategy}`);
+			await saveAndAwait();
 
-		await openLosslessEditor();
-		await addSoundFromDisk(addedPath);
-		await saveAndAwait();
+			const storedPath = join(fixture.losslessSongFolder, '#PATH_WAV', 'added.wav');
+			expect(await pathExists(storedPath)).toEqual({ exists: true, error: null });
+			expect(await readChartBytes(storedPath)).toEqual(addedBytes);
+			const text = decodeShiftJis(await readChartBytes(fixture.losslessChartPath));
+			expect(text).toContain('#WAV02: added.wav');
 
-		const storedPath = join(fixture.losslessSongFolder, '#PATH_WAV', 'added.wav');
-		expect(await pathExists(storedPath)).toEqual({ exists: true, error: null });
-		expect(await readChartBytes(storedPath)).toEqual(addedBytes);
-		const text = decodeShiftJis(await readChartBytes(fixture.losslessChartPath));
-		expect(text).toContain('#WAV02: added.wav');
-
-		// Reopen: the saved sound is listed from disk.
-		await openLosslessEditor();
-		const addedRow = $('[aria-label="Select sound 02"]');
-		await addedRow.waitForDisplayed();
-		await expect(addedRow).toBeDisplayed();
+			// Reopen: the saved sound is listed from disk — and loads.
+			await openLosslessEditor();
+			const addedRow = $('[aria-label="Select sound 02"]');
+			await addedRow.waitForDisplayed();
+			await expect(addedRow).toBeDisplayed();
+			await assertSoundLoads(1, 'added.wav');
+		} finally {
+			rmSync(addedPath, { force: true });
+		}
 	});
 
 	it('moves an added sound to a free name when its name is taken by different content', async () => {
@@ -379,17 +476,28 @@ describe('Desktop lossless chart save', () => {
 		writeFileSync(takenPath, takenBytes);
 		const originalKick = await readChartBytes(fixture.losslessKickPath);
 
-		await openLosslessEditor();
-		await addSoundFromDisk(takenPath);
-		await saveAndAwait();
+		try {
+			await openLosslessEditor();
+			const strategy = await addSoundFromDisk(takenPath);
+			console.info(`[save-chart] taken-name upload path: ${strategy}`);
+			await saveAndAwait();
 
-		// The original file is unchanged; the chart points to the free name.
-		expect(await readChartBytes(fixture.losslessKickPath)).toEqual(originalKick);
-		const storedPath = join(fixture.losslessSongFolder, '#PATH_WAV', 'kick_2.wav');
-		expect(await pathExists(storedPath)).toEqual({ exists: true, error: null });
-		expect(await readChartBytes(storedPath)).toEqual(takenBytes);
-		const text = decodeShiftJis(await readChartBytes(fixture.losslessChartPath));
-		expect(text).toContain('#WAV02: kick_2.wav');
+			// The original file is unchanged; the chart points to the free name.
+			expect(await readChartBytes(fixture.losslessKickPath)).toEqual(originalKick);
+			const storedPath = join(fixture.losslessSongFolder, '#PATH_WAV', 'kick_2.wav');
+			expect(await pathExists(storedPath)).toEqual({ exists: true, error: null });
+			expect(await readChartBytes(storedPath)).toEqual(takenBytes);
+			const text = decodeShiftJis(await readChartBytes(fixture.losslessChartPath));
+			expect(text).toContain('#WAV02: kick_2.wav');
+
+			// Reopen: sound 02 carries the free name and its bytes load
+			// through the provider.
+			await openLosslessEditor();
+			await $('[aria-label="Select sound 02"]').waitForDisplayed();
+			await assertSoundLoads(1, 'kick_2.wav');
+		} finally {
+			rmSync(takenPath, { force: true });
+		}
 	});
 
 	it('shows the saved version after switching difficulty away and back', async () => {
@@ -413,62 +521,100 @@ describe('Desktop lossless chart save', () => {
 
 	it('charts a New Song with a Japanese title and reopens its notes', async () => {
 		const songName = 'ニューソングE2E';
-		await openWorkspace();
-		await $('button[aria-label="Create new song"]').click();
-		await waitForUiDisplayed('#songName');
-		await $('#songName').setValue(songName);
-		const createSong = await $('button[type="submit"]');
-		await createSong.waitForEnabled();
-		await createSong.click();
-		await waitForUiDisplayed('h2', { text: 'Library' });
+		const songFolder = join(fixture.workspaceRoot, songName);
+		try {
+			await openWorkspace();
+			await $('button[aria-label="Create new song"]').click();
+			await waitForUiDisplayed('#songName');
+			await $('#songName').setValue(songName);
+			const createSong = await $('button[type="submit"]');
+			await createSong.waitForEnabled();
+			await createSong.click();
+			await waitForUiDisplayed('h2', { text: 'Library' });
 
-		// The library shows the title and the difficulty New Song wrote:
-		// bas.dtx with #DLEVEL 10 displays as 1.00.
-		// The native workspace rescan after a New Song can take over 30s on a
-		// software-rendered host; give the library list a full minute.
-		await waitForUiDisplayed('span', { text: songName, timeout: 60_000 });
-		await waitForUiDisplayed('span', { text: 'Levels: 1.00', timeout: 60_000 });
+			// The library shows the created song's OWN card. The native
+			// workspace rescan after a New Song can take over 30s on a
+			// software-rendered host; give it a full minute.
+			const card = $(`//button[.//span[normalize-space()="${songName}"]]`);
+			await card.waitForDisplayed({ timeout: 60_000 });
+			await card.click();
 
-		// Open it and add a note: editing mode (Q) makes a left click place
-		// one at the measure-0 SN cell.
-		await $(`//button[.//span[normalize-space()="${songName}"]]`).click();
-		await waitForUiDisplayed('button[aria-label="Open Editor"]');
-		await $('button[aria-label="Open Editor"]').click();
-		await waitForUiDisplayed('#title-input');
-		await expect($('#title-input')).toHaveValue(songName);
-		await browser.keys('q');
-		await clickCell(NOTE_CELL);
-		await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
-		await saveAndAwait();
+			// Its details show a BASIC difficulty (bas.dtx, #DLEVEL 10
+			// renders as 1.00) inside the song details pane.
+			await $('[aria-label="Song details"]').waitForDisplayed({ timeout: 60_000 });
+			await browser.waitUntil(
+				async () =>
+					await browser.execute(() => {
+						const detail = document.querySelector('[aria-label="Song details"]');
+						const heading = Array.from(detail?.querySelectorAll('h4') ?? []).find(
+							(h4) => h4.textContent?.trim() === 'BASIC'
+						);
+						return Boolean(heading?.parentElement?.textContent?.includes('1.00'));
+					}),
+				{
+					timeout: 60_000,
+					interval: 1_000,
+					timeoutMsg: `Expected ${songName}'s details to show a BASIC difficulty of 1.00`
+				}
+			);
 
-		const basPath = join(fixture.workspaceRoot, songName, 'bas.dtx');
-		await waitForChart(
-			basPath,
-			(saved) => new TextDecoder('utf-8').decode(saved).includes('#00012: 0001'),
-			'Expected the added note in the saved bas.dtx'
-		);
+			// Open it and add a note: editing mode (Q) makes a left click
+			// place one at the measure-0 SN cell.
+			await waitForUiDisplayed('button[aria-label="Open Editor"]');
+			await $('button[aria-label="Open Editor"]').click();
+			await waitForUiDisplayed('#title-input');
+			await expect($('#title-input')).toHaveValue(songName);
+			await browser.keys('q');
+			await clickCanvasPoint(canvasPoint(await getCanvasGeometry(), NOTE_CELL, 'centre'));
+			await browser.waitUntil(async () => (await readEditorSceneState()).noteCount === 1, {
+				timeoutMsg: 'Expected the click to place one note in the editor scene'
+			});
+			await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
+			await saveAndAwait();
 
-		// Reopen: the notes are there.
-		await openWorkspace();
-		await waitForUiDisplayed('span', { text: songName, timeout: 60_000 });
-		await $(`//button[.//span[normalize-space()="${songName}"]]`).click();
-		await waitForUiDisplayed('button[aria-label="Open Editor"]');
-		await $('button[aria-label="Open Editor"]').click();
-		await waitForUiDisplayed('#title-input');
-		const basBytes = await readChartBytes(basPath);
-		expect(new TextDecoder('utf-8').decode(basBytes)).toContain('#00012: 0001');
+			const basPath = join(songFolder, 'bas.dtx');
+			await waitForChart(
+				basPath,
+				(saved) => new TextDecoder('utf-8').decode(saved).includes('#00012: 0001'),
+				'Expected the added note in the saved bas.dtx'
+			);
+
+			// Reopen: the EDITOR's loaded note comes back through the scene
+			// seam, not only the bytes on disk.
+			await openWorkspace();
+			const reopenedCard = $(`//button[.//span[normalize-space()="${songName}"]]`);
+			await reopenedCard.waitForDisplayed({ timeout: 60_000 });
+			await reopenedCard.click();
+			await waitForUiDisplayed('button[aria-label="Open Editor"]');
+			await $('button[aria-label="Open Editor"]').click();
+			await waitForUiDisplayed('#title-input');
+			await expect($('#title-input')).toHaveValue(songName);
+			await browser.waitUntil(async () => (await readEditorSceneState()).noteCount === 1, {
+				timeout: 20_000,
+				timeoutMsg: 'Expected the reopened editor to load the saved note'
+			});
+		} finally {
+			// This spec must not leave test-created songs in the shared
+			// workspace (native-filesystem asserts the fixture tree).
+			rmSync(songFolder, { recursive: true, force: true });
+		}
 	});
 
 	it('keeps the notes when Backspace is pressed in text and number fields', async () => {
 		await openLosslessEditor();
 		const original = await readChartBytes(fixture.losslessChartPath);
 
-		// Select the fixture note, then type into the Title box and delete a
-		// character, then into the Level number box and delete a character.
-		const geometry = await getCanvasGeometry();
-		const notePoint = canvasPoint(geometry, NOTE_CELL, 'centre');
-		await dispatchPointers([{ x: notePoint.x, y: notePoint.y, button: 0 }]);
+		// Select the fixture note and prove the selection through the scene
+		// seam before any field edit: Backspace in the inputs below must
+		// not reach the note.
+		await clickCanvasPoint(canvasPoint(await getCanvasGeometry(), NOTE_CELL, 'centre'));
+		await browser.waitUntil(
+			async () => (await readEditorSceneState()).selectedNoteCount === 1,
+			{ timeoutMsg: 'Expected the fixture note to be selected before Backspace' }
+		);
 
+		// Type into the Title box and delete a character, then into the
+		// Level number box and delete a character.
 		const title = await $('#title-input');
 		await title.click();
 		await browser.keys('End');
@@ -489,39 +635,34 @@ describe('Desktop lossless chart save', () => {
 		expect(linesOf(saved).filter((line) => line.startsWith('#00012'))).toHaveLength(1);
 	});
 
-	it('prompts for Back, difficulty switch and close, and each button obeys', async () => {
-		const openPrompt = async (): Promise<void> => {
-			const prompt = $('[data-testid="save-prompt"]');
-			await prompt.waitForDisplayed();
-			// The prompt names the open chart's difficulty label.
-			await expect(prompt).toHaveText(expect.stringContaining('Save changes to EXT?'));
-		};
-
+	it('prompts on Back and Cancel and Don’t save each obey', async () => {
 		await openLosslessEditor();
-
-		// Back + Cancel: nothing changes, the editor stays open.
 		await editTitle('キャンセル保存');
+
+		// Cancel: nothing changes, the editor stays open with the draft.
 		await $('button[aria-label="Back to library"]').click();
-		await openPrompt();
+		await promptFor('EXT');
 		await $('[data-testid="save-prompt-cancel"]').click();
 		await expect($('[data-testid="save-prompt"]')).not.toBeDisplayed();
 		await expect($('#title-input')).toHaveValue('キャンセル保存');
+		await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
 
-		// Back + Don't save: leaves without writing.
+		// Don't save: leaves without writing.
 		await $('button[aria-label="Back to library"]').click();
-		await openPrompt();
+		await promptFor('EXT');
 		await $('[data-testid="save-prompt-dont-save"]').click();
 		await browser.waitUntil(async () => !(await browser.getUrl()).includes('#editor/'), {
 			timeoutMsg: 'Expected Don’t save to leave to the library'
 		});
 		const untouched = await readChartBytes(fixture.losslessChartPath);
 		expect(decodeShiftJis(untouched)).not.toContain('#TITLE:キャンセル保存');
+	});
 
-		// Back + Save: writes, then leaves.
+	it('prompts on Back and Save writes before leaving', async () => {
 		await openLosslessEditor();
 		await editTitle('継続保存');
 		await $('button[aria-label="Back to library"]').click();
-		await openPrompt();
+		await promptFor('EXT');
 		await $('[data-testid="save-prompt-save"]').click();
 		await browser.waitUntil(async () => !(await browser.getUrl()).includes('#editor/'), {
 			timeoutMsg: 'Expected Save to leave after the write'
@@ -531,29 +672,63 @@ describe('Desktop lossless chart save', () => {
 			(saved) => decodeShiftJis(saved).includes('#TITLE:継続保存'),
 			'Expected the prompt Save button to write the chart before leaving'
 		);
+	});
 
-		// Difficulty switch + Save: writes, then switches. With unsaved
-		// changes the request lands in the prompt instead of switching.
-		// The previous step saved 継続保存, so the reopen shows that title.
-		await openLosslessEditor('継続保存');
-		await editTitle('切替保存');
+	it('prompts on a difficulty switch and Cancel restores the open chart', async () => {
+		await openLosslessEditor();
+		await editTitle('切替キャンセル');
 		await requestDifficulty(BASIC_FILE);
-		await openPrompt();
-		await $('[data-testid="save-prompt-save"]').click();
+		await promptFor('EXT');
+		await $('[data-testid="save-prompt-cancel"]').click();
+		// The picker goes back to the chart still open and the draft stays.
+		await expect($('select[aria-label="Difficulty"]')).toHaveValue(CHART_FILE);
+		await expect($('#title-input')).toHaveValue('切替キャンセル');
+		await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
+		const text = decodeShiftJis(await readChartBytes(fixture.losslessChartPath));
+		expect(text).not.toContain('#TITLE:切替キャンセル');
+	});
+
+	it('prompts on a difficulty switch and Don’t save switches without writing', async () => {
+		await openLosslessEditor();
+		await editTitle('切替破棄');
+		await requestDifficulty(BASIC_FILE);
+		await promptFor('EXT');
+		await $('[data-testid="save-prompt-dont-save"]').click();
+		// The switch lands; the discarded draft never reached the disk and
+		// the editor shows the BASIC chart's own title.
 		await expect($('select[aria-label="Difficulty"]')).toHaveValue(BASIC_FILE);
 		await expect($('#level-input')).toHaveValue('10');
+		await expect($('#title-input')).toHaveValue(BASIC_TITLE);
+		const text = decodeShiftJis(await readChartBytes(fixture.losslessChartPath));
+		expect(text).not.toContain('#TITLE:切替破棄');
+	});
+
+	it('prompts on a difficulty switch and Save writes then switches', async () => {
+		await openLosslessEditor();
+		await editTitle('切替保存');
+		await requestDifficulty(BASIC_FILE);
+		await promptFor('EXT');
+		await $('[data-testid="save-prompt-save"]').click();
+		// The write lands before the switch: the saved title is on disk and
+		// the editor now shows the BASIC chart.
+		await expect($('select[aria-label="Difficulty"]')).toHaveValue(BASIC_FILE);
+		await expect($('#level-input')).toHaveValue('10');
+		await expect($('#title-input')).toHaveValue(BASIC_TITLE);
 		await waitForChart(
 			fixture.losslessChartPath,
 			(saved) => decodeShiftJis(saved).includes('#TITLE:切替保存'),
 			'Expected the difficulty prompt Save button to write the chart'
 		);
+	});
 
-		// Window close (the Quit path fires a close request): the prompt
-		// appears and Cancel keeps the app open in the editor.
-		await switchDifficulty(CHART_FILE);
+	it('prompts on window close and Cancel keeps the app open', async () => {
+		await openLosslessEditor();
 		await editTitle('閉じ保存');
+
+		// The close request (the path the macOS Quit item takes) reaches the
+		// prompt; Cancel keeps the app open in the editor.
 		await browser.tauri.execute(({ core }) => core.invoke('trigger_quit_menu_item'));
-		await openPrompt();
+		await promptFor('EXT');
 		await $('[data-testid="save-prompt-cancel"]').click();
 		await expect($('[data-testid="save-prompt"]')).not.toBeDisplayed();
 		await waitForUiDisplayed('#title-input');
@@ -575,13 +750,19 @@ describe('Desktop lossless chart save', () => {
 	});
 
 	it('shows an error and keeps the unsaved dot when the song folder is gone', async () => {
-		await openLosslessEditor();
-		await editTitle('フォルダ消失');
+		try {
+			await openLosslessEditor();
+			await editTitle('フォルダ消失');
 
-		rmSync(fixture.losslessSongFolder, { recursive: true, force: true });
-		await $('[data-testid="save-button"]').click();
-		await waitForToast('Could not save the chart');
-		// The chart stays unsaved: the orange dot stays.
-		await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
+			rmSync(fixture.losslessSongFolder, { recursive: true, force: true });
+			await $('[data-testid="save-button"]').click();
+			await waitForToast('Could not save the chart');
+			// The chart stays unsaved: the orange dot stays.
+			await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
+		} finally {
+			// Rebuild the folder so this spec never leaves the shared
+			// workspace without the fixture song.
+			resetLosslessSong(fixture);
+		}
 	});
 });

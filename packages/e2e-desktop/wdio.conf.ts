@@ -61,7 +61,15 @@ const isolatedAppEnv: Record<string, string> = {
 
 export const config: Options.Testrunner = {
 	runner: 'local',
-	specs: ['./specs/**/*.e2e.ts'],
+	// Spec groups, each running in its own worker session: the main suite
+	// first, then the window-close exit specs LAST — their Don't save / Save
+	// flows destroy the window and the app process, which ends the driver
+	// session, so no spec may share their app instance.
+	specs: [
+		['./specs/*.e2e.ts'],
+		['./specs/exit/window-close-dont-save.e2e.ts'],
+		['./specs/exit/window-close-save.e2e.ts']
+	],
 	maxInstances: 1,
 	services: [
 		[

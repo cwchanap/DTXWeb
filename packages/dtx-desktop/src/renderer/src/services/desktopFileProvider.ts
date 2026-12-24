@@ -4,9 +4,22 @@
  * Uses the desktop host to load files from the user's filesystem.
  */
 
-import type { IFileProvider } from '@dtx/common';
+import type { ChartSaveTarget, IFileProvider, SoundChip } from '@dtx/common';
+import { encodeChartText } from '@dtx/common';
 import { desktopHost } from './desktopHost';
 import { isWindowsPath } from '../utils/fileUtils';
+
+/** Sound-copy candidate cap: kick.wav, kick_2.wav, … kick_99.wav. */
+const MAX_SOUND_NAME_CANDIDATES = 99;
+
+const bytesEqual = (a: Uint8Array | ArrayBuffer, b: Uint8Array): boolean => {
+	const left = a instanceof Uint8Array ? a : new Uint8Array(a);
+	if (left.byteLength !== b.byteLength) return false;
+	for (let i = 0; i < left.byteLength; i++) {
+		if (left[i] !== b[i]) return false;
+	}
+	return true;
+};
 
 export class DesktopFileProvider implements IFileProvider {
 	private fileCache = new Map<string, File>();
@@ -102,6 +115,119 @@ export class DesktopFileProvider implements IFileProvider {
 			console.error('Failed to get file:', error);
 			return undefined;
 		}
+	}
+
+	/**
+	 * The destination {@link editorSession.save} writes through. Sounds are
+	 * copied under free names and the chart is replaced atomically; the
+	 * provider's cached chart copy is dropped after a write so the next read
+	 * sees the saved file.
+	 */
+	get saveTarget(): ChartSaveTarget {
+		return {
+			copyAddedSounds: (chips) => this.copyAddedSounds(chips),
+			writeChart: (fileName, text) => this.writeChart(fileName, text)
+		};
+	}
+
+	private async writeChart(fileName: string, text: string): Promise<void> {
+		this.requireWorkspaceRoot();
+		// Shift-JIS bytes, or UTF-8 with a BOM when the text does not fit.
+		const encoded = encodeChartText(text);
+		const bytes = typeof encoded === 'string' ? new TextEncoder().encode(encoded) : encoded;
+		const result = await desktopHost.writeFile(
+			this.joinAbsolutePath(fileName),
+			Array.from(bytes),
+			true
+		);
+		if (result.kind !== 'written') {
+			throw new Error(`Could not write ${fileName}`);
+		}
+		// The cached copy predates the save: drop it so the next read goes
+		// back to the host and sees the saved file.
+		const lookup = this.resolveFileName(null, fileName, this.isWindowsRoot());
+		if (lookup) this.fileCache.delete(lookup.key);
+	}
+
+	private async copyAddedSounds(chips: SoundChip[]): Promise<Map<number, string>> {
+		this.requireWorkspaceRoot();
+		const renames = new Map<number, string>();
+		for (const chip of chips) {
+			if (!chip.file) continue;
+			const bytes = new Uint8Array(await chip.file.arrayBuffer());
+			const directory = this.soundDirectory(chip);
+			const finalName = await this.writeSoundCopy(directory, chip.fileName, bytes);
+			if (finalName !== chip.fileName) renames.set(chip.id, finalName);
+		}
+		return renames;
+	}
+
+	private requireWorkspaceRoot(): void {
+		if (!this._workspaceRoot) {
+			throw new Error('No song folder is open');
+		}
+	}
+
+	/**
+	 * The folder a sound copy belongs in: the directory part of the lookup
+	 * path — the contained `#PATH_WAV` folder when the chart declares one,
+	 * else the song folder. Candidate names come from the authored spelling
+	 * in `fileName`, never from the (possibly lowercased) lookup path.
+	 */
+	private soundDirectory(chip: SoundChip): string {
+		const normalized = chip.path.replaceAll('\\', '/');
+		const index = normalized.lastIndexOf('/');
+		return index === -1 ? '' : normalized.slice(0, index);
+	}
+
+	/**
+	 * Copies a sound's bytes under the first free name. A taken name is
+	 * reused only when the file there already holds exactly these bytes (the
+	 * earlier copy of a retry); different content moves to the next candidate
+	 * (`kick_2.wav`, `kick_3.wav`, …) so an existing sound is never replaced.
+	 */
+	private async writeSoundCopy(
+		directory: string,
+		fileName: string,
+		bytes: Uint8Array
+	): Promise<string> {
+		const dotIndex = fileName.lastIndexOf('.');
+		const base = dotIndex > 0 ? fileName.slice(0, dotIndex) : fileName;
+		const extension = dotIndex > 0 ? fileName.slice(dotIndex) : '';
+		let candidate = fileName;
+		for (let attempt = 1; attempt <= MAX_SOUND_NAME_CANDIDATES; attempt++) {
+			if (attempt > 1) candidate = `${base}_${attempt}${extension}`;
+			const relative = directory ? `${directory}/${candidate}` : candidate;
+			const result = await desktopHost.writeFile(
+				this.joinAbsolutePath(relative),
+				Array.from(bytes),
+				false
+			);
+			if (result.kind === 'written') return candidate;
+			// The name is taken: compare the file there by content.
+			const existing = await desktopHost.readFile(this.joinAbsolutePath(relative));
+			const existingBytes =
+				existing.error === null &&
+				(existing.content instanceof Uint8Array || existing.content instanceof ArrayBuffer)
+					? existing.content
+					: null;
+			if (existingBytes && bytesEqual(existingBytes, bytes)) return candidate;
+		}
+		throw new Error(`Could not find a free name for ${fileName}`);
+	}
+
+	private isWindowsRoot(): boolean {
+		return this._workspaceRoot ? isWindowsPath(this._workspaceRoot) : false;
+	}
+
+	/** Joins a '/'-separated path relative to the song folder into an
+	 * absolute host path. Authored '\' separators inside a name are kept on
+	 * POSIX (a literal filename character); on Windows '/' becomes '\\'. */
+	private joinAbsolutePath(relative: string): string {
+		const windows = this.isWindowsRoot();
+		const normalizedRoot = this._workspaceRoot!.replace(windows ? /[\\/]+$/ : /\/+$/, '');
+		const separator = windows ? '\\' : '/';
+		return `${normalizedRoot}${separator}${relative.replaceAll('/', separator)}`;
 	}
 
 	async setFile(simfileId: string | null, fileName: string, file: File): Promise<boolean> {

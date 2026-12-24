@@ -536,6 +536,19 @@ describe('desktopHost', () => {
 		});
 	});
 
+	it('maps writeFile to the write_file command with camelCase args', async () => {
+		vi.mocked(runtime.invoke).mockResolvedValue({ kind: 'written' });
+
+		await expect(desktopHost.writeFile('/songs/a.dtx', [35, 36], true)).resolves.toEqual({
+			kind: 'written'
+		});
+		expect(runtime.invoke).toHaveBeenCalledWith('write_file', {
+			filePath: '/songs/a.dtx',
+			content: [35, 36],
+			allowReplace: true
+		});
+	});
+
 	it('normalizes Tauri readFile binary arrays into Uint8Array content', async () => {
 		vi.mocked(runtime.invoke).mockResolvedValue({
 			kind: 'binary',

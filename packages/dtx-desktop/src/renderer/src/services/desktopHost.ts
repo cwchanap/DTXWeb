@@ -17,7 +17,8 @@ import type {
 	LinkBackupFolderResult,
 	SimfileDriveBackupInfo,
 	UpdateSimfileRecordInput,
-	UpdateSimfileRecordResult
+	UpdateSimfileRecordResult,
+	WriteFileResult
 } from '$lib/lib/generated/native-api-contracts';
 
 export type { DeviceAuthorizationPoll };
@@ -404,6 +405,16 @@ export const desktopHost = {
 		const result = await runtime.invoke<HostReadFileResult>('read_file', { filePath });
 		return normalizeTauriReadFileResult(result);
 	},
+
+	// Charts pass allowReplace=true (native replaces them atomically); sounds
+	// pass false so a taken name comes back as its own result instead of
+	// overwriting a different file.
+	writeFile: async (
+		filePath: string,
+		content: number[],
+		allowReplace: boolean
+	): Promise<WriteFileResult> =>
+		await invokeHost<WriteFileResult>('write_file', { filePath, content, allowReplace }),
 
 	getSkinAsset: async <T = unknown>(assetPath: string): Promise<T> =>
 		await invokeHost<T>('get_skin_asset', { assetPath }),

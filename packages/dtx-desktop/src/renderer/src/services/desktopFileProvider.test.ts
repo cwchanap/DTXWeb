@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DesktopFileProvider } from './desktopFileProvider';
 import { desktopHost } from './desktopHost';
+import { SoundChip } from '@dtx/common';
 
 vi.mock('./desktopHost', () => ({
 	desktopHost: {
-		readFile: vi.fn()
+		readFile: vi.fn(),
+		writeFile: vi.fn()
 	}
 }));
 
@@ -582,6 +584,193 @@ describe('DesktopFileProvider', () => {
 		it('returns empty array for simfileId with no files', async () => {
 			const keys = await provider.getFileKeys('nonexistent');
 			expect(keys).toHaveLength(0);
+		});
+	});
+
+	describe('save target', () => {
+		const makeChip = (path: string, bytes: number[], fileName = 'kick.wav') => {
+			const chip = new SoundChip(
+				'Kick',
+				1,
+				100,
+				0,
+				fileName,
+				new File([new Uint8Array(bytes)], fileName)
+			);
+			chip.path = path;
+			return chip;
+		};
+
+		beforeEach(() => {
+			provider.setWorkspaceRoot('/workspace');
+		});
+
+		it('writes the chart with replace allowed and Shift-JIS bytes', async () => {
+			host.writeFile.mockResolvedValue({ kind: 'written' });
+
+			await provider.saveTarget.writeChart('ext.dtx', '#TITLE: Sky');
+
+			expect(host.writeFile).toHaveBeenCalledTimes(1);
+			const [path, content, allowReplace] = host.writeFile.mock.calls[0];
+			expect(path).toBe('/workspace/ext.dtx');
+			expect(allowReplace).toBe(true);
+			expect(content).toEqual(Array.from('#TITLE: Sky', (char) => char.charCodeAt(0)));
+		});
+
+		it('writes a chart with characters outside Shift-JIS as UTF-8 with a BOM', async () => {
+			host.writeFile.mockResolvedValue({ kind: 'written' });
+
+			await provider.saveTarget.writeChart('ext.dtx', '#TITLE: \u{1F3A7}');
+
+			const [, content] = host.writeFile.mock.calls[0];
+			expect(content.slice(0, 3)).toEqual([0xef, 0xbb, 0xbf]);
+		});
+
+		it('rejects when no song folder is open', async () => {
+			const rootless = new DesktopFileProvider();
+
+			await expect(rootless.saveTarget.writeChart('ext.dtx', 'x')).rejects.toThrow();
+			await expect(rootless.saveTarget.copyAddedSounds([])).rejects.toThrow();
+			expect(host.writeFile).not.toHaveBeenCalled();
+		});
+
+		it('rejects when the host does not report the chart as written', async () => {
+			host.writeFile.mockResolvedValue({ kind: 'alreadyExists' });
+
+			await expect(provider.saveTarget.writeChart('ext.dtx', 'x')).rejects.toThrow('ext.dtx');
+		});
+
+		it('copies a new sound into the song folder without a rename', async () => {
+			host.writeFile.mockResolvedValue({ kind: 'written' });
+
+			const renames = await provider.saveTarget.copyAddedSounds([
+				makeChip('kick.wav', [1, 2, 3])
+			]);
+
+			expect(renames.size).toBe(0);
+			expect(host.writeFile).toHaveBeenCalledWith('/workspace/kick.wav', [1, 2, 3], false);
+		});
+
+		it('copies into the contained #PATH_WAV folder from the lookup path', async () => {
+			host.writeFile.mockResolvedValue({ kind: 'written' });
+
+			await provider.saveTarget.copyAddedSounds([makeChip('sounds/kick.wav', [1, 2, 3])]);
+
+			expect(host.writeFile).toHaveBeenCalledWith(
+				'/workspace/sounds/kick.wav',
+				[1, 2, 3],
+				false
+			);
+		});
+
+		it('joins Windows roots with backslash separators', async () => {
+			host.writeFile.mockResolvedValue({ kind: 'written' });
+			const windowsProvider = new DesktopFileProvider('C:\\workspace');
+
+			await windowsProvider.saveTarget.copyAddedSounds([makeChip('sounds/kick.wav', [1])]);
+
+			expect(host.writeFile).toHaveBeenCalledWith(
+				'C:\\workspace\\sounds\\kick.wav',
+				[1],
+				false
+			);
+		});
+
+		it('uses a free name when the authored name holds different content', async () => {
+			host.writeFile
+				.mockResolvedValueOnce({ kind: 'alreadyExists' })
+				.mockResolvedValueOnce({ kind: 'written' });
+			host.readFile.mockResolvedValue({
+				kind: 'binary',
+				error: null,
+				content: new Uint8Array([9, 9])
+			});
+			const chip = makeChip('kick.wav', [1, 2, 3]);
+
+			const renames = await provider.saveTarget.copyAddedSounds([chip]);
+
+			expect(host.writeFile).toHaveBeenNthCalledWith(
+				1,
+				'/workspace/kick.wav',
+				[1, 2, 3],
+				false
+			);
+			expect(host.writeFile).toHaveBeenNthCalledWith(
+				2,
+				'/workspace/kick_2.wav',
+				[1, 2, 3],
+				false
+			);
+			expect(renames.get(chip.id)).toBe('kick_2.wav');
+		});
+
+		it('reuses the earlier copy on a retry instead of adding kick_3.wav', async () => {
+			// First save writes kick.wav; the retry finds it taken by the same
+			// content and reuses it — one write per attempt, never a new name.
+			host.writeFile
+				.mockResolvedValueOnce({ kind: 'written' })
+				.mockResolvedValue({ kind: 'alreadyExists' });
+			const chip = makeChip('kick.wav', [1, 2, 3]);
+			await provider.saveTarget.copyAddedSounds([chip]);
+			host.readFile.mockResolvedValue({
+				kind: 'binary',
+				error: null,
+				content: new Uint8Array([1, 2, 3])
+			});
+
+			const renames = await provider.saveTarget.copyAddedSounds([chip]);
+
+			expect(host.writeFile).toHaveBeenCalledTimes(2);
+			expect(host.writeFile).toHaveBeenLastCalledWith(
+				'/workspace/kick.wav',
+				[1, 2, 3],
+				false
+			);
+			expect(host.readFile).toHaveBeenCalledWith('/workspace/kick.wav');
+			expect(renames.size).toBe(0);
+		});
+
+		it('never replaces an existing sound, moving on when the taken file cannot be read', async () => {
+			host.writeFile.mockResolvedValue({ kind: 'alreadyExists' });
+			host.readFile.mockResolvedValue({ kind: 'error', error: 'locked', content: '' });
+
+			await expect(
+				provider.saveTarget.copyAddedSounds([makeChip('kick.wav', [1, 2, 3])])
+			).rejects.toThrow('kick.wav');
+			// Every attempt is an exclusive create: an existing file is never
+			// opened for writing, whatever its content could be read as.
+			for (const [, , allowReplace] of host.writeFile.mock.calls) {
+				expect(allowReplace).toBe(false);
+			}
+		});
+
+		it('keeps only sounds with a picked file and reports only real renames', async () => {
+			host.writeFile.mockResolvedValue({ kind: 'written' });
+			const withoutFile = new SoundChip('Snare', 2, 100, 0, 'snare.wav');
+			withoutFile.path = 'snare.wav';
+
+			const renames = await provider.saveTarget.copyAddedSounds([
+				makeChip('kick.wav', [1]),
+				withoutFile
+			]);
+
+			expect(host.writeFile).toHaveBeenCalledTimes(1);
+			expect(host.writeFile).toHaveBeenCalledWith('/workspace/kick.wav', [1], false);
+			expect(renames.size).toBe(0);
+		});
+
+		it('drops the cached chart after writing so the next read sees the saved file', async () => {
+			host.readFile.mockResolvedValue({ kind: 'text', error: null, content: 'old' });
+			const before = await provider.getFile(null, 'ext.dtx');
+			host.writeFile.mockResolvedValue({ kind: 'written' });
+
+			await provider.saveTarget.writeChart('ext.dtx', 'new');
+
+			host.readFile.mockResolvedValue({ kind: 'text', error: null, content: 'new' });
+			const after = await provider.getFile(null, 'ext.dtx');
+			await expect(before?.text()).resolves.toBe('old');
+			await expect(after?.text()).resolves.toBe('new');
+			expect(host.readFile).toHaveBeenCalledTimes(2);
 		});
 	});
 });

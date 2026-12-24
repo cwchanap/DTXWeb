@@ -196,7 +196,7 @@ const dtxFixtures: DtxFileInfo[] = [
 	}),
 	verifyDtxFile(path.join(__dirname, 'utf8-japanese.dtx'), {
 		encoding: 'utf-8',
-		title: 'ロストワード'
+		title: 'もうひとつの譜面'
 	}),
 	verifyDtxFile(path.join(__dirname, 'preview-capitals.dtx'), {
 		encoding: 'utf-8',

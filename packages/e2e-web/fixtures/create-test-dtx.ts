@@ -10,7 +10,9 @@
 //   shift-jis.dtx       Shift-JIS chart: Japanese title, comments, DTXC_*
 //                       settings, images, bar length, BPM change, a labelled
 //                       and panned sound under #PATH_WAV, and one note.
-//   utf8-japanese.dtx   The same title in strict UTF-8 (no BOM).
+//   utf8-japanese.dtx   A DIFFERENT Japanese title in strict UTF-8 (no BOM),
+//                       so the double-import check proves the second chart
+//                       landed and cannot pass against the first one.
 //   preview-capitals.dtx Chart whose sound name uses capital letters for the
 //                       public preview page's lowercase lookup check.
 import { writeFileSync } from 'node:fs';
@@ -21,14 +23,18 @@ import { encodeChartText } from '@dtx/common';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const TITLE = 'ロストワード';
+const SHIFT_JIS_TITLE = 'ロストワード';
+// Deliberately different from the Shift-JIS fixture's title: the import
+// check asserts each import lands its own title, so a second import that
+// silently kept the first chart cannot pass.
+const UTF8_TITLE = 'もうひとつの譜面';
 
 // The import/export fixture: everything the writer must keep byte-identical
 // when nothing was edited (comments, DTXC_* settings, images, bar lengths,
 // #BPMxx definitions, line endings and the final newline), plus a note at
 // measure 0 in the SN lane so an edit has something to move.
 const shiftJisLines = [
-	'#TITLE:' + TITLE,
+	'#TITLE:' + SHIFT_JIS_TITLE,
 	'#ARTIST:テストアーティスト',
 	'#BPM:120',
 	'#DLEVEL:70',
@@ -48,7 +54,13 @@ const shiftJisLines = [
 	''
 ];
 
-const utf8Lines = ['#TITLE:' + TITLE, '#ARTIST:テストアーティスト', '#BPM:120', '#DLEVEL:70', ''];
+const utf8Lines = [
+	'#TITLE:' + UTF8_TITLE,
+	'#ARTIST:テストアーティスト',
+	'#BPM:120',
+	'#DLEVEL:70',
+	''
+];
 
 // The sound name mixes cases on purpose: the web reader lowercases the
 // lookup path, so the preview page must request `kickdrum.wav`, never the

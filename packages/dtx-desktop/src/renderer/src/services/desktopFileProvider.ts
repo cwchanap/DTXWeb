@@ -132,7 +132,7 @@ export class DesktopFileProvider implements IFileProvider {
 	}
 
 	private async writeChart(fileName: string, text: string): Promise<void> {
-		this.requireWorkspaceRoot();
+		await this.requireSongFolder();
 		// Shift-JIS bytes, or UTF-8 with a BOM when the text does not fit.
 		const encoded = encodeChartText(text);
 		const bytes = typeof encoded === 'string' ? new TextEncoder().encode(encoded) : encoded;
@@ -151,7 +151,7 @@ export class DesktopFileProvider implements IFileProvider {
 	}
 
 	private async copyAddedSounds(chips: SoundChip[]): Promise<Map<number, string>> {
-		this.requireWorkspaceRoot();
+		await this.requireSongFolder();
 		// The saved chart resolves its sound lines under its own contained
 		// `#PATH_WAV` folder, so every copy belongs there — the chip lookup
 		// path cannot tell: a chip added or re-picked in the editor has an
@@ -170,6 +170,18 @@ export class DesktopFileProvider implements IFileProvider {
 	private requireWorkspaceRoot(): void {
 		if (!this._workspaceRoot) {
 			throw new Error('No song folder is open');
+		}
+	}
+
+	/** R20′: the renderer owns song-folder semantics. Both save target
+	 * steps refuse a missing song folder up front, so nothing is written and
+	 * the chart stays unsaved — the native write can never resurrect a
+	 * folder the user deleted. */
+	private async requireSongFolder(): Promise<void> {
+		this.requireWorkspaceRoot();
+		const result = await desktopHost.pathExists(this._workspaceRoot);
+		if (!result.exists) {
+			throw new Error('Song folder is missing');
 		}
 	}
 

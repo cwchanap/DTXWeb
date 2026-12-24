@@ -299,17 +299,11 @@ async fn write_file_path(
     let parent = target
         .parent()
         .ok_or_else(|| DesktopError::Message("Invalid file path".to_string()))?;
-    // At most the missing IMMEDIATE parent is created (never a chain), and
-    // only inside an existing song folder — the `#PATH_WAV` case the spec
-    // names. A write must never resurrect a deleted song folder (a direct
-    // child of the workspace root): that surfaces as an error with nothing
-    // created, and a missing deeper folder errors through create_dir.
-    if !fs::try_exists(parent).await? {
-        if parent.parent() == Some(&canonical_root) {
-            return Err(DesktopError::Message("Song folder is missing".to_string()));
-        }
-        fs::create_dir(parent).await?;
-    }
+    // The renderer owns song-folder semantics (R20′): it checks the song
+    // folder itself before saving, so the write only guarantees that the
+    // target's parent exists (the missing #PATH_WAV case, nested or not)
+    // under the containment resolution above.
+    fs::create_dir_all(parent).await?;
 
     // Exclusive create first: an existing entry at the target is never
     // followed or truncated, and an entry created in the race window after

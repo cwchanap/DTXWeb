@@ -125,10 +125,8 @@ pub fn run() {
             {
                 menu::install_default_menu_with_close_request_quit(app.handle())?;
                 app.on_menu_event(|app, event| {
-                    if event.id() == "quit-close-window" {
-                        if let Err(error) = menu::quit_via_close_request(app) {
-                            eprintln!("[menu] quit request failed: {error}");
-                        }
+                    if let Err(error) = menu::dispatch_menu_event(app, event.id().as_ref()) {
+                        eprintln!("[menu] quit request failed: {error}");
                     }
                 });
             }
@@ -219,6 +217,8 @@ pub fn run() {
             e2e::snapshot_google_drive_e2e,
             #[cfg(all(feature = "e2e", debug_assertions))]
             e2e::restore_e2e_auth_session,
+            #[cfg(all(target_os = "macos", feature = "e2e", debug_assertions))]
+            e2e::read_e2e_menu_structure,
             #[cfg(all(feature = "e2e", debug_assertions))]
             e2e::trigger_quit_menu_item
         ])

@@ -46,7 +46,26 @@ describe('Desktop window close exit (Don’t save)', () => {
 		const prompt = $('[data-testid="save-prompt"]');
 		await prompt.waitForDisplayed();
 		await expect(prompt).toHaveText(expect.stringContaining('Save changes to EXT?'));
-		await $('[data-testid="save-prompt-dont-save"]').click();
+		// The Don't save click destroys the window and with it the embedded
+		// WebDriver endpoint — the click's HTTP response races the app's exit
+		// and the software-rendered webview can wedge the endpoint entirely.
+		// Dispatch the click in-page (same button, same handler a real press
+		// uses) and tolerate a lost response: the assertions below still
+		// require the app to have exited and the draft to be absent from
+		// disk, so a click that never landed fails the test either way.
+		try {
+			await browser.execute(() => {
+				const button = document.querySelector<HTMLButtonElement>(
+					'[data-testid="save-prompt-dont-save"]'
+				);
+				if (!button) throw new Error('the prompt Don’t save button is not in the DOM');
+				button.click();
+			});
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			if (!/ECONNREFUSED|ECONNRESET|UND_ERR|socket/i.test(message)) throw error;
+			console.info('[exit-spec] click dispatch outlived the endpoint (app exited)');
+		}
 
 		// No browser command from here on: the app is going away. Once the
 		// session is gone nothing can write anymore, so the disk state is
@@ -55,6 +74,15 @@ describe('Desktop window close exit (Don’t save)', () => {
 		const chartPath = join(fixture.losslessSongFolder, 'ext.dtx');
 		const text = new TextDecoder('shift-jis').decode(readFileSync(chartPath));
 		expect(text).not.toContain('終了破棄');
+
+		// The app (and its embedded WebDriver endpoint) is gone by design;
+		// dropping the dead session id lets WDIO's endSession skip the
+		// DELETE /session call that would otherwise fail the whole spec.
+		// The @wdio/globals `browser` export is a get-only Proxy whose
+		// writes never reach the instance, so drop it on the registered
+		// global (the same object the runner's endSession reads).
+		const registered = (globalThis as unknown as { browser?: { sessionId?: string } }).browser;
+		if (registered) registered.sessionId = undefined;
 	});
 
 	afterEach(() => {

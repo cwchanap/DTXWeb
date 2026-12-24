@@ -130,11 +130,11 @@
 	// Cancel, Escape and the close button leave everything as it was; the
 	// difficulty picker goes back to the chart still open.
 	const closeSavePrompt = () => {
-		const wasDifficulty = pendingLeave === 'difficulty';
+		const hadDifficulty = pendingDifficultyId !== null;
 		pendingLeave = null;
 		pendingDifficultyId = null;
 		promptChartId = null;
-		if (wasDifficulty) selectedDtx = $sessionState.current ?? '';
+		if (hadDifficulty) selectedDtx = $sessionState.current ?? '';
 	};
 
 	const leaveNow = async () => {
@@ -173,15 +173,8 @@
 	const handlePromptSave = async () => {
 		if (!fileProvider || isPromptSaving) return;
 		isPromptSaving = true;
-		try {
-			await editorSession.save(fileProvider.saveTarget);
-		} catch (error) {
-			toastStore.error(
-				`Could not save the chart: ${error instanceof Error ? error.message : String(error)}`
-			);
-		} finally {
-			isPromptSaving = false;
-		}
+		await saveThroughTarget();
+		isPromptSaving = false;
 		// After Save resolves, re-read the session: leave only if that chart
 		// is still open and has no newer edits; otherwise the prompt stays.
 		if (!$sessionState.hasUnsavedChanges && $sessionState.current === promptChartId) {
@@ -199,7 +192,7 @@
 
 	// One save attempt through the platform target; a failure keeps the chart
 	// unsaved and is reported once through the app's notification path.
-	const handleSave = async () => {
+	const saveThroughTarget = async () => {
 		if (!fileProvider) return;
 		try {
 			await editorSession.save(fileProvider.saveTarget);
@@ -208,6 +201,10 @@
 				`Could not save the chart: ${error instanceof Error ? error.message : String(error)}`
 			);
 		}
+	};
+
+	const handleSave = () => {
+		void saveThroughTarget();
 	};
 
 	const handleEditorKeydown = (event: KeyboardEvent) => {
@@ -687,7 +684,7 @@
 			<button
 				type="button"
 				data-testid="save-prompt-cancel"
-				class="h-8 rounded-md border border-[#413957] bg-[#221e3a] px-[11px] text-[13px] font-medium text-[#f4f2fb] hover:bg-[#2a2540] disabled:opacity-50"
+				class="h-8 rounded-[5px] border border-[#413957] bg-[#221e3a] px-[11px] text-[13px] font-medium text-[#f4f2fb] hover:bg-[#2a2540] disabled:opacity-50"
 				onclick={closeSavePrompt}
 				disabled={isPromptSaving}
 			>

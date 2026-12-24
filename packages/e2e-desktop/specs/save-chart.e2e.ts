@@ -3,7 +3,7 @@ import { basename, join } from 'node:path';
 
 import { $, $$, browser, expect } from '@wdio/globals';
 
-import { openWorkspace, waitForUiDisplayed } from '../support/app';
+import { assertAppResponsive, openWorkspace, waitForUiDisplayed } from '../support/app';
 import { pathExists, readFile } from '../support/native';
 import {
 	getPreseededWorkspaceFixture,
@@ -313,6 +313,59 @@ const blobUrlCount = async (): Promise<number> =>
 		() => (window as typeof window & { __e2eBlobUrls?: string[] }).__e2eBlobUrls?.length ?? 0
 	);
 
+// Playback recorder: a created blob URL is not proof a sound played. Before
+// the play click, wrap the media prototype's play() (Audio inherits it from
+// HTMLMediaElement; a build that defines it on Audio's own prototype is
+// wrapped there instead — never both, or one call would count twice) so
+// every returned promise's outcome is recorded on window, and sample the
+// element's currentTime until it ends: a resolved play() plus an advanced
+// currentTime is real playback.
+type PlaybackProof = { resolved: number; rejected: number; maxCurrentTime: number };
+
+const armPlaybackRecorder = async (): Promise<void> => {
+	await browser.execute(() => {
+		const win = window as typeof window & { __e2ePlayback?: PlaybackProof };
+		win.__e2ePlayback = { resolved: 0, rejected: 0, maxCurrentTime: 0 };
+		const state = win.__e2ePlayback as PlaybackProof;
+		const mediaProto = HTMLMediaElement.prototype as unknown as {
+			play?: () => Promise<void>;
+		};
+		const audioProto = (window as unknown as { Audio: { prototype: unknown } }).Audio
+			.prototype as {
+			play?: () => Promise<void>;
+		} | null;
+		const target =
+			audioProto && Object.getOwnPropertyDescriptor(audioProto, 'play')
+				? audioProto
+				: mediaProto;
+		const original = target.play;
+		if (!original) throw new Error('no play method found on the media prototype');
+		target.play = function (this: HTMLMediaElement) {
+			const result = original.call(this);
+			result.then(
+				() => {
+					state.resolved += 1;
+				},
+				() => {
+					state.rejected += 1;
+				}
+			);
+			const started = Date.now();
+			// The arrow captures this (the element) from the wrapper.
+			const timer = setInterval(() => {
+				state.maxCurrentTime = Math.max(state.maxCurrentTime, this.currentTime);
+				if (this.ended || Date.now() - started > 4000) clearInterval(timer);
+			}, 25);
+			return result;
+		};
+	});
+};
+
+const readPlaybackProof = async (): Promise<PlaybackProof | null> =>
+	await browser.execute(
+		() => (window as typeof window & { __e2ePlayback?: PlaybackProof }).__e2ePlayback ?? null
+	);
+
 // SoundTab's own toast — shown when a chip's file cannot be loaded. It
 // auto-hides after 4s, so poll the whole window before concluding absence.
 const assertNoLoadFailureToast = async (fileName: string): Promise<void> => {
@@ -331,22 +384,38 @@ const assertNoLoadFailureToast = async (fileName: string): Promise<void> => {
 	}
 };
 
-// Proves a chip's sound loads (finding: a listed row does not): the row must
-// carry the expected file name, be playable, produce a provider-backed blob
-// URL within seconds, and never raise the load-failure toast.
+// Proves a chip's sound loads and PLAYS: the row must carry the expected
+// file name, be playable, produce a provider-backed blob URL, record a
+// RESOLVED play() with currentTime advanced, and never raise the
+// load-failure toast.
 const assertSoundLoads = async (chipIndex: number, expectedName: string): Promise<void> => {
 	await armBlobUrlCounter();
+	await armPlaybackRecorder();
 	const play = (await $$('.sound-row .sound-file'))[chipIndex];
 	await play.waitForDisplayed();
 	await expect(play).toBeEnabled();
 	expect(await play.getText()).toContain(expectedName);
 	const before = await blobUrlCount();
 	await play.click();
-	await browser.waitUntil(async () => (await blobUrlCount()) > before, {
-		timeout: 10_000,
-		interval: 200,
-		timeoutMsg: `Expected "${expectedName}" to load through the provider (a playback blob URL)`
-	});
+	await browser.waitUntil(
+		async () => {
+			const proof = await readPlaybackProof();
+			return (
+				(await blobUrlCount()) > before &&
+				proof !== null &&
+				proof.resolved > 0 &&
+				proof.maxCurrentTime > 0
+			);
+		},
+		{
+			timeout: 10_000,
+			interval: 200,
+			timeoutMsg: `Expected "${expectedName}" to load through the provider and actually play (a resolved play() and currentTime advanced)`
+		}
+	);
+	const proof = await readPlaybackProof();
+	expect(proof?.resolved).toBeGreaterThan(0);
+	expect(proof?.maxCurrentTime).toBeGreaterThan(0);
 	await assertNoLoadFailureToast(expectedName);
 };
 
@@ -495,7 +564,7 @@ describe('Desktop lossless chart save', () => {
 		await expect($('#title-input')).toHaveValue('한국어 제목');
 	});
 
-	it('finds the labelled sound, plays it and keeps its label and pan across a save', async () => {
+	it('finds the labelled sound, plays it and keeps its label and pan across a save and reopen', async () => {
 		await openLosslessEditor();
 
 		// The Sounds dock (open by default) lists the chip from
@@ -507,8 +576,9 @@ describe('Desktop lossless chart save', () => {
 		expect(await options[0].getValue()).toBe('Kick Drum');
 		expect(await options[2].getValue()).toBe('-50');
 
-		// A listed row is not a loaded sound: play it and require the
-		// provider-backed playback blob URL with no failure toast.
+		// A listed row is not a playing sound: play it and require the
+		// provider-backed blob URL, a resolved play() and an advanced
+		// currentTime, with no failure toast.
 		await assertSoundLoads(0, 'kick.wav');
 
 		await saveAndAwait();
@@ -517,13 +587,10 @@ describe('Desktop lossless chart save', () => {
 		const text = decodeShiftJis(saved);
 		expect(text).toContain('#WAV01: kick.wav ; Kick Drum');
 		expect(text).toContain('#PAN01: -50');
-	});
 
-	it('reads the labelled sound back after a reopen and plays it', async () => {
+		// Reopen the file the save wrote (a fresh page load, i.e. a new
+		// provider): the dock reads the values back and the sound plays again.
 		await openLosslessEditor();
-
-		// Reopen through a new provider: the dock reads the values back and
-		// the sound loads.
 		const reopened = $('[aria-label="Sound 01 settings"]');
 		await reopened.waitForDisplayed();
 		await reopened.click();
@@ -859,6 +926,9 @@ describe('Desktop lossless chart save', () => {
 		await promptFor('EXT');
 		await $('[data-testid="save-prompt-cancel"]').click();
 		await expect($('[data-testid="save-prompt"]')).not.toBeDisplayed();
+		// The app stayed open: the editor is visible AND a real WebDriver
+		// command still succeeds.
+		await assertAppResponsive();
 		await waitForUiDisplayed('#title-input');
 		await expect($('#title-input')).toHaveValue('閉じ保存');
 	});

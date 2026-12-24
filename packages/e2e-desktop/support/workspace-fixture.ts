@@ -48,10 +48,11 @@ const encodeUtf16Le = (value: string): Uint8Array => {
 	return bytes;
 };
 
-/** A minimal but real 16-bit PCM WAV: 44-byte header plus 32 silent mono
- * samples at 44.1 kHz, so audio decoding treats it as a playable file. */
+/** A minimal but real 16-bit PCM WAV: 44-byte header plus one second of
+ * mono samples at 44.1 kHz, so audio decoding treats it as a playable file
+ * and a played clip's currentTime stays observable between samples. */
 export const makeWavBytes = (sampleValue = 0): Uint8Array => {
-	const sampleCount = 32;
+	const sampleCount = 44100;
 	const dataSize = sampleCount * 2;
 	const bytes = new Uint8Array(44 + dataSize);
 	const view = new DataView(bytes.buffer);
@@ -134,9 +135,12 @@ const writeLosslessSong = (songFolder: string): void => {
 	}
 };
 
-/** Rebuilds the lossless fixture song pristine, so earlier saves cannot
- * leak into later byte comparisons and a deleted folder comes back. */
+/** Rebuilds the lossless fixture song pristine: the folder is DELETED first
+ * so files added by earlier tests (added.wav, kick_2.wav, renamed sounds)
+ * cannot leak into later byte comparisons or directory listings, and a
+ * deleted folder comes back. */
 export const resetLosslessSong = (fixture: WorkspaceFixture): void => {
+	rmSync(fixture.losslessSongFolder, { recursive: true, force: true });
 	writeLosslessSong(fixture.losslessSongFolder);
 };
 

@@ -1,5 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { get } from 'svelte/store';
+import { mount, unmount, tick } from 'svelte';
+// SoundTab renders icons; keep the package mock (setup mocks the renderer
+// separately, and the real barrel exports raw .svelte files).
+vi.mock('@lucide/svelte');
 import {
 	editorSession,
 	type ChartLevel,
@@ -14,6 +18,8 @@ import { EventBus } from '../game/EventBus';
 import EventType from '../game/EventType';
 import { setFileProvider, type IFileProvider } from './fileProvider';
 import { Editor } from '../game/scenes/Editor';
+import MainTab from '../components/editor/MainTab.svelte';
+import SoundTab from '../components/editor/SoundTab.svelte';
 
 const chartText = (title = 'Session Song', extra: string[] = []): string =>
 	[`#TITLE: ${title}`, '#ARTIST: Tester', '#BPM: 120', '#DLEVEL: 5', ...extra].join('\r\n');
@@ -3134,5 +3140,133 @@ describe('editorSession', () => {
 			// The cached level source was refreshed from exactly the saved text.
 			expect(one.dtx?.title).toBe('Saved Title');
 		});
+	});
+});
+
+// Reproduction for the phantom unsaved dot right after opening a chart
+// (HPA-744 desktop e2e): with the tabs mounted the way the app mounts them,
+// a load-time `change` event that merely re-reports the LOADED value (a
+// browser can fire one on blur after a programmatic value update) must not
+// mark the session, whether it lands before or after the queued import is
+// delivered to the (late-booting) Editor scene.
+describe('editorSession open sequence with the editor tabs mounted', () => {
+	let disconnect: (() => void) | null = null;
+	let host: HTMLElement;
+	let apps: ReturnType<typeof mount>[] = [];
+
+	beforeEach(() => {
+		disconnect?.();
+		disconnect = null;
+		editorSession.reset();
+		const dc = editorSession.connect();
+		dc();
+		setFileProvider(createProvider());
+		host = document.createElement('div');
+		document.body.appendChild(host);
+		// The Editor scene stand-in: its real handleNoteImport store writes
+		// (grouped notes + resolved measure count), dispatched whenever the
+		// session's dispatch loop reaches it.
+		EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+	});
+
+	afterEach(() => {
+		disconnect?.();
+		disconnect = null;
+		while (apps.length) unmount(apps.pop()!);
+		EventBus.removeAllListeners();
+		document.body.innerHTML = '';
+	});
+
+	const mountTabs = () => {
+		apps.push(mount(MainTab, { target: host }));
+		apps.push(mount(SoundTab, { target: host, props: { compact: true } }));
+	};
+
+	const fireTitleChange = (value: string): void => {
+		const input = host.querySelector<HTMLInputElement>('#title-input');
+		input!.value = value;
+		input!.dispatchEvent(new Event('change', { bubbles: true }));
+	};
+
+	const openAndDeliver = async (level: ChartLevel) => {
+		await editorSession.open({ levels: [level] });
+		// The scene's late handshake delivers the queued import.
+		EventBus.emit(EventType.EDITOR_LOADED, {});
+		await tick();
+	};
+
+	it('stays clean when a load-time title change re-reports the loaded value', async () => {
+		disconnect = editorSession.connect();
+		const { level } = await parsedLevel('bas');
+		mountTabs();
+		host.querySelector<HTMLInputElement>('#title-input')!.focus();
+		await openAndDeliver(level);
+
+		// The browser fires `change` with the LOADED value (blur after the
+		// load's programmatic update) — no user edit happened.
+		fireTitleChange(get(store.currentDtxFile)?.title ?? '');
+
+		expect(state().hasUnsavedChanges).toBe(false);
+	});
+
+	it('stays clean when the load-time change fires before the import is delivered', async () => {
+		disconnect = editorSession.connect();
+		const { level } = await parsedLevel('bas');
+		mountTabs();
+		host.querySelector<HTMLInputElement>('#title-input')!.focus();
+		await editorSession.open({ levels: [level] });
+
+		fireTitleChange(get(store.currentDtxFile)?.title ?? '');
+
+		// Only now does the scene finish booting and receive the import.
+		EventBus.emit(EventType.EDITOR_LOADED, {});
+		await tick();
+
+		expect(state().hasUnsavedChanges).toBe(false);
+	});
+
+	it('stays clean when the tabs mount after the import was delivered', async () => {
+		disconnect = editorSession.connect();
+		const { level } = await parsedLevel('bas');
+		await openAndDeliver(level);
+		mountTabs();
+		await tick();
+
+		fireTitleChange(get(store.currentDtxFile)?.title ?? '');
+
+		expect(state().hasUnsavedChanges).toBe(false);
+	});
+
+	it('still marks a real title edit made through the same field', async () => {
+		disconnect = editorSession.connect();
+		const { level } = await parsedLevel('bas');
+		mountTabs();
+		await openAndDeliver(level);
+
+		fireTitleChange('A Real Edit');
+
+		expect(state().hasUnsavedChanges).toBe(true);
+	});
+
+	it('keeps a chip label change that re-reports the loaded label and marks a real one', async () => {
+		disconnect = editorSession.connect();
+		// The chart itself carries sound 01 — open() replaces the store chips
+		// with the chart's parsed chips.
+		const { level } = await parsedLevel('bas', chartText('Session Song', ['#WAV01: kick.wav']));
+		mountTabs();
+		await openAndDeliver(level);
+
+		// Expand chip 01's settings and re-report its loaded label.
+		host.querySelector<HTMLButtonElement>('button[aria-label="Sound 01 settings"]')!.click();
+		await tick();
+		const loadedLabel = get(store.currentSoundChip)[0]!.label;
+		const labelInput = host.querySelector<HTMLInputElement>('.sound-options label input')!;
+		labelInput.value = loadedLabel;
+		labelInput.dispatchEvent(new Event('change', { bubbles: true }));
+		expect(state().hasUnsavedChanges).toBe(false);
+
+		labelInput.value = `${loadedLabel} Renamed`;
+		labelInput.dispatchEvent(new Event('change', { bubbles: true }));
+		expect(state().hasUnsavedChanges).toBe(true);
 	});
 });

@@ -224,13 +224,18 @@
 		editorSession.markUnsaved();
 	};
 
+	// A change event that re-reports the loaded value (the browser can fire
+	// one on blur after a programmatic value update during load) is no edit;
+	// compare before marking so the session starts clean.
 	const handleLabelChange = (chip: SoundChip, event: Event): void => {
 		const value = (event.currentTarget as HTMLInputElement).value;
+		if (chip.label === value) return;
 		editChip(chip, (updated) => (updated.label = value));
 	};
 
 	const handleVolumeChange = (chip: SoundChip, event: Event): void => {
 		const value = parseInt((event.currentTarget as HTMLInputElement).value);
+		if (chip.volume === value) return;
 		editChip(chip, (updated) => (updated.volume = value));
 	};
 
@@ -238,6 +243,7 @@
 		// Pan clamps to -100..100 here; the writer never clamps.
 		const parsed = parseInt((event.currentTarget as HTMLInputElement).value);
 		const clamped = Number.isNaN(parsed) ? 0 : Math.max(-100, Math.min(100, parsed));
+		if (chip.pan === clamped) return;
 		editChip(chip, (updated) => (updated.pan = clamped));
 	};
 

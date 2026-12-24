@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { encodeChartText } from '@dtx/common/encoding';
@@ -132,6 +132,12 @@ const writeLosslessSong = (songFolder: string): void => {
 	for (const [relativePath, bytes] of Object.entries(buildLosslessSongFiles())) {
 		writeFileSync(join(songFolder, relativePath), bytes);
 	}
+};
+
+/** Rebuilds the lossless fixture song pristine, so earlier saves cannot
+ * leak into later byte comparisons and a deleted folder comes back. */
+export const resetLosslessSong = (fixture: WorkspaceFixture): void => {
+	writeLosslessSong(fixture.losslessSongFolder);
 };
 
 export const createWorkspaceFixture = ({

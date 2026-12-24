@@ -1,8 +1,12 @@
 import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { encodeChartText } from '@dtx/common/encoding';
+
 export const fixtureFolderName = 'FixtureSong';
 export const fixtureSongTitle = 'Critical Workspace Song';
+export const losslessFolderName = 'LosslessSong';
+export const losslessSongTitle = 'ロストソング';
 const fixtureEscapeLinkName = 'outside-link';
 
 export type WorkspaceFixture = {
@@ -10,6 +14,11 @@ export type WorkspaceFixture = {
 	outsideRoot: string;
 	songFolder: string;
 	exportRoot: string;
+	losslessSongFolder: string;
+	losslessChartPath: string;
+	losslessBasicPath: string;
+	losslessDamagedPath: string;
+	losslessKickPath: string;
 	escapeLinkPath: string | null;
 	escapeLinkUnavailableReason?: string;
 };
@@ -39,6 +48,92 @@ const encodeUtf16Le = (value: string): Uint8Array => {
 	return bytes;
 };
 
+/** A minimal but real 16-bit PCM WAV: 44-byte header plus 32 silent mono
+ * samples at 44.1 kHz, so audio decoding treats it as a playable file. */
+export const makeWavBytes = (sampleValue = 0): Uint8Array => {
+	const sampleCount = 32;
+	const dataSize = sampleCount * 2;
+	const bytes = new Uint8Array(44 + dataSize);
+	const view = new DataView(bytes.buffer);
+	const ascii = (offset: number, text: string) => {
+		for (let i = 0; i < text.length; i += 1) bytes[offset + i] = text.charCodeAt(i);
+	};
+	ascii(0, 'RIFF');
+	view.setUint32(4, 36 + dataSize, true);
+	ascii(8, 'WAVE');
+	ascii(12, 'fmt ');
+	view.setUint32(16, 16, true);
+	view.setUint16(20, 1, true);
+	view.setUint16(22, 1, true);
+	view.setUint32(24, 44100, true);
+	view.setUint32(28, 44100 * 2, true);
+	view.setUint16(32, 2, true);
+	view.setUint16(34, 16, true);
+	ascii(36, 'data');
+	view.setUint32(40, dataSize, true);
+	for (let i = 0; i < sampleCount; i += 1) view.setInt16(44 + i * 2, sampleValue, true);
+	return bytes;
+};
+
+const losslessChartLines = [
+	'#TITLE:' + losslessSongTitle,
+	'#ARTIST:テスター',
+	'#BPM:120',
+	'#DLEVEL:70',
+	'#COMMENT:これは保存テスト用の譜面です',
+	'#PREIMAGE: preview.png',
+	'#BACKGROUND: backdrop.png',
+	'#STAGEFILE: stage.png',
+	'#DTXC_LATE: 0',
+	'#DTXC_GAP: 89',
+	'#PATH_WAV: #PATH_WAV',
+	'#WAV01: kick.wav ; Kick Drum',
+	'#PAN01: -50',
+	'#002: 2',
+	'#BPMAA: 150',
+	'#00008: 00AA',
+	'#00012: 0001',
+	''
+];
+
+/** The lossless fixture song: a Shift-JIS chart with a Japanese title,
+ * comments, DTXC_* settings, a #PATH_WAV folder holding a labelled and
+ * panned sound, and one note to move. `damaged.dtx` carries a byte no strict
+ * encoding reads, so the chart opens tolerantly but Save must refuse.
+ * Returned as relative path -> bytes so tests can rebuild the folder
+ * pristine between cases. */
+export const buildLosslessSongFiles = (): Record<string, Uint8Array> => {
+	const files: Record<string, Uint8Array> = {
+		'SET.def': encodeUtf16Le(
+			[
+				`#TITLE ${losslessSongTitle}`,
+				'#L1LABEL BASIC',
+				'#L1FILE basic.dtx',
+				'#L2LABEL EXT',
+				'#L2FILE lossless.dtx'
+			].join('\n')
+		),
+		'basic.dtx': Buffer.from('#TITLE:Lost Song\n#BPM:120\n#DLEVEL:10\n', 'ascii'),
+		'lossless.dtx': encodeChartText(losslessChartLines.join('\r\n')) as Uint8Array,
+		// Trailing 0x81 0x7F is a Shift-JIS lead byte with an invalid trail, and
+		// 0x81 alone is an invalid UTF-8 continuation: no strict encoding reads
+		// the file, so the tolerant Shift-JIS read reports it as damaged.
+		'damaged.dtx': Buffer.concat([
+			encodeChartText('#TITLE:壊れた譜面\n#BPM:120\n#DLEVEL:5\n') as Uint8Array,
+			Uint8Array.from([0x81, 0x7f])
+		]),
+		'#PATH_WAV/kick.wav': makeWavBytes(400)
+	};
+	return files;
+};
+
+const writeLosslessSong = (songFolder: string): void => {
+	mkdirSync(join(songFolder, '#PATH_WAV'), { recursive: true });
+	for (const [relativePath, bytes] of Object.entries(buildLosslessSongFiles())) {
+		writeFileSync(join(songFolder, relativePath), bytes);
+	}
+};
+
 export const createWorkspaceFixture = ({
 	parentPath
 }: {
@@ -54,6 +149,7 @@ export const createWorkspaceFixture = ({
 	const canonicalOutsideRoot = canonicalExpectedPath(outsideRoot);
 	const songFolder = join(canonicalWorkspaceRoot, fixtureFolderName);
 	const exportRoot = join(canonicalWorkspaceRoot, 'exports');
+	const losslessSongFolder = join(canonicalWorkspaceRoot, losslessFolderName);
 	const escapeLinkPath = join(canonicalWorkspaceRoot, fixtureEscapeLinkName);
 	let resolvedEscapeLinkPath: string | null = escapeLinkPath;
 	let escapeLinkUnavailableReason: string | undefined;
@@ -89,6 +185,8 @@ export const createWorkspaceFixture = ({
 	);
 	writeFileSync(join(songFolder, 'preview.wav'), new Uint8Array([0, 1, 2, 127, 255]));
 
+	writeLosslessSong(losslessSongFolder);
+
 	writeFileSync(join(canonicalOutsideRoot, 'private.dtx'), '#TITLE:Outside Workspace');
 	try {
 		symlinkSync(
@@ -110,6 +208,11 @@ export const createWorkspaceFixture = ({
 		outsideRoot: canonicalOutsideRoot,
 		songFolder,
 		exportRoot,
+		losslessSongFolder,
+		losslessChartPath: join(losslessSongFolder, 'lossless.dtx'),
+		losslessBasicPath: join(losslessSongFolder, 'basic.dtx'),
+		losslessDamagedPath: join(losslessSongFolder, 'damaged.dtx'),
+		losslessKickPath: join(losslessSongFolder, '#PATH_WAV', 'kick.wav'),
 		escapeLinkPath: resolvedEscapeLinkPath,
 		escapeLinkUnavailableReason
 	};
@@ -143,6 +246,11 @@ export const getPreseededWorkspaceFixture = (): WorkspaceFixture => {
 		outsideRoot: canonicalOutsideRoot,
 		songFolder: join(canonicalWorkspaceRoot, fixtureFolderName),
 		exportRoot: join(canonicalWorkspaceRoot, 'exports'),
+		losslessSongFolder: join(canonicalWorkspaceRoot, losslessFolderName),
+		losslessChartPath: join(canonicalWorkspaceRoot, losslessFolderName, 'lossless.dtx'),
+		losslessBasicPath: join(canonicalWorkspaceRoot, losslessFolderName, 'basic.dtx'),
+		losslessDamagedPath: join(canonicalWorkspaceRoot, losslessFolderName, 'damaged.dtx'),
+		losslessKickPath: join(canonicalWorkspaceRoot, losslessFolderName, '#PATH_WAV', 'kick.wav'),
 		escapeLinkPath,
 		escapeLinkUnavailableReason
 	};

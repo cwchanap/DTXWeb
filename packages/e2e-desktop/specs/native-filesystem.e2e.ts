@@ -16,6 +16,7 @@ import {
 import {
 	fixtureFolderName,
 	fixtureSongTitle,
+	losslessFolderName,
 	getPreseededWorkspaceFixture,
 	type WorkspaceFixture
 } from '../support/workspace-fixture';
@@ -66,9 +67,12 @@ describe('Desktop native filesystem boundary', () => {
 
 	it('discovers SET.def metadata and exposes stable file metadata', async () => {
 		const tree = await loadTree(fixture.workspaceRoot);
-		expect(tree).toHaveLength(1);
-		expect(tree[0]).toMatchObject({
-			name: fixtureFolderName,
+		expect(tree.map((node) => node.name).sort()).toEqual([
+			fixtureFolderName,
+			losslessFolderName
+		]);
+		const songNode = tree.find((node) => node.name === fixtureFolderName);
+		expect(songNode).toMatchObject({
 			path: fixture.songFolder,
 			containsDtxFiles: true,
 			songTitle: fixtureSongTitle
@@ -89,9 +93,13 @@ describe('Desktop native filesystem boundary', () => {
 	});
 
 	it('returns text and binary files using the renderer wire contract', async () => {
+		// .dtx files go back as raw bytes: the renderer decodes every chart
+		// through the shared chart reader, so native decoding would only sit
+		// in front of it and could disagree.
+		const basicDtxText = `#TITLE:${fixtureSongTitle}\n#ARTIST:Integration Test\n#BPM:120\n#DLEVEL:50`;
 		const dtx = await readFile(join(fixture.songFolder, 'basic.dtx'));
-		expect(dtx).toMatchObject({ kind: 'text', error: null });
-		expect(dtx.content).toContain(`#TITLE:${fixtureSongTitle}`);
+		expect(dtx).toMatchObject({ kind: 'binary', error: null });
+		expect(Buffer.from(dtx.content).equals(Buffer.from(basicDtxText, 'ascii'))).toBe(true);
 
 		// Verify forward-slash concatenation works across platforms (no \\?\ verbatim failure on Windows).
 		const setDef = await readFile(`${fixture.songFolder}/SET.def`);

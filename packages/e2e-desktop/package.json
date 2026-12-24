@@ -21,6 +21,7 @@
 		"@wdio/spec-reporter": "^9.33.1",
 		"@wdio/tauri-service": "^1.5.1",
 		"@wdio/types": "^9.29.1",
+		"@dtx/common": "workspace:*",
 		"cross-env": "^10.0.0",
 		"dtx-desktop": "workspace:*",
 		"typescript": "^5.8.3"

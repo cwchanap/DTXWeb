@@ -131,6 +131,102 @@ function verifyMidiFile(filepath: string): MidiFileInfo {
 	}
 }
 
+// Verify generated DTX chart fixtures. Unlike the MIDI files these are
+// checked-in bytes with a required encoding: shift-jis.dtx must be Shift-JIS
+// bytes (strict UTF-8 must fail on them) and the other two strict UTF-8.
+interface DtxFileInfo {
+	filename: string;
+	size: number;
+	isValid: boolean;
+	detail?: string;
+	isShiftJis?: boolean;
+	isUtf8?: boolean;
+}
+
+function verifyDtxFile(
+	filepath: string,
+	options: { encoding: 'shift-jis' | 'utf-8'; title: string }
+): DtxFileInfo {
+	const filename = path.basename(filepath);
+	try {
+		const bytes = new Uint8Array(readFileSync(filepath));
+		const detail = `title "${options.title}"`;
+		if (options.encoding === 'utf-8') {
+			const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+			return {
+				filename,
+				size: bytes.length,
+				isValid: text.includes(`#TITLE:${options.title}`),
+				detail,
+				isUtf8: true
+			};
+		}
+		// Shift-JIS proof: strict UTF-8 must reject the bytes, then Shift-JIS
+		// must decode the expected title. ロストワード is not ASCII, so a
+		// UTF-8-encoded file would decode as strict UTF-8 and fail the first
+		// check instead.
+		let utf8Rejected = false;
+		try {
+			new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+		} catch {
+			utf8Rejected = true;
+		}
+		const text = new TextDecoder('shift-jis').decode(bytes);
+		return {
+			filename,
+			size: bytes.length,
+			isValid: utf8Rejected && text.includes(`#TITLE:${options.title}`),
+			detail,
+			isShiftJis: true
+		};
+	} catch (error) {
+		return {
+			filename,
+			size: 0,
+			isValid: false,
+			detail: error instanceof Error ? error.message : 'Unknown error'
+		};
+	}
+}
+
+const dtxFixtures: DtxFileInfo[] = [
+	verifyDtxFile(path.join(__dirname, 'shift-jis.dtx'), {
+		encoding: 'shift-jis',
+		title: 'ロストワード'
+	}),
+	verifyDtxFile(path.join(__dirname, 'utf8-japanese.dtx'), {
+		encoding: 'utf-8',
+		title: 'ロストワード'
+	}),
+	verifyDtxFile(path.join(__dirname, 'preview-capitals.dtx'), {
+		encoding: 'utf-8',
+		title: 'Capital Sounds'
+	})
+];
+
+console.log('🔍 Verifying DTX fixtures...\n');
+
+dtxFixtures.forEach((fixture) => {
+	console.log(`📄 ${fixture.filename}:`);
+	console.log(`   Size: ${fixture.size} bytes`);
+	console.log(`   Encoding: ${fixture.isShiftJis ? 'Shift-JIS' : 'UTF-8'}`);
+
+	if (fixture.isValid) {
+		console.log('   ✅ Valid DTX fixture');
+	} else {
+		console.log('   ❌ Invalid DTX fixture');
+		console.log(`   Error: ${fixture.detail}`);
+	}
+	console.log('');
+});
+
+const validDtxCount = dtxFixtures.filter((fixture) => fixture.isValid).length;
+console.log(`📊 Summary: ${validDtxCount}/${dtxFixtures.length} fixtures are valid DTX files\n`);
+
+if (validDtxCount !== dtxFixtures.length) {
+	process.exit(1);
+}
+
 // Verify all MIDI fixtures
 const fixtures: MidiFileInfo[] = [
 	verifyMidiFile(path.join(__dirname, 'test-sample.mid')),

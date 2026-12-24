@@ -8,6 +8,7 @@ export {
 	readChartText,
 	encodeChartText
 } from './chart/encoding-utils';
+export { containedPathWavDirectory } from './chart/dtxReferences';
 export {
 	parseSetDef,
 	normalizeSetDefFileName,

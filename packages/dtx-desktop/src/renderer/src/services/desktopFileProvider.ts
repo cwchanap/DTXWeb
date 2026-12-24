@@ -4,8 +4,9 @@
  * Uses the desktop host to load files from the user's filesystem.
  */
 
+import { get } from 'svelte/store';
 import type { ChartSaveTarget, IFileProvider, SoundChip } from '@dtx/common';
-import { encodeChartText } from '@dtx/common';
+import { containedPathWavDirectory, encodeChartText, store } from '@dtx/common';
 import { desktopHost } from './desktopHost';
 import { isWindowsPath } from '../utils/fileUtils';
 
@@ -151,11 +152,15 @@ export class DesktopFileProvider implements IFileProvider {
 
 	private async copyAddedSounds(chips: SoundChip[]): Promise<Map<number, string>> {
 		this.requireWorkspaceRoot();
+		// The saved chart resolves its sound lines under its own contained
+		// `#PATH_WAV` folder, so every copy belongs there — the chip lookup
+		// path cannot tell: a chip added or re-picked in the editor has an
+		// empty one. A non-contained value means next to the chart.
+		const directory = containedPathWavDirectory(get(store.currentDtxFile)?.pathWav) ?? '';
 		const renames = new Map<number, string>();
 		for (const chip of chips) {
 			if (!chip.file) continue;
 			const bytes = new Uint8Array(await chip.file.arrayBuffer());
-			const directory = this.soundDirectory(chip);
 			const finalName = await this.writeSoundCopy(directory, chip.fileName, bytes);
 			if (finalName !== chip.fileName) renames.set(chip.id, finalName);
 		}
@@ -166,18 +171,6 @@ export class DesktopFileProvider implements IFileProvider {
 		if (!this._workspaceRoot) {
 			throw new Error('No song folder is open');
 		}
-	}
-
-	/**
-	 * The folder a sound copy belongs in: the directory part of the lookup
-	 * path — the contained `#PATH_WAV` folder when the chart declares one,
-	 * else the song folder. Candidate names come from the authored spelling
-	 * in `fileName`, never from the (possibly lowercased) lookup path.
-	 */
-	private soundDirectory(chip: SoundChip): string {
-		const normalized = chip.path.replaceAll('\\', '/');
-		const index = normalized.lastIndexOf('/');
-		return index === -1 ? '' : normalized.slice(0, index);
 	}
 
 	/**

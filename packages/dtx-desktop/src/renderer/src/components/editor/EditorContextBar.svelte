@@ -39,42 +39,43 @@
 		</span>
 		<span class="text-base-text truncate text-sm">{title}</span>
 	</h1>
-	<div class="ml-auto flex max-w-[40%] min-w-0 shrink-0 items-center gap-3">
-		{#if difficulties.length > 1}
-			<!-- The wrapper carries the bar-relative 40% cap so the picker's
-				width behaviour is what it was before the Save button joined. -->
-			<label class="text-base-text flex min-w-0 items-center gap-3 text-[13px]">
-				Difficulty
-				<select
-					class="border-hairline bg-surface-2 font-mono-alt text-hi focus:border-cyan min-w-0 truncate rounded-md border px-3 py-1.5 text-sm font-semibold focus:outline-none"
-					value={currentDtx}
-					onchange={(e) => onSwitchDifficulty((e.target as HTMLSelectElement).value)}
-					aria-label="Difficulty"
-				>
-					{#each difficulties as d (d.name)}<option value={d.name}>
-							{d.name.replace(/\.dtx$/i, '').toUpperCase()}
-						</option>{/each}
-				</select>
-			</label>
-		{/if}
-		<!-- Mockup `.ib.pri`: #ff2d9b on #190b19, radius 6px, min-width 42px; the
-			unsaved dot is `.nd`: 12px, #ffb020, 2px ring in the bar colour. -->
-		<button
-			type="button"
-			data-testid="save-button"
-			aria-label={hasUnsavedChanges ? 'Save — unsaved changes' : 'Save'}
-			title="Save"
-			class="relative flex h-9 w-auto min-w-[42px] shrink-0 items-center justify-center rounded-md bg-[#ff2d9b] px-2 text-[#190b19] hover:brightness-110"
-			onclick={onSave}
+	{#if difficulties.length > 1}
+		<!-- Direct child of the bar so max-w resolves against the bar: the
+			picker alone keeps the 40% cap it had before the Save button joined. -->
+		<label
+			class="text-base-text ml-auto flex max-w-[40%] shrink-0 items-center gap-3 text-[13px]"
 		>
-			<Save size={19} strokeWidth={2} />
-			{#if hasUnsavedChanges}
-				<span
-					data-testid="unsaved-dot"
-					aria-hidden="true"
-					class="absolute -top-1 -right-1 h-3 w-3 rounded-full border-2 border-[#12101f] bg-[#ffb020]"
-				></span>
-			{/if}
-		</button>
-	</div>
+			Difficulty
+			<select
+				class="border-hairline bg-surface-2 font-mono-alt text-hi focus:border-cyan min-w-0 truncate rounded-md border px-3 py-1.5 text-sm font-semibold focus:outline-none"
+				value={currentDtx}
+				onchange={(e) => onSwitchDifficulty((e.target as HTMLSelectElement).value)}
+				aria-label="Difficulty"
+			>
+				{#each difficulties as d (d.name)}<option value={d.name}>
+						{d.name.replace(/\.dtx$/i, '').toUpperCase()}
+					</option>{/each}
+			</select>
+		</label>
+	{/if}
+	<!-- Mockup `.ib.pri`: #ff2d9b on #190b19, radius 6px, min-width 42px; the
+		unsaved dot is `.nd`: 12px, #ffb020, 2px ring in the bar colour. -->
+	<button
+		type="button"
+		data-testid="save-button"
+		aria-label={hasUnsavedChanges ? 'Save — unsaved changes' : 'Save'}
+		title="Save"
+		class="relative flex h-9 w-auto min-w-[42px] shrink-0 items-center justify-center rounded-md bg-[#ff2d9b] px-2 text-[#190b19] hover:brightness-110"
+		class:ml-auto={difficulties.length <= 1}
+		onclick={onSave}
+	>
+		<Save size={19} strokeWidth={2} />
+		{#if hasUnsavedChanges}
+			<span
+				data-testid="unsaved-dot"
+				aria-hidden="true"
+				class="absolute -top-1 -right-1 h-3 w-3 rounded-full border-2 border-[#12101f] bg-[#ffb020]"
+			></span>
+		{/if}
+	</button>
 </header>

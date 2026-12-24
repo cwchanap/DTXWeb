@@ -104,7 +104,10 @@ vi.mock('../scenes/DesktopPreview', () => ({
 
 const mockDesktopHost = vi.hoisted(() => ({
 	readFile: vi.fn(),
-	listFiles: vi.fn()
+	listFiles: vi.fn(),
+	writeFile: vi.fn(),
+	onWindowCloseRequested: vi.fn(),
+	destroyWindow: vi.fn()
 }));
 
 vi.mock('../services/desktopHost', () => ({
@@ -113,37 +116,25 @@ vi.mock('../services/desktopHost', () => ({
 
 const mockStore = vi.hoisted(() => ({
 	currentSimfileID: { set: vi.fn() },
-	currentDifficulty: { set: vi.fn() },
-	currentDtxFile: {
-		set: vi.fn(),
-		subscribe: vi.fn((cb: (v: unknown) => void) => {
-			cb(null);
-			return () => {};
-		})
-	},
-	editorNotes: { set: vi.fn() },
-	currentSoundChip: { set: vi.fn() },
-	measureCount: {
-		set: vi.fn(),
-		subscribe: vi.fn((cb: (v: unknown) => void) => {
-			cb(10);
-			return () => {};
-		})
-	},
-	currentSimfile: { set: vi.fn() },
-	isPreviewing: {
-		set: vi.fn(),
-		subscribe: vi.fn((cb: (v: unknown) => void) => {
-			cb(false);
-			return () => {};
-		})
-	}
+	currentDifficulty: { set: vi.fn() }
 }));
 
-vi.mock('@dtx/common', async (importOriginal) => ({
-	...(await importOriginal<typeof import('@dtx/common')>()),
-	store: mockStore
-}));
+vi.mock('@dtx/common', async (importOriginal) => {
+	const { writable } = await import('svelte/store');
+	return {
+		...(await importOriginal<typeof import('@dtx/common')>()),
+		store: {
+			currentSimfileID: mockStore.currentSimfileID,
+			currentDifficulty: mockStore.currentDifficulty,
+			currentDtxFile: writable(null),
+			editorNotes: writable({}),
+			currentSoundChip: writable([]),
+			measureCount: writable(10),
+			currentSimfile: writable(null),
+			isPreviewing: writable(false)
+		}
+	};
+});
 
 vi.mock('../stores/editorMappingStore', () => ({
 	editorMappingStore: {
@@ -159,8 +150,11 @@ import { workspaceStore } from '../stores/workspaceStore';
 import Phaser from 'phaser';
 import { DTXFile, SimFile, editorSession, getFileProvider } from '@dtx/common';
 import { get } from 'svelte/store';
+import { toastStore } from '../stores/toastStore';
 import { EventBus as sessionEventBus } from '../../../../../common/src/lib/game/EventBus';
 import SessionEventType from '../../../../../common/src/lib/game/EventType';
+// The session reads the store module directly, not through the mocked barrel.
+import sessionStore from '../../../../../common/src/lib/store';
 
 // Captured before the per-test spies so the connect wrapper can still reach
 // the real session connect (and its disconnect) underneath.
@@ -1303,6 +1297,87 @@ describe('DesktopEditor', () => {
 			await new Promise((resolve) => setTimeout(resolve, 0));
 			// The stale switch wrote nothing: ext.dtx remains the open chart.
 			expect(get(editorSession.state).current).toBe('ext.dtx');
+		});
+	});
+
+	describe('save', () => {
+		const mountOpenChart = async () => {
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+			mockDesktopHost.writeFile.mockResolvedValue({ kind: 'written' });
+			render(DesktopEditor);
+			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+		};
+
+		it('saves with Ctrl+S through the save target and clears the unsaved state', async () => {
+			await mountOpenChart();
+			// The mocked scene never syncs notes; seed the lane the chart declares
+			// so the save writes that lane too.
+			const { LaneMeasureNote } = await import('@dtx/common');
+			sessionStore.editorNotes.set({
+				'11': [new LaneMeasureNote(0, '11', [{ noteID: '01', position: 0 }])]
+			});
+			editorSession.markUnsaved();
+			expect(get(editorSession.state).hasUnsavedChanges).toBe(true);
+
+			await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+
+			await waitFor(() => expect(mockDesktopHost.writeFile).toHaveBeenCalled());
+			const [path, content, allowReplace] = mockDesktopHost.writeFile.mock.calls[0];
+			expect(path).toBe('/songs/ext.dtx');
+			expect(allowReplace).toBe(true);
+			const written = String.fromCharCode(...(content as number[]));
+			expect(written).toContain('#BPM:120');
+			expect(written).toContain('#00011:');
+			expect(get(editorSession.state).hasUnsavedChanges).toBe(false);
+		});
+
+		it('saves with Cmd+S', async () => {
+			await mountOpenChart();
+			editorSession.markUnsaved();
+
+			await fireEvent.keyDown(window, { key: 's', metaKey: true });
+
+			await waitFor(() => expect(mockDesktopHost.writeFile).toHaveBeenCalled());
+			expect(get(editorSession.state).hasUnsavedChanges).toBe(false);
+		});
+
+		it('shows one error notification when the save fails and keeps the chart unsaved', async () => {
+			await mountOpenChart();
+			editorSession.markUnsaved();
+			mockDesktopHost.writeFile.mockRejectedValue(new Error('disk full'));
+			const errors: string[] = [];
+			const unsubscribe = toastStore.subscribe((toasts) => {
+				errors.length = 0;
+				errors.push(
+					...toasts.filter((toast) => toast.kind === 'error').map((t) => t.message)
+				);
+			});
+
+			await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+
+			await waitFor(() => expect(errors).toHaveLength(1));
+			expect(errors[0]).toContain('disk full');
+			expect(get(editorSession.state).hasUnsavedChanges).toBe(true);
+			unsubscribe();
+		});
+
+		it('does not save on a plain S key', async () => {
+			await mountOpenChart();
+			editorSession.markUnsaved();
+
+			await fireEvent.keyDown(window, { key: 's' });
+
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(mockDesktopHost.writeFile).not.toHaveBeenCalled();
 		});
 	});
 

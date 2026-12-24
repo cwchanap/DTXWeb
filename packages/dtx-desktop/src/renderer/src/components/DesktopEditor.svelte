@@ -41,6 +41,7 @@
 	import { editorMappingStore } from '../stores/editorMappingStore';
 	import { workspaceStore } from '../stores/workspaceStore';
 	import { toastStore } from '../stores/toastStore';
+	import { Modal } from '@dtx/common/components';
 
 	// Top-level alias: $-subscription needs a plain identifier, not editorSession.state.
 	const sessionState = editorSession.state;
@@ -107,9 +108,93 @@
 		}
 	});
 
-	const handleBackToWorkspace = () => {
-		// Navigate back to workspace
+	// The one unsaved-changes prompt for Back, a difficulty switch and the
+	// window close. The trigger decides where "leave" goes; Save re-checks
+	// the session afterwards.
+	type LeaveTrigger = 'back' | 'difficulty' | 'close';
+	let pendingLeave = $state<LeaveTrigger | null>(null);
+	let pendingDifficultyId = $state<string | null>(null);
+	// The chart open when the prompt was raised; Save leaves only if this one
+	// is still open without newer edits.
+	let promptChartId = $state<string | null>(null);
+	let isPromptSaving = $state(false);
+	let unlistenClose: (() => void) | null = null;
+
+	const isSavePromptOpen = $derived(pendingLeave !== null);
+	const savePromptTitle = $derived.by(() => {
+		const level = folderLevels.find((candidate) => candidate.id === $sessionState.current);
+		const label = (level?.id ?? '').replace(/\.dtx$/i, '').toUpperCase();
+		return label ? `Save changes to ${label}?` : 'Save changes?';
+	});
+
+	// Cancel, Escape and the close button leave everything as it was; the
+	// difficulty picker goes back to the chart still open.
+	const closeSavePrompt = () => {
+		const wasDifficulty = pendingLeave === 'difficulty';
+		pendingLeave = null;
+		pendingDifficultyId = null;
+		promptChartId = null;
+		if (wasDifficulty) selectedDtx = $sessionState.current ?? '';
+	};
+
+	const leaveNow = async () => {
+		const trigger = pendingLeave;
+		const difficultyId = pendingDifficultyId;
+		pendingLeave = null;
+		pendingDifficultyId = null;
+		promptChartId = null;
+		if (trigger === 'back') {
+			navigateBack();
+		} else if (trigger === 'difficulty' && difficultyId) {
+			await performSwitchDifficulty(difficultyId);
+		} else if (trigger === 'close') {
+			await desktopHost.destroyWindow();
+		}
+	};
+
+	// Leaves immediately unless the open chart has unsaved edits; then the
+	// shared prompt takes over and every trigger waits inside it.
+	const requestLeave = (trigger: LeaveTrigger, difficultyId?: string) => {
+		if (!$sessionState.hasUnsavedChanges) {
+			if (trigger === 'back') {
+				navigateBack();
+			} else if (trigger === 'difficulty' && difficultyId) {
+				void performSwitchDifficulty(difficultyId);
+			} else if (trigger === 'close') {
+				void desktopHost.destroyWindow();
+			}
+			return;
+		}
+		pendingLeave = trigger;
+		pendingDifficultyId = difficultyId ?? null;
+		promptChartId = $sessionState.current;
+	};
+
+	const handlePromptSave = async () => {
+		if (!fileProvider || isPromptSaving) return;
+		isPromptSaving = true;
+		try {
+			await editorSession.save(fileProvider.saveTarget);
+		} catch (error) {
+			toastStore.error(
+				`Could not save the chart: ${error instanceof Error ? error.message : String(error)}`
+			);
+		} finally {
+			isPromptSaving = false;
+		}
+		// After Save resolves, re-read the session: leave only if that chart
+		// is still open and has no newer edits; otherwise the prompt stays.
+		if (!$sessionState.hasUnsavedChanges && $sessionState.current === promptChartId) {
+			await leaveNow();
+		}
+	};
+
+	const navigateBack = () => {
 		window.location.hash = '';
+	};
+
+	const handleBackToWorkspace = () => {
+		requestLeave('back');
 	};
 
 	// One save attempt through the platform target; a failure keeps the chart
@@ -225,6 +310,22 @@
 		// bumps the session's sequence and drops the late open().
 		const disconnect = editorSession.connect();
 		mounted = true;
+		// The macOS Quit item closes the window, which reaches this request:
+		// an unsaved chart holds the window open behind the shared prompt.
+		desktopHost
+			.onWindowCloseRequested(async () => {
+				if (!$sessionState.hasUnsavedChanges) return true;
+				requestLeave('close');
+				return false;
+			})
+			.then((unlisten) => {
+				if (mounted) unlistenClose = unlisten;
+				else unlisten();
+			})
+			.catch(() => {
+				// Without the close seam (e.g. a non-Tauri host) the window just
+				// closes as before; nothing here can recover that.
+			});
 		// Set up validation and import error event listeners
 		EventBus.on(EventType.VALIDATION_ERROR, handleValidationError);
 		EventBus.on(EventType.NOTE_IMPORT_ERROR, handleNoteImportError);
@@ -326,6 +427,10 @@
 		return () => {
 			disconnect();
 			mounted = false;
+			if (unlistenClose) {
+				unlistenClose();
+				unlistenClose = null;
+			}
 			store.isPreviewing.set(false);
 			EventBus.off(EventType.VALIDATION_ERROR, handleValidationError);
 			EventBus.off(EventType.NOTE_IMPORT_ERROR, handleNoteImportError);
@@ -460,7 +565,16 @@
 		}
 	};
 
-	const switchChartDifficulty = async (name: string) => {
+	// The prompt's leave path for a difficulty switch runs the same flow as
+	// the picker itself; a failed switch still rolls the picker back. The DOM
+	// select already shows the pick, so the prop follows it and the cancel
+	// path restores the open chart with a visible value change.
+	const switchChartDifficulty = (name: string) => {
+		selectedDtx = name;
+		requestLeave('difficulty', name);
+	};
+
+	const performSwitchDifficulty = async (name: string) => {
 		selectedDtx = name;
 		chartLoadError = null;
 		try {
@@ -551,4 +665,43 @@
 		</div>
 	</div>
 	<TransportBar {isEditorReady} />
+
+	<Modal
+		open={isSavePromptOpen}
+		title={savePromptTitle}
+		theme="dark"
+		testId="save-prompt"
+		onClose={closeSavePrompt}
+	>
+		{#snippet footer()}
+			<!-- Mockup: ghost "Don't save" left; "Cancel" and pink "Save" right. -->
+			<button
+				type="button"
+				data-testid="save-prompt-dont-save"
+				class="mr-auto h-8 px-2 text-[13px] font-medium text-[#c9c5de] hover:text-[#f4f2fb] disabled:opacity-50"
+				onclick={() => void leaveNow()}
+				disabled={isPromptSaving}
+			>
+				Don't save
+			</button>
+			<button
+				type="button"
+				data-testid="save-prompt-cancel"
+				class="h-8 rounded-md border border-[#413957] bg-[#221e3a] px-[11px] text-[13px] font-medium text-[#f4f2fb] hover:bg-[#2a2540] disabled:opacity-50"
+				onclick={closeSavePrompt}
+				disabled={isPromptSaving}
+			>
+				Cancel
+			</button>
+			<button
+				type="button"
+				data-testid="save-prompt-save"
+				class="h-8 rounded-md bg-[#ff2d9b] px-3.5 text-[13px] font-semibold text-[#190b19] hover:brightness-110 disabled:opacity-50"
+				onclick={() => void handlePromptSave()}
+				disabled={isPromptSaving}
+			>
+				Save
+			</button>
+		{/snippet}
+	</Modal>
 </div>

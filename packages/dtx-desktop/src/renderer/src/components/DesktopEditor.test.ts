@@ -42,7 +42,8 @@ vi.mock('@dtx/common/game', () => ({
 	Preloader: { key: 'Preloader' }
 }));
 
-vi.mock('@dtx/common/components', () => ({
+vi.mock('@dtx/common/components', async (importOriginal) => ({
+	...(await importOriginal<typeof import('@dtx/common/components')>()),
 	MainTab: vi.fn(),
 	SoundTab: vi.fn(),
 	PreviewTab: vi.fn()
@@ -203,6 +204,12 @@ describe('DesktopEditor', () => {
 		mockDesktopHost.readFile.mockResolvedValue({ error: 'not found', content: '' });
 		mockDesktopHost.listFiles.mockReset();
 		mockDesktopHost.listFiles.mockResolvedValue({ files: [], error: null });
+		mockDesktopHost.writeFile.mockReset();
+		mockDesktopHost.writeFile.mockResolvedValue({ kind: 'written' });
+		mockDesktopHost.onWindowCloseRequested.mockReset();
+		mockDesktopHost.onWindowCloseRequested.mockResolvedValue(() => {});
+		mockDesktopHost.destroyWindow.mockReset();
+		mockDesktopHost.destroyWindow.mockResolvedValue(undefined);
 		workspaceStore.reset();
 		vi.spyOn(Storage.prototype, 'getItem').mockReturnValue(null);
 
@@ -1378,6 +1385,295 @@ describe('DesktopEditor', () => {
 
 			await new Promise((resolve) => setTimeout(resolve, 0));
 			expect(mockDesktopHost.writeFile).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('save prompt', () => {
+		let closeHandler: (() => Promise<boolean>) | null;
+
+		const mountUnsavedChart = async () => {
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+			mockDesktopHost.writeFile.mockResolvedValue({ kind: 'written' });
+			closeHandler = null;
+			mockDesktopHost.onWindowCloseRequested.mockImplementation(async (handler) => {
+				closeHandler = handler;
+				return () => {};
+			});
+			mockDesktopHost.destroyWindow.mockResolvedValue(undefined);
+			render(DesktopEditor);
+			const selector = await screen.findByRole('combobox');
+			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+			editorSession.markUnsaved();
+			return selector;
+		};
+
+		// Back / difficulty switch / window close share the one prompt.
+		const triggers = {
+			back: async () => {
+				await fireEvent.click(screen.getByRole('button', { name: 'Back to library' }));
+			},
+			difficulty: async (selector: HTMLElement) => {
+				await fireEvent.change(selector, { target: { value: 'adv.dtx' } });
+			},
+			close: async () => {
+				if (!closeHandler) throw new Error('no close handler registered');
+				await closeHandler();
+			}
+		} as const;
+
+		it('opens the shared prompt with the mockup wording and button order from every trigger', async () => {
+			const selector = await mountUnsavedChart();
+
+			for (const trigger of Object.values(triggers)) {
+				await trigger(
+					trigger === triggers.difficulty ? await screen.findByRole('combobox') : selector
+				);
+				const prompt = await screen.findByTestId('save-prompt');
+				expect(prompt).toHaveAttribute('aria-modal', 'true');
+				expect(screen.getByText('Save changes to EXT?')).toBeInTheDocument();
+
+				// Mockup `.df` order: Don't save left; Cancel, Save right.
+				const dontSave = screen.getByTestId('save-prompt-dont-save');
+				const cancel = screen.getByTestId('save-prompt-cancel');
+				const save = screen.getByTestId('save-prompt-save');
+				expect(dontSave.textContent).toBe("Don't save");
+				expect(
+					dontSave.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING
+				).toBeTruthy();
+				expect(
+					cancel.compareDocumentPosition(save) & Node.DOCUMENT_POSITION_FOLLOWING
+				).toBeTruthy();
+				expect(mockDesktopHost.writeFile).not.toHaveBeenCalled();
+
+				// Leave everything as it was before the next trigger.
+				await fireEvent.click(screen.getByTestId('save-prompt-cancel'));
+				await waitFor(() => expect(screen.queryByTestId('save-prompt')).toBeNull());
+				expect(window.location.hash).toBe('');
+				expect(vi.mocked(editorSession.switchDifficulty)).not.toHaveBeenCalled();
+				expect(mockDesktopHost.destroyWindow).not.toHaveBeenCalled();
+				// The picker went back to the current chart.
+				expect(selector).toHaveValue('ext.dtx');
+				expect(get(editorSession.state).current).toBe('ext.dtx');
+			}
+		});
+
+		it.each([
+			['back', () => triggers.back()],
+			[
+				'difficulty',
+				async () => {
+					const selector = await screen.findByRole('combobox');
+					await triggers.difficulty(selector);
+				}
+			],
+			['close', () => triggers.close()]
+		])('choosing Save saves and then leaves via %s', async (_trigger, fire) => {
+			await mountUnsavedChart();
+			await fire();
+
+			await fireEvent.click(await screen.findByTestId('save-prompt-save'));
+
+			await waitFor(() => expect(mockDesktopHost.writeFile).toHaveBeenCalled());
+			const [path] = mockDesktopHost.writeFile.mock.calls[0];
+			expect(path).toBe('/songs/ext.dtx');
+			expect(get(editorSession.state).hasUnsavedChanges).toBe(false);
+			await waitFor(() => expect(screen.queryByTestId('save-prompt')).toBeNull());
+			if (_trigger === 'back') {
+				expect(window.location.hash).toBe('');
+			} else if (_trigger === 'difficulty') {
+				expect(vi.mocked(editorSession.switchDifficulty)).toHaveBeenCalledWith('adv.dtx');
+				await waitFor(() => expect(get(editorSession.state).current).toBe('adv.dtx'));
+			} else {
+				expect(mockDesktopHost.destroyWindow).toHaveBeenCalledTimes(1);
+			}
+		});
+
+		it.each([
+			['back', () => triggers.back()],
+			[
+				'difficulty',
+				async () => {
+					const selector = await screen.findByRole('combobox');
+					await triggers.difficulty(selector);
+				}
+			],
+			['close', () => triggers.close()]
+		])("choosing Don't save leaves via %s without writing", async (_trigger, fire) => {
+			await mountUnsavedChart();
+			await fire();
+
+			await fireEvent.click(await screen.findByTestId('save-prompt-dont-save'));
+
+			expect(mockDesktopHost.writeFile).not.toHaveBeenCalled();
+			await waitFor(() => expect(screen.queryByTestId('save-prompt')).toBeNull());
+			if (_trigger === 'back') {
+				expect(window.location.hash).toBe('');
+			} else if (_trigger === 'difficulty') {
+				expect(vi.mocked(editorSession.switchDifficulty)).toHaveBeenCalledWith('adv.dtx');
+			} else {
+				expect(mockDesktopHost.destroyWindow).toHaveBeenCalledTimes(1);
+			}
+		});
+
+		it.each([
+			['back', () => triggers.back()],
+			[
+				'difficulty',
+				async () => {
+					const selector = await screen.findByRole('combobox');
+					await triggers.difficulty(selector);
+				}
+			],
+			['close', () => triggers.close()]
+		])('choosing Cancel via %s leaves everything as it was', async (_trigger, fire) => {
+			const selector = await mountUnsavedChart();
+			await fire();
+
+			await fireEvent.click(await screen.findByTestId('save-prompt-cancel'));
+
+			await waitFor(() => expect(screen.queryByTestId('save-prompt')).toBeNull());
+			expect(mockDesktopHost.writeFile).not.toHaveBeenCalled();
+			expect(window.location.hash).toBe('');
+			expect(vi.mocked(editorSession.switchDifficulty)).not.toHaveBeenCalled();
+			expect(mockDesktopHost.destroyWindow).not.toHaveBeenCalled();
+			expect(get(editorSession.state).hasUnsavedChanges).toBe(true);
+			expect(selector).toHaveValue('ext.dtx');
+		});
+
+		it('closes the prompt and restores the picker on Escape', async () => {
+			const selector = await mountUnsavedChart();
+			await triggers.difficulty(selector);
+
+			const prompt = await screen.findByTestId('save-prompt');
+			await waitFor(() => expect(prompt).toHaveFocus());
+			await fireEvent.keyDown(document.activeElement as Element, { key: 'Escape' });
+
+			await waitFor(() => expect(screen.queryByTestId('save-prompt')).toBeNull());
+			expect(selector).toHaveValue('ext.dtx');
+			expect(vi.mocked(editorSession.switchDifficulty)).not.toHaveBeenCalled();
+		});
+
+		it('closes the prompt and restores the picker via the close button', async () => {
+			const selector = await mountUnsavedChart();
+			await triggers.difficulty(selector);
+
+			await fireEvent.click(await screen.findByLabelText('Close modal'));
+
+			await waitFor(() => expect(screen.queryByTestId('save-prompt')).toBeNull());
+			expect(selector).toHaveValue('ext.dtx');
+		});
+
+		it('does not open the prompt when there is nothing to save', async () => {
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+			render(DesktopEditor);
+			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+
+			await fireEvent.click(screen.getByRole('button', { name: 'Back to library' }));
+
+			expect(screen.queryByTestId('save-prompt')).toBeNull();
+			expect(window.location.hash).toBe('');
+		});
+
+		it('keeps the prompt open when an edit lands while the prompted save runs', async () => {
+			await mountUnsavedChart();
+			await triggers.back();
+			let releaseWrite!: (value: { kind: 'written' }) => void;
+			mockDesktopHost.writeFile.mockImplementationOnce(
+				() =>
+					new Promise<{ kind: 'written' }>((resolve) => {
+						releaseWrite = resolve;
+					})
+			);
+
+			await fireEvent.click(await screen.findByTestId('save-prompt-save'));
+
+			// The write is in flight; the save started before the edit.
+			editorSession.markUnsaved();
+			releaseWrite({ kind: 'written' });
+
+			await waitFor(() => expect(mockDesktopHost.writeFile).toHaveBeenCalled());
+			// The chart has newer edits: the app stays and the prompt stays.
+			expect(get(editorSession.state).hasUnsavedChanges).toBe(true);
+			expect(screen.getByTestId('save-prompt')).toBeInTheDocument();
+			expect(window.location.hash).toBe('');
+		});
+
+		it('does not prevent the close when the chart is clean', async () => {
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+			render(DesktopEditor);
+			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+
+			expect(closeHandler).not.toBeNull();
+			await expect(closeHandler!()).resolves.toBe(true);
+		});
+
+		it('shows a save failure as one notification and keeps the prompt open', async () => {
+			await mountUnsavedChart();
+			await triggers.back();
+			mockDesktopHost.writeFile.mockRejectedValue(new Error('disk full'));
+			const errors: string[] = [];
+			const unsubscribe = toastStore.subscribe((toasts) => {
+				errors.length = 0;
+				errors.push(
+					...toasts.filter((toast) => toast.kind === 'error').map((t) => t.message)
+				);
+			});
+
+			await fireEvent.click(await screen.findByTestId('save-prompt-save'));
+
+			await waitFor(() => expect(errors).toHaveLength(1));
+			expect(errors[0]).toContain('disk full');
+			expect(screen.getByTestId('save-prompt')).toBeInTheDocument();
+			expect(get(editorSession.state).hasUnsavedChanges).toBe(true);
+			unsubscribe();
+		});
+
+		it('unregisters the close handler on unmount', async () => {
+			const unlisten = vi.fn();
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+			mockDesktopHost.onWindowCloseRequested.mockResolvedValue(unlisten);
+
+			const { unmount } = render(DesktopEditor);
+			await waitFor(() => expect(mockDesktopHost.onWindowCloseRequested).toHaveBeenCalled());
+			unmount();
+
+			expect(unlisten).toHaveBeenCalledTimes(1);
 		});
 	});
 

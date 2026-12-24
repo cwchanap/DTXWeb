@@ -25,7 +25,9 @@ const makeRuntime = (): DesktopHostRuntime => ({
 	removeAllListeners: vi.fn(),
 	getPlatform: vi.fn(() => 'darwin'),
 	getDefaultDownloadsDir: vi.fn(async () => '/Users/Test/Downloads'),
-	getVersions: vi.fn(async () => ({ app: '1.0.0', tauri: '2' }))
+	getVersions: vi.fn(async () => ({ app: '1.0.0', tauri: '2' })),
+	onWindowCloseRequested: vi.fn(),
+	destroyWindow: vi.fn()
 });
 
 describe('desktopHost', () => {
@@ -547,6 +549,19 @@ describe('desktopHost', () => {
 			content: [35, 36],
 			allowReplace: true
 		});
+	});
+
+	it('registers window close requests and destroys the window through the runtime', async () => {
+		const unlisten = vi.fn();
+		vi.mocked(runtime.onWindowCloseRequested).mockResolvedValue(unlisten);
+		vi.mocked(runtime.destroyWindow).mockResolvedValue(undefined);
+		const shouldClose = async (): Promise<boolean> => false;
+
+		await expect(desktopHost.onWindowCloseRequested(shouldClose)).resolves.toBe(unlisten);
+		expect(runtime.onWindowCloseRequested).toHaveBeenCalledWith(shouldClose);
+
+		await desktopHost.destroyWindow();
+		expect(runtime.destroyWindow).toHaveBeenCalledTimes(1);
 	});
 
 	it('normalizes Tauri readFile binary arrays into Uint8Array content', async () => {

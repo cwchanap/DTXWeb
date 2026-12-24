@@ -26,7 +26,7 @@
 	interface Props {
 		open?: boolean;
 		title: string;
-		children: Snippet;
+		children?: Snippet;
 		onConfirm?: () => void;
 		confirmText?: string;
 		cancelText?: string;
@@ -145,7 +145,7 @@
 			</div>
 
 			<div class={footer ? '' : 'mb-6'}>
-				{@render children()}
+				{#if children}{@render children()}{/if}
 			</div>
 
 			{#if footer}

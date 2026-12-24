@@ -38,10 +38,13 @@ describe('EditorContextBar', () => {
 		const save = screen.getByTestId('save-button');
 		// The accessible name carries the state: clean chart reads plain Save.
 		expect(save).toHaveAttribute('aria-label', 'Save');
-		// Right end of the bar: the picker (ml-auto owner) sits before it.
+		// Right end of the bar: Save is a sibling next to the picker, not a
+		// child of the picker's width-capped wrapper — the 40%-of-bar cap
+		// belongs to the picker alone.
 		const bar = screen.getByRole('banner');
-		expect(bar.lastElementChild).toContainElement(save);
-		expect(bar.lastElementChild).toContainElement(screen.getByRole('combobox'));
+		expect(bar).toContainElement(save);
+		expect(save.parentElement).toBe(bar);
+		expect(save.previousElementSibling).toContainElement(screen.getByRole('combobox'));
 	});
 
 	it('names the unsaved state on the save button', () => {

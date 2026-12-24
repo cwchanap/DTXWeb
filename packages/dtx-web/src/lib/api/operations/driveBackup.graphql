@@ -8,6 +8,10 @@ query DriveBackupStatus($accountId: ID) {
 		googleAccountRowId
 		backupRootFolderId
 		backupRootFolderName
+		hasDriveFileScope
+		publishFolderId
+		publishFolderName
+		publishStatus
 	}
 }
 
@@ -21,5 +25,40 @@ mutation SetDriveBackupRoot($accountId: ID!, $folderIdOrUrl: String!) {
 		googleAccountRowId
 		backupRootFolderId
 		backupRootFolderName
+		hasDriveFileScope
+		publishFolderId
+		publishFolderName
+		publishStatus
+	}
+}
+
+mutation SetDrivePublishFolder($accountId: ID!, $folderId: String!) {
+	setDrivePublishFolder(accountId: $accountId, folderId: $folderId) {
+		status
+		hasGoogleAccount
+		hasDriveReadonlyScope
+		hasRefreshToken
+		hasUsableAccessToken
+		googleAccountRowId
+		backupRootFolderId
+		backupRootFolderName
+		hasDriveFileScope
+		publishFolderId
+		publishFolderName
+		publishStatus
+	}
+}
+
+mutation CreateDrivePickerToken($accountId: ID!) {
+	createDrivePickerToken(accountId: $accountId)
+}
+
+query PublishArchiveSimfile($id: ID!) {
+	simfile(id: $id) {
+		id
+		title
+	}
+	simfilePublication(id: $id) {
+		archiveFileId
 	}
 }

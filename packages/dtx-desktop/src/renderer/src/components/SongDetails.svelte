@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Music, X, Link, Search, Upload } from '@lucide/svelte';
+	import { Music, X, Link, Search } from '@lucide/svelte';
 	import { _ } from 'svelte-i18n';
 	import { get } from 'svelte/store';
 	import { workspaceStore, type TreeNode } from '$lib/stores/workspaceStore';
@@ -7,7 +7,6 @@
 		pendingDeviceLinkStore,
 		pendingDeviceLinkKey
 	} from '$lib/stores/pendingDeviceLinkStore';
-	import { settingsStore } from '$lib/stores/settingsStore';
 	import { editorMappingStore } from '$lib/stores/editorMappingStore';
 	import { authStore } from '$lib/stores/authStore';
 	import { simFileStore } from '$lib/stores/simFileStore';
@@ -16,13 +15,12 @@
 	import { ChartDetail } from '@dtx/common/components';
 	import { isValidDtxFile } from '@dtx/common';
 	import type { SimfileModel, SimfileDtxFile } from '@dtx/common';
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import dayjs from 'dayjs';
 	import CloudSongAutocomplete from '$lib/components/CloudSongAutocomplete.svelte';
 	import { simFileService } from '$lib/services/simFileService';
 	import { desktopHost } from '$lib/services/desktopHost';
 	import type {
-		CreateSimfileRecordInput,
 		DtxParseResult,
 		SimfileDriveBackupInfo,
 		UpdateSimfileRecordInput
@@ -35,12 +33,7 @@
 		tryBeginLinkOperation
 	} from '$lib/services/linkingService';
 	import { workspaceService } from '$lib/services/workspaceService';
-	import { googleDriveService, type SongSaveOutcome } from '$lib/services/googleDriveService';
-	import {
-		getActiveGoogleDriveOperationForSimfile,
-		googleDriveStore
-	} from '$lib/stores/googleDriveStore';
-	import GoogleDriveUploadStatus from '$lib/components/GoogleDriveUploadStatus.svelte';
+	import SimfilePublicationPanel from '$lib/components/SimfilePublicationPanel.svelte';
 	import LocalAssetFilesSection from '$lib/components/LocalAssetFilesSection.svelte';
 	import {
 		getPrimaryOutcomeKey,
@@ -49,7 +42,6 @@
 		beginLocalSongAction as beginLocalSongActionInMap,
 		finishLocalSongAction as finishLocalSongActionInMap,
 		isSelectionCurrent,
-		computeDriveFieldMerge,
 		getCachedDisplayId,
 		planManualFolderLink,
 		shouldSkipAutoPopulate,
@@ -73,22 +65,8 @@
 		isPublished: boolean;
 	};
 
-	type ExportSongResult = {
-		success: boolean;
-		zipPath?: string;
-		filesCount?: number;
-		error?: string;
-	};
-
-	type KeyedDriveOutcome = {
-		simfileId: string;
-		result: SongSaveOutcome['driveUpload'];
-		source: 'automatic' | 'manual';
-	};
-
 	type PrimarySaveSuccess = {
 		simfileId: string;
-		messageKey: 'googleDrive.songDetails.draftSaved' | 'googleDrive.songDetails.published';
 	};
 
 	type TimedPrimaryError = {
@@ -198,9 +176,8 @@
 	let pendingParse: { path: string; generation: number; promise: Promise<void> } | null = null;
 	let parseFailure: { path: string; message: string } | null = null;
 
-	// State for upload process
+	// State for the Save (create) flow
 	let uploadErrorsBySong = $state<Map<string, TimedPrimaryError>>(new Map());
-	let uploadWarningsBySong = $state<Map<string, string[]>>(new Map());
 	let displayIdAutoPopulateError = $state<string | null>(null);
 	let autoPopulatedDisplayId = $state<{ path: string; value: number } | null>(null);
 	const autoPopulatedForPaths = new Map<string, number>();
@@ -214,10 +191,6 @@
 	let publishDate = $state('');
 	let downloadUrl = $state('');
 	let videoPreviewUrl = $state('');
-	let isPublished = $state(false);
-
-	// Track which action is being performed
-	let currentUploadAction: 'draft' | 'publish' | null = $state(null);
 
 	// Autocomplete popup state
 	let showAutocomplete = $state(false);
@@ -233,13 +206,7 @@
 	// Update state
 	let updateErrorsBySong = $state<Map<string, TimedPrimaryError>>(new Map());
 
-	// Export state
-	let isExporting = $state(false);
-	let exportError = $state<string | null>(null);
-	let exportSuccess = $state(false);
-	let exportedFilePath = $state<string | null>(null);
 	let localSongActions = $state<Map<string, LocalSongAction>>(new Map());
-	let driveOutcome = $state<KeyedDriveOutcome | undefined>();
 	let primarySaveSuccess = $state<PrimarySaveSuccess | undefined>();
 	let selectedSongPath = $state('');
 	let selectionGeneration = 0;
@@ -259,7 +226,6 @@
 		getPrimaryOutcomeKey(song, $workspaceStore.path || '', currentOwnerId)
 	);
 	const uploadError = $derived(uploadErrorsBySong.get(currentPrimaryOutcomeKey)?.message ?? null);
-	const uploadWarnings = $derived(uploadWarningsBySong.get(currentPrimaryOutcomeKey) ?? []);
 	const updateError = $derived(updateErrorsBySong.get(currentPrimaryOutcomeKey)?.message ?? null);
 	const currentLocalSongActionKey = $derived(
 		getLocalSongActionKey(song, $workspaceStore.path || '', currentOwnerId)
@@ -279,13 +245,7 @@
 	const isUploading = $derived(currentLocalSongAction?.kind === 'create');
 	const isUpdating = $derived(currentLocalSongAction?.kind === 'update');
 	const isBackupActionInProgress = $derived(currentLocalSongAction?.kind === 'backup');
-	const isDriveActionInProgress = $derived(currentLocalSongAction?.kind === 'drive');
-	const currentDriveOperation = $derived(
-		getActiveGoogleDriveOperationForSimfile($googleDriveStore, currentSimfileId)
-	);
-	const currentDriveOutcome = $derived(
-		driveOutcome?.simfileId === currentSimfileId ? driveOutcome : undefined
-	);
+	const visibilityDisabled = $derived(isUpdating);
 	const currentPrimarySaveSuccess = $derived(
 		primarySaveSuccess?.simfileId === currentSimfileId ? primarySaveSuccess : undefined
 	);
@@ -302,24 +262,6 @@
 
 	const finishLocalSongAction = (key: string, action: LocalSongAction): void => {
 		localSongActions = finishLocalSongActionInMap(localSongActions, key, action);
-	};
-
-	const mergeSuccessfulDriveFields = (
-		targetSong: TreeNode,
-		targetPath: string,
-		simfileId: string,
-		outcome: SongSaveOutcome['driveUpload']
-	): void => {
-		const fields = computeDriveFieldMerge(outcome);
-		if (!fields) return;
-
-		if (targetSong.linkedSimFile && targetSong.linkedSimFileId === simfileId) {
-			targetSong.linkedSimFile = {
-				...targetSong.linkedSimFile,
-				...fields
-			};
-		}
-		workspaceStore.mergeGoogleDriveFields(targetPath, simfileId, fields);
 	};
 
 	// Drive backup (source-folder) state. The server association is read by
@@ -343,8 +285,7 @@
 		workspacePath: string,
 		path: string,
 		simfileId: string,
-		model: SimfileModel,
-		messageKey: 'googleDrive.songDetails.draftSaved' | 'googleDrive.songDetails.published'
+		model: SimfileModel
 	): void => {
 		pendingDeviceLinkStore.set({
 			ownerId,
@@ -352,7 +293,6 @@
 			path,
 			simfileId,
 			model,
-			messageKey,
 			error: null
 		});
 	};
@@ -616,10 +556,7 @@
 							linkedSimFileId: pending.simfileId,
 							linkedSimFile: pending.model
 						};
-						primarySaveSuccess = {
-							simfileId: pending.simfileId,
-							messageKey: pending.messageKey
-						};
+						primarySaveSuccess = { simfileId: pending.simfileId };
 						uploadErrorsBySong = withoutMapKey(
 							uploadErrorsBySong,
 							getPrimaryOutcomeKey(song, pending.workspacePath, pending.ownerId)
@@ -1050,6 +987,16 @@
 		);
 	};
 
+	// The Display ID to create a record with: null when the owner typed none (0, or the
+	// suggestion the form filled in), so the server assigns one.
+	const typedDisplayIdForCreate = (): number | null => {
+		const submitted = Number(displayId);
+		const isSuggestion =
+			autoPopulatedDisplayId?.path === song.path &&
+			autoPopulatedDisplayId.value === submitted;
+		return submitted === 0 || isSuggestion ? null : submitted;
+	};
+
 	const handleCreateLinkedDraftForFolder = (folderId: string | null): void => {
 		if (!folderId || !song.path) return;
 		// Already-created record awaiting device-link recovery (in this
@@ -1079,7 +1026,7 @@
 					title: String(song.songTitle || song.name || ''),
 					artist: String(parsedLocalData.artist || ''),
 					bpm: Number(parsedLocalData.bpm || 0),
-					displayId: null,
+					displayId: typedDisplayIdForCreate(),
 					folderId,
 					levels: Array.isArray(parsedLocalData.levels)
 						? parsedLocalData.levels.map((level) => ({
@@ -1087,7 +1034,10 @@
 								level: Number(level.level || 0),
 								fileName: String(level.fileName || '')
 							}))
-						: []
+						: [],
+					publishDate: String(publishDate),
+					downloadUrl: String(downloadUrl),
+					videoPreviewUrl: String(videoPreviewUrl)
 				},
 				createOwnerId
 			);
@@ -1126,6 +1076,7 @@
 					workspaceStore.linkSimFileToFolder(targetPath, model);
 					if (song.path === targetPath) {
 						song = { ...song, linkedSimFileId: newId, linkedSimFile: model };
+						primarySaveSuccess = { simfileId: newId };
 						driveBackup = {
 							simfileId: newId,
 							folderId,
@@ -1151,8 +1102,7 @@
 					createWorkspacePath,
 					targetPath,
 					newId,
-					model,
-					'googleDrive.songDetails.draftSaved'
+					model
 				);
 				return false;
 			}
@@ -1195,6 +1145,13 @@
 
 	const handleManualFolderLink = (): void => {
 		if (!manualFolderId) return;
+		// Save's "link that song first" message is done with once the owner does so.
+		if (manualLinkPlan.kind !== 'relink') {
+			uploadErrorsBySong = withoutMapKey(
+				uploadErrorsBySong,
+				getPrimaryOutcomeKey(song, currentWorkspacePath, currentOwnerId)
+			);
+		}
 		switch (manualLinkPlan.kind) {
 			case 'relink':
 				// Explicit relink always grants replace intent;
@@ -1272,13 +1229,6 @@
 		return () => window.removeEventListener('focus', onFocus);
 	});
 
-	// Settings store subscription for export directory
-	let currentSettings = $state({ exportDirectory: '~/Downloads' });
-	const unsubscribeSettings = settingsStore.subscribe((settings) => {
-		currentSettings = settings;
-	});
-	onDestroy(unsubscribeSettings);
-
 	// Get all linked song IDs from workspace to exclude from search
 	const getLinkedSongIds = $derived(() => {
 		const workspaceState = $workspaceStore;
@@ -1320,60 +1270,33 @@
 		}
 	};
 
-	// Handle upload for unlinked songs
-	const handleUploadSong = async (event: CustomEvent) => {
-		// Update reactive variables with current form values from ChartDetail
-		if (event.detail) {
-			displayId = event.detail.displayId !== undefined ? event.detail.displayId : displayId;
-			publishDate =
-				event.detail.publishDate !== undefined ? event.detail.publishDate : publishDate;
-			downloadUrl =
-				event.detail.downloadUrl !== undefined ? event.detail.downloadUrl : downloadUrl;
-			videoPreviewUrl =
-				event.detail.videoPreviewUrl !== undefined
-					? event.detail.videoPreviewUrl
-					: videoPreviewUrl;
-		}
-
-		// Override isPublished based on the current action
-		if (currentUploadAction) {
-			event.detail.isPublished = currentUploadAction === 'publish';
-		}
-
-		const isPublished = event.detail.isPublished || false;
-		await uploadSong(event, isPublished);
-
-		// Reset action after upload
-		currentUploadAction = null;
-	};
-
-	// Function to trigger save with specific isPublished value
-	const triggerSave = (isPublished: boolean) => {
-		// Set the current action
-		currentUploadAction = isPublished ? 'publish' : 'draft';
-
-		// Use reactive variables directly (no DOM access needed)
-		const currentFormValues = {
-			displayId: displayId,
-			publishDate: publishDate,
-			downloadUrl: downloadUrl,
-			videoPreviewUrl: videoPreviewUrl,
-			isPublished: isPublished
-		};
-
-		// Create event with the current form values
-		const event = new CustomEvent('onSave', {
-			detail: currentFormValues
-		});
-		handleUploadSong(event);
-	};
-
-	// Common upload function
-	const uploadSong = async (event: CustomEvent, isPublished: boolean) => {
-		if (!song.containsDtxFiles || song.linkedSimFile || song.linkedSimFileId) {
+	// Save for an unlinked song creates metadata only. A backup folder chosen in
+	// the Drive backup panel creates a linked draft that carries the form's
+	// publish fields; without one the song gets a catalog-only record. Neither
+	// path uploads previews, and creation is never published (server default).
+	// A typed folder that an owned saved record already holds creates nothing: the
+	// owner links that record first, so Save cannot duplicate the song.
+	const handleSaveNewSong = (): void => {
+		if (!song.containsDtxFiles || song.linkedSimFile || song.linkedSimFileId) return;
+		const outcomeKey = getPrimaryOutcomeKey(song, currentWorkspacePath, currentOwnerId);
+		uploadErrorsBySong = withoutMapKey(uploadErrorsBySong, outcomeKey);
+		if (!manualFolderId) {
+			void createCatalogRecord();
 			return;
 		}
+		if (manualLinkPlan.kind === 'createDraft') {
+			handleCreateLinkedDraftForFolder(manualFolderId);
+			return;
+		}
+		// Linking refills the form from the saved record, so the edits have to be typed again.
+		uploadErrorsBySong = new Map(uploadErrorsBySong).set(outcomeKey, {
+			id: ++primaryOutcomeSequence,
+			message:
+				'That Drive folder already belongs to a saved song. Press “Link by folder ID/URL” first, then enter your changes again.'
+		});
+	};
 
+	const createCatalogRecord = async (): Promise<void> => {
 		const targetSong = song;
 		const targetPath = song.path;
 		const workspacePath = $workspaceStore.path || '';
@@ -1395,29 +1318,30 @@
 		const localAction = beginLocalSongAction(localActionKey, 'create');
 		if (!localAction) return;
 		const selectionToken = selectionGeneration;
-		const published = Boolean(
-			event.detail.isPublished !== undefined ? event.detail.isPublished : isPublished
-		);
 		uploadErrorsBySong = withoutMapKey(uploadErrorsBySong, primaryOutcomeKey);
-		uploadWarningsBySong = withoutMapKey(uploadWarningsBySong, primaryOutcomeKey);
-		driveOutcome = undefined;
 		primarySaveSuccess = undefined;
 
 		try {
 			await ensureParsedForCurrentSong(targetPath);
-			const submittedDisplayId = Number(displayId);
-			const displayIdForCreate =
-				submittedDisplayId === 0 ||
-				(autoPopulatedDisplayId?.path === song.path &&
-					autoPopulatedDisplayId.value === submittedDisplayId)
-					? null
-					: submittedDisplayId;
-			const simfileData: CreateSimfileRecordInput = {
+			const displayIdForCreate = typedDisplayIdForCreate();
+			// Guard immediately before the server create (after the parse await):
+			// the identity at this point is the one the request executes under. A
+			// switch during parsing aborts the create instead of creating the
+			// record ambiguously (under either account); pending recovery below is
+			// bound to this post-parse identity.
+			const createOwnerId = currentOwnerId;
+			const createWorkspacePath = currentWorkspacePath;
+			if (createOwnerId !== ownerId || createWorkspacePath !== workspacePath) {
+				throw new Error(scopeChangedDuringPrepareError);
+			}
+			if (currentLinkedSimfileIdForPath(targetPath)) {
+				throw new Error(linkedDuringPrepareError);
+			}
+			const result = await desktopHost.createSimfileRecord({
 				title: String(song.songTitle || song.name || ''),
 				artist: String(parsedLocalData.artist || ''),
 				bpm: Number(parsedLocalData.bpm || 0),
 				displayId: displayIdForCreate,
-				isPublished: published,
 				publishDate: String(publishDate),
 				downloadUrl: String(downloadUrl),
 				videoPreviewUrl: String(videoPreviewUrl),
@@ -1427,166 +1351,72 @@
 							level: Number(level.level || 0),
 							fileName: String(level.fileName || '')
 						}))
-					: [],
-				songPath: String(song.path || '')
-			};
-
-			const outcome = await googleDriveService.saveAndUpload({
-				save: async () => {
-					// Guard immediately before the server create (after the
-					// parse await above): the identity at this point is the
-					// one the request executes under. A switch during
-					// parsing aborts the create instead of creating the
-					// record ambiguously (under either account); pending
-					// recovery below is bound to this post-parse identity.
-					const createOwnerId = currentOwnerId;
-					const createWorkspacePath = currentWorkspacePath;
-					if (createOwnerId !== ownerId || createWorkspacePath !== workspacePath) {
-						return { success: false, error: scopeChangedDuringPrepareError };
-					}
-					if (currentLinkedSimfileIdForPath(targetPath)) {
-						return { success: false, error: linkedDuringPrepareError };
-					}
-					const result = await desktopHost.createSimfileRecord(simfileData);
-					if (!result.success || !result.data) {
-						return {
-							success: false,
-							error: result.error || 'Failed to create simfile record'
-						};
-					}
-
-					const linkedSimfile = result.data;
-					const savedSimfileId = result.simfileId || String(result.data.id);
-					// Record preview warnings FIRST (append, never overwrite) so
-					// they survive even when the device-link persist below fails.
-					if (result.warnings && result.warnings.length > 0) {
-						console.warn('Preview upload warnings:', result.warnings);
-						uploadWarningsBySong = new Map(uploadWarningsBySong).set(
-							primaryOutcomeKey,
-							[
-								...(uploadWarningsBySong.get(primaryOutcomeKey) ?? []),
-								...result.warnings
-							]
-						);
-					}
-					// Persist the device link BEFORE marking anything linked.
-					// A write failure keeps the created id for recovery (a retry
-					// must not create a second record); a changed association is
-					// a conflict instead and is never queued for retry. 'busy'
-					// (a competing same-path link operation holds the guard)
-					// is the same retryable bucket: nothing was written and
-					// the created id is kept for pending recovery.
-					const persistResult = await persistCreatedSongLink(
-						targetPath,
-						savedSimfileId,
-						createOwnerId,
-						createWorkspacePath,
-						() => {
-							targetSong.linkedSimFileId = savedSimfileId;
-							targetSong.linkedSimFile = linkedSimfile;
-							workspaceStore.linkSimFileToFolder(targetPath, linkedSimfile);
-							if (
-								isSelectionCurrent({
-									generation: selectionGeneration,
-									token: selectionToken,
-									currentPath: song.path,
-									targetPath
-								})
-							) {
-								song = { ...targetSong };
-								primarySaveSuccess = {
-									simfileId: savedSimfileId,
-									messageKey: published
-										? 'googleDrive.songDetails.published'
-										: 'googleDrive.songDetails.draftSaved'
-								};
-							}
-						}
-					);
-					if (persistResult === 'changed') {
-						const conflictMessage = createdRecordConflictMessage(
-							savedSimfileId,
-							currentLinkedSimfileIdForPath(targetPath)
-						);
-						// The preserved link switches this song into the linked
-						// branch, which hides uploadError; keep the created id
-						// visible here.
-						uploadWarningsBySong = new Map(uploadWarningsBySong).set(
-							primaryOutcomeKey,
-							[
-								...(uploadWarningsBySong.get(primaryOutcomeKey) ?? []),
-								conflictMessage
-							]
-						);
-						return { success: false, error: conflictMessage };
-					}
-					if (persistResult !== 'set') {
-						recordPendingDeviceLink(
-							createOwnerId,
-							createWorkspacePath,
-							targetPath,
-							savedSimfileId,
-							linkedSimfile,
-							published
-								? 'googleDrive.songDetails.published'
-								: 'googleDrive.songDetails.draftSaved'
-						);
-						return {
-							success: false,
-							error: 'Song saved on the server, but the link on this device could not be saved.'
-						};
-					}
-
-					return { success: true, simfileId: savedSimfileId };
-				},
-				workspacePath,
-				songPath: targetPath,
-				driveConnected: $googleDriveStore.connection?.connected === true,
-				// Same currency gate as the update flow: a scope switch while
-				// the create (or the listener setup inside uploadSongZip) is
-				// in flight skips the Drive upload instead of pushing bytes
-				// under a stale scope.
-				isCurrent: () => isScopeLive(ownerId, workspacePath)
+					: []
 			});
+			if (!result.success || !result.data) {
+				throw new Error(result.error || 'Failed to create simfile record');
+			}
 
-			if (!outcome.simfileSave.success) {
-				throw new Error(outcome.simfileSave.error || 'Failed to create simfile record');
+			const linkedSimfile = result.data;
+			const savedSimfileId = result.simfileId || String(result.data.id);
+			// Persist the device link BEFORE marking anything linked. A write
+			// failure keeps the created id for recovery (a retry must not create a
+			// second record); a changed association is a conflict instead and is
+			// never queued for retry. 'busy' (a competing same-path link operation
+			// holds the guard) is the same retryable bucket.
+			const persistResult = await persistCreatedSongLink(
+				targetPath,
+				savedSimfileId,
+				createOwnerId,
+				createWorkspacePath,
+				() => {
+					targetSong.linkedSimFileId = savedSimfileId;
+					targetSong.linkedSimFile = linkedSimfile;
+					workspaceStore.linkSimFileToFolder(targetPath, linkedSimfile);
+					if (
+						isSelectionCurrent({
+							generation: selectionGeneration,
+							token: selectionToken,
+							currentPath: song.path,
+							targetPath
+						})
+					) {
+						song = { ...targetSong };
+						primarySaveSuccess = { simfileId: savedSimfileId };
+					}
+				}
+			);
+			if (persistResult === 'changed') {
+				// The preserved link switches this song into the linked branch, so
+				// the notice goes to the backup panel, which shows in both branches.
+				if (isScopeLive(ownerId, workspacePath) && song.path === targetPath) {
+					backupActionError = createdRecordConflictMessage(
+						savedSimfileId,
+						currentLinkedSimfileIdForPath(targetPath)
+					);
+				}
+				return;
 			}
-			const savedSimfileId = targetSong.linkedSimFileId || '';
-			if (
-				savedSimfileId &&
-				isScopeLive(ownerId, workspacePath) &&
-				isSelectionCurrent({
-					generation: selectionGeneration,
-					token: selectionToken,
-					currentPath: song.path,
-					targetPath
-				}) &&
-				song.linkedSimFileId === savedSimfileId
-			) {
-				driveOutcome = {
-					simfileId: savedSimfileId,
-					result: outcome.driveUpload,
-					source: 'automatic'
-				};
-			}
-			if (savedSimfileId && isScopeLive(ownerId, workspacePath)) {
-				mergeSuccessfulDriveFields(
-					targetSong,
+			if (persistResult !== 'set') {
+				recordPendingDeviceLink(
+					createOwnerId,
+					createWorkspacePath,
 					targetPath,
 					savedSimfileId,
-					outcome.driveUpload
+					linkedSimfile
+				);
+				throw new Error(
+					'Song saved on the server, but the link on this device could not be saved.'
 				);
 			}
 		} catch (error) {
-			console.error('Error uploading song:', error);
-			// Every outcome — including a scope-change abort — stays bound
-			// to the initiating owner/workspace: a transition notice keyed
-			// to the NEW scope would leak account-A outcome data into
-			// account-B's UI.
+			console.error('Error saving song:', error);
+			// Every outcome — including a scope-change abort — stays bound to the
+			// initiating owner/workspace: a notice keyed to the NEW scope would leak
+			// account-A outcome data into account-B's UI.
 			const uploadErrorOutcome = {
 				id: ++primaryOutcomeSequence,
-				message: error instanceof Error ? error.message : 'Failed to upload song'
+				message: error instanceof Error ? error.message : 'Failed to save song'
 			};
 			uploadErrorsBySong = new Map(uploadErrorsBySong).set(
 				primaryOutcomeKey,
@@ -1768,23 +1598,38 @@
 		}
 	};
 
-	// Handle updating linked simfile
-	const handleUpdateSimfile = async (event: CustomEvent) => {
+	type LinkedSaveDetail = {
+		displayId: number | string;
+		publishDate: string;
+		videoPreviewUrl: string;
+		downloadUrl: string;
+	};
+
+	// Save for a linked song changes metadata only. isPublished is never sent
+	// (visibility has its own control), and downloadUrl is omitted while a Drive
+	// archive is bound, so a stale form cannot undo a publication. Only the given
+	// fields are sent; Save gives all of them and the parsed metadata too, while
+	// Publish gives its changed fields alone. Resolves with the saved record, or
+	// null when nothing was saved.
+	const saveLinkedSimfile = async (
+		detail: Partial<LinkedSaveDetail>,
+		includeMetadata = true
+	): Promise<SimfileModel | null> => {
 		if (!song.linkedSimFile || !song.linkedSimFileId) {
 			console.error('No linked simfile to update');
-			return;
+			return null;
 		}
+		let saved: SimfileModel | null = null;
 
 		const targetSong = song;
 		const targetPath = song.path;
 		const simfileId = song.linkedSimFileId;
 		const workspacePath = $workspaceStore.path || '';
-		// Initiating scope, bound into the update-time device-link persist
-		// below: an account/workspace switch while the server update is in
-		// flight must not rebind this scope to the new current one. The
-		// linking-scope GENERATION is captured too: an A→B→A or
-		// subworkspace switch restores equal store values, so only the
-		// generation distinguishes this update's scope at each recheck.
+		// Initiating scope, bound into the device-link persist below: an
+		// account/workspace switch while the server update is in flight must not
+		// rebind this scope to the new current one. The linking-scope GENERATION is
+		// captured too: an A→B→A or subworkspace switch restores equal store
+		// values, so only the generation distinguishes this update's scope.
 		const ownerAtStart = currentOwnerId;
 		const workspaceAtStart = currentWorkspacePath;
 		const linkingGeneration = linkingService.captureGeneration();
@@ -1794,23 +1639,18 @@
 			linkingService.isGenerationCurrent(linkingGeneration);
 		const localActionKey = getLocalSongActionKey(targetSong, workspacePath, ownerAtStart);
 		const primaryOutcomeKey = getPrimaryOutcomeKey(targetSong, workspacePath, ownerAtStart);
-		if (currentDriveOperation) return;
 		const localAction = beginLocalSongAction(localActionKey, 'update');
-		if (!localAction) return;
+		if (!localAction) return null;
 		const selectionToken = selectionGeneration;
-		const published = Boolean(event.detail.isPublished);
 		updateErrorsBySong = withoutMapKey(updateErrorsBySong, primaryOutcomeKey);
-		driveOutcome = undefined;
 		primarySaveSuccess = undefined;
 
-		// Shared per-path guard (same one confirm/unlink/resolve and the
-		// manual cloud link use). Released inside save() before the long
-		// Drive ZIP upload, or by the outer finally on every other path.
+		// Shared per-path guard (same one confirm/unlink/resolve and the manual
+		// cloud link use). Acquired BEFORE the server update so the captured
+		// native prior below cannot be invalidated by a competing same-path link
+		// operation. Busy aborts before any server mutation.
 		let linkOperationRelease: (() => void) | null = null;
 		try {
-			// Acquire BEFORE the server update so the captured native prior
-			// below cannot be invalidated by a competing same-path link
-			// operation. Busy aborts before any server mutation.
 			const release = tryBeginLinkOperation(targetPath);
 			if (!release) {
 				throw new Error(
@@ -1818,33 +1658,32 @@
 				);
 			}
 			linkOperationRelease = release;
-			// Snapshot EVERYTHING the server update needs BEFORE the awaited
-			// native prior read below: a selection change while that read is
-			// in flight reparses another song into parsedLocalData/parsedPath
-			// and swaps the `song` prop, so values read after the await could
-			// belong to a different record. targetSong/targetPath are the
-			// captured node; parsed data counts only while it still describes
-			// targetPath, and the title comes from the captured node — never
-			// the live `song`.
-			// Omit downloadUrl for Drive-bound records: the Drive upload flow
-			// owns the URL via the guarded updateSimfileDriveFile mutation.
-			// Sending a cached downloadUrl here would reintroduce the
-			// cross-device race where a stale URL overwrites a newer binding.
+			// Snapshot EVERYTHING the server update needs BEFORE the awaited native
+			// prior read below: a selection change while that read is in flight
+			// reparses another song into parsedLocalData/parsedPath and swaps the
+			// `song` prop, so values read after the await could belong to a
+			// different record. targetSong/targetPath are the captured node; parsed
+			// data counts only while it still describes targetPath, and the title
+			// comes from the captured node — never the live `song`.
+			// Omit downloadUrl for Drive-bound records: the archive owns the URL.
+			// Sending a cached downloadUrl here would reintroduce the cross-device
+			// race where a stale URL overwrites a newer binding.
 			const isDriveBound = Boolean(targetSong.linkedSimFile?.googleDriveFileId);
-			const updateData: UpdateSimfileRecordInput = {
-				displayId: Number(event.detail.displayId),
-				publishDate: String(event.detail.publishDate),
-				isPublished: Boolean(event.detail.isPublished),
-				videoPreviewUrl: String(event.detail.videoPreviewUrl)
-			};
-			if (!isDriveBound) {
-				updateData.downloadUrl = String(event.detail.downloadUrl);
+			const updateData: UpdateSimfileRecordInput = {};
+			if (detail.displayId !== undefined) updateData.displayId = Number(detail.displayId);
+			if (detail.publishDate !== undefined)
+				updateData.publishDate = String(detail.publishDate);
+			if (detail.videoPreviewUrl !== undefined) {
+				updateData.videoPreviewUrl = String(detail.videoPreviewUrl);
+			}
+			if (!isDriveBound && detail.downloadUrl !== undefined) {
+				updateData.downloadUrl = String(detail.downloadUrl);
 			}
 
 			// Add parsed local data if available (BPM, artist) — frozen at
-			// initiation: only a parse that still describes THIS path may
-			// ride the update.
-			if (parsedPath === targetPath) {
+			// initiation: only a parse that still describes THIS path may ride the
+			// update.
+			if (includeMetadata && parsedPath === targetPath) {
 				if (parsedLocalData.bpm) {
 					updateData.bpm = parsedLocalData.bpm;
 				}
@@ -1852,18 +1691,15 @@
 					updateData.artist = parsedLocalData.artist;
 				}
 			}
-			if (targetSong.songTitle || targetSong.name) {
+			if (includeMetadata && (targetSong.songTitle || targetSong.name)) {
 				updateData.title = targetSong.songTitle || targetSong.name;
 			}
 
-			// The device association this update believes is current, read
-			// natively and AWAITED before the server update: a
-			// server-restored link may legitimately have no native entry
-			// (null), and a real prior naming a DIFFERENT simfile means
-			// the device link moved — abort before any server mutation
-			// and preserve that link. Only null or the same simfileId may
-			// proceed; the conditional write below still compares against
-			// this real prior (never a third id).
+			// The device association this update believes is current, read natively
+			// and AWAITED before the server update: a server-restored link may
+			// legitimately have no native entry (null), and a real prior naming a
+			// DIFFERENT simfile means the device link moved — abort before any server
+			// mutation and preserve that link.
 			const expectedDevicePrior = await linkingService.deviceLinkPriorAtPath(targetPath);
 			if (!isUpdateScopeCurrent()) {
 				throw new Error(
@@ -1876,116 +1712,60 @@
 				);
 			}
 
-			const outcome = await googleDriveService.saveAndUpload({
-				save: async () => {
-					const result = await desktopHost.updateSimfileRecord({
-						simfileId,
-						updateData
-					});
-					if (!result.success || !targetSong.linkedSimFile) {
-						return {
-							success: false,
-							error: result.error || 'Failed to update simfile'
-						};
-					}
-					// The scope may have flipped while the server update was in
-					// flight: recheck BEFORE the conditional native persist so
-					// a stale scope cannot write the device link, commit the
-					// workspace model, or start a Drive upload. The server
-					// write already landed — report that honestly (same
-					// message as the post-persist recheck below) instead of
-					// claiming nothing changed.
-					if (!isUpdateScopeCurrent()) {
-						return {
-							success: false,
-							error: 'Song updated on the server, but the account or workspace changed before this device’s link could be updated.'
-						};
-					}
-
-					const updatedSimfile: SimfileModel = {
-						...targetSong.linkedSimFile,
-						...(result.data || {})
-					};
-					// Persist before marking linked (see create path): failure
-					// surfaces through the update error banner instead of a
-					// console-only warning. The re-assert is conditional on the
-					// device entry still being the association captured before
-					// the server update (expectedDevicePrior — the REAL native
-					// prior, null when a server-restored link has no device
-					// entry): a conflict resolution or manual link that moved
-					// it mid-update is preserved ('changed') and reported
-					// honestly instead of silently overwritten back.
-					const persistResult = await persistSongLink(
-						targetPath,
-						simfileId,
-						expectedDevicePrior,
-						ownerAtStart,
-						workspaceAtStart
-					);
-					if (persistResult === 'changed') {
-						const preservedSimfileId = currentLinkedSimfileIdForPath(targetPath);
-						return {
-							success: false,
-							error: `Song updated on the server, but this device now has a different link${
-								preservedSimfileId ? ` (simfile ${preservedSimfileId})` : ''
-							}. That link was preserved; the device link was not re-written.`
-						};
-					}
-					if (persistResult !== 'set') {
-						return {
-							success: false,
-							error: 'Song updated on the server, but the link on this device could not be saved.'
-						};
-					}
-					// Scope/generation recheck AFTER the native persist and
-					// BEFORE the workspace commit: an A→B→A switch satisfies
-					// the value comparisons inside persistSongLink, so only
-					// the generation catches it. The native write already
-					// landed (scope-conditional natively); what must not
-					// commit is the stale model/store state — and no Drive
-					// upload may follow a failed save().
-					if (!isUpdateScopeCurrent()) {
-						return {
-							success: false,
-							error: 'Song updated on the server, but the account or workspace changed before this device’s link could be updated.'
-						};
-					}
-					targetSong.linkedSimFile = updatedSimfile;
-					workspaceStore.linkSimFileToFolder(targetPath, updatedSimfile);
-					if (
-						isUpdateScopeCurrent() &&
-						isSelectionCurrent({
-							generation: selectionGeneration,
-							token: selectionToken,
-							currentPath: song.path,
-							targetPath
-						})
-					) {
-						primarySaveSuccess = {
-							simfileId,
-							messageKey: published
-								? 'googleDrive.songDetails.published'
-								: 'googleDrive.songDetails.draftSaved'
-						};
-					}
-					// The guarded section (server update + conditional native
-					// write + workspace commit) is complete: release BEFORE
-					// saveAndUpload proceeds to the long Drive ZIP upload.
-					// Failure returns above keep the guard until the outer
-					// finally — no upload runs on those paths anyway.
-					linkOperationRelease?.();
-					linkOperationRelease = null;
-					return { success: true, simfileId };
-				},
-				workspacePath,
-				songPath: targetPath,
-				driveConnected: $googleDriveStore.connection?.connected === true,
-				isCurrent: isUpdateScopeCurrent
-			});
-
-			if (!outcome.simfileSave.success) {
-				throw new Error(outcome.simfileSave.error || 'Failed to update simfile');
+			const result = await desktopHost.updateSimfileRecord({ simfileId, updateData });
+			if (!result.success || !targetSong.linkedSimFile) {
+				throw new Error(result.error || 'Failed to update simfile');
 			}
+			// The scope may have flipped while the server update was in flight:
+			// recheck BEFORE the conditional native persist so a stale scope cannot
+			// write the device link or commit the workspace model. The server write
+			// already landed — report that honestly.
+			if (!isUpdateScopeCurrent()) {
+				throw new Error(
+					'Song updated on the server, but the account or workspace changed before this device’s link could be updated.'
+				);
+			}
+
+			const updatedSimfile: SimfileModel = {
+				...targetSong.linkedSimFile,
+				...(result.data || {})
+			};
+			// Persist before marking linked. The re-assert is conditional on the
+			// device entry still being the association captured before the server
+			// update (expectedDevicePrior): a conflict resolution or manual link that
+			// moved it mid-update is preserved ('changed') and reported honestly.
+			const persistResult = await persistSongLink(
+				targetPath,
+				simfileId,
+				expectedDevicePrior,
+				ownerAtStart,
+				workspaceAtStart
+			);
+			if (persistResult === 'changed') {
+				const preservedSimfileId = currentLinkedSimfileIdForPath(targetPath);
+				throw new Error(
+					`Song updated on the server, but this device now has a different link${
+						preservedSimfileId ? ` (simfile ${preservedSimfileId})` : ''
+					}. That link was preserved; the device link was not re-written.`
+				);
+			}
+			if (persistResult !== 'set') {
+				throw new Error(
+					'Song updated on the server, but the link on this device could not be saved.'
+				);
+			}
+			// Scope/generation recheck AFTER the native persist and BEFORE the
+			// workspace commit: an A→B→A switch satisfies the value comparisons
+			// inside persistSongLink, so only the generation catches it.
+			if (!isUpdateScopeCurrent()) {
+				throw new Error(
+					'Song updated on the server, but the account or workspace changed before this device’s link could be updated.'
+				);
+			}
+			targetSong.linkedSimFile = updatedSimfile;
+			// A new song object lets the form follow the record it now shows.
+			if (song.path === targetPath) song = { ...song, linkedSimFile: updatedSimfile };
+			workspaceStore.linkSimFileToFolder(targetPath, updatedSimfile);
 			if (
 				isUpdateScopeCurrent() &&
 				isSelectionCurrent({
@@ -1993,18 +1773,11 @@
 					token: selectionToken,
 					currentPath: song.path,
 					targetPath
-				}) &&
-				song.linkedSimFileId === simfileId
+				})
 			) {
-				driveOutcome = {
-					simfileId,
-					result: outcome.driveUpload,
-					source: 'automatic'
-				};
+				primarySaveSuccess = { simfileId };
 			}
-			if (isUpdateScopeCurrent()) {
-				mergeSuccessfulDriveFields(targetSong, targetPath, simfileId, outcome.driveUpload);
-			}
+			saved = updatedSimfile;
 		} catch (error) {
 			console.error('Error updating simfile:', error);
 			const updateErrorOutcome = {
@@ -2024,127 +1797,126 @@
 				updateErrorsBySong = withoutMapKey(updateErrorsBySong, primaryOutcomeKey);
 			}, 10000);
 		} finally {
-			// Covers every path where save() did not reach its success
-			// return (busy abort, server failure, persist failure, throw).
-			// Idempotent with the release inside save().
 			linkOperationRelease?.();
 			finishLocalSongAction(localActionKey, localAction);
 		}
+		return saved;
 	};
 
-	// Handle exporting song to zip
-	const handleExportToZip = async () => {
-		if (!song.path) {
-			console.error('No song path available for export');
-			return;
+	const handleUpdateSimfile = async (event: CustomEvent) => {
+		await saveLinkedSimfile(event.detail);
+	};
+
+	// Publish saves only the fields the owner changed, and nothing when none changed.
+	// It resolves with the link Publish approves: the link the owner saw when Publish was
+	// clicked, or for a Drive-bound song that record's link, since an edit to the archive's
+	// link is never saved. It is decided before the save is awaited: the saved record can
+	// show a song another device has meanwhile bound to a different ZIP, and approving that
+	// one would let Publish overwrite a ZIP the owner never saw. The server refuses the
+	// approved link when the stored one differs, and the owner publishes again from the
+	// record shown. Null means the save failed.
+	const savePendingEdits = async (): Promise<{ downloadUrl: string } | null> => {
+		// The server stores a blank link as none, so a blank one is approved as none too.
+		const linkOnScreen = downloadUrl.trim();
+		const approved = song.linkedSimFile?.googleDriveFileId
+			? (song.linkedSimFile.downloadUrl ?? '')
+			: linkOnScreen;
+		const changes: Partial<LinkedSaveDetail> = {};
+		// The Display ID input yields a string, so it is compared as a number.
+		if (Number(displayId) !== suppliedForm.displayId) changes.displayId = displayId;
+		if (publishDate !== suppliedForm.publishDate) changes.publishDate = publishDate;
+		if (videoPreviewUrl !== suppliedForm.videoPreviewUrl) {
+			changes.videoPreviewUrl = videoPreviewUrl;
 		}
+		if (!song.linkedSimFile?.googleDriveFileId && linkOnScreen !== suppliedForm.downloadUrl) {
+			changes.downloadUrl = linkOnScreen;
+		}
+		// Set before the save is awaited. A write after the await could land on another song
+		// the owner has selected meanwhile, or undo a newer link the form has just taken.
+		downloadUrl = approved;
+		if (Object.keys(changes).length > 0) {
+			const saved = await saveLinkedSimfile(changes, false);
+			if (!saved) return null;
+		}
+		return { downloadUrl: approved };
+	};
 
-		isExporting = true;
-		exportError = null;
-		exportSuccess = false;
-		exportedFilePath = null;
-
+	// Reloads the linked record once a publication finishes, so the new download
+	// link and archive id show. The record is cached the way Save caches it, so a
+	// later selection cannot bring back the old one.
+	const refreshLinkedRecord = async (): Promise<void> => {
+		const path = song.path;
+		const simfileId = song.linkedSimFileId ? String(song.linkedSimFileId) : null;
+		if (!simfileId) return;
+		const ownerAtStart = currentOwnerId;
+		const workspaceAtStart = currentWorkspacePath;
 		try {
-			const zipFileName = song.name || 'song';
-			const result = await desktopHost.exportSongToZip<ExportSongResult>({
-				songPath: song.path,
-				songTitle: zipFileName,
-				exportDirectory: currentSettings.exportDirectory
-			});
-
-			if (result.success) {
-				exportSuccess = true;
-				exportedFilePath = result.zipPath;
-				console.log(
-					`Export successful: ${result.filesCount} files exported to ${result.zipPath}`
-				);
-
-				// Hide success message after 8 seconds
-				setTimeout(() => {
-					exportSuccess = false;
-					exportedFilePath = null;
-				}, 8000);
-			} else {
-				throw new Error(result.error || 'Failed to export song');
-			}
+			const result = await desktopHost.fetchCloudSong(simfileId);
+			if (!isScopeLive(ownerAtStart, workspaceAtStart)) return;
+			if (!result.success || !result.cloudSongData) return;
+			const liveNode = liveLinkedNodeForPath(path);
+			if (!liveNode || String(liveNode.linkedSimFileId ?? '') !== simfileId) return;
+			const model = result.cloudSongData as SimfileModel;
+			workspaceStore.linkSimFileToFolder(path, model);
+			// Only the song this record was loaded for takes it on screen; another may be selected now.
+			if (song.path === path) song = { ...song, linkedSimFile: model };
 		} catch (error) {
-			console.error('Error exporting song:', error);
-			exportError = error instanceof Error ? error.message : 'Failed to export song';
-
-			// Clear error message after 10 seconds
-			setTimeout(() => {
-				exportError = null;
-			}, 10000);
-		} finally {
-			isExporting = false;
+			console.warn('Failed to refresh the linked song record:', error);
 		}
 	};
 
-	const handleDriveUpload = async (forceCreateReplacement = false): Promise<void> => {
-		if (
-			currentDriveOperation ||
-			!song.path ||
-			!song.linkedSimFileId ||
-			!$workspaceStore.path ||
-			!$googleDriveStore.connection?.connected
-		) {
-			return;
-		}
-
+	// Visibility is a separate control. It changes only isPublished: the Drive
+	// link, the archive and the other metadata are left alone.
+	const handleVisibilityChange = async (nextIsPublished: boolean): Promise<void> => {
 		const targetSong = song;
 		const targetPath = song.path;
 		const simfileId = song.linkedSimFileId;
+		const baseSimfile = targetSong.linkedSimFile;
+		if (!baseSimfile || !simfileId || visibilityDisabled) return;
 		const workspacePath = $workspaceStore.path || '';
 		const ownerAtStart = currentOwnerId;
+		const workspaceAtStart = currentWorkspacePath;
 		const localActionKey = getLocalSongActionKey(targetSong, workspacePath, ownerAtStart);
-		const localAction = beginLocalSongAction(localActionKey, 'drive');
+		const primaryOutcomeKey = getPrimaryOutcomeKey(targetSong, workspacePath, ownerAtStart);
+		const localAction = beginLocalSongAction(localActionKey, 'update');
 		if (!localAction) return;
-		const selectionToken = selectionGeneration;
-		driveOutcome = undefined;
+		updateErrorsBySong = withoutMapKey(updateErrorsBySong, primaryOutcomeKey);
 		try {
-			const outcome = await googleDriveService.uploadSongZip({
+			const result = await desktopHost.updateSimfileRecord({
 				simfileId,
-				workspacePath,
-				songPath: targetPath,
-				...(forceCreateReplacement ? { forceCreateReplacement: true } : {}),
-				// Re-evaluated inside uploadSongZip after the progress-listener
-				// await, immediately before the native invoke: an account or
-				// workspace switch during listener setup must not push bytes
-				// for a record the user no longer owns here.
-				isCurrent: () => isScopeLive(ownerAtStart, workspacePath)
+				updateData: { isPublished: nextIsPublished }
 			});
-			if (
-				isScopeLive(ownerAtStart, workspacePath) &&
-				isSelectionCurrent({
-					generation: selectionGeneration,
-					token: selectionToken,
-					currentPath: song.path,
-					targetPath
-				}) &&
-				song.linkedSimFileId === simfileId
-			) {
-				driveOutcome = {
-					simfileId,
-					result: outcome.driveUpload,
-					source: 'manual'
-				};
+			if (!result.success || !result.data) {
+				throw new Error(result.error || 'Failed to change visibility');
 			}
-			if (isScopeLive(ownerAtStart, workspacePath)) {
-				mergeSuccessfulDriveFields(targetSong, targetPath, simfileId, outcome.driveUpload);
-			}
+			// Results apply only to the scope that sent them.
+			if (!isScopeLive(ownerAtStart, workspaceAtStart)) return;
+			const updatedSimfile: SimfileModel = { ...baseSimfile, ...result.data };
+			targetSong.linkedSimFile = updatedSimfile;
+			// A new song object lets the form follow the record it now shows.
+			if (song.path === targetPath) song = { ...song, linkedSimFile: updatedSimfile };
+			workspaceStore.linkSimFileToFolder(targetPath, updatedSimfile);
+		} catch (error) {
+			console.error('Error changing visibility:', error);
+			const visibilityErrorOutcome = {
+				id: ++primaryOutcomeSequence,
+				message: error instanceof Error ? error.message : 'Failed to change visibility'
+			};
+			updateErrorsBySong = new Map(updateErrorsBySong).set(
+				primaryOutcomeKey,
+				visibilityErrorOutcome
+			);
+
+			// Clear error message after 10 seconds
+			setTimeout(() => {
+				if (updateErrorsBySong.get(primaryOutcomeKey)?.id !== visibilityErrorOutcome.id) {
+					return;
+				}
+				updateErrorsBySong = withoutMapKey(updateErrorsBySong, primaryOutcomeKey);
+			}, 10000);
 		} finally {
 			finishLocalSongAction(localActionKey, localAction);
 		}
-	};
-
-	const handleRetryDriveUpload = (): void => {
-		if (!currentDriveOutcome || currentDriveOutcome.simfileId !== song.linkedSimFileId) return;
-		void handleDriveUpload(false);
-	};
-
-	const handleCreateReplacementDriveFile = (): void => {
-		if (!currentDriveOutcome || currentDriveOutcome.simfileId !== song.linkedSimFileId) return;
-		void handleDriveUpload(true);
 	};
 
 	const applyParsedResult = (path: string, result: DtxParseResult): void => {
@@ -2283,14 +2055,20 @@
 			title: linkedSimfile?.title || song.songTitle || song.name,
 			artist: linkedSimfile?.artist || parsedLocalData.artist,
 			bpm: linkedSimfile?.bpm ?? parsedLocalData.bpm,
-			publishDate: linkedSimfile?.publishDate || publishDate,
-			displayId: linkedSimfile?.displayId ?? displayId,
-			isPublished: linkedSimfile?.isPublished ?? false,
-			downloadUrl: linkedSimfile?.downloadUrl || downloadUrl,
-			videoPreviewUrl: linkedSimfile?.videoPreviewUrl || videoPreviewUrl,
+			// The form is the source of the publishing fields: ChartDetail copies this
+			// object back into its bound fields, so it must carry the owner's edits.
+			publishDate,
+			displayId,
+			downloadUrl,
+			videoPreviewUrl,
 			dtxFiles
 		} satisfies Partial<SimfileModel>;
 	});
+
+	// The form values the saved record supplied last. A field whose form value still equals
+	// its supplied value takes the next record; a field the owner typed into keeps it.
+	const emptyForm = { displayId: 0, publishDate: '', downloadUrl: '', videoPreviewUrl: '' };
+	let suppliedForm = emptyForm;
 
 	// Reset fallback fields before rendering another folder, changing its
 	// link, or switching the authenticated owner: owner-dependent entry
@@ -2311,6 +2089,7 @@
 		publishDate = '';
 		downloadUrl = '';
 		videoPreviewUrl = '';
+		suppliedForm = emptyForm;
 		autoPopulatedDisplayId = null;
 		displayIdAutoPopulateError = null;
 		// Manual folder entry and the retain-local choice are per-song:
@@ -2319,15 +2098,32 @@
 		retainLocalOnUnlink = false;
 	});
 
-	// Initialize reactive form values from simfileData
-	$effect(() => {
-		const data = simfileData();
-		// Always update form values to reflect current data
-		displayId = data.displayId || 0;
-		publishDate = data.publishDate || dayjs().format('YYYY-MM-DD');
-		downloadUrl = data.downloadUrl || '';
-		videoPreviewUrl = data.videoPreviewUrl || '';
-		isPublished = data.isPublished || false;
+	// Form values follow the saved record. A field the owner has typed into keeps the typed
+	// value when the record is reloaded (a visibility change, a finished publication); any
+	// other field takes the record's value.
+	$effect.pre(() => {
+		// Read so that an owner change refills the form the reset above has just blanked.
+		currentOwnerId;
+		const linked = song.linkedSimFile;
+		const supplied = {
+			displayId: linked?.displayId || 0,
+			publishDate: linked?.publishDate || dayjs().format('YYYY-MM-DD'),
+			downloadUrl: linked?.downloadUrl || '',
+			videoPreviewUrl: linked?.videoPreviewUrl || ''
+		};
+		untrack(() => {
+			// The Display ID input yields a string, so it is compared as a number.
+			if (Number(displayId) === suppliedForm.displayId) displayId = supplied.displayId;
+			if (publishDate === suppliedForm.publishDate) publishDate = supplied.publishDate;
+			// A Drive-bound song's link is always the record's: an edit to it is never saved.
+			if (linked?.googleDriveFileId || downloadUrl === suppliedForm.downloadUrl) {
+				downloadUrl = supplied.downloadUrl;
+			}
+			if (videoPreviewUrl === suppliedForm.videoPreviewUrl) {
+				videoPreviewUrl = supplied.videoPreviewUrl;
+			}
+			suppliedForm = supplied;
+		});
 	});
 
 	$effect(() => {
@@ -2341,29 +2137,13 @@
 		selectedSongPath = song.path;
 		selectionGeneration += 1;
 		primarySaveSuccess = undefined;
-		driveOutcome = undefined;
 	});
 </script>
 
 {#if currentPrimarySaveSuccess && $authStore.isAuthenticated}
 	<p class="border-green/40 bg-green/10 text-green m-4 rounded-lg border p-3 text-sm">
-		{$_(currentPrimarySaveSuccess.messageKey)}
+		{$_('googleDrive.songDetails.saved')}
 	</p>
-{/if}
-
-{#if currentDriveOutcome?.source === 'automatic' && currentDriveOutcome.result.status === 'failed'}
-	<p class="border-yellow/40 bg-yellow/10 text-yellow m-4 rounded-lg border p-3 text-sm">
-		{$_('googleDrive.songDetails.previousDownloadPreserved')}
-	</p>
-{/if}
-
-{#if currentSimfileId}
-	<GoogleDriveUploadStatus
-		simfileId={currentSimfileId}
-		outcome={currentDriveOutcome}
-		onRetry={handleRetryDriveUpload}
-		onCreateReplacement={handleCreateReplacementDriveFile}
-	/>
 {/if}
 
 {#if $authStore.isAuthenticated && (song.path || song.linkedSimFileId)}
@@ -2673,19 +2453,6 @@
 	</div>
 {/if}
 
-{#if uploadWarnings.length > 0 && $authStore.isAuthenticated}
-	<div class="border-amber/40 bg-amber/10 m-4 rounded-lg border p-3">
-		<div class="flex flex-col gap-1">
-			<span class="text-amber text-sm font-medium">
-				{$_('googleDrive.songDetails.uploadWarningsHeading')}
-			</span>
-			{#each uploadWarnings as warning, index (`${warning}-${index}`)}
-				<span class="text-amber text-xs">{warning}</span>
-			{/each}
-		</div>
-	</div>
-{/if}
-
 {#snippet folderInfo()}
 	<!-- Folder Name -->
 	<div class="col-span-1 flex items-center">
@@ -2746,72 +2513,24 @@
 			>
 				<Music size={16} /> Open Editor
 			</button>
-			<button
-				class="bg-surface-2 hover:bg-surface-3 text-hi flex h-9 flex-1 items-center justify-center gap-2 rounded-lg px-3 whitespace-nowrap transition-colors disabled:opacity-60"
-				onclick={handleExportToZip}
-				disabled={isExporting}
-				aria-label="Export to ZIP"
-			>
-				{#if isExporting}
-					<span
-						class="border-cyan size-4 animate-spin rounded-full border-2 border-t-transparent"
-					></span>
-					Exporting…
-				{:else}
-					<Upload size={16} /> Export to ZIP
-				{/if}
-			</button>
-			{#if song.linkedSimFile}
-				<button
-					class="bg-surface-2 hover:bg-surface-3 text-cyan flex min-h-9 grow items-center justify-center gap-2 rounded-lg px-3 transition-colors disabled:cursor-not-allowed disabled:opacity-60"
-					onclick={() => handleDriveUpload(false)}
-					disabled={isDriveActionInProgress ||
-						isUpdating ||
-						currentDriveOperation !== undefined ||
-						!$googleDriveStore.connection?.connected}
-					aria-label={$_(
-						song.linkedSimFile.googleDriveFileId
-							? 'googleDrive.songDetails.reupload'
-							: 'googleDrive.songDetails.upload'
-					)}
-				>
-					<Upload size={16} />
-					{$_(
-						song.linkedSimFile.googleDriveFileId
-							? 'googleDrive.songDetails.reupload'
-							: 'googleDrive.songDetails.upload'
-					)}
-				</button>
-			{/if}
 		</div>
 	</header>
 	{#key songPath}
 		{#if song.linkedSimFile}
-			{#if song.linkedSimFile.googleDriveFileId}
-				<p class="border-amber/40 bg-amber/10 text-amber m-4 rounded-lg border p-3 text-sm">
-					{$_('googleDrive.songDetails.linkedWarning')}
-				</p>
-			{/if}
-
 			<ChartDetail
 				folder_upload={folderInfo}
 				local_files={localFilesSection}
 				simfile={simfileData()}
 				showEditor={false}
-				showPublishingControls={$authStore.isAuthenticated &&
-					!isUpdating &&
-					!isDriveActionInProgress &&
-					!currentDriveOperation}
-				showPublishedToggle={$authStore.isAuthenticated &&
-					!isUpdating &&
-					!isDriveActionInProgress &&
-					!currentDriveOperation}
-				saveButtonText={$authStore.isAuthenticated ? 'Update' : ''}
+				showPublishingControls={$authStore.isAuthenticated && !isUpdating}
+				showPublishedToggle={false}
+				saveButtonText={$authStore.isAuthenticated
+					? $_('googleDrive.songDetails.save')
+					: ''}
 				bind:displayId
 				bind:publishDate
 				bind:downloadUrl
 				bind:videoPreviewUrl
-				bind:isPublished
 				on:onSave={$authStore.isAuthenticated ? handleUpdateSimfile : () => {}}
 			>
 				{#snippet desktop_info()}
@@ -2829,6 +2548,58 @@
 							</span>
 						</div>
 					</div>
+
+					<!-- Visibility is separate from Save: it changes only isPublished -->
+					{#if $authStore.isAuthenticated}
+						<div class="border-hairline bg-surface-2 space-y-2 rounded-lg border p-3">
+							<div class="flex flex-wrap items-center justify-between gap-3">
+								<span
+									id="song-visibility-label"
+									class="text-hi text-sm font-medium"
+								>
+									{$_('googleDrive.songDetails.visibilityLabel')}
+								</span>
+								<button
+									type="button"
+									role="switch"
+									aria-labelledby="song-visibility-label"
+									aria-describedby="song-visibility-help"
+									aria-checked={song.linkedSimFile.isPublished ? 'true' : 'false'}
+									disabled={visibilityDisabled}
+									onclick={() =>
+										void handleVisibilityChange(
+											!song.linkedSimFile.isPublished
+										)}
+									class="focus-visible:ring-cyan relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50"
+									class:bg-green={song.linkedSimFile.isPublished}
+									class:bg-surface-3={!song.linkedSimFile.isPublished}
+								>
+									<span
+										class="inline-block h-5 w-5 rounded-full bg-white shadow transition-transform"
+										class:translate-x-5={song.linkedSimFile.isPublished}
+										class:translate-x-0.5={!song.linkedSimFile.isPublished}
+									></span>
+								</button>
+							</div>
+							<p id="song-visibility-help" class="text-dim text-xs">
+								{$_('googleDrive.songDetails.visibilityHelp')}
+							</p>
+						</div>
+					{/if}
+
+					<!-- Publication: publish the Drive backup as the cloud archive -->
+					{#if $authStore.isAuthenticated && song.linkedSimFileId}
+						<SimfilePublicationPanel
+							simfileId={String(song.linkedSimFileId)}
+							ownerId={currentOwnerId}
+							workspacePath={currentWorkspacePath}
+							backupFolderId={driveBackup?.folderId ?? null}
+							isVisible={song.linkedSimFile.isPublished}
+							disabled={isUpdating}
+							saveEdits={savePendingEdits}
+							onRecordChanged={refreshLinkedRecord}
+						/>
+					{/if}
 
 					<!-- Update Status Messages -->
 					{#if isUpdating && $authStore.isAuthenticated}
@@ -2848,43 +2619,6 @@
 								<span class="text-red text-sm">
 									Update failed: {updateError}
 								</span>
-							</div>
-						</div>
-					{/if}
-
-					<!-- Export Status Messages -->
-					{#if isExporting}
-						<div class="border-cyan/40 bg-cyan/10 rounded-lg border p-3">
-							<div class="flex items-center gap-2">
-								<div
-									class="border-cyan h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"
-								></div>
-								<span class="text-cyan text-sm"> Exporting song to ZIP... </span>
-							</div>
-						</div>
-					{/if}
-
-					{#if exportError}
-						<div class="border-red/40 bg-red/10 rounded-lg border p-3">
-							<div class="flex items-center gap-2">
-								<span class="text-red text-sm">
-									Export failed: {exportError}
-								</span>
-							</div>
-						</div>
-					{/if}
-
-					{#if exportSuccess}
-						<div class="border-green/40 bg-green/10 rounded-lg border p-3">
-							<div class="flex flex-col gap-1">
-								<span class="text-green text-sm font-medium">
-									Song exported to ZIP successfully!
-								</span>
-								{#if exportedFilePath}
-									<span class="text-green font-mono text-xs break-all">
-										Saved to: {exportedFilePath}
-									</span>
-								{/if}
 							</div>
 						</div>
 					{/if}
@@ -2921,8 +2655,6 @@
 				bind:publishDate
 				bind:downloadUrl
 				bind:videoPreviewUrl
-				bind:isPublished
-				on:onSave={handleUploadSong}
 			>
 				{#snippet desktop_info()}
 					<!-- Status Section - This will be rendered outside the grid -->
@@ -2957,7 +2689,7 @@
 									{displayIdAutoPopulateError}
 								</span>
 								<button
-									class="bg-surface-2 text-cyan rounded px-3 py-1 text-sm font-medium hover:opacity-90 focus:outline-none"
+									class="bg-surface-2 text-cyan shrink-0 rounded px-3 py-1 text-sm font-medium whitespace-nowrap hover:opacity-90 focus:outline-none"
 									onclick={handleRetryDisplayIdAutoPopulate}
 								>
 									Retry
@@ -2995,7 +2727,7 @@
 								<div
 									class="border-cyan h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"
 								></div>
-								<span class="text-cyan text-sm"> Uploading song to cloud... </span>
+								<span class="text-cyan text-sm"> Saving song... </span>
 							</div>
 						</div>
 					{/if}
@@ -3004,45 +2736,8 @@
 						<div class="border-red/40 bg-red/10 rounded-lg border p-3">
 							<div class="flex items-center gap-2">
 								<span class="text-red text-sm">
-									Upload failed: {uploadError}
+									Save failed: {uploadError}
 								</span>
-							</div>
-						</div>
-					{/if}
-
-					<!-- Export Status Messages -->
-					{#if isExporting}
-						<div class="border-cyan/40 bg-cyan/10 rounded-lg border p-3">
-							<div class="flex items-center gap-2">
-								<div
-									class="border-cyan h-4 w-4 animate-spin rounded-full border-2 border-t-transparent"
-								></div>
-								<span class="text-cyan text-sm"> Exporting song to ZIP... </span>
-							</div>
-						</div>
-					{/if}
-
-					{#if exportError}
-						<div class="border-red/40 bg-red/10 rounded-lg border p-3">
-							<div class="flex items-center gap-2">
-								<span class="text-red text-sm">
-									Export failed: {exportError}
-								</span>
-							</div>
-						</div>
-					{/if}
-
-					{#if exportSuccess}
-						<div class="border-green/40 bg-green/10 rounded-lg border p-3">
-							<div class="flex flex-col gap-1">
-								<span class="text-green text-sm font-medium">
-									Song exported to ZIP successfully!
-								</span>
-								{#if exportedFilePath}
-									<span class="text-green font-mono text-xs break-all">
-										Saved to: {exportedFilePath}
-									</span>
-								{/if}
 							</div>
 						</div>
 					{/if}
@@ -3056,20 +2751,14 @@
 									<div
 										class="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"
 									></div>
-									Uploading...
+									{$_('googleDrive.songDetails.saving')}
 								</div>
 							{:else}
 								<button
-									class="bg-magenta grow rounded-lg px-3 py-2 font-semibold text-[#16001a] hover:opacity-90"
-									onclick={() => triggerSave(false)}
-								>
-									Upload as Draft
-								</button>
-								<button
 									class="bg-green grow rounded-lg px-3 py-2 font-semibold text-[#16001a] hover:opacity-90"
-									onclick={() => triggerSave(true)}
+									onclick={handleSaveNewSong}
 								>
-									Upload and Publish
+									{$_('googleDrive.songDetails.save')}
 								</button>
 							{/if}
 						</div>

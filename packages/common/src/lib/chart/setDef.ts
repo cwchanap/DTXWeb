@@ -107,6 +107,27 @@ export const parseSetDef = (text: string): ParsedSetDef => {
 export const parseSetDefDocumentLevels = (text: string): SetDefLevel[] =>
 	collectLevels(splitSetDefLines(text), true);
 
+export interface SetDefFileReference {
+	level: number;
+	fileName: string;
+}
+
+/**
+ * Every non-blank `#LnFILE` value, in document order, across all `#TITLE`
+ * sections and without label or last-wins folding. Reference checks use this
+ * list so that a chart named in a repeated slot is still required. Catalog
+ * matching keeps using {@link parseSetDefDocumentLevels}.
+ */
+export const listSetDefFileReferences = (text: string): SetDefFileReference[] => {
+	const references: SetDefFileReference[] = [];
+	for (const line of splitSetDefLines(text)) {
+		const directive = parseLevelDirective(line);
+		if (directive?.directive !== 'FILE' || !directive.value) continue;
+		references.push({ level: directive.level, fileName: directive.value });
+	}
+	return references;
+};
+
 /**
  * Resolve an #LxFILE reference to the form File names and R2 object keys
  * use: SET.def files written on Windows carry `\` separators and `.\` /

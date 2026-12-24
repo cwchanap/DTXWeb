@@ -24,7 +24,6 @@ import {
 	listUserChartScores,
 	getChartVisibilityBatch,
 	updateSimfile,
-	updateSimfileDriveFile,
 	getSimfile,
 	getSimfileOwner,
 	listSimfiles,
@@ -77,6 +76,19 @@ const MIGRATIONS = readdirSync(MIGRATIONS_DIR)
 
 let mf: Miniflare;
 let db: D1Database;
+
+// Sets a Drive binding directly, the way the publication bind does, so the
+// Drive URL invariant tests can start from a bound row.
+const bindDriveFileForTest = async (
+	simfileId: number,
+	googleDriveFileId: string,
+	downloadUrl: string
+): Promise<void> => {
+	await db
+		.prepare('UPDATE simfiles SET google_drive_file_id = ?, download_url = ? WHERE id = ?')
+		.bind(googleDriveFileId, downloadUrl, simfileId)
+		.run();
+};
 
 beforeAll(async () => {
 	mf = new Miniflare({
@@ -139,6 +151,7 @@ const resetSchema = async () => {
 			'simfile_objects',
 			'user_profiles',
 			'drive_backup_settings',
+			'drive_publications',
 			'simfiles',
 			'device_code',
 			'rate_limit',
@@ -202,8 +215,8 @@ const defaultChartScoreFields = {
 	lastPlayedAt: null
 };
 
-describe('Google Drive file migration and owner-constrained update (real D1)', () => {
-	it('applies every numbered migration through 0010 once and starts the Drive ID as NULL', async () => {
+describe('Google Drive file migration (real D1)', () => {
+	it('applies every numbered migration through 0011 once and starts the Drive ID as NULL', async () => {
 		expect(MIGRATIONS.map((migration) => migration.fileName)).toEqual([
 			'0001_initial_schema.sql',
 			'0002_scores.sql',
@@ -214,7 +227,8 @@ describe('Google Drive file migration and owner-constrained update (real D1)', (
 			'0007_score_semantics.sql',
 			'0008_better_auth.sql',
 			'0009_simfile_inventory.sql',
-			'0010_drive_backup_linkage.sql'
+			'0010_drive_backup_linkage.sql',
+			'0011_drive_publications.sql'
 		]);
 
 		const row = await db
@@ -228,123 +242,6 @@ describe('Google Drive file migration and owner-constrained update (real D1)', (
 			}>();
 		expect(row?.google_drive_file_id).toBeNull();
 		expect(row?.google_drive_source_folder_id).toBeNull();
-	});
-
-	it('persists the Drive ID and download URL for the owner', async () => {
-		const updated = await updateSimfileDriveFile(db, 1, 'user-1', {
-			googleDriveFileId: 'drive-file-123',
-			downloadUrl: 'https://drive.google.com/uc?id=drive-file-123'
-		});
-		expect(updated.googleDriveFileId).toBe('drive-file-123');
-		expect(updated.downloadUrl).toBe('https://drive.google.com/uc?id=drive-file-123');
-
-		const persisted = await db
-			.prepare('SELECT google_drive_file_id, download_url FROM simfiles WHERE id = ?')
-			.bind(1)
-			.first<{ google_drive_file_id: string | null; download_url: string | null }>();
-		expect(persisted).toEqual({
-			google_drive_file_id: 'drive-file-123',
-			download_url: 'https://drive.google.com/uc?id=drive-file-123'
-		});
-	});
-
-	it('rejects a wrong owner and missing row without changing the original metadata', async () => {
-		await expect(
-			updateSimfileDriveFile(db, 1, 'user-2', {
-				googleDriveFileId: 'other-users-file',
-				downloadUrl: 'https://drive.google.com/uc?id=other-users-file'
-			})
-		).rejects.toThrow('Simfile not found');
-		await expect(
-			updateSimfileDriveFile(db, 99, 'user-1', {
-				googleDriveFileId: 'missing-file',
-				downloadUrl: 'https://drive.google.com/uc?id=missing-file'
-			})
-		).rejects.toThrow('Simfile not found');
-
-		const row = await db
-			.prepare('SELECT google_drive_file_id, download_url FROM simfiles WHERE id = ?')
-			.bind(1)
-			.first<{ google_drive_file_id: string | null; download_url: string | null }>();
-		expect(row).toEqual({ google_drive_file_id: null, download_url: null });
-	});
-
-	it('applies the patch when expectNoExistingDriveFile matches a NULL binding', async () => {
-		const updated = await updateSimfileDriveFile(db, 1, 'user-1', {
-			googleDriveFileId: 'first-upload-file',
-			downloadUrl: 'https://drive.google.com/uc?id=first-upload-file',
-			expectNoExistingDriveFile: true
-		});
-		expect(updated.googleDriveFileId).toBe('first-upload-file');
-	});
-
-	it('rejects a FirstUpload guard when the row already has a Drive binding', async () => {
-		// Simulate another device having already established a binding.
-		await updateSimfileDriveFile(db, 1, 'user-1', {
-			googleDriveFileId: 'device-b-file-y',
-			downloadUrl: 'https://drive.google.com/uc?id=device-b-file-y'
-		});
-		// A FirstUpload guard (expectNoExistingDriveFile) must fail because the
-		// binding is no longer NULL. The row still exists, so the guard
-		// failure is distinguishable from a genuine deletion.
-		await expect(
-			updateSimfileDriveFile(db, 1, 'user-1', {
-				googleDriveFileId: 'stale-device-a-file',
-				downloadUrl: 'https://drive.google.com/uc?id=stale-device-a-file',
-				expectNoExistingDriveFile: true
-			})
-		).rejects.toThrow('Drive binding mismatch');
-
-		// The newer binding is preserved.
-		const row = await db
-			.prepare('SELECT google_drive_file_id FROM simfiles WHERE id = ?')
-			.bind(1)
-			.first<{ google_drive_file_id: string | null }>();
-		expect(row?.google_drive_file_id).toBe('device-b-file-y');
-	});
-
-	it('applies the patch when expectedPreviousDriveFileId matches the current binding', async () => {
-		// Establish an initial binding.
-		await updateSimfileDriveFile(db, 1, 'user-1', {
-			googleDriveFileId: 'initial-file',
-			downloadUrl: 'https://drive.google.com/uc?id=initial-file'
-		});
-		// An ExplicitReplacement guard expecting that exact ID must succeed.
-		const updated = await updateSimfileDriveFile(db, 1, 'user-1', {
-			googleDriveFileId: 'replacement-file',
-			downloadUrl: 'https://drive.google.com/uc?id=replacement-file',
-			expectedPreviousDriveFileId: 'initial-file'
-		});
-		expect(updated.googleDriveFileId).toBe('replacement-file');
-	});
-
-	it('rejects an ExplicitReplacement guard when the binding changed to a different file', async () => {
-		// Establish an initial binding.
-		await updateSimfileDriveFile(db, 1, 'user-1', {
-			googleDriveFileId: 'initial-file',
-			downloadUrl: 'https://drive.google.com/uc?id=initial-file'
-		});
-		// Another device replaces the file.
-		await updateSimfileDriveFile(db, 1, 'user-1', {
-			googleDriveFileId: 'device-b-file-y',
-			downloadUrl: 'https://drive.google.com/uc?id=device-b-file-y'
-		});
-		// A guard expecting the stale 'initial-file' must fail. The row
-		// still exists with a different binding, so the guard failure is
-		// distinguishable from a genuine deletion.
-		await expect(
-			updateSimfileDriveFile(db, 1, 'user-1', {
-				googleDriveFileId: 'stale-device-a-file',
-				downloadUrl: 'https://drive.google.com/uc?id=stale-device-a-file',
-				expectedPreviousDriveFileId: 'initial-file'
-			})
-		).rejects.toThrow('Drive binding mismatch');
-
-		const row = await db
-			.prepare('SELECT google_drive_file_id FROM simfiles WHERE id = ?')
-			.bind(1)
-			.first<{ google_drive_file_id: string | null }>();
-		expect(row?.google_drive_file_id).toBe('device-b-file-y');
 	});
 
 	it('rejects a second direct application of 0006 because Wrangler records applied migrations', async () => {
@@ -474,10 +371,11 @@ describe('0007 score semantics migration (real D1)', () => {
 describe('updateSimfile preserves the Drive URL invariant (real D1)', () => {
 	it('does not overwrite a Drive-bound download_url with a stale URL from a generic update', async () => {
 		// Device B establishes a Drive binding (file Y / URL-Y).
-		await updateSimfileDriveFile(db, 1, 'user-1', {
-			googleDriveFileId: 'device-b-file-y',
-			downloadUrl: 'https://drive.google.com/uc?id=device-b-file-y'
-		});
+		await bindDriveFileForTest(
+			1,
+			'device-b-file-y',
+			'https://drive.google.com/uc?id=device-b-file-y'
+		);
 
 		// Device A's already-prepared generic update carries a stale URL-X
 		// (cached from before the binding existed) plus a real metadata
@@ -535,10 +433,11 @@ describe('updateSimfile preserves the Drive URL invariant (real D1)', () => {
 	it('does not clear a Drive-bound download_url via a generic update sending null', async () => {
 		// Establish a binding, then attempt to null out download_url with a
 		// generic update. The CASE expression must preserve the Drive URL.
-		await updateSimfileDriveFile(db, 1, 'user-1', {
-			googleDriveFileId: 'device-b-file-y',
-			downloadUrl: 'https://drive.google.com/uc?id=device-b-file-y'
-		});
+		await bindDriveFileForTest(
+			1,
+			'device-b-file-y',
+			'https://drive.google.com/uc?id=device-b-file-y'
+		);
 
 		const updated = await updateSimfile(db, 1, { downloadUrl: null });
 		expect(updated.googleDriveFileId).toBe('device-b-file-y');
@@ -1508,10 +1407,11 @@ describe('simfile reads and writes (real D1)', () => {
 			isPublished: true,
 			publishDate: '2026-02-01T00:00:00Z'
 		});
-		await updateSimfileDriveFile(db, older.id, 'user-2', {
-			googleDriveFileId: 'drive-older',
-			downloadUrl: 'https://drive.google.com/uc?id=drive-older'
-		});
+		await bindDriveFileForTest(
+			older.id,
+			'drive-older',
+			'https://drive.google.com/uc?id=drive-older'
+		);
 		await createDtxFiles(db, [
 			{ label: 'BSC', level: 5, simfileId: older.id },
 			{ label: 'ADV', level: 8, simfileId: older.id }

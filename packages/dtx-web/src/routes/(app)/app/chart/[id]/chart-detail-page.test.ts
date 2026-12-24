@@ -466,12 +466,66 @@ describe('Chart Detail Page - preview link visibility', () => {
 		expect(screen.queryByText('preview.open')).not.toBeInTheDocument();
 	});
 
-	it('shows the preview link when the simfile is published', async () => {
-		mockGetSimfile.mockResolvedValue({ ...mockSimfileResponse, isPublished: true });
+	it('shows the preview link when the simfile is published with uploaded files', async () => {
+		mockGetSimfile.mockResolvedValue({
+			...mockSimfileResponse,
+			isPublished: true,
+			hasUploadedFiles: true
+		});
 		render(ChartDetailPage);
 		const link = await screen.findByText('preview.open');
 		expect(link).toBeInTheDocument();
 		expect(link.getAttribute('href')).toBe('/preview/123');
+	});
+
+	it('hides the preview link for a Drive-only song with no uploaded files', async () => {
+		mockGetSimfile.mockResolvedValue({
+			...mockSimfileResponse,
+			isPublished: true,
+			hasUploadedFiles: false
+		});
+		render(ChartDetailPage);
+		await waitFor(() => {
+			expect(vi.mocked(ChartDetail).mock.calls.length).toBeGreaterThan(0);
+		});
+		expect(screen.queryByText('preview.open')).not.toBeInTheDocument();
+	});
+});
+
+describe('Chart Detail Page - editor link visibility', () => {
+	// "Open in Editor" points at /editor/[id], which 404s for a chart with no
+	// uploaded R2 files. ChartDetail defaults showEditor to true, so the page
+	// must pass it explicitly.
+	afterEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it('passes showEditor false to ChartDetail for a Drive-only song', async () => {
+		mockGetSimfile.mockResolvedValue({
+			...mockSimfileResponse,
+			isPublished: true,
+			hasUploadedFiles: false
+		});
+		render(ChartDetailPage);
+		await waitFor(() => {
+			expect(vi.mocked(ChartDetail).mock.calls.length).toBeGreaterThan(0);
+		});
+		const props = getLastProps<Record<string, unknown>>(vi.mocked(ChartDetail));
+		expect(props?.showEditor).toBe(false);
+	});
+
+	it('passes showEditor true to ChartDetail for a song with uploaded files', async () => {
+		mockGetSimfile.mockResolvedValue({
+			...mockSimfileResponse,
+			isPublished: true,
+			hasUploadedFiles: true
+		});
+		render(ChartDetailPage);
+		await waitFor(() => {
+			expect(vi.mocked(ChartDetail).mock.calls.length).toBeGreaterThan(0);
+		});
+		const props = getLastProps<Record<string, unknown>>(vi.mocked(ChartDetail));
+		expect(props?.showEditor).toBe(true);
 	});
 });
 

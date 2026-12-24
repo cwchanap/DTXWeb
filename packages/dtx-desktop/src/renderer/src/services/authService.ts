@@ -11,8 +11,6 @@ import { simFileService } from './simFileService';
 import { simFileStore } from '../stores/simFileStore';
 import { workspaceStore, type WorkspaceState, type TreeNode } from '../stores/workspaceStore';
 import { desktopHost, type DeviceAuthorizationPoll } from './desktopHost';
-import { googleDriveService } from './googleDriveService';
-import { googleDriveStore } from '../stores/googleDriveStore';
 import { linkingService } from './linkingService';
 
 const toRendererUser = (user: DesktopAuthUser): User => ({
@@ -163,9 +161,7 @@ export const authService = {
 						throw new Error('Native device authorization returned an invalid session');
 					}
 					storeSessionData(poll.session);
-					googleDriveStore.reset();
 					authStore.setUser(toRendererUser(poll.session.user));
-					void googleDriveService.refreshConnection();
 					return;
 				}
 
@@ -241,7 +237,6 @@ export const authService = {
 			}
 
 			authStore.setUser(toRendererUser(session.user));
-			void googleDriveService.refreshConnection();
 			return true;
 		} catch (error) {
 			console.error('Failed to restore session:', error);
@@ -261,7 +256,6 @@ export const authService = {
 		authStore.setLoading(true);
 		try {
 			authStore.logout();
-			googleDriveStore.reset();
 			// Renderer state is invalidated before any native/network await. A
 			// delayed native revoke must not leave credentials or cloud-owned
 			// linkages visible while logout is in flight.

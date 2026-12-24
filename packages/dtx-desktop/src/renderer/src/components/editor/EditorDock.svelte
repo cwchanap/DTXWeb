@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { AudioLines, ChevronDown, SlidersHorizontal, Headphones } from '@lucide/svelte';
-	import { getFileProvider } from '@dtx/common';
 	import { MainTab, SoundTab, PreviewTab } from '@dtx/common/components';
 
 	interface Props {
@@ -17,7 +16,6 @@
 	}: Props = $props();
 
 	let open = $state({ main: true, sound: true, playback: false });
-	const loadLocalFile = (name: string) => getFileProvider().getFile(null, name);
 	const toggle = (k: 'main' | 'sound' | 'playback') => (open[k] = !open[k]);
 </script>
 
@@ -63,7 +61,7 @@
 			/>
 		</button>
 		{#if open.sound}<div class="dock-content">
-				<SoundTab simfileID={simfileId} {loadLocalFile} />
+				<SoundTab simfileID={simfileId} compact />
 			</div>{/if}
 	</section>
 	<section>

@@ -95,16 +95,148 @@ describe('DesktopFileProvider', () => {
 			expect(host.readFile).toHaveBeenCalledWith('/workspace/test.dtx');
 		});
 
-		it('normalizes DTX backslash sample paths before reading from the local filesystem', async () => {
+		it('normalizes authored backslash sample paths without probing a literal name', async () => {
 			provider.setWorkspaceRoot('/workspace');
-			host.readFile.mockResolvedValue({
-				error: null,
-				content: new Uint8Array([1, 2, 3])
+			// Unlisted names are authored paths (#WAV/#PATH_WAV references)
+			// where '\' is a Windows-authored separator: only the normalized
+			// nested path is read, never a literal `sound\kick.wav` file.
+			host.readFile.mockImplementation(async (path: string) =>
+				path === '/workspace/sound/kick.wav'
+					? { error: null, content: new Uint8Array([1, 2, 3]) }
+					: { error: 'not found', content: '' }
+			);
+
+			const file = await provider.getFile(null, 'sound\\kick.wav');
+
+			expect(file).toBeInstanceOf(File);
+			expect(host.readFile).toHaveBeenCalledTimes(1);
+			expect(host.readFile).toHaveBeenCalledWith('/workspace/sound/kick.wav');
+			expect(host.readFile).not.toHaveBeenCalledWith('/workspace/sound\\kick.wav');
+		});
+
+		it('reads a listed literally-backslashed filename without trying the normalized path', async () => {
+			// A POSIX listing can contain a real `AC\DC.dtx`; a listed name must
+			// open that file, never the different `AC/DC.dtx` it normalizes to.
+			provider.setWorkspaceRoot('/workspace');
+			provider.setListedFileNames(['AC\\DC.dtx']);
+			host.readFile.mockImplementation(async (path: string) => {
+				if (path === '/workspace/AC\\DC.dtx') {
+					return { error: null, content: 'literal-charts' };
+				}
+				if (path === '/workspace/AC/DC.dtx') {
+					return { error: null, content: 'nested-charts' };
+				}
+				return { error: 'not found', content: '' };
 			});
 
-			await provider.getFile(null, 'sound\\kick.wav');
+			const file = await provider.getFile(null, 'AC\\DC.dtx');
 
-			expect(host.readFile).toHaveBeenCalledWith('/workspace/sound/kick.wav');
+			expect(file).toBeInstanceOf(File);
+			expect(file?.name).toBe('AC\\DC.dtx');
+			// 'literal-charts' is 14 bytes, 'nested-charts' 13 — the literal file won.
+			expect(file?.size).toBe(14);
+			expect(host.readFile).toHaveBeenCalledTimes(1);
+			expect(host.readFile).toHaveBeenCalledWith('/workspace/AC\\DC.dtx');
+			expect(host.readFile).not.toHaveBeenCalledWith('/workspace/AC/DC.dtx');
+		});
+
+		it('does not fall back to the normalized path when a listed file is unreadable', async () => {
+			// If the listed `AC\DC.dtx` disappears after listing, opening the
+			// different `AC/DC.dtx` would silently load the wrong chart.
+			provider.setWorkspaceRoot('/workspace');
+			provider.setListedFileNames(['AC\\DC.dtx']);
+			host.readFile.mockResolvedValue({ error: 'not found', content: '' });
+
+			const file = await provider.getFile(null, 'AC\\DC.dtx');
+
+			expect(file).toBeUndefined();
+			expect(host.readFile).toHaveBeenCalledTimes(1);
+			expect(host.readFile).toHaveBeenCalledWith('/workspace/AC\\DC.dtx');
+			expect(host.readFile).not.toHaveBeenCalledWith('/workspace/AC/DC.dtx');
+		});
+
+		it('resolves a listed filename containing backslash-dotdot literally on POSIX', async () => {
+			// On POSIX '\' is a filename character, so `AC\..\DC.dtx` is a single
+			// legal directory entry with no traversal semantics — only the
+			// normalized authored form treats those as real '..' segments.
+			provider.setWorkspaceRoot('/workspace');
+			provider.setListedFileNames(['AC\\..\\DC.dtx']);
+			host.readFile.mockResolvedValue({ error: null, content: 'literal-dotdot' });
+
+			const file = await provider.getFile(null, 'AC\\..\\DC.dtx');
+
+			expect(file).toBeInstanceOf(File);
+			expect(host.readFile).toHaveBeenCalledWith('/workspace/AC\\..\\DC.dtx');
+		});
+
+		it('rejects real traversal segments in a listed name under platform separators', async () => {
+			provider.setWorkspaceRoot('/workspace');
+			provider.setListedFileNames(['songs/../escape.dtx']);
+			host.readFile.mockResolvedValue({ error: null, content: 'secret' });
+
+			const file = await provider.getFile(null, 'songs/../escape.dtx');
+
+			expect(file).toBeUndefined();
+			expect(host.readFile).not.toHaveBeenCalled();
+		});
+
+		it('resolves authored and listed backslash names to distinct files regardless of order', async () => {
+			// With both `sound\kick.wav` and `sound/kick.wav` on disk, the listed
+			// name reads the literal file while the authored path reads the
+			// nested one — and the cache must not merge them.
+			const contents: Record<string, string> = {
+				'/workspace/sound\\kick.wav': 'literal-audio!',
+				'/workspace/sound/kick.wav': 'nested-audio!'
+			};
+			const mockHost = () =>
+				host.readFile.mockImplementation(async (path: string) =>
+					path in contents
+						? { error: null, content: contents[path] }
+						: { error: 'not found', content: '' }
+				);
+
+			// Listed-first order.
+			const listedFirst = new DesktopFileProvider('/workspace');
+			listedFirst.setListedFileNames(['sound\\kick.wav']);
+			mockHost();
+			const listedFile = await listedFirst.getFile(null, 'sound\\kick.wav');
+			const authoredFile = await listedFirst.getFile(null, 'sound/kick.wav');
+			expect(await listedFile?.text()).toBe('literal-audio!');
+			expect(await authoredFile?.text()).toBe('nested-audio!');
+			// Repeat both: distinct cache entries mean no extra host reads.
+			await listedFirst.getFile(null, 'sound\\kick.wav');
+			await listedFirst.getFile(null, 'sound/kick.wav');
+			expect(host.readFile).toHaveBeenCalledTimes(2);
+
+			// Authored-first order on a fresh provider gives the same files.
+			host.readFile.mockClear();
+			const authoredFirst = new DesktopFileProvider('/workspace');
+			authoredFirst.setListedFileNames(['sound\\kick.wav']);
+			mockHost();
+			const authoredAgain = await authoredFirst.getFile(null, 'sound/kick.wav');
+			const listedAgain = await authoredFirst.getFile(null, 'sound\\kick.wav');
+			expect(await authoredAgain?.text()).toBe('nested-audio!');
+			expect(await listedAgain?.text()).toBe('literal-audio!');
+			expect(host.readFile).toHaveBeenCalledTimes(2);
+		});
+
+		it('clears the directory listing when the workspace root changes', async () => {
+			provider.setWorkspaceRoot('/workspace');
+			provider.setListedFileNames(['AC\\DC.dtx']);
+			host.readFile.mockImplementation(async (path: string) =>
+				path === '/other/AC/DC.dtx'
+					? { error: null, content: 'nested' }
+					: { error: 'not found', content: '' }
+			);
+
+			provider.setWorkspaceRoot('/other');
+			const file = await provider.getFile(null, 'AC\\DC.dtx');
+
+			// The stale listing no longer applies: the name is authored again
+			// and resolves to the normalized path under the new root.
+			expect(file).toBeInstanceOf(File);
+			expect(host.readFile).toHaveBeenCalledWith('/other/AC/DC.dtx');
+			expect(host.readFile).not.toHaveBeenCalledWith('/other/AC\\DC.dtx');
 		});
 
 		it('joins Windows backslash workspace roots with backslashes', async () => {
@@ -164,6 +296,28 @@ describe('DesktopFileProvider', () => {
 			const file = await provider.getFile('sim1', 'chart.dtx');
 			expect(file).toBeInstanceOf(File);
 			expect(file?.name).toBe('chart.dtx');
+		});
+
+		it('marks string content as UTF-8 text so charset detection applies', async () => {
+			provider.setWorkspaceRoot('/workspace');
+			host.readFile.mockResolvedValue({
+				error: null,
+				content: 'dtx content'
+			});
+
+			const file = await provider.getFile('sim1', 'chart.dtx');
+			expect(file?.type).toBe('text/plain;charset=utf-8');
+		});
+
+		it('keeps the extension MIME type for binary content', async () => {
+			provider.setWorkspaceRoot('/workspace');
+			host.readFile.mockResolvedValue({
+				error: null,
+				content: new Uint8Array([1, 2, 3])
+			});
+
+			const file = await provider.getFile('sim1', 'audio.wav');
+			expect(file?.type).toBe('audio/wav');
 		});
 
 		it('caches files after first fetch', async () => {

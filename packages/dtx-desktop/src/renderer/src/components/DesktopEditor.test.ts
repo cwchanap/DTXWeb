@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/svelte';
 
 vi.mock('@lucide/svelte');
 
@@ -31,6 +31,7 @@ vi.mock('@dtx/common/game', () => ({
 		EDITOR_LOADED: 'editor-loaded',
 		VALIDATION_ERROR: 'validation-error',
 		NOTE_IMPORT: 'note-import',
+		NOTE_IMPORT_ERROR: 'note-import-error',
 		STOP_PREVIEW: 'stop-preview',
 		START_PREVIEW: 'start-preview',
 		CELL_HEIGHT_UPDATE: 'cell-height-update'
@@ -156,25 +157,33 @@ import { __resetPendingTeardownForTests } from './DesktopEditor.svelte';
 import { editorMappingStore } from '../stores/editorMappingStore';
 import { workspaceStore } from '../stores/workspaceStore';
 import Phaser from 'phaser';
-import { getFileProvider } from '@dtx/common';
+import { DTXFile, SimFile, editorSession, getFileProvider } from '@dtx/common';
+import { get } from 'svelte/store';
+import { EventBus as sessionEventBus } from '../../../../../common/src/lib/game/EventBus';
+import SessionEventType from '../../../../../common/src/lib/game/EventType';
+
+// Captured before the per-test spies so the connect wrapper can still reach
+// the real session connect (and its disconnect) underneath.
+const realSessionConnect = editorSession.connect;
 
 const createDeferred = <T>() => {
 	let resolve!: (value: T) => void;
-	const promise = new Promise<T>((promiseResolve) => {
+	let reject!: (reason?: unknown) => void;
+	const promise = new Promise<T>((promiseResolve, promiseReject) => {
 		resolve = promiseResolve;
+		reject = promiseReject;
 	});
 
-	return { promise, resolve };
+	return { promise, resolve, reject };
 };
 
-const editorLoaded = async () => {
-	await waitFor(() => expect(Phaser.Game).toHaveBeenCalled());
-	mockEventBus.emit('editor-loaded', { setDirty: vi.fn() });
-};
+const openCharts = () => vi.mocked(editorSession.open).mock.calls.map((call) => call[0]);
 
-const imports = () => mockEventBus.emit.mock.calls.filter(([type]) => type === 'note-import');
+const dtxText = '#BPM:120\n#00011:01';
 
 describe('DesktopEditor', () => {
+	let disconnectMock: ReturnType<typeof vi.fn>;
+
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mockEventBus._reset();
@@ -183,17 +192,47 @@ describe('DesktopEditor', () => {
 		__resetPendingTeardownForTests();
 		mockPhaserGame.destroy.mockImplementation(() => {
 			mockPhaserState.isDestroying = true;
+			// Capture the callback synchronously: cleanup always pairs
+			// events.once('destroy') with destroy(), and a setTimeout(0)
+			// from an earlier unmount must not steal a later mount's
+			// callback out of the shared slot when it fires late.
+			const cb = mockPhaserGame._takeDestroyCallback();
 			setTimeout(() => {
 				mockPhaserState.isDestroying = false;
 				// Simulate Phaser's DESTROY event firing after async teardown.
-				const cb = mockPhaserGame._takeDestroyCallback();
 				if (cb) cb();
 			}, 0);
 		});
+		// mockReset (not just clear) so a once-queue left by a failed test
+		// cannot leak a pending promise into the next test's first call.
+		mockDesktopHost.readFile.mockReset();
 		mockDesktopHost.readFile.mockResolvedValue({ error: 'not found', content: '' });
+		mockDesktopHost.listFiles.mockReset();
 		mockDesktopHost.listFiles.mockResolvedValue({ files: [], error: null });
 		workspaceStore.reset();
 		vi.spyOn(Storage.prototype, 'getItem').mockReturnValue(null);
+
+		// Spy through to the real session: connect still performs its
+		// handshake bookkeeping while tests can count calls and capture the
+		// disconnect the shell must invoke on unmount.
+		disconnectMock = vi.fn();
+		vi.spyOn(editorSession, 'connect').mockImplementation(() => {
+			const disconnect = realSessionConnect();
+			return () => {
+				disconnectMock();
+				disconnect();
+			};
+		});
+		vi.spyOn(editorSession, 'open');
+		vi.spyOn(editorSession, 'switchDifficulty');
+		vi.spyOn(editorSession, 'reset');
+
+		// The session is a module singleton: levels/current published by the
+		// previous test's mount would render a stale picker on this test's
+		// first paint (before onMount's reset clears them) and the element a
+		// findByRole grabs there is destroyed moments later. Reset it so every
+		// test starts from the same empty session a fresh launch would see.
+		editorSession.reset();
 	});
 
 	afterEach(() => {
@@ -216,9 +255,10 @@ describe('DesktopEditor', () => {
 		expect(window.location.hash).toBe('');
 	});
 
-	it('registers a validation error event listener on mount', () => {
+	it('registers validation and import error event listeners on mount', () => {
 		render(DesktopEditor);
 		expect(mockEventBus.on).toHaveBeenCalledWith('validation-error', expect.any(Function));
+		expect(mockEventBus.on).toHaveBeenCalledWith('note-import-error', expect.any(Function));
 	});
 
 	it('displays validation error when event is emitted and auto-hides it', async () => {
@@ -237,10 +277,82 @@ describe('DesktopEditor', () => {
 		vi.useRealTimers();
 	});
 
-	it('removes the validation error listener on destroy', () => {
+	it('removes the validation and import error listeners on destroy', () => {
 		const { unmount } = render(DesktopEditor);
 		unmount();
 		expect(mockEventBus.off).toHaveBeenCalledWith('validation-error', expect.any(Function));
+		expect(mockEventBus.off).toHaveBeenCalledWith('note-import-error', expect.any(Function));
+	});
+
+	it('connects the editor session synchronously on mount, before any await', () => {
+		// onMount runs synchronously during render; its first statement is
+		// editorSession.connect(), ahead of pendingPhaserTeardown/tick and
+		// every host call. An await-first connect would not have run yet.
+		render(DesktopEditor);
+		expect(editorSession.connect).toHaveBeenCalledTimes(1);
+	});
+
+	it('disconnects the editor session on unmount', () => {
+		const { unmount } = render(DesktopEditor);
+		unmount();
+		expect(disconnectMock).toHaveBeenCalledTimes(1);
+	});
+
+	it('clears the previous chart before the Phaser teardown window on remount', async () => {
+		workspaceStore.setPath('/songs');
+		mockDesktopHost.listFiles.mockResolvedValue({
+			files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }],
+			error: null
+		});
+		mockDesktopHost.readFile.mockResolvedValue({
+			kind: 'text',
+			error: null,
+			content: dtxText
+		});
+
+		const first = render(DesktopEditor);
+		await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+		// current lands during open's applyLevel, before Phaser boots — wait
+		// for the game so unmount actually registers a pending teardown.
+		await waitFor(() => expect(Phaser.Game).toHaveBeenCalled());
+		expect(get(editorSession.state).levels.map((level) => level.id)).toEqual([
+			'ext.dtx',
+			'adv.dtx'
+		]);
+
+		// Park the teardown: destroy never emits 'destroy', so
+		// pendingPhaserTeardown stays pending until the test releases it —
+		// the same up-to-5s window a real remount can sit in.
+		mockPhaserGame.destroy.mockImplementation(() => {});
+		first.unmount();
+
+		const second = render(DesktopEditor);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		// onMount's synchronous reset has already run: the session holds no
+		// levels and no current chart even though the teardown await is
+		// still pending and open has not been called again. Without the
+		// early reset the previous chart's picker would stay interactive
+		// for the whole teardown window.
+		expect(get(editorSession.state).levels).toEqual([]);
+		expect(get(editorSession.state).current).toBeNull();
+		await waitFor(() => expect(screen.queryByRole('combobox')).toBeNull());
+		expect(editorSession.open).toHaveBeenCalledTimes(1);
+
+		// Still empty after macrotasks — the teardown window remains open.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(get(editorSession.state).levels).toEqual([]);
+		expect(screen.queryByRole('combobox')).toBeNull();
+		expect(editorSession.open).toHaveBeenCalledTimes(1);
+
+		// Release the destroy event: mount B's load proceeds and opens its
+		// own chart — same folder here, so this proves ordering, not content.
+		mockPhaserGame._takeDestroyCallback()?.();
+		await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+		await waitFor(() => expect(screen.getByRole('combobox')).toBeInTheDocument());
+		second.unmount();
 	});
 
 	it('starts the Editor scene directly without a menu selector', async () => {
@@ -493,85 +605,213 @@ describe('DesktopEditor', () => {
 		expect(screen.getByText(/test-song-42/)).toBeInTheDocument();
 	});
 
-	describe('loadFromSimFileId', () => {
-		it('imports the displayed file once at editor readiness and waits for its redraw before Play', async () => {
-			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
-				folderPath: '/songs/song',
-				songName: 'Song'
-			});
+	it('initializes safely when the editor hash is malformed', async () => {
+		// decodeURIComponent throws on a bare '%'. The throw must stay inside
+		// onMount's guarded block: connect() and the EventBus listener are
+		// already live and only the returned cleanup releases them, so an
+		// escape would leak the session connection and leave the component
+		// uninitialized.
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const resetsBefore = vi.mocked(editorSession.reset).mock.calls.length;
+		const { unmount } = render(DesktopEditor, { props: { simFileId: '%' } });
+
+		expect(editorSession.connect).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(editorSession.reset).mock.calls.length).toBe(resetsBefore + 1);
+		await waitFor(() => {
+			expect(screen.getByText(/Could not initialize the desktop editor/)).toBeInTheDocument();
+		});
+		expect(consoleError).toHaveBeenCalled();
+
+		// The editor shell still boots and the cleanup is registered.
+		await waitFor(() => expect(Phaser.Game).toHaveBeenCalled());
+		unmount();
+		expect(disconnectMock).toHaveBeenCalledTimes(1);
+		expect(mockEventBus.off).toHaveBeenCalledWith('validation-error', expect.any(Function));
+		consoleError.mockRestore();
+	});
+
+	describe('loadChartFromPath', () => {
+		it('opens the priority-first level with filename-keyed levels and localSamplePaths', async () => {
+			workspaceStore.setPath('/songs');
 			mockDesktopHost.listFiles.mockResolvedValue({
-				files: [{ fileName: 'ext.dtx' }, { fileName: 'Real.DTX' }]
+				files: ['nov.dtx', 'readme.txt', 'bas.dtx', 'real.dtx', 'ext.dtx'].map(
+					(fileName) => ({
+						fileName
+					})
+				)
 			});
-			mockDesktopHost.readFile.mockImplementation(async (path: string) => ({
+			mockDesktopHost.readFile.mockResolvedValue({
 				kind: 'text',
 				error: null,
-				content: path.endsWith('Real.DTX')
-					? '#BPM:150\n#BPMAA:180\n#WAV01:song.ogg\n#WAV02:snare.wav\n#00001:01\n#00212:0002\n#00208:AA'
-					: '#TITLE:Other'
-			}));
+				content: dtxText
+			});
 
-			render(DesktopEditor, { props: { simFileId: 'song' } });
-			await waitFor(() => expect(Phaser.Game).toHaveBeenCalled());
-			const play = screen.getByRole('button', { name: 'Play preview' });
-			expect(screen.getByRole('combobox')).toHaveValue('Real.DTX');
-			expect(play).toBeDisabled();
-			expect(imports()).toHaveLength(0);
-			await editorLoaded();
-			expect(imports()).toHaveLength(1);
-			expect(imports()[0][1]).toMatchObject([
-				{ laneID: '01', measure: 0, notes: [{ noteID: '01', position: 0 }] },
-				{ laneID: '12', measure: 2, notes: [{ noteID: '02', position: 0.5 }] },
-				{ laneID: '08', measure: 2, notes: [{ noteID: 'AA', position: 0 }] }
+			render(DesktopEditor);
+
+			await waitFor(() => expect(editorSession.open).toHaveBeenCalledTimes(1));
+			expect(editorSession.reset).toHaveBeenCalledWith(expect.any(DTXFile));
+			const chart = openCharts()[0];
+			expect(chart.localSamplePaths).toBe(true);
+			expect(chart.simfile).toBeNull();
+			// The session caches the parsed chart on level.dtx, so assert the
+			// fields the shell passed rather than the whole level object.
+			expect(
+				chart.levels.map((level) => ({
+					id: level.id,
+					label: level.label,
+					fileName: level.fileName
+				}))
+			).toEqual([
+				{ id: 'real.dtx', label: 'real', fileName: 'real.dtx' },
+				{ id: 'ext.dtx', label: 'ext', fileName: 'ext.dtx' },
+				{ id: 'bas.dtx', label: 'bas', fileName: 'bas.dtx' },
+				{ id: 'nov.dtx', label: 'nov', fileName: 'nov.dtx' }
 			]);
-			expect(imports()[0][2]).toMatchObject({ AA: 180 });
-			expect(mockStore.currentSoundChip.set).toHaveBeenLastCalledWith([
-				expect.objectContaining({ fileName: 'song.ogg' }),
-				expect.objectContaining({ fileName: 'snare.wav' })
-			]);
-			expect(play).toBeDisabled();
-			await editorLoaded();
-			await waitFor(() => expect(play).toBeEnabled());
-			expect(imports()).toHaveLength(1);
+
+			// The picker lists every level in priority order with the
+			// priority-first file selected.
+			const selector = await screen.findByRole('combobox');
+			expect(selector).toHaveValue('real.dtx');
+			expect(
+				within(selector)
+					.getAllByRole('option')
+					.map((option) => (option as HTMLOptionElement).value)
+			).toEqual(['real.dtx', 'ext.dtx', 'bas.dtx', 'nov.dtx']);
 		});
 
-		it('resolves local samples with their original case and #PATH_WAV relative to the song', async () => {
-			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
-				folderPath: '/library/Song',
-				songName: 'Song'
+		it('reads a listed SET.def through the provider and passes the SimFile to open', async () => {
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'SET.def' }, { fileName: 'ext.dtx' }, { fileName: 'mas.dtx' }],
+				error: null
 			});
-			mockDesktopHost.listFiles.mockResolvedValue({ files: [{ fileName: 'basic.dtx' }] });
-			mockDesktopHost.readFile.mockImplementation(async (path: string) => {
-				if (path.endsWith('basic.dtx')) {
-					return {
-						kind: 'text',
-						error: null,
-						content: '#BPM:120\n#PATH_WAV: Audio\\\n#WAV01: BGM.ogg\n#00001:01'
-					};
-				}
-				if (path === '/library/Song/Audio/BGM.ogg') {
-					return { kind: 'binary', error: null, content: new Uint8Array([1, 2, 3]) };
-				}
-				return { kind: 'error', error: 'not found' };
-			});
-			render(DesktopEditor, { props: { simFileId: 'song' } });
-			await editorLoaded();
-			const [bgm] = mockStore.currentSoundChip.set.mock.lastCall![0];
-			const file = await getFileProvider().getFile(null, bgm.fileName);
-			expect(file?.size).toBe(3);
+			mockDesktopHost.readFile.mockImplementation(async (path: string) =>
+				path.endsWith('SET.def')
+					? {
+							kind: 'text',
+							error: null,
+							content: '#TITLE Test Song\n#L1LABEL:Basic\n#L1FILE:ext.dtx'
+						}
+					: { kind: 'text', error: null, content: dtxText }
+			);
+
+			render(DesktopEditor);
+
+			await waitFor(() => expect(editorSession.open).toHaveBeenCalledTimes(1));
+			expect(mockDesktopHost.readFile).toHaveBeenCalledWith('/songs/SET.def');
+			const chart = openCharts()[0];
+			expect(chart.simfile).toBeInstanceOf(SimFile);
+			expect(chart.simfile?.title).toBe('Test Song');
+			// mas.dtx outranks ext.dtx in the priority list.
+			expect(chart.levels.map((level) => level.id)).toEqual(['mas.dtx', 'ext.dtx']);
 		});
 
-		it('loads an arbitrary DTX filename in the workspace without a song mapping', async () => {
+		it('reads a lowercase set.def listing entry', async () => {
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'set.def' }, { fileName: 'ext.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockImplementation(async (path: string) =>
+				path.endsWith('set.def')
+					? { kind: 'text', error: null, content: '#TITLE Lower Song' }
+					: { kind: 'text', error: null, content: dtxText }
+			);
+
+			render(DesktopEditor);
+
+			await waitFor(() => expect(editorSession.open).toHaveBeenCalledTimes(1));
+			expect(mockDesktopHost.readFile).toHaveBeenCalledWith('/songs/set.def');
+			expect(openCharts()[0].simfile).toBeInstanceOf(SimFile);
+		});
+
+		it('passes a null simfile and never reads SET.def when the listing has no entry', async () => {
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }, { fileName: 'mas.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+
+			render(DesktopEditor);
+
+			await waitFor(() => expect(editorSession.open).toHaveBeenCalledTimes(1));
+			expect(openCharts()[0].simfile).toBeNull();
+			const defReads = mockDesktopHost.readFile.mock.calls.filter(([path]) =>
+				/set\.def$/i.test(String(path))
+			);
+			expect(defReads).toHaveLength(0);
+		});
+
+		it('passes a null simfile when the listed SET.def cannot be read', async () => {
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'SET.def' }, { fileName: 'ext.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockImplementation(async (path: string) =>
+				path.endsWith('SET.def')
+					? { kind: 'error', error: 'denied', content: '' }
+					: { kind: 'text', error: null, content: dtxText }
+			);
+
+			render(DesktopEditor);
+
+			await waitFor(() => expect(editorSession.open).toHaveBeenCalledTimes(1));
+			expect(openCharts()[0].simfile).toBeNull();
+			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+		});
+
+		it('passes a null simfile when SET.def parsing fails and still opens the chart', async () => {
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'SET.def' }, { fileName: 'ext.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockImplementation(async (path: string) =>
+				path.endsWith('SET.def')
+					? { kind: 'text', error: null, content: '#TITLE Broken' }
+					: { kind: 'text', error: null, content: dtxText }
+			);
+			const parseHeader = vi
+				.spyOn(SimFile.prototype, 'parseHeader')
+				.mockRejectedValueOnce(new Error('bad def'));
+
+			render(DesktopEditor);
+
+			await waitFor(() => expect(editorSession.open).toHaveBeenCalledTimes(1));
+			expect(openCharts()[0].simfile).toBeNull();
+			parseHeader.mockRestore();
+		});
+
+		it('opens an arbitrary DTX filename in the workspace without a song mapping', async () => {
 			workspaceStore.setPath('/workspace');
-			mockDesktopHost.listFiles.mockResolvedValue({ files: [{ fileName: 'Song 9.dtx' }] });
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'Song 9.dtx' }],
+				error: null
+			});
 			mockDesktopHost.readFile.mockImplementation(async (path: string) =>
 				path === '/workspace/Song 9.dtx'
 					? { kind: 'text', error: null, content: '#BPM:135\n#00113:02' }
-					: { kind: 'error', error: 'not found' }
+					: { kind: 'error', error: 'not found', content: '' }
 			);
+
 			render(DesktopEditor);
-			await editorLoaded();
-			expect(imports()[0]?.[1]).toMatchObject([{ laneID: '13', measure: 1 }]);
-			expect(mockStore.currentDifficulty.set).toHaveBeenLastCalledWith('Song 9');
+
+			await waitFor(() => expect(editorSession.open).toHaveBeenCalledTimes(1));
+			// Same level.dtx cache mutation as above — compare stable fields.
+			expect(
+				openCharts()[0].levels.map((level) => ({
+					id: level.id,
+					label: level.label,
+					fileName: level.fileName
+				}))
+			).toEqual([{ id: 'Song 9.dtx', label: 'Song 9', fileName: 'Song 9.dtx' }]);
+			await waitFor(() => expect(get(editorSession.state).current).toBe('Song 9.dtx'));
 		});
 
 		it('loads SET.def and DTX files from the mapped folder path', async () => {
@@ -579,40 +819,35 @@ describe('DesktopEditor', () => {
 				folderPath: '/songs/test-song',
 				songName: 'Test Song'
 			});
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'SET.def' }, { fileName: 'ext.dtx' }, { fileName: 'mas.dtx' }],
+				error: null
+			});
 			mockDesktopHost.readFile.mockImplementation(async (filePath: string) => {
-				if (filePath.includes('SET.def')) {
+				if (filePath.endsWith('SET.def')) {
 					return { kind: 'text', error: null, content: '#TITLE Test Song' };
 				}
 				if (filePath.endsWith('.dtx')) {
-					return {
-						kind: 'text',
-						error: null,
-						content: '#TITLE Test Song\n#ARTIST Artist'
-					};
+					return { kind: 'text', error: null, content: dtxText };
 				}
 				return { kind: 'error', error: 'not found', content: '' };
 			});
-			mockDesktopHost.listFiles.mockResolvedValue({
-				files: [{ fileName: 'ext.dtx' }, { fileName: 'mas.dtx' }],
-				error: null
-			});
 
 			render(DesktopEditor, { props: { simFileId: 'test-song-42' } });
-			await editorLoaded();
 
-			await waitFor(() => {
-				expect(mockDesktopHost.readFile).toHaveBeenCalledWith('/songs/test-song/SET.def');
-			});
-			await waitFor(() => {
-				expect(mockEventBus.emit).toHaveBeenCalledWith(
-					'note-import',
-					expect.any(Array),
-					expect.any(Object)
-				);
-			});
+			await waitFor(() =>
+				expect(mockDesktopHost.listFiles).toHaveBeenCalledWith('/songs/test-song')
+			);
+			await waitFor(() =>
+				expect(mockDesktopHost.readFile).toHaveBeenCalledWith('/songs/test-song/SET.def')
+			);
+			await waitFor(() => expect(editorSession.open).toHaveBeenCalledTimes(1));
+			const chart = openCharts()[0];
+			expect(chart.simfile).toBeInstanceOf(SimFile);
+			expect(chart.levels.map((level) => level.id)).toEqual(['mas.dtx', 'ext.dtx']);
 		});
 
-		it('reads SET.def and derives fallback song name from Windows backslash folder paths', async () => {
+		it('reads SET.def through the provider for Windows backslash folder paths', async () => {
 			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
 				folderPath: 'C:\\songs\\win-song',
 				songName: ''
@@ -622,12 +857,12 @@ describe('DesktopEditor', () => {
 					return { kind: 'text', error: null, content: '#TITLE Win Song' };
 				}
 				if (filePath.endsWith('.dtx')) {
-					return { kind: 'text', error: null, content: '#TITLE Win Song' };
+					return { kind: 'text', error: null, content: dtxText };
 				}
 				return { kind: 'error', error: 'not found', content: '' };
 			});
 			mockDesktopHost.listFiles.mockResolvedValue({
-				files: [{ fileName: 'ext.dtx' }],
+				files: [{ fileName: 'SET.def' }, { fileName: 'ext.dtx' }],
 				error: null
 			});
 
@@ -653,12 +888,12 @@ describe('DesktopEditor', () => {
 					return { kind: 'text', error: null, content: '#TITLE ACDC' };
 				}
 				if (filePath.endsWith('.dtx')) {
-					return { kind: 'text', error: null, content: '#TITLE ACDC' };
+					return { kind: 'text', error: null, content: dtxText };
 				}
 				return { kind: 'error', error: 'not found', content: '' };
 			});
 			mockDesktopHost.listFiles.mockResolvedValue({
-				files: [{ fileName: 'ext.dtx' }],
+				files: [{ fileName: 'SET.def' }, { fileName: 'ext.dtx' }],
 				error: null
 			});
 
@@ -672,90 +907,93 @@ describe('DesktopEditor', () => {
 			});
 		});
 
-		it('falls back to lowercase set.def when uppercase fails', async () => {
-			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
-				folderPath: '/songs/test-song',
-				songName: 'Test Song'
+		it('reads a listed backslash filename literally through the provider', async () => {
+			// The chart name comes from the native listing, so the provider must
+			// resolve it literally: `AC\DC.dtx` is one POSIX directory entry and
+			// the normalized `AC/DC.dtx` path must never be requested.
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'AC\\DC.dtx' }],
+				error: null
 			});
-			let setDefCallCount = 0;
-			mockDesktopHost.readFile.mockImplementation(async (filePath: string) => {
-				if (filePath === '/songs/test-song/SET.def') {
-					setDefCallCount++;
-					return { kind: 'error', error: 'not found', content: '' };
-				}
-				if (filePath === '/songs/test-song/set.def') {
-					return { kind: 'text', error: null, content: '#TITLE Lowercase' };
-				}
-				if (filePath.endsWith('.dtx')) {
-					return { kind: 'text', error: null, content: '#TITLE Test' };
-				}
-				return { kind: 'error', error: 'not found', content: '' };
-			});
-			mockDesktopHost.listFiles.mockResolvedValue({ files: [], error: null });
+			mockDesktopHost.readFile.mockImplementation(async (filePath: string) =>
+				filePath === '/songs/AC\\DC.dtx'
+					? { kind: 'text', error: null, content: dtxText }
+					: { kind: 'error', error: 'not found', content: '' }
+			);
 
-			render(DesktopEditor, { props: { simFileId: 'test-song-42' } });
+			render(DesktopEditor);
 
-			await waitFor(() => {
-				expect(mockDesktopHost.readFile).toHaveBeenCalledWith('/songs/test-song/set.def');
-			});
+			await waitFor(() => expect(get(editorSession.state).current).toBe('AC\\DC.dtx'));
+			expect(mockDesktopHost.readFile).toHaveBeenCalledWith('/songs/AC\\DC.dtx');
+			expect(mockDesktopHost.readFile).not.toHaveBeenCalledWith('/songs/AC/DC.dtx');
 		});
 
-		it('loads DTX files from a Uint8Array', async () => {
-			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
-				folderPath: '/songs/binary',
-				songName: 'Binary Song'
+		it('resolves an authored backslash sample path to the nested file even when a literal root file shares the spelling', async () => {
+			// The listing contains a literal `sound\kick.wav` root entry, but
+			// sample reads are authored #WAV/#PATH_WAV references — never
+			// listing-derived — so only the chart name may be registered for
+			// literal resolution. `sound\kick.wav` must keep separator
+			// semantics and open the nested `sound/kick.wav`, not the root file.
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'song.dtx' }, { fileName: 'sound\\kick.wav' }],
+				error: null
 			});
-			const dtxContent = new Uint8Array([0x23, 0x54, 0x49, 0x54, 0x4c, 0x45]); // "#TITLE"
 			mockDesktopHost.readFile.mockImplementation(async (filePath: string) => {
-				if (filePath.endsWith('.dtx')) {
-					return { kind: 'binary', error: null, content: dtxContent };
+				if (filePath === '/songs/song.dtx') {
+					return { kind: 'text', error: null, content: dtxText };
+				}
+				if (filePath === '/songs/sound/kick.wav') {
+					return { kind: 'binary', error: null, content: new Uint8Array([1, 2, 3]) };
 				}
 				return { kind: 'error', error: 'not found', content: '' };
 			});
+
+			render(DesktopEditor);
+			await waitFor(() => expect(get(editorSession.state).current).toBe('song.dtx'));
+
+			// What Preview/SoundTab do for a `#WAV01: sound\kick.wav` chip.
+			const sample = await getFileProvider().getFile(null, 'sound\\kick.wav');
+			expect(sample).toBeInstanceOf(File);
+			expect(mockDesktopHost.readFile).toHaveBeenCalledWith('/songs/sound/kick.wav');
+			expect(mockDesktopHost.readFile).not.toHaveBeenCalledWith('/songs/sound\\kick.wav');
+		});
+
+		it('opens a DTX file delivered as Uint8Array binary content', async () => {
+			workspaceStore.setPath('/songs');
 			mockDesktopHost.listFiles.mockResolvedValue({
 				files: [{ fileName: 'ext.dtx' }],
 				error: null
 			});
-
-			render(DesktopEditor, { props: { simFileId: 'binary-song' } });
-			await editorLoaded();
-
-			await waitFor(() => {
-				expect(mockEventBus.emit).toHaveBeenCalledWith(
-					'note-import',
-					expect.any(Array),
-					expect.any(Object)
-				);
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'binary',
+				error: null,
+				content: new Uint8Array([0x23, 0x54, 0x49, 0x54, 0x4c, 0x45]) // "#TITLE"
 			});
+
+			render(DesktopEditor);
+
+			await waitFor(() => expect(editorSession.open).toHaveBeenCalledTimes(1));
+			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
 		});
 
-		it('accepts ArrayBuffer binary content (distinct from Uint8Array) for DTX files', async () => {
-			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
-				folderPath: '/songs/arraybuffer',
-				songName: 'ArrayBuffer Song'
-			});
-			const buffer = new Uint8Array([0x23, 0x54, 0x49, 0x54, 0x4c, 0x45]).buffer;
-			mockDesktopHost.readFile.mockImplementation(async (filePath: string) => {
-				if (filePath.endsWith('.dtx')) {
-					return { kind: 'binary', error: null, content: buffer };
-				}
-				return { kind: 'error', error: 'not found', content: '' };
-			});
+		it('opens a DTX file delivered as ArrayBuffer binary content', async () => {
+			workspaceStore.setPath('/songs');
 			mockDesktopHost.listFiles.mockResolvedValue({
 				files: [{ fileName: 'ext.dtx' }],
 				error: null
 			});
-
-			render(DesktopEditor, { props: { simFileId: 'arraybuffer-song' } });
-			await editorLoaded();
-
-			await waitFor(() => {
-				expect(mockEventBus.emit).toHaveBeenCalledWith(
-					'note-import',
-					expect.any(Array),
-					expect.any(Object)
-				);
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'binary',
+				error: null,
+				content: new Uint8Array([0x23, 0x54, 0x49, 0x54, 0x4c, 0x45]).buffer
 			});
+
+			render(DesktopEditor);
+
+			await waitFor(() => expect(editorSession.open).toHaveBeenCalledTimes(1));
+			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
 		});
 
 		it('keeps the editor open when the song folder is missing', async () => {
@@ -770,157 +1008,301 @@ describe('DesktopEditor', () => {
 				expect(screen.queryByText(/Initializing editor/)).toBeNull();
 			});
 		});
+
+		it('reports when the song folder has no DTX files', async () => {
+			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
+				folderPath: '/songs/empty',
+				songName: 'Empty'
+			});
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'readme.txt' }],
+				error: null
+			});
+
+			render(DesktopEditor, { props: { simFileId: 'empty-song' } });
+
+			await waitFor(() => {
+				expect(
+					screen.getByText('No DTX files found in the song folder.')
+				).toBeInTheDocument();
+			});
+			expect(editorSession.open).not.toHaveBeenCalled();
+		});
 	});
 
 	describe('switchChartDifficulty', () => {
-		it.each(['a newer selection', 'unmount'])(
-			'ignores stale chart reads after %s',
-			async (reason) => {
-				workspaceStore.setPath('/songs');
-				const pending = createDeferred<{ kind: 'text'; content: string; error: null }>();
-				mockDesktopHost.listFiles.mockResolvedValue({
-					files: ['ext.dtx', 'adv.dtx', 'bas.dtx'].map((fileName) => ({ fileName }))
-				});
-				mockDesktopHost.readFile.mockImplementation(async (path: string) => {
-					if (path.endsWith('adv.dtx')) return pending.promise;
-					return { kind: 'text', error: null, content: '#BPM:120\n#00011:01' };
-				});
-				const { unmount } = render(DesktopEditor);
-				await editorLoaded();
-				await editorLoaded();
-				const selector = screen.getByRole('combobox');
-				await fireEvent.change(selector, { target: { value: 'adv.dtx' } });
-				if (reason === 'unmount') {
-					unmount();
-				} else {
-					await fireEvent.change(selector, { target: { value: 'bas.dtx' } });
-					await waitFor(() =>
-						expect(mockStore.currentDifficulty.set).toHaveBeenLastCalledWith('bas')
-					);
-					await editorLoaded();
-				}
-				pending.resolve({ kind: 'text', content: '#BPM:200\n#00013:02', error: null });
-				await pending.promise;
-				await new Promise((resolve) => setTimeout(resolve, 0));
-				expect(mockStore.currentDifficulty.set).toHaveBeenLastCalledWith(
-					reason === 'unmount' ? 'ext' : 'bas'
-				);
-				expect(imports()).toHaveLength(reason === 'unmount' ? 1 : 2);
-			}
-		);
-
-		it('restores editor readiness when the imported chart fails validation', async () => {
-			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
-				folderPath: '/songs/multi',
-				songName: 'Multi Song'
-			});
-			mockDesktopHost.readFile.mockImplementation(async (filePath: string) =>
-				filePath.endsWith('.dtx')
-					? { kind: 'text', error: null, content: '#BPM:120\n#00011:01' }
-					: { kind: 'error', error: 'not found', content: '' }
-			);
+		const mountTwoLevelFolder = async () => {
+			workspaceStore.setPath('/songs');
 			mockDesktopHost.listFiles.mockResolvedValue({
-				files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }]
-			});
-
-			render(DesktopEditor, { props: { simFileId: 'multi-song' } });
-			await editorLoaded();
-			await editorLoaded();
-			const play = screen.getByRole('button', { name: 'Play preview' });
-			await waitFor(() => expect(play).toBeEnabled());
-
-			// Editor.handleNoteImport catches its own failure and emits
-			// VALIDATION_ERROR without restarting, so EDITOR_LOADED never fires.
-			mockEventBus.on('note-import', () => {
-				mockEventBus.emit('validation-error', 'bad chart');
-			});
-			const selector = screen.getByRole('combobox');
-			await fireEvent.change(selector, { target: { value: 'adv.dtx' } });
-
-			await waitFor(() => expect(imports()).toHaveLength(2));
-			await waitFor(() => expect(play).toBeEnabled());
-		});
-
-		it('switches difficulty and loads the new DTX file when selector changes', async () => {
-			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
-				folderPath: '/songs/multi',
-				songName: 'Multi Song'
-			});
-			mockDesktopHost.readFile.mockImplementation(async (filePath: string) => {
-				if (filePath.endsWith('.dtx')) {
-					return { kind: 'text', error: null, content: '#TITLE Multi Song' };
-				}
-				return { kind: 'error', error: 'not found', content: '' };
-			});
-			mockDesktopHost.listFiles.mockResolvedValue({
-				files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }],
+				files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }, { fileName: 'bas.dtx' }],
 				error: null
 			});
-
-			render(DesktopEditor, { props: { simFileId: 'multi-song' } });
-			await editorLoaded();
-			await editorLoaded();
-
-			// Wait for chart to load and difficulty selector to appear
-			await waitFor(() => {
-				expect(screen.queryByRole('combobox')).not.toBeNull();
-			});
-
-			const selector = screen.queryByRole('combobox');
-			expect(selector).not.toBeNull();
-
-			await fireEvent.change(selector!, { target: { value: 'adv.dtx' } });
-
-			// Verify STOP_PREVIEW was emitted immediately
-			expect(mockEventBus.emit).toHaveBeenCalledWith('stop-preview');
-
-			expect(mockStore.isPreviewing.set).toHaveBeenLastCalledWith(false);
-			await waitFor(() => expect(imports()).toHaveLength(2));
-			expect(mockEventBus.emit).toHaveBeenCalledWith(
-				'note-import',
-				expect.any(Array),
-				expect.any(Object)
-			);
-		});
-
-		it('handles readFile error during difficulty switch', async () => {
-			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue({
-				folderPath: '/songs/multi',
-				songName: 'Multi Song'
-			});
-			mockDesktopHost.readFile.mockImplementation(async (filePath: string) => {
-				if (filePath.endsWith('.dtx')) {
-					return { kind: 'text', error: null, content: '#TITLE Multi Song' };
-				}
-				return { kind: 'error', error: 'not found', content: '' };
-			});
-			mockDesktopHost.listFiles.mockResolvedValue({
-				files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }],
-				error: null
-			});
-
-			render(DesktopEditor, { props: { simFileId: 'multi-song' } });
-			await editorLoaded();
-			await editorLoaded();
-
-			await waitFor(() => {
-				expect(screen.queryByRole('combobox')).not.toBeNull();
-			});
-
-			// Make readFile return error for the difficulty switch
 			mockDesktopHost.readFile.mockResolvedValue({
-				kind: 'error',
-				error: 'denied',
-				content: ''
+				kind: 'text',
+				error: null,
+				content: dtxText
 			});
+			const view = render(DesktopEditor);
+			const selector = await screen.findByRole('combobox');
+			await waitFor(() => expect(selector).toHaveValue('ext.dtx'));
+			return { ...view, selector };
+		};
 
+		it('forwards picker changes to editorSession.switchDifficulty', async () => {
+			const { selector } = await mountTwoLevelFolder();
+
+			await fireEvent.change(selector, { target: { value: 'adv.dtx' } });
+
+			expect(vi.mocked(editorSession.switchDifficulty)).toHaveBeenCalledWith('adv.dtx');
+			await waitFor(() => expect(selector).toHaveValue('adv.dtx'));
+			expect(get(editorSession.state).current).toBe('adv.dtx');
+		});
+
+		it('keeps the picker visible with every level and recovers by reopening the selected level when the first chart fails', async () => {
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'real.dtx' }, { fileName: 'ext.dtx' }, { fileName: 'bas.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockImplementation(async (path: string) =>
+				path.endsWith('real.dtx')
+					? { kind: 'error', error: 'denied', content: '' }
+					: { kind: 'text', error: null, content: dtxText }
+			);
+
+			render(DesktopEditor);
+
+			// The shell owns the folder listing, so a rejected open still leaves
+			// the full picker on screen even though the session stays empty.
+			await waitFor(() =>
+				expect(screen.getByText(/Could not load real\.dtx/)).toBeInTheDocument()
+			);
 			const selector = screen.getByRole('combobox');
+			expect(selector).toBeVisible();
+			expect((selector as HTMLSelectElement).selectedIndex).toBe(-1);
+			expect(get(editorSession.state).levels).toEqual([]);
+			expect(
+				within(selector)
+					.getAllByRole('option')
+					.map((option) => (option as HTMLOptionElement).value)
+			).toEqual(['real.dtx', 'ext.dtx', 'bas.dtx']);
+
+			// A failed manual pick with no committed chart also clears, so the
+			// same file remains retryable after the read is fixed.
+			await fireEvent.change(selector, { target: { value: 'real.dtx' } });
+			expect(vi.mocked(editorSession.open)).toHaveBeenCalledTimes(2);
+			expect(openCharts()[1]).toEqual(
+				expect.objectContaining({ initialLevelId: 'real.dtx' })
+			);
+			const openResult = vi.mocked(editorSession.open).mock.results.at(-1);
+			if (openResult?.type !== 'return') {
+				throw new Error('open did not return a promise');
+			}
+			await expect(openResult.value).rejects.toThrow('Could not read real.dtx');
+			expect((selector as HTMLSelectElement).selectedIndex).toBe(-1);
+
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+			await fireEvent.change(selector, { target: { value: 'real.dtx' } });
+
+			expect(vi.mocked(editorSession.open)).toHaveBeenCalledTimes(3);
+			expect(openCharts()[2]).toEqual(
+				expect.objectContaining({ initialLevelId: 'real.dtx' })
+			);
+			expect(vi.mocked(editorSession.switchDifficulty)).not.toHaveBeenCalled();
+			await waitFor(() => expect(selector).toHaveValue('real.dtx'));
+			expect(get(editorSession.state).current).toBe('real.dtx');
+		});
+
+		it('returns the selector to the current chart when a later switch fails', async () => {
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockImplementation(async (path: string) =>
+				path.endsWith('adv.dtx')
+					? { kind: 'error', error: 'denied', content: '' }
+					: { kind: 'text', error: null, content: dtxText }
+			);
+
+			render(DesktopEditor);
+			const selector = await screen.findByRole('combobox');
+			await waitFor(() => expect(selector).toHaveValue('ext.dtx'));
+			// The selector value alone does not prove the session opened ext;
+			// wait for the session's current chart before switching away.
+			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+
 			await fireEvent.change(selector, { target: { value: 'adv.dtx' } });
 
 			await waitFor(() => {
-				expect(screen.getByText(/denied/)).toBeInTheDocument();
+				expect(screen.getByText(/Could not load adv\.dtx/)).toBeInTheDocument();
 				expect(selector).toHaveValue('ext.dtx');
 			});
+		});
+
+		it('rolls the picker back synchronously when the editor rejects an import', async () => {
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+
+			render(DesktopEditor);
+			const selector = await screen.findByRole('combobox');
+			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+
+			let importCount = 0;
+			const noteImportListener = () => {
+				importCount++;
+				if (importCount === 2) {
+					sessionEventBus.emit(SessionEventType.NOTE_IMPORT_ERROR, 'import failed');
+				}
+			};
+			// The real session rollback listener was registered by connect()
+			// before this bridge, so the mock bus reaches DesktopEditor in the
+			// same listener order production has.
+			const bridgeImportError = () => mockEventBus.emit('note-import-error', 'import failed');
+			sessionEventBus.on(SessionEventType.NOTE_IMPORT, noteImportListener);
+			sessionEventBus.on(SessionEventType.NOTE_IMPORT_ERROR, bridgeImportError);
+			try {
+				sessionEventBus.emit(SessionEventType.EDITOR_LOADED);
+				sessionEventBus.emit(SessionEventType.EDITOR_LOADED);
+				expect(get(editorSession.state).ready).toBe(true);
+
+				await fireEvent.change(selector, { target: { value: 'adv.dtx' } });
+
+				await waitFor(() => expect(importCount).toBe(2));
+				await waitFor(() => expect(selector).toHaveValue('ext.dtx'));
+			} finally {
+				sessionEventBus.off(SessionEventType.NOTE_IMPORT, noteImportListener);
+				sessionEventBus.off(SessionEventType.NOTE_IMPORT_ERROR, bridgeImportError);
+			}
+		});
+
+		it('drops a stale folder load whose listFiles rejects after unmount', async () => {
+			workspaceStore.setPath('/songs');
+			const pendingA = createDeferred<never>();
+			const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+			mockDesktopHost.listFiles.mockReturnValueOnce(pendingA.promise).mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+
+			const first = render(DesktopEditor);
+			await waitFor(() => expect(mockDesktopHost.listFiles).toHaveBeenCalledWith('/songs'));
+			first.unmount();
+
+			const second = render(DesktopEditor);
+			await waitFor(() => expect(editorSession.open).toHaveBeenCalledTimes(1));
+			expect(openCharts()[0].levels.map((level) => level.id)).toEqual(['ext.dtx', 'adv.dtx']);
+			const resetsBeforeStaleSettle = vi.mocked(editorSession.reset).mock.calls.length;
+
+			// A's listFiles rejects only now: its catch must bail on `mounted`
+			// before console.error/chartLoadError — a missing guard would log
+			// 'Error loading chart from path:' for the dead shell. Assert
+			// before mockRestore: restoring first clears the recorded calls
+			// and would make the console.error check vacuous.
+			pendingA.reject(new Error('stale folder failure'));
+			await pendingA.promise.catch(() => {});
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			expect(editorSession.open).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(editorSession.reset).mock.calls.length).toBe(resetsBeforeStaleSettle);
+			expect(screen.queryByText(/Could not load/)).toBeNull();
+			expect(
+				consoleError.mock.calls.filter(
+					([message]) => message === 'Error loading chart from path:'
+				)
+			).toHaveLength(0);
+			consoleError.mockRestore();
+			second.unmount();
+		});
+
+		it('drops a stale folder load whose listFiles resolves after unmount', async () => {
+			workspaceStore.setPath('/songs');
+			const pendingA = createDeferred<{
+				files: Array<{ fileName: string }>;
+				error: null;
+			}>();
+			mockDesktopHost.listFiles.mockReturnValueOnce(pendingA.promise).mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+
+			const first = render(DesktopEditor);
+			await waitFor(() => expect(mockDesktopHost.listFiles).toHaveBeenCalledWith('/songs'));
+			first.unmount();
+
+			const second = render(DesktopEditor);
+			await waitFor(() => expect(editorSession.open).toHaveBeenCalledTimes(1));
+			const resetsBeforeStaleSettle = vi.mocked(editorSession.reset).mock.calls.length;
+
+			// A's listFiles resolves only now: its continuation must bail on
+			// `mounted` before registering the listing, reading SET.def,
+			// building levels or calling open — the dead shell's folder must
+			// not overwrite B's chart.
+			pendingA.resolve({ files: [{ fileName: 'stale.dtx' }], error: null });
+			await pendingA.promise;
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			expect(editorSession.open).toHaveBeenCalledTimes(1);
+			expect(openCharts()[0].levels.map((level) => level.id)).toEqual(['ext.dtx', 'adv.dtx']);
+			expect(vi.mocked(editorSession.reset).mock.calls.length).toBe(resetsBeforeStaleSettle);
+			expect(screen.queryByText(/Could not load/)).toBeNull();
+			second.unmount();
+		});
+
+		it('disconnects the session when unmounted during a difficulty switch', async () => {
+			workspaceStore.setPath('/songs');
+			const pendingAdv = createDeferred<{ kind: 'text'; content: string; error: null }>();
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockImplementation(async (path: string) => {
+				if (path.endsWith('adv.dtx')) return pendingAdv.promise;
+				return { kind: 'text', error: null, content: dtxText };
+			});
+
+			const { unmount } = render(DesktopEditor);
+			const selector = await screen.findByRole('combobox');
+			await waitFor(() => expect(selector).toHaveValue('ext.dtx'));
+			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+
+			await fireEvent.change(selector, { target: { value: 'adv.dtx' } });
+			await waitFor(() =>
+				expect(vi.mocked(editorSession.switchDifficulty)).toHaveBeenCalledWith('adv.dtx')
+			);
+
+			unmount();
+			expect(disconnectMock).toHaveBeenCalled();
+
+			pendingAdv.resolve({ kind: 'text', content: '#BPM:200\n#00013:02', error: null });
+			await pendingAdv.promise;
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			// The stale switch wrote nothing: ext.dtx remains the open chart.
+			expect(get(editorSession.state).current).toBe('ext.dtx');
 		});
 	});
 

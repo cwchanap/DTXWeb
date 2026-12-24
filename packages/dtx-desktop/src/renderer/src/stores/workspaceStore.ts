@@ -91,11 +91,6 @@ export interface WorkspaceState {
 	driveLinkMutationSeq: number;
 }
 
-export type GoogleDriveFields = {
-	googleDriveFileId?: string;
-	downloadUrl?: string;
-};
-
 const initialState: WorkspaceState = {
 	libraryView: { query: '', scrollTop: 0 },
 	selectionRevision: 0,
@@ -404,67 +399,6 @@ function createWorkspaceStore() {
 			linkageCacheService.saveLinkage(folderPath, simFile.id, simFile);
 
 			setLink(folderPath, simFile);
-		},
-		mergeGoogleDriveFields: (
-			folderPath: string,
-			simfileId: string,
-			fields: GoogleDriveFields
-		) => {
-			const driveUpdates: Partial<SimfileModel> = {};
-			if (fields.googleDriveFileId) {
-				driveUpdates.googleDriveFileId = fields.googleDriveFileId;
-			}
-			if (fields.downloadUrl) {
-				driveUpdates.downloadUrl = fields.downloadUrl;
-			}
-			if (Object.keys(driveUpdates).length === 0) return;
-
-			update((state) => {
-				let mergedSimfile: SimfileModel | null = null;
-				const mergeNode = (node: TreeNode): TreeNode => {
-					let mergedNode = node;
-					if (
-						node.path === folderPath &&
-						node.linkedSimFile &&
-						String(node.linkedSimFile.id) === simfileId
-					) {
-						mergedSimfile = { ...node.linkedSimFile, ...driveUpdates };
-						mergedNode = {
-							...node,
-							linkedSimFileId: simfileId,
-							linkedSimFile: mergedSimfile
-						};
-					}
-
-					if (node.children.length > 0) {
-						mergedNode = {
-							...mergedNode,
-							children: node.children.map(mergeNode)
-						};
-					}
-					return mergedNode;
-				};
-
-				const treeStructure = state.treeStructure.map(mergeNode);
-				let selectedSong = state.selectedSong;
-				if (
-					selectedSong?.path === folderPath &&
-					selectedSong.linkedSimFile &&
-					String(selectedSong.linkedSimFile.id) === simfileId
-				) {
-					const selectedSimfile = { ...selectedSong.linkedSimFile, ...driveUpdates };
-					selectedSong = {
-						...selectedSong,
-						linkedSimFileId: simfileId,
-						linkedSimFile: selectedSimfile
-					};
-					mergedSimfile ??= selectedSimfile;
-				}
-
-				if (!mergedSimfile) return state;
-				linkageCacheService.saveLinkage(folderPath, mergedSimfile.id, mergedSimfile);
-				return { ...state, treeStructure, selectedSong };
-			});
 		},
 		unlinkSimFileFromFolder: (folderPath: string, expectedSimfileId?: string) => {
 			// With an expected id, only clear when the node still points at

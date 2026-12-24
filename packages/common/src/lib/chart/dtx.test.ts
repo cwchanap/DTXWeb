@@ -72,53 +72,6 @@ describe('SoundChip', () => {
 			expect(soundChip.file).toBe(file);
 		});
 	});
-
-	describe('fetchRemote', () => {
-		it('should throw error if fileName is empty', async () => {
-			const soundChip = new SoundChip('kick', 1, 100, 0, '');
-
-			await expect(soundChip.fetchRemote('simfile123', 'https://bucket.com')).rejects.toThrow(
-				'Sound chip file name is not set'
-			);
-		});
-
-		it('should throw error when fetch fails', async () => {
-			const mockResponse = {
-				ok: false,
-				status: 404,
-				statusText: 'Not Found',
-				clone() {
-					return this;
-				}
-			};
-			global.fetch = vi.fn().mockResolvedValue(mockResponse);
-
-			const soundChip = new SoundChip('kick', 1, 100, 0, 'kick.wav');
-
-			await expect(soundChip.fetchRemote('simfile123', 'https://bucket.com')).rejects.toThrow(
-				'Failed to fetch sound chip: kick.wav (404: Not Found)'
-			);
-		});
-
-		it('should create file from successful fetch', async () => {
-			const mockBlob = new Blob(['audio content']);
-			const mockResponse = {
-				ok: true,
-				blob: () => Promise.resolve(mockBlob),
-				clone() {
-					return this;
-				}
-			};
-			global.fetch = vi.fn().mockResolvedValue(mockResponse);
-
-			const soundChip = new SoundChip('kick', 1, 100, 0, 'kick.wav');
-			await soundChip.fetchRemote('simfile123', 'https://bucket.com');
-
-			expect(fetch).toHaveBeenCalledWith('https://bucket.com/simfile123/kick.wav', undefined);
-			expect(soundChip.file).toBeInstanceOf(File);
-			expect(soundChip.file?.name).toBe('kick.wav');
-		});
-	});
 });
 
 describe('DTXFile', () => {
@@ -134,6 +87,42 @@ describe('DTXFile', () => {
 			const dtxFile = new DTXFile(file, 'BASIC');
 
 			expect(dtxFile.difficulty).toBe('BASIC');
+		});
+	});
+
+	describe('clone', () => {
+		it('copies chart state without sharing lines or sound chips', async () => {
+			const source = new DTXFile('source text', 'BASIC');
+			await source.parseFromText(
+				['#TITLE: Original', '#ARTIST: Tester', '#BPM: 120', '#WAV01: kick.wav'].join(
+					'\r\n'
+				)
+			);
+			source.parseSoundChips();
+			source.soundChips[0].path = 'song/kick.wav';
+			source.detectedEncoding = 'shift-jis';
+
+			const copy = source.clone();
+
+			expect(copy).not.toBe(source);
+			expect(copy.difficulty).toBe('BASIC');
+			expect(copy.title).toBe('Original');
+			expect(copy.detectedEncoding).toBe('shift-jis');
+			expect(copy.lines).toEqual(source.lines);
+			expect(copy.lines).not.toBe(source.lines);
+			expect(copy.soundChips[0]).toMatchObject({
+				fileName: 'kick.wav',
+				path: 'song/kick.wav'
+			});
+			expect(copy.soundChips[0]).not.toBe(source.soundChips[0]);
+
+			copy.title = 'Draft';
+			copy.lines.push('#WAV02: snare.wav');
+			copy.soundChips[0].path = 'other/kick.wav';
+
+			expect(source.title).toBe('Original');
+			expect(source.lines).not.toContain('#WAV02: snare.wav');
+			expect(source.soundChips[0].path).toBe('song/kick.wav');
 		});
 	});
 
@@ -234,6 +223,21 @@ describe('DTXFile', () => {
 
 			expect(dtxFile.title).toBe('LF Song');
 			expect(dtxFile.bpm).toBe(150);
+		});
+
+		it('parses #COMMENT into comment', async () => {
+			await dtxFile.parseFromText('#COMMENT:hello');
+
+			expect(dtxFile.comment).toBe('hello');
+		});
+
+		it('round-trips #COMMENT through toDtxText and reparse', async () => {
+			await dtxFile.parseFromText('#TITLE: T\r\n#COMMENT:hello');
+
+			const reparsed = new DTXFile(dtxFile.toDtxText());
+			await reparsed.parse();
+
+			expect(reparsed.comment).toBe('hello');
 		});
 
 		it('parses LF and CRLF content identically across all parsed facets', async () => {
@@ -372,6 +376,23 @@ describe('DTXFile', () => {
 			const soundChips = dtxFile.parseSoundChips({ localPaths: true });
 
 			expect(soundChips[0].fileName).toBe(expected);
+		});
+
+		it('reads the sound file after a space that follows the command (#WAV01 kick.wav)', () => {
+			dtxFile.lines = ['#WAV01 kick.wav'];
+
+			const soundChips = dtxFile.parseSoundChips();
+
+			expect(soundChips[0].id).toBe(1);
+			expect(soundChips[0].fileName).toBe('kick.wav');
+		});
+
+		it('ends the sound file name at a semicolon comment (DTXMania reads it so)', () => {
+			dtxFile.lines = ['#WAV01: bd.ogg\t;Bass drum'];
+
+			const soundChips = dtxFile.parseSoundChips();
+
+			expect(soundChips[0].fileName).toBe('bd.ogg');
 		});
 
 		it('tolerates no-space colon form for VOLUME and POSITION', () => {
@@ -1031,6 +1052,23 @@ describe('DTXFile', () => {
 			expect(dtxFile.artist).toBe('Encoded Artist');
 			expect(dtxFile.detectedEncoding).toBe('shift-jis');
 		});
+
+		it('reads the File as UTF-8 text when its type declares charset=utf-8', async () => {
+			const file = new File(['#TITLE:テスト\n#BPM: 120\n'], 'test.dtx', {
+				type: 'text/plain;charset=utf-8'
+			});
+			const dtxFile = new DTXFile(file);
+
+			await dtxFile.parse();
+
+			expect(dtxFile.title).toBe('テスト');
+			expect(dtxFile.detectedEncoding).toBeUndefined();
+			expect(decodeFileWithEncodingDetection).not.toHaveBeenCalled();
+		});
+
+		// The no-charset counterpart runs the real encoding detector and lives
+		// in dtx.encoding.test.ts: this file's window.URL clobber and module-wide
+		// encoding-utils mock make vi.importActual unreliable here.
 
 		it('should call parseWithSpecificEncoding when parsing a File with explicit encoding', async () => {
 			const mockContent = '#TITLE: UTF8 Song\r\n#BPM: 140\r\n';

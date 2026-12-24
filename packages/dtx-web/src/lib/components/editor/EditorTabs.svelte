@@ -9,7 +9,6 @@
 		isEditorReady: boolean;
 		simfileID: string;
 		hasSimfile: boolean;
-		bucketUrl: string;
 		onTabChange: (tabIndex: number) => void;
 		onToggleCollapsed: () => void;
 	}
@@ -21,7 +20,6 @@
 		isEditorReady,
 		simfileID,
 		hasSimfile,
-		bucketUrl,
 		onTabChange,
 		onToggleCollapsed
 	}: Props = $props();
@@ -95,7 +93,7 @@
 					{#if currentTab === 0}
 						<MainTab />
 					{:else if currentTab === 1}
-						<SoundTab {simfileID} {hasSimfile} theme="dark" {bucketUrl} />
+						<SoundTab {simfileID} {hasSimfile} theme="dark" />
 					{:else if currentTab === 2}
 						<PreviewTab {isEditorReady} />
 					{/if}

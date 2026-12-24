@@ -1,77 +1,113 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { Modal } from '@dtx/common/components';
+	import { editorSession } from '@dtx/common';
 	import { workspaceService, type Workspace } from '$lib/services/workspaceService';
-	import { EventBus } from '@dtx/common/game';
-	import { EventType } from '@dtx/common/game';
-	import store from '$lib/store';
 
 	interface Props {
 		show: boolean;
-		onSwitchDTX?: () => Promise<void>;
 	}
 
-	let { show = $bindable(), onSwitchDTX }: Props = $props();
+	let { show = $bindable() }: Props = $props();
 
 	// Internal state management
 	let currentWorkspace = $state<Workspace | null>(workspaceService.getCurrentWorkspace());
+	// Bumped per click so a slow parse from an earlier click cannot open its
+	// chart after a newer click already did; also bumped on close/destroy so
+	// a pending parse can neither commit its audio cache nor open a chart.
+	let switchSeq = 0;
 
-	// Refresh workspace when modal opens
+	// Every close invalidates pending parses synchronously where it can:
+	// the bind:open function binding below intercepts Modal writes,
+	// switchWorkspaceDTX self-closes through here, and the $effect/onDestroy
+	// bumps remain as backstops for parent-driven closes.
+	function closeSwitcher() {
+		switchSeq++;
+		show = false;
+	}
+
+	// Refresh workspace when modal opens; closing invalidates pending parses.
 	$effect(() => {
 		if (show) {
 			currentWorkspace = workspaceService.getCurrentWorkspace();
+		} else {
+			switchSeq++;
 		}
+	});
+
+	onDestroy(() => {
+		switchSeq++;
 	});
 
 	async function switchWorkspaceDTX(dtxPath: string) {
 		if (!currentWorkspace) return;
+		const seq = ++switchSeq;
 
 		try {
-			// Stop any existing preview to ensure clean re-draw when switching DTX files
-			EventBus.emit(EventType.STOP_PREVIEW);
-
-			const result = await workspaceService.parseDTXFile(currentWorkspace, dtxPath);
+			// editorSession.open emits STOP_PREVIEW when the load starts; a
+			// second emit here would be a duplicate.
+			const result = await workspaceService.parseDTXFile(currentWorkspace, dtxPath, {
+				// Deferred publication has no side effects before editorSession
+				// accepts the import. The seq/show checks below decide whether the
+				// parse may reach the session at all; once accepted, its samples must
+				// publish even if this modal has since closed or another parse started.
+				deferPublish: true
+			});
+			if (seq !== switchSeq || !show) return;
 			if (!result) {
 				console.error('Failed to parse DTX file:', dtxPath);
 				return;
 			}
 
 			const { dtxFile, simFile } = result;
-
-			// Parse notes and BPM changes
-			const notes = dtxFile.parseNotes();
-			const bpmNotes = dtxFile.parseBPMChanges();
-			const soundChips = dtxFile.parseSoundChips();
-
-			// Update stores. Clear the remote id before publishing the new chips so
-			// Preview does not resolve them against the previous remote simfile.
-			store.currentDtxFile.set(dtxFile);
-			store.currentSimfile.set(simFile);
-			store.currentSimfileID.set(null); // Local workspace
-			store.currentSoundChip.set(soundChips);
 			const dtxName =
 				currentWorkspace.dtxFiles.find((file) => file.path === dtxPath)?.name ?? dtxPath;
-			store.currentDifficulty.set(dtxName.replace(/\.dtx$/i, ''));
 
-			// Switch workspace current DTX
+			await editorSession.open(
+				{
+					simfile: simFile,
+					levels: [
+						{
+							id: dtxPath,
+							label: dtxName.replace(/\.dtx$/i, ''),
+							fileName: dtxPath,
+							dtx: dtxFile
+						}
+					]
+				},
+				{ waitForImport: true }
+			);
+			// open() resolving means this chart reached the Editor. Publish its
+			// samples and selection even if the modal closed or another parse has
+			// started since then: the session does not cancel an accepted import,
+			// and a newer switch publishes over this one when its own import lands.
+			result.publish?.();
 			workspaceService.switchDTXFile(currentWorkspace, dtxPath);
 
-			// Emit note import event
-			EventBus.emit(EventType.NOTE_IMPORT, notes, bpmNotes);
-
-			// Call parent callback if provided and wait for completion
-			if (onSwitchDTX) {
-				await onSwitchDTX();
-			}
-
-			// Close modal
-			show = false;
+			// Only the newest switch on a still-open modal closes it. An older
+			// accepted import still had to publish above, but must not close the
+			// modal out from under the user's newer selection.
+			if (seq !== switchSeq || !show) return;
+			closeSwitcher();
 		} catch (error) {
 			console.error('Error switching DTX file:', error);
 		}
 	}
 </script>
 
-<Modal bind:open={show} title="Switch DTX File">
+<Modal
+	bind:open={
+		() => show,
+		(v) => {
+			// Modal-originated writes are user closes (Cancel/X/Escape/backdrop/
+			// confirm): invalidate pending parses synchronously — the $effect
+			// bump is batching-deferred and can miss a same-turn close+reopen.
+			if (v === false) closeSwitcher();
+			else show = v;
+		}
+	}
+	title="Switch DTX File"
+>
 	{#if currentWorkspace}
 		<div class="space-y-4">
 			<p class="text-gray-700">Select a DTX file from the current workspace:</p>

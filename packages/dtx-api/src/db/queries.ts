@@ -12,6 +12,7 @@ import {
 	inArray,
 	isNull,
 	max,
+	not,
 	or,
 	sql
 } from 'drizzle-orm';
@@ -21,6 +22,7 @@ import type { GoogleAccountRow } from '../auth/driveToken';
 import {
 	chartScores,
 	driveBackupSettings,
+	drivePublications,
 	dtxFiles,
 	scores,
 	simfileObjects,
@@ -35,7 +37,8 @@ const drizzleSchema = {
 	chartScores,
 	scores,
 	simfileObjects,
-	driveBackupSettings
+	driveBackupSettings,
+	drivePublications
 };
 
 export const createDrizzleDb = (db: D1Database): DrizzleD1Database<typeof drizzleSchema> =>
@@ -115,10 +118,18 @@ const credentialSnapshotCondition = (snapshot: GoogleAccountRow): SQL => {
 const credentialSnapshotExists = (snapshot: GoogleAccountRow): SQL =>
 	sql`EXISTS (SELECT 1 FROM ${authAccount} WHERE ${credentialSnapshotCondition(snapshot)})`;
 
-/** Narrow create payload: Google Drive ownership columns are only writable by
- * updateSimfileDriveFile; the backup source is writable only by the
- * dedicated draft/link operations (Task 2) via the optional field below —
- * the general createSimfile mutation never sets it. */
+/** Statuses that hold a song's publication lock (HPA-1046). */
+const ACTIVE_PUBLICATION_STATUSES = ['PREPARING', 'UPLOADING'] as const;
+
+/** EXISTS predicate: the song has a publication job that still holds the lock. */
+const activePublicationExists = (simfileId: number): SQL =>
+	sql`EXISTS (SELECT 1 FROM ${drivePublications} WHERE ${drivePublications.simfileId} = ${simfileId} AND ${inArray(drivePublications.status, ACTIVE_PUBLICATION_STATUSES)})`;
+
+/** Narrow create payload. The Google Drive ownership columns are never set here: the
+ * archive ID and public link are written only by the publication bind
+ * (bindDrivePublication), and the backup source only by the dedicated draft/link
+ * operations via the optional field below. The general createSimfile mutation
+ * never sets either one. */
 export type SimfileInsert = Omit<
 	typeof simfiles.$inferInsert,
 	| 'id'
@@ -532,9 +543,9 @@ export const updateSimfile = async (
 	if (data.isPublished !== undefined) updates.isPublished = data.isPublished ? 1 : 0;
 	if (data.displayId !== undefined) updates.displayId = data.displayId;
 	// Drive URL invariant: when google_drive_file_id is non-NULL the
-	// download_url is owned by updateSimfileDriveFile (which atomically
-	// updates both fields with optimistic-concurrency guards). A generic
-	// updateSimfile call must not overwrite it — otherwise a cross-device
+	// download_url is owned by the Drive publication bind (bindDrivePublication),
+	// which sets both fields together. A generic updateSimfile call must not
+	// overwrite it — otherwise a cross-device
 	// race where Device A reads the row before Device B binds a Drive file
 	// would let Device A's stale cached URL clobber Device B's binding URL
 	// without touching the file ID. The resolver drops downloadUrl when
@@ -554,100 +565,98 @@ export const updateSimfile = async (
 	// Always update updated_at
 	updates.updatedAt = new Date().toISOString();
 
-	const [result] = await orm.update(simfiles).set(updates).where(eq(simfiles.id, id)).returning();
+	const update = orm.update(simfiles).set(updates).where(eq(simfiles.id, id)).returning();
+	// An explicit hide also clears make_visible in the same batch, so a publication
+	// that is still running cannot reveal the song when it commits (HPA-1046).
+	const [result] =
+		data.isPublished === false
+			? (
+					await orm.batch([
+						update,
+						orm
+							.update(drivePublications)
+							.set({ makeVisible: 0 })
+							.where(eq(drivePublications.simfileId, id))
+					] as const)
+				)[0]
+			: await update;
 
 	if (!result) throw new Error('Simfile not found');
 	return result;
 };
 
-export const updateSimfileDriveFile = async (
-	db: D1Database,
-	id: number,
-	ownerUserId: string,
-	data: {
-		googleDriveFileId: string;
-		downloadUrl: string;
-		expectedPreviousDriveFileId?: string;
-		expectNoExistingDriveFile?: boolean;
-	}
-): Promise<SimfileRow> => {
-	const orm = createDrizzleDb(db);
-	const hasGuard =
-		data.expectNoExistingDriveFile === true || data.expectedPreviousDriveFileId != null;
-	const conditions: SQL[] = [eq(simfiles.id, id), eq(simfiles.userId, ownerUserId)];
-	if (data.expectNoExistingDriveFile === true) {
-		conditions.push(isNull(simfiles.googleDriveFileId));
-	} else if (data.expectedPreviousDriveFileId != null) {
-		conditions.push(eq(simfiles.googleDriveFileId, data.expectedPreviousDriveFileId));
-	}
-	const [result] = await orm
-		.update(simfiles)
-		.set({
-			googleDriveFileId: data.googleDriveFileId,
-			downloadUrl: data.downloadUrl,
-			updatedAt: new Date().toISOString()
-		})
-		.where(and(...conditions))
-		.returning();
-
-	if (result) return result;
-
-	// UPDATE matched no rows. When an optimistic-concurrency guard was
-	// applied, the row may still exist (and be owned by this user) but with
-	// a different google_drive_file_id than expected — a concurrent
-	// replacement won the race. Re-read to distinguish this from a genuine
-	// deletion so callers can re-fetch ownership and retry instead of
-	// treating the simfile as deleted.
-	if (hasGuard) {
-		const [existing] = await orm
-			.select({ id: simfiles.id })
-			.from(simfiles)
-			.where(and(eq(simfiles.id, id), eq(simfiles.userId, ownerUserId)))
-			.limit(1);
-		if (existing) {
-			throw new Error('Drive binding mismatch');
-		}
-	}
-	throw new Error('Simfile not found');
-};
-
+/**
+ * Deletes a simfile and its D1 children in one batch. The active-publication
+ * guard is on EVERY DELETE, so a publication that starts after the caller's
+ * check refuses the whole batch and nothing changes (HPA-1046). Throws
+ * `Simfile publication is active` when refused, `Simfile not found` when the
+ * row is gone. Callers delete R2 objects only after this returns.
+ */
 export const deleteSimfile = async (db: D1Database, id: number): Promise<void> => {
 	// Explicitly delete children first since D1 doesn't guarantee FK cascade PRAGMA applies.
 	// Order matters: scores -> chart_scores (both keyed off dtx_files via subqueries) must
 	// run before dtx_files is deleted, since they resolve simfile -> chart via dtx_files.id.
 	const orm = createDrizzleDb(db);
+	const noActivePublication = not(activePublicationExists(id));
 	const results = await orm.batch([
 		orm.delete(scores).where(
-			inArray(
-				scores.chartScoreId,
-				orm
-					.select({ id: chartScores.id })
-					.from(chartScores)
-					.where(
-						inArray(
-							chartScores.chartId,
-							orm
-								.select({ id: dtxFiles.id })
-								.from(dtxFiles)
-								.where(eq(dtxFiles.simfileId, id))
+			and(
+				inArray(
+					scores.chartScoreId,
+					orm
+						.select({ id: chartScores.id })
+						.from(chartScores)
+						.where(
+							inArray(
+								chartScores.chartId,
+								orm
+									.select({ id: dtxFiles.id })
+									.from(dtxFiles)
+									.where(eq(dtxFiles.simfileId, id))
+							)
 						)
-					)
+				),
+				noActivePublication
 			)
 		),
 		orm
 			.delete(chartScores)
 			.where(
-				inArray(
-					chartScores.chartId,
-					orm.select({ id: dtxFiles.id }).from(dtxFiles).where(eq(dtxFiles.simfileId, id))
+				and(
+					inArray(
+						chartScores.chartId,
+						orm
+							.select({ id: dtxFiles.id })
+							.from(dtxFiles)
+							.where(eq(dtxFiles.simfileId, id))
+					),
+					noActivePublication
 				)
 			),
-		orm.delete(dtxFiles).where(eq(dtxFiles.simfileId, id)),
-		orm.delete(simfileObjects).where(eq(simfileObjects.simfileId, id)),
-		orm.delete(simfiles).where(eq(simfiles.id, id))
+		orm.delete(dtxFiles).where(and(eq(dtxFiles.simfileId, id), noActivePublication)),
+		orm
+			.delete(simfileObjects)
+			.where(and(eq(simfileObjects.simfileId, id), noActivePublication)),
+		orm
+			.delete(drivePublications)
+			.where(
+				and(
+					eq(drivePublications.simfileId, id),
+					not(inArray(drivePublications.status, ACTIVE_PUBLICATION_STATUSES))
+				)
+			),
+		orm.delete(simfiles).where(and(eq(simfiles.id, id), noActivePublication))
 	] as const);
 	const simfileResult = results[results.length - 1];
-	if (simfileResult.meta.changes === 0) throw new Error('Simfile not found');
+	if (simfileResult.meta.changes === 1) return;
+	// Zero rows: either the simfile is gone, or the guard refused the whole batch.
+	const [remaining] = await orm
+		.select({ id: simfiles.id })
+		.from(simfiles)
+		.where(eq(simfiles.id, id))
+		.limit(1);
+	if (!remaining) throw new Error('Simfile not found');
+	throw new Error('Simfile publication is active');
 };
 
 // ---------------------------------------------------------------------------
@@ -677,6 +686,18 @@ const isUniqueViolation = (error: unknown): boolean => {
 	}
 	return false;
 };
+
+/**
+ * SET clause for a settings change. The publish destination survives only
+ * when account and root are unchanged (SQLite evaluates the CASE against
+ * the pre-update row), so a stale destination is never used with a new
+ * source.
+ */
+const settingsChange = (data: { googleAccountRowId: string; backupRootFolderId: string }) => ({
+	googleAccountRowId: data.googleAccountRowId,
+	backupRootFolderId: data.backupRootFolderId,
+	publishFolderId: sql`CASE WHEN ${driveBackupSettings.googleAccountRowId} = ${data.googleAccountRowId} AND ${driveBackupSettings.backupRootFolderId} = ${data.backupRootFolderId} THEN ${driveBackupSettings.publishFolderId} END`
+});
 
 /**
  * Atomic settings write: the account row id and backup root always land
@@ -719,10 +740,7 @@ export const upsertDriveBackupSettings = async (
 			if (existing) {
 				const [updated] = await orm
 					.update(driveBackupSettings)
-					.set({
-						googleAccountRowId: data.googleAccountRowId,
-						backupRootFolderId: data.backupRootFolderId
-					})
+					.set(settingsChange(data))
 					.where(
 						and(
 							eq(driveBackupSettings.userId, data.userId),
@@ -741,10 +759,7 @@ export const upsertDriveBackupSettings = async (
 			const expected = data.expectedSettings;
 			const [updated] = await orm
 				.update(driveBackupSettings)
-				.set({
-					googleAccountRowId: data.googleAccountRowId,
-					backupRootFolderId: data.backupRootFolderId
-				})
+				.set(settingsChange(data))
 				.where(
 					and(
 						eq(driveBackupSettings.userId, data.userId),
@@ -771,7 +786,9 @@ export const upsertDriveBackupSettings = async (
 							),
 							backupRootFolderId: sql`${data.backupRootFolderId}`.as(
 								'backup_root_folder_id'
-							)
+							),
+							// A first save never has a publish destination.
+							publishFolderId: sql`NULL`.as('publish_folder_id')
 						})
 						.from(authAccount)
 						.where(credentialSnapshotCondition(credentials))
@@ -798,14 +815,37 @@ export const upsertDriveBackupSettings = async (
 		})
 		.onConflictDoUpdate({
 			target: driveBackupSettings.userId,
-			set: {
-				googleAccountRowId: sql`excluded.google_account_row_id`,
-				backupRootFolderId: sql`excluded.backup_root_folder_id`
-			}
+			set: settingsChange(data)
 		})
 		.returning();
 	if (!result) throw new Error('Failed to save Drive backup settings');
 	return result;
+};
+
+/**
+ * Saves the publish destination only while the settings still hold the
+ * account and root the folder was checked against, under the same grant.
+ */
+export const setDrivePublishFolderId = async (
+	db: D1Database,
+	publishFolderId: string,
+	guard: DriveBackupSettingsGuard
+): Promise<void> => {
+	const [updated] = await createDrizzleDb(db)
+		.update(driveBackupSettings)
+		.set({ publishFolderId })
+		.where(
+			and(
+				eq(driveBackupSettings.userId, guard.userId),
+				eq(driveBackupSettings.googleAccountRowId, guard.googleAccountRowId),
+				eq(driveBackupSettings.backupRootFolderId, guard.backupRootFolderId),
+				guard.credentialSnapshot
+					? credentialSnapshotExists(guard.credentialSnapshot)
+					: undefined
+			)
+		)
+		.returning();
+	if (!updated) throw new Error('Drive backup configuration changed');
 };
 
 /**
@@ -886,12 +926,16 @@ export const setSimfileDriveSource = async (
 	sourceFolderId: string | null,
 	guard: { expectedSourceFolderId: string | null; settings?: DriveBackupSettingsGuard }
 ): Promise<SimfileRow> => {
+	const changesSource = sourceFolderId !== guard.expectedSourceFolderId;
 	const conditions: SQL[] = [
 		eq(simfiles.id, simfileId),
 		eq(simfiles.userId, userId),
 		// IS (not =) so a null expected source matches only an unlinked row.
 		sql`${simfiles.googleDriveSourceFolderId} IS ${guard.expectedSourceFolderId}`
 	];
+	// A running publication pins the source: relink and unlink are refused in
+	// the same write (HPA-1046). Confirming the current source stays allowed.
+	if (changesSource) conditions.push(sql`NOT ${activePublicationExists(simfileId)}`);
 	if (guard.settings) {
 		const settings = guard.settings;
 		conditions.push(
@@ -913,12 +957,14 @@ export const setSimfileDriveSource = async (
 
 	// Zero rows updated: either the row is gone/not owned, the source moved
 	// under us, or the settings snapshot is stale. Re-read to classify so
-	// callers can return the right CONFLICT instead of a false NOT_FOUND
-	// (mirrors updateSimfileDriveFile's guard handling).
+	// callers can return the right CONFLICT instead of a false NOT_FOUND.
 	const owned = await getOwnedSimfileDriveSource(db, simfileId, userId);
 	if (!owned) throw new Error('Simfile not found');
 	if (owned.googleDriveSourceFolderId !== guard.expectedSourceFolderId) {
 		throw new Error('Drive backup source changed');
+	}
+	if (changesSource && (await hasActiveDrivePublication(db, simfileId))) {
+		throw new Error('Simfile publication is active');
 	}
 	if (guard.settings) {
 		const current = await getDriveBackupSettings(db, userId);
@@ -936,6 +982,448 @@ export const setSimfileDriveSource = async (
 		}
 	}
 	throw new Error('Drive backup source changed');
+};
+
+// ---------------------------------------------------------------------------
+// Drive ZIP publications (HPA-1046)
+// ---------------------------------------------------------------------------
+
+export type DrivePublicationRow = typeof drivePublications.$inferSelect;
+
+/** Bounds for the owner-visible failure paths. */
+export const DRIVE_PUBLICATION_ERROR_PATH_LIMIT = 20;
+export const DRIVE_PUBLICATION_ERROR_PATH_LENGTH = 200;
+
+export type DrivePublicationErrorPaths = { count: number; paths: string[] };
+
+const sanitizeErrorPath = (path: string): string =>
+	Array.from(path.replace(/\p{Cc}/gu, ''))
+		.slice(0, DRIVE_PUBLICATION_ERROR_PATH_LENGTH)
+		.join('');
+
+/**
+ * Bounded JSON for `error_paths`: the total count, then at most 20 paths of
+ * 200 characters without control characters. Null when there are none.
+ */
+export const encodeDrivePublicationErrorPaths = (paths: readonly string[]): string | null => {
+	if (paths.length === 0) return null;
+	const value: DrivePublicationErrorPaths = {
+		count: paths.length,
+		paths: paths.slice(0, DRIVE_PUBLICATION_ERROR_PATH_LIMIT).map(sanitizeErrorPath)
+	};
+	return JSON.stringify(value);
+};
+
+export const decodeDrivePublicationErrorPaths = (raw: string | null): DrivePublicationErrorPaths =>
+	raw ? (JSON.parse(raw) as DrivePublicationErrorPaths) : { count: 0, paths: [] };
+
+export const getDrivePublication = async (
+	db: D1Database,
+	simfileId: number
+): Promise<DrivePublicationRow | null> => {
+	const [row] = await createDrizzleDb(db)
+		.select()
+		.from(drivePublications)
+		.where(eq(drivePublications.simfileId, simfileId))
+		.limit(1);
+	return row ?? null;
+};
+
+/** True while the song's publication job holds its lock. */
+export const hasActiveDrivePublication = async (
+	db: D1Database,
+	simfileId: number
+): Promise<boolean> => {
+	const [row] = await createDrizzleDb(db)
+		.select({ simfileId: drivePublications.simfileId })
+		.from(drivePublications)
+		.where(
+			and(
+				eq(drivePublications.simfileId, simfileId),
+				inArray(drivePublications.status, ACTIVE_PUBLICATION_STATUSES)
+			)
+		)
+		.limit(1);
+	return row !== undefined;
+};
+
+export type DrivePublicationStartInput = {
+	simfileId: number;
+	userId: string;
+	jobId: string;
+	googleAccountRowId: string;
+	backupRootFolderId: string;
+	sourceFolderId: string;
+	destinationFolderId: string;
+	/** Bound archive the owner approved (updated in place), or null when the job makes a new one. */
+	previousDriveFileId: string | null;
+	/**
+	 * The raw `simfiles.download_url` the owner was shown, exactly as stored (not
+	 * normalized or parsed), or null. Compared null-safely with the song's column.
+	 */
+	expectedDownloadUrl: string | null;
+	/**
+	 * Archive the job works on, decided by the caller: the bound archive, a linked file it will
+	 * replace, a reserved unbound ID it may reuse, or null when the job reserves a new ID.
+	 */
+	archiveFileId: string | null;
+	/**
+	 * Archive and destination the caller read from the existing row before deciding
+	 * `archiveFileId`. The conditional upsert writes only while the row still holds them. Null
+	 * means no row was read, so an existing row (a concurrent start) is never overwritten.
+	 */
+	expectedArchive: { archiveFileId: string | null; destinationFolderId: string } | null;
+};
+
+export type DrivePublicationStart =
+	| { kind: 'started'; publication: DrivePublicationRow }
+	| { kind: 'active' }
+	| { kind: 'not-found' }
+	| { kind: 'target-changed' }
+	/** The row's archive or destination moved after the caller read it: read again. */
+	| { kind: 'stale' };
+
+/**
+ * Starts a job in one conditional upsert. It writes only when the song has no
+ * row, or its row is PUBLISHED or FAILED and still holds the archive and
+ * destination the caller read (`expectedArchive`). The song must still have the
+ * approved archive ID, public link and backup source. `archive_file_id` is the
+ * value the caller decided, never a carry-over here, so a linked file that a
+ * failed job recorded cannot be reused by accident. `make_visible` is true when
+ * the song has no bound archive (`previousDriveFileId` null) and no earlier
+ * published_at. A new job keeps the previous published_at.
+ */
+export const startDrivePublication = async (
+	db: D1Database,
+	input: DrivePublicationStartInput
+): Promise<DrivePublicationStart> => {
+	const orm = createDrizzleDb(db);
+	const now = new Date().toISOString();
+	// A song with no bound archive is shown on its first commit. A legacy native upload sets
+	// google_drive_file_id, so it counts as bound and stays hidden.
+	const makeVisible = input.previousDriveFileId === null ? 1 : 0;
+	const [started] = await orm
+		.insert(drivePublications)
+		.select((qb) =>
+			qb
+				.select({
+					simfileId: sql`${simfiles.id}`.as('simfile_id'),
+					jobId: sql`${input.jobId}`.as('job_id'),
+					userId: sql`${input.userId}`.as('user_id'),
+					status: sql`'PREPARING'`.as('status'),
+					googleAccountRowId: sql`${input.googleAccountRowId}`.as(
+						'google_account_row_id'
+					),
+					backupRootFolderId: sql`${input.backupRootFolderId}`.as(
+						'backup_root_folder_id'
+					),
+					sourceFolderId: sql`${input.sourceFolderId}`.as('source_folder_id'),
+					destinationFolderId: sql`${input.destinationFolderId}`.as(
+						'destination_folder_id'
+					),
+					previousDriveFileId: sql`${input.previousDriveFileId}`.as(
+						'previous_drive_file_id'
+					),
+					previousDownloadUrl: sql`${input.expectedDownloadUrl}`.as(
+						'previous_download_url'
+					),
+					archiveFileId: sql`${input.archiveFileId}`.as('archive_file_id'),
+					sourceFingerprint: sql`NULL`.as('source_fingerprint'),
+					pendingMd5: sql`NULL`.as('pending_md5'),
+					archiveMd5: sql`NULL`.as('archive_md5'),
+					makeVisible: sql`${makeVisible}`.as('make_visible'),
+					publishedAt: sql`NULL`.as('published_at'),
+					errorCode: sql`NULL`.as('error_code'),
+					errorPaths: sql`NULL`.as('error_paths'),
+					createdAt: sql`${now}`.as('created_at'),
+					updatedAt: sql`${now}`.as('updated_at')
+				})
+				.from(simfiles)
+				.where(
+					and(
+						eq(simfiles.id, input.simfileId),
+						eq(simfiles.userId, input.userId),
+						eqOrNullColumn(simfiles.googleDriveFileId, input.previousDriveFileId),
+						eqOrNullColumn(simfiles.downloadUrl, input.expectedDownloadUrl),
+						eq(simfiles.googleDriveSourceFolderId, input.sourceFolderId)
+					)
+				)
+		)
+		.onConflictDoUpdate({
+			target: drivePublications.simfileId,
+			set: {
+				jobId: input.jobId,
+				userId: input.userId,
+				status: 'PREPARING',
+				googleAccountRowId: input.googleAccountRowId,
+				backupRootFolderId: input.backupRootFolderId,
+				sourceFolderId: input.sourceFolderId,
+				destinationFolderId: input.destinationFolderId,
+				previousDriveFileId: input.previousDriveFileId,
+				previousDownloadUrl: input.expectedDownloadUrl,
+				archiveFileId: input.archiveFileId,
+				// Reads the row this start replaces: nothing published yet.
+				makeVisible: sql`CASE WHEN ${drivePublications.publishedAt} IS NULL THEN ${makeVisible} ELSE 0 END`,
+				// published_at is kept: it records the last committed publication.
+				errorCode: null,
+				errorPaths: null,
+				updatedAt: now
+			},
+			setWhere: and(
+				inArray(drivePublications.status, ['PUBLISHED', 'FAILED']),
+				input.expectedArchive
+					? and(
+							eqOrNullColumn(
+								drivePublications.archiveFileId,
+								input.expectedArchive.archiveFileId
+							),
+							eq(
+								drivePublications.destinationFolderId,
+								input.expectedArchive.destinationFolderId
+							)
+						)
+					: sql`0 = 1`
+			)
+		})
+		.returning();
+	if (started) return { kind: 'started', publication: started };
+
+	// Nothing written: classify with a re-read (best effort, for the error code).
+	const current = await getDrivePublication(db, input.simfileId);
+	if (current && (ACTIVE_PUBLICATION_STATUSES as readonly string[]).includes(current.status)) {
+		return { kind: 'active' };
+	}
+	const owned = await getOwnedSimfileDriveSource(db, input.simfileId, input.userId);
+	if (!owned) return { kind: 'not-found' };
+	const expected = input.expectedArchive;
+	if (
+		current &&
+		(!expected ||
+			current.archiveFileId !== expected.archiveFileId ||
+			current.destinationFolderId !== expected.destinationFolderId)
+	) {
+		return { kind: 'stale' };
+	}
+	return { kind: 'target-changed' };
+};
+
+/** The owner's song fields a publication decision reads. Null when not owned. */
+export type OwnedSimfilePublishState = {
+	simfileId: number;
+	googleDriveFileId: string | null;
+	downloadUrl: string | null;
+	googleDriveSourceFolderId: string | null;
+	isPublished: number;
+};
+
+export const getOwnedSimfilePublishState = async (
+	db: D1Database,
+	simfileId: number,
+	userId: string
+): Promise<OwnedSimfilePublishState | null> => {
+	const [row] = await createDrizzleDb(db)
+		.select({
+			simfileId: simfiles.id,
+			googleDriveFileId: simfiles.googleDriveFileId,
+			downloadUrl: simfiles.downloadUrl,
+			googleDriveSourceFolderId: simfiles.googleDriveSourceFolderId,
+			isPublished: simfiles.isPublished
+		})
+		.from(simfiles)
+		.where(and(eq(simfiles.id, simfileId), eq(simfiles.userId, userId)))
+		.limit(1);
+	return row ?? null;
+};
+
+export type DrivePublicationProgress = {
+	status?: 'PREPARING' | 'UPLOADING';
+	archiveFileId?: string;
+	sourceFingerprint?: string;
+	/** Digest of the upload attempt starting now. Replaces pending_md5. */
+	pendingMd5?: string;
+	/**
+	 * Digest the archive was verified to hold. It is copied into archive_md5 only
+	 * when it equals pending_md5 or archive_md5. The copy and the replacement of
+	 * pending_md5 happen in one statement, so the old value is never lost.
+	 */
+	verifiedMd5?: string;
+};
+
+/**
+ * Writes progress for the active job only. False means the job no longer holds
+ * the row (lost, failed or replaced), so the caller must stop.
+ */
+export const updateDrivePublicationProgress = async (
+	db: D1Database,
+	simfileId: number,
+	jobId: string,
+	progress: DrivePublicationProgress
+): Promise<boolean> => {
+	const set: SQLiteUpdateSetSource<typeof drivePublications> = {
+		updatedAt: new Date().toISOString()
+	};
+	if (progress.status !== undefined) set.status = progress.status;
+	if (progress.archiveFileId !== undefined) set.archiveFileId = progress.archiveFileId;
+	if (progress.sourceFingerprint !== undefined) {
+		set.sourceFingerprint = progress.sourceFingerprint;
+	}
+	if (progress.verifiedMd5 !== undefined) {
+		const verified = progress.verifiedMd5;
+		set.archiveMd5 = sql`CASE WHEN ${verified} = ${drivePublications.pendingMd5} OR ${verified} = ${drivePublications.archiveMd5} THEN ${verified} ELSE ${drivePublications.archiveMd5} END`;
+	}
+	if (progress.pendingMd5 !== undefined) set.pendingMd5 = progress.pendingMd5;
+	const updated = await createDrizzleDb(db)
+		.update(drivePublications)
+		.set(set)
+		.where(
+			and(
+				eq(drivePublications.simfileId, simfileId),
+				eq(drivePublications.jobId, jobId),
+				inArray(drivePublications.status, ACTIVE_PUBLICATION_STATUSES)
+			)
+		)
+		.returning({ simfileId: drivePublications.simfileId });
+	return updated.length === 1;
+};
+
+/**
+ * Records a failure for the active job only: FAILED, the error code and bounded
+ * paths. False means the job is no longer active, so nothing changed.
+ */
+export const failDrivePublication = async (
+	db: D1Database,
+	simfileId: number,
+	jobId: string,
+	failure: { errorCode: string; errorPaths?: readonly string[] }
+): Promise<boolean> => {
+	const updated = await createDrizzleDb(db)
+		.update(drivePublications)
+		.set({
+			status: 'FAILED',
+			errorCode: failure.errorCode,
+			errorPaths: encodeDrivePublicationErrorPaths(failure.errorPaths ?? []),
+			updatedAt: new Date().toISOString()
+		})
+		.where(
+			and(
+				eq(drivePublications.simfileId, simfileId),
+				eq(drivePublications.jobId, jobId),
+				inArray(drivePublications.status, ACTIVE_PUBLICATION_STATUSES)
+			)
+		)
+		.returning({ simfileId: drivePublications.simfileId });
+	return updated.length === 1;
+};
+
+/**
+ * Marks an active job whose Workflow instance was lost. Only the same job_id is
+ * affected, so a result that has just committed is never overwritten.
+ */
+export const markDrivePublicationJobLost = (
+	db: D1Database,
+	simfileId: number,
+	jobId: string
+): Promise<boolean> => failDrivePublication(db, simfileId, jobId, { errorCode: 'JOB_LOST' });
+
+/** The job identity and the grant it was minted from. */
+export type DrivePublicationJob = {
+	simfileId: number;
+	jobId: string;
+	userId: string;
+	grant: GoogleAccountRow;
+};
+
+/**
+ * Predicate shared by the pre-upload check and the final bind: the same active
+ * job for this owner, the source the song is still linked to, the approved
+ * archive ID and public link (null-safe), the settings row's account, root and
+ * publish destination, and the exact grant the token was minted from.
+ */
+const drivePublicationTargetCondition = (job: DrivePublicationJob): SQL =>
+	and(
+		eq(drivePublications.simfileId, job.simfileId),
+		eq(drivePublications.jobId, job.jobId),
+		eq(drivePublications.userId, job.userId),
+		inArray(drivePublications.status, ACTIVE_PUBLICATION_STATUSES),
+		eq(drivePublications.googleAccountRowId, job.grant.id),
+		sql`EXISTS (SELECT 1 FROM ${simfiles} WHERE ${simfiles.id} = ${drivePublications.simfileId} AND ${simfiles.userId} = ${drivePublications.userId} AND ${simfiles.googleDriveSourceFolderId} IS ${drivePublications.sourceFolderId} AND ${simfiles.googleDriveFileId} IS ${drivePublications.previousDriveFileId} AND ${simfiles.downloadUrl} IS ${drivePublications.previousDownloadUrl})`,
+		sql`EXISTS (SELECT 1 FROM ${driveBackupSettings} WHERE ${driveBackupSettings.userId} = ${drivePublications.userId} AND ${driveBackupSettings.googleAccountRowId} = ${drivePublications.googleAccountRowId} AND ${driveBackupSettings.backupRootFolderId} = ${drivePublications.backupRootFolderId} AND ${driveBackupSettings.publishFolderId} IS ${drivePublications.destinationFolderId})`,
+		credentialSnapshotExists(job.grant)
+	) ?? sql`0 = 1`;
+
+/**
+ * True while the job's snapshot still matches the song, settings and grant.
+ * Used before any upload and, with the archive ID, by the final bind.
+ */
+export const isDrivePublicationTargetCurrent = async (
+	db: D1Database,
+	job: DrivePublicationJob
+): Promise<boolean> => {
+	const [row] = await createDrizzleDb(db)
+		.select({ simfileId: drivePublications.simfileId })
+		.from(drivePublications)
+		.where(drivePublicationTargetCondition(job))
+		.limit(1);
+	return row !== undefined;
+};
+
+export type DrivePublicationBindResult = 'bound' | 'already-bound' | 'refused';
+
+/**
+ * Commits a publication in one D1 batch. The first statement marks the row
+ * PUBLISHED, only if every target condition holds and the archive ID matches.
+ * The second updates the song, and only when the first one just matched: it
+ * requires the published_at this call wrote. Visibility comes from make_visible;
+ * a hidden song stays hidden. A repeated bind of a job that is already PUBLISHED
+ * returns `already-bound` and writes nothing. The timestamp is taken here, not
+ * from the caller, so a repeat can never match a different attempt.
+ */
+export const bindDrivePublication = async (
+	db: D1Database,
+	input: DrivePublicationJob & {
+		archiveFileId: string;
+		downloadUrl: string;
+	}
+): Promise<DrivePublicationBindResult> => {
+	const orm = createDrizzleDb(db);
+	const now = new Date().toISOString();
+	const publishedAt = now;
+	const [published, song] = await orm.batch([
+		orm
+			.update(drivePublications)
+			.set({ status: 'PUBLISHED', publishedAt, updatedAt: now })
+			.where(
+				and(
+					drivePublicationTargetCondition(input),
+					eq(drivePublications.archiveFileId, input.archiveFileId)
+				)
+			)
+			.returning({ simfileId: drivePublications.simfileId }),
+		orm
+			.update(simfiles)
+			.set({
+				googleDriveFileId: input.archiveFileId,
+				downloadUrl: input.downloadUrl,
+				updatedAt: now,
+				isPublished: sql`CASE WHEN EXISTS (SELECT 1 FROM ${drivePublications} WHERE ${drivePublications.simfileId} = ${simfiles.id} AND ${drivePublications.makeVisible} = 1) THEN 1 ELSE ${simfiles.isPublished} END`
+			})
+			.where(
+				and(
+					eq(simfiles.id, input.simfileId),
+					eq(simfiles.userId, input.userId),
+					sql`EXISTS (SELECT 1 FROM ${drivePublications} WHERE ${drivePublications.simfileId} = ${input.simfileId} AND ${drivePublications.jobId} = ${input.jobId} AND ${drivePublications.status} = 'PUBLISHED' AND ${drivePublications.publishedAt} = ${publishedAt})`
+				)
+			)
+			.returning({ id: simfiles.id })
+	] as const);
+	if (published.length === 1) {
+		// The row guard above makes the song guard match in the same batch.
+		if (song.length !== 1) throw new Error('Drive publication bind did not update the song');
+		return 'bound';
+	}
+	const current = await getDrivePublication(db, input.simfileId);
+	if (current?.jobId === input.jobId && current.status === 'PUBLISHED') return 'already-bound';
+	return 'refused';
 };
 
 // ---------------------------------------------------------------------------

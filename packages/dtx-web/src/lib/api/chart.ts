@@ -3,7 +3,6 @@ import {
 	GetSimfileDocument,
 	GetPreviewSimfileDocument,
 	UpdateSimfileDocument,
-	UpdateSimfileDriveFileDocument,
 	DeleteSimfileDocument,
 	SimfileScope,
 	type UpdateSimfileInput,
@@ -136,31 +135,6 @@ export const updateSimfile = async (
 	const client = await getClient(ctx);
 	const result = await client.request(UpdateSimfileDocument, { id, input });
 	return toSimfileModel(result.updateSimfile);
-};
-
-export type DriveFileBinding = {
-	id: number;
-	googleDriveFileId: string | null;
-	downloadUrl: string | null;
-};
-
-export const updateSimfileDriveFile = async (
-	id: string,
-	googleDriveFileId: string,
-	downloadUrl: string,
-	ctx?: ClientCtx
-): Promise<DriveFileBinding> => {
-	const client = await getClient(ctx);
-	const result = await client.request(UpdateSimfileDriveFileDocument, {
-		id,
-		googleDriveFileId,
-		downloadUrl
-	});
-	return {
-		id: parseSimfileId(result.updateSimfileDriveFile.id),
-		googleDriveFileId: result.updateSimfileDriveFile.googleDriveFileId ?? null,
-		downloadUrl: result.updateSimfileDriveFile.downloadUrl ?? null
-	};
 };
 
 export type DeleteResult = {

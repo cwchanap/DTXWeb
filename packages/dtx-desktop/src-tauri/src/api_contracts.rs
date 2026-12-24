@@ -221,12 +221,10 @@ pub struct CreateSimfileRecordInput {
     pub bpm: f64,
     #[ts(type = "number | null")]
     pub display_id: Option<i64>,
-    pub is_published: bool,
     pub publish_date: String,
     pub download_url: String,
     pub video_preview_url: String,
     pub levels: Vec<CreateSimfileLevelInput>,
-    pub song_path: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
@@ -330,28 +328,6 @@ pub struct CreateSimfileRecordResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub error: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub warnings: Option<Vec<String>>,
-}
-
-/// HPA-1191 owner-only Drive backup status, as returned by the
-/// `driveBackupStatus` GraphQL operation. Contains no credentials.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(
-    export,
-    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
-)]
-pub struct DriveBackupStatusInfo {
-    pub status: String,
-    pub has_google_account: bool,
-    pub has_drive_readonly_scope: bool,
-    pub has_refresh_token: bool,
-    pub has_usable_access_token: bool,
-    pub google_account_row_id: Option<String>,
-    pub backup_root_folder_id: Option<String>,
-    pub backup_root_folder_name: Option<String>,
 }
 
 /// One ambiguous Drive folder candidate from backup discovery.
@@ -440,6 +416,64 @@ pub struct CreateLinkedDraftInput {
     pub display_id: Option<i64>,
     pub folder_id: String,
     pub levels: Vec<CreateSimfileLevelInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub publish_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub download_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub video_preview_url: Option<String>,
+}
+
+/// Archive choice for `publishSimfile`, sent as the GraphQL enum name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[ts(
+    export,
+    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
+)]
+pub enum DrivePublishArchive {
+    CreateNew,
+    ReplaceLinked,
+}
+
+/// Owner-only publication state of one song. Status and error codes are the
+/// server's enum names, passed through as strings like the other Drive backup
+/// envelopes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(
+    export,
+    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
+)]
+pub struct SimfilePublicationInfo {
+    pub status: Option<String>,
+    pub error_code: Option<String>,
+    pub error_paths: Vec<String>,
+    pub error_path_count: u32,
+    pub published_at: Option<String>,
+    pub archive_file_id: Option<String>,
+    pub can_publish: bool,
+    pub is_republish: bool,
+}
+
+/// Envelope for `publish_simfile` and `simfile_publication`. Failures carry
+/// the GraphQL `extensions.code` (for example `TARGET_CHANGED`) in `code`.
+/// `data` is null on failure, and `simfile_publication` answers null when the
+/// song has no publication yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(
+    export,
+    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
+)]
+pub struct SimfilePublicationResult {
+    pub success: bool,
+    pub data: Option<SimfilePublicationInfo>,
+    pub error: Option<String>,
+    pub code: Option<String>,
 }
 
 /// Envelope for `create_linked_draft`, mirroring `CreateSimfileRecordResult`

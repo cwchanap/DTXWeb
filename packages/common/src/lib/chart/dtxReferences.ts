@@ -1,0 +1,106 @@
+/**
+ * Pure DTX header helpers shared by the browser chart model (`DTXFile`) and
+ * the dtx-api song manifest. This module has no imports, so the Worker bundle
+ * can use it without pulling in the chart classes or UI code.
+ */
+
+/**
+ * One header line split the way DTXMania reads it: `#`, a command that ends at
+ * the first `:` or whitespace, then a value. A `;` starts a comment, so the
+ * value stops there and is trimmed. A line without a leading `#` has an empty
+ * command.
+ */
+export const parseDtxDirective = (line: string): { command: string; value: string } => {
+	const match = /^\s*#([^\s:;]*)(?:\s*:|\s)?/.exec(line);
+	if (!match) return { command: '', value: '' };
+	const rest = line.slice(match[0].length);
+	const commentStart = rest.indexOf(';');
+	const value = (commentStart === -1 ? rest : rest.slice(0, commentStart)).trim();
+	return { command: match[1], value };
+};
+
+/** Value of the first `#PATH_WAV` directive, trimmed, or undefined when absent. */
+export const parseDtxPathWav = (lines: readonly string[]): string | undefined => {
+	// The command must match exactly, so #PATH_WAV_EXTRA or #PATH_WAV2 cannot
+	// shadow the real line.
+	const pathWavLine = lines.find(
+		(line) => parseDtxDirective(line).command.toUpperCase() === 'PATH_WAV'
+	);
+	return pathWavLine === undefined ? undefined : parseDtxDirective(pathWavLine).value;
+};
+
+/**
+ * The `#PATH_WAV` directory when it stays inside the song folder, with `/`
+ * separators and no `.` or empty segments. Absolute paths and `..` that
+ * escape the folder return undefined, so WAV names resolve next to the chart.
+ */
+export const containedPathWavDirectory = (pathWav: string | undefined): string | undefined => {
+	if (!pathWav) return undefined;
+	const normalized = pathWav.replaceAll('\\', '/');
+	if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) return undefined;
+	const segments: string[] = [];
+	for (const segment of normalized.split('/')) {
+		if (!segment || segment === '.') continue;
+		if (segment === '..') {
+			if (segments.length === 0) return undefined;
+			segments.pop();
+			continue;
+		}
+		segments.push(segment);
+	}
+	return segments.length > 0 ? segments.join('/') : undefined;
+};
+
+const WAV_COMMAND = /^WAV(?:[0-9A-Z]{2})?$/;
+const IMAGE_OR_VIDEO_COMMAND = /^(?:BMP|AVI|VIDEO)(?:[0-9A-Z]{2})?$/;
+/** BMPTEX with its two-character ID: a BGA texture image. */
+const TEXTURE_IMAGE_COMMAND = /^BMPTEX[0-9A-Z]{2}$/;
+/** RESULTIMAGE or RESULTMOVIE, with an optional rank suffix from `_SS` to `_E`. */
+const RESULT_FILE_COMMAND = /^RESULT(?:IMAGE|MOVIE)(?:_(?:SS|S|A|B|C|D|E))?$/;
+const HEADER_FILE_COMMANDS = new Set([
+	'PREVIEW',
+	'PREIMAGE',
+	'PREMOVIE',
+	'BACKGROUND',
+	'BACKGROUND_GR',
+	'WALL',
+	'STAGEFILE'
+]);
+/** Leading `./` or `.\` segments, which name the same folder and add nothing to a directory. */
+const LEADING_CURRENT_DIRECTORY = /^(?:\.[/\\])+/;
+/** A value that starts at a root (`/x`, `\x`, `C:\x`) rather than inside the chart's folder. */
+const ROOTED_PATH = /^(?:[/\\]|[a-zA-Z]:)/;
+
+/**
+ * Every value in a chart that names a file next to it: WAV samples (with a
+ * contained `#PATH_WAV` applied), BMP and BMPTEXxx images, AVI/VIDEO clips,
+ * PREMOVIE, the preview, jacket, background (BACKGROUND and BACKGROUND_GR),
+ * wall and stage headers, and RESULTIMAGE/RESULTMOVIE with an optional rank
+ * suffix. Values are returned as written, relative to the chart's folder. A WAV
+ * value under `#PATH_WAV` loses its leading `./` segments before the directory
+ * is joined; a rooted WAV value is returned as written. Empty values are
+ * skipped, and the command match is case-insensitive and exact.
+ */
+export const parseDtxFileReferences = (lines: readonly string[]): string[] => {
+	const wavDirectory = containedPathWavDirectory(parseDtxPathWav(lines));
+	const references: string[] = [];
+	for (const line of lines) {
+		const { command, value } = parseDtxDirective(line);
+		if (!value) continue;
+		const name = command.toUpperCase();
+		if (WAV_COMMAND.test(name)) {
+			const relative = value.replace(LEADING_CURRENT_DIRECTORY, '');
+			references.push(
+				wavDirectory && !ROOTED_PATH.test(relative) ? `${wavDirectory}/${relative}` : value
+			);
+		} else if (
+			IMAGE_OR_VIDEO_COMMAND.test(name) ||
+			TEXTURE_IMAGE_COMMAND.test(name) ||
+			RESULT_FILE_COMMAND.test(name) ||
+			HEADER_FILE_COMMANDS.has(name)
+		) {
+			references.push(value);
+		}
+	}
+	return references;
+};

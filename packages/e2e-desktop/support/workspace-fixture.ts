@@ -9,7 +9,6 @@ export type WorkspaceFixture = {
 	workspaceRoot: string;
 	outsideRoot: string;
 	songFolder: string;
-	exportRoot: string;
 	escapeLinkPath: string | null;
 	escapeLinkUnavailableReason?: string;
 };
@@ -39,11 +38,7 @@ const encodeUtf16Le = (value: string): Uint8Array => {
 	return bytes;
 };
 
-export const createWorkspaceFixture = ({
-	parentPath
-}: {
-	parentPath: string;
-}): WorkspaceFixture => {
+const createWorkspaceFixture = ({ parentPath }: { parentPath: string }): WorkspaceFixture => {
 	mkdirSync(parentPath, { recursive: true });
 	const fixtureParent = canonicalExpectedPath(parentPath);
 	const workspaceRoot = join(fixtureParent, 'workspace');
@@ -53,11 +48,9 @@ export const createWorkspaceFixture = ({
 	const canonicalWorkspaceRoot = canonicalExpectedPath(workspaceRoot);
 	const canonicalOutsideRoot = canonicalExpectedPath(outsideRoot);
 	const songFolder = join(canonicalWorkspaceRoot, fixtureFolderName);
-	const exportRoot = join(canonicalWorkspaceRoot, 'exports');
 	const escapeLinkPath = join(canonicalWorkspaceRoot, fixtureEscapeLinkName);
 	let resolvedEscapeLinkPath: string | null = escapeLinkPath;
 	let escapeLinkUnavailableReason: string | undefined;
-	mkdirSync(exportRoot, { recursive: true });
 
 	mkdirSync(songFolder);
 	writeFileSync(
@@ -71,6 +64,21 @@ export const createWorkspaceFixture = ({
 		[`#TITLE:${fixtureSongTitle}`, '#ARTIST:Integration Test', '#BPM:120', '#DLEVEL:50'].join(
 			'\n'
 		)
+	);
+	// #TITLE/#ARTIST/#BPM match basic.dtx so the Rust scan's first-file-wins
+	// metadata does not depend on directory read order. The #COMMENT bytes are
+	// Shift-JIS for テスト, proving the native-text → provider → DTXFile path.
+	writeFileSync(
+		join(songFolder, 'ext.dtx'),
+		Buffer.concat([
+			Buffer.from(
+				'#TITLE:' +
+					fixtureSongTitle +
+					'\n#ARTIST:Integration Test\n#BPM:120\n#DLEVEL:70\n#COMMENT:'
+			),
+			Buffer.from([0x83, 0x65, 0x83, 0x58, 0x83, 0x67]),
+			Buffer.from('\n')
+		])
 	);
 	writeFileSync(join(songFolder, 'preview.wav'), new Uint8Array([0, 1, 2, 127, 255]));
 
@@ -94,7 +102,6 @@ export const createWorkspaceFixture = ({
 		workspaceRoot: canonicalWorkspaceRoot,
 		outsideRoot: canonicalOutsideRoot,
 		songFolder,
-		exportRoot,
 		escapeLinkPath: resolvedEscapeLinkPath,
 		escapeLinkUnavailableReason
 	};
@@ -127,7 +134,6 @@ export const getPreseededWorkspaceFixture = (): WorkspaceFixture => {
 		workspaceRoot: canonicalWorkspaceRoot,
 		outsideRoot: canonicalOutsideRoot,
 		songFolder: join(canonicalWorkspaceRoot, fixtureFolderName),
-		exportRoot: join(canonicalWorkspaceRoot, 'exports'),
 		escapeLinkPath,
 		escapeLinkUnavailableReason
 	};

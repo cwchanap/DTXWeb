@@ -79,7 +79,11 @@ vi.mock('../db/queries', async () => {
 		}
 	};
 });
-import { DRIVE_READONLY_SCOPE, selectOwnedGoogleAccount } from '../auth/driveToken';
+import {
+	DRIVE_FILE_SCOPE,
+	DRIVE_READONLY_SCOPE,
+	selectOwnedGoogleAccount
+} from '../auth/driveToken';
 import type { Ctx } from '../context';
 import type { Env } from '../env';
 
@@ -103,6 +107,8 @@ type DriveEntry = {
 	mimeType: string;
 	trashed: boolean;
 	parents: string[];
+	isAppAuthorized?: boolean;
+	capabilities?: { canAddChildren: boolean };
 };
 
 let mf: Miniflare;
@@ -111,7 +117,11 @@ let env: Env;
 let encryptedAccess = '';
 let encryptedRefresh = '';
 let driveEntries = new Map<string, DriveEntry>();
+/** Folder ids readable by anyone with the link. */
+let publicIds = new Set<string>();
 let driveFetchHook: ((url: string) => Promise<void>) | null = null;
+/** Scope list the token endpoint returns on refresh; null omits the field. */
+let refreshGrantedScope: string | null = null;
 let linkedSongId = 0;
 let unlinkedSongId = 0;
 let movedSongId = 0;
@@ -124,7 +134,11 @@ const FOLDER = 'application/vnd.google-apps.folder';
 const driveFetch = async (input: string): Promise<Response> => {
 	const url = String(input);
 	if (url.startsWith('https://oauth2.googleapis.com/token')) {
-		return Response.json({ access_token: 'refreshed-dummy-access', expires_in: 3600 });
+		return Response.json({
+			access_token: 'refreshed-dummy-access',
+			expires_in: 3600,
+			...(refreshGrantedScope ? { scope: refreshGrantedScope } : {})
+		});
 	}
 	if (driveFetchHook) await driveFetchHook(url);
 	const parsed = new URL(url);
@@ -132,6 +146,15 @@ const driveFetch = async (input: string): Promise<Response> => {
 	// /drive/v3/files[/<id>]
 	if (parts[0] !== 'drive' || parts[2] !== 'files') {
 		return new Response('{}', { status: 404 });
+	}
+	if (parts[4] === 'permissions') {
+		const shared = publicIds.has(decodeURIComponent(parts[3]));
+		return Response.json({
+			permissions: [
+				{ type: 'user', role: 'owner' },
+				...(shared ? [{ type: 'anyone', role: 'reader' }] : [])
+			]
+		});
 	}
 	if (parts[3]) {
 		const entry = driveEntries.get(decodeURIComponent(parts[3]));
@@ -319,6 +342,8 @@ const insertSimfile = async (
 
 const seedAll = async (): Promise<void> => {
 	driveFetchHook = null;
+	refreshGrantedScope = null;
+	publicIds = new Set();
 	chartInsertHook.hook = null;
 	ownerLookupHook.failNext = false;
 	await db.batch([
@@ -555,7 +580,8 @@ describe('setDriveBackupRoot', () => {
 		await expect(getDriveBackupSettings(db, OWNER_ID)).resolves.toEqual({
 			userId: OWNER_ID,
 			googleAccountRowId: OWNER_ROW,
-			backupRootFolderId: 'root-1'
+			backupRootFolderId: 'root-1',
+			publishFolderId: null
 		});
 
 		const status = await runQuery(ctxFor(OWNER_ID), {
@@ -1787,5 +1813,596 @@ describe('account-switch root save', () => {
 			googleAccountRowId: OWNER_ROW,
 			backupRootFolderId: 'root-2'
 		});
+	});
+});
+
+// --- Archive publishing setup (HPA-1046) ---
+
+const PUBLISH_ID = 'publisher-1';
+const PUBLISH_ROW = 'google-row-publisher';
+const BOTH_SCOPES = `openid ${DRIVE_READONLY_SCOPE} ${DRIVE_FILE_SCOPE}`;
+const PUBLISH_FIELDS =
+	'status hasDriveReadonlyScope hasDriveFileScope publishFolderId publishFolderName publishStatus backupRootFolderId googleAccountRowId';
+
+/** Folder picked through Picker: app-authorized, writable and public. */
+const addPickedFolder = (
+	id: string,
+	parents: string[] = [],
+	extra: Partial<DriveEntry> = {}
+): void => {
+	driveEntries.set(id, {
+		id,
+		name: `Folder ${id}`,
+		mimeType: FOLDER,
+		trashed: false,
+		parents,
+		isAppAuthorized: true,
+		capabilities: { canAddChildren: true },
+		...extra
+	});
+	publicIds.add(id);
+};
+
+const publishStatus = async (ctx: Ctx) => {
+	const result = await runQuery(ctx, {
+		query: `{ driveBackupStatus { ${PUBLISH_FIELDS} } }`
+	});
+	expect(result.errors).toBeUndefined();
+	return result.data?.driveBackupStatus as Record<string, unknown>;
+};
+
+const setPublishFolder = (ctx: Ctx, folderId: string, accountId = PUBLISH_ROW) =>
+	runQuery(ctx, {
+		query: `mutation { setDrivePublishFolder(accountId: "${accountId}", folderId: "${folderId}") { ${PUBLISH_FIELDS} } }`
+	});
+
+const savedPublishFolder = async (): Promise<string | null | undefined> =>
+	(await getDriveBackupSettings(db, PUBLISH_ID))?.publishFolderId;
+
+/** An owner with both scopes, a saved root (root-1) and a picked folder. */
+const seedPublisher = async (scope = BOTH_SCOPES): Promise<void> => {
+	await insertUser(PUBLISH_ID, 'publisher@example.com');
+	await insertGoogleAccount(PUBLISH_ROW, PUBLISH_ID, scope);
+	const saved = await setRoot(ctxFor(PUBLISH_ID), 'root-1', PUBLISH_ROW);
+	expect(saved.errors).toBeUndefined();
+	addPickedFolder('share-1');
+};
+
+/**
+ * Expires the publisher's access token so the next Drive call refreshes it,
+ * and makes Google's refresh grant only drive.readonly.
+ */
+const narrowGrantOnRefresh = async (): Promise<void> => {
+	await db
+		.prepare('UPDATE account SET access_token_expires_at = ? WHERE id = ?')
+		.bind(Date.now() - 60_000, PUBLISH_ROW)
+		.run();
+	refreshGrantedScope = DRIVE_READONLY_SCOPE;
+};
+
+describe('archive publishing status', () => {
+	it('asks for Drive backup setup before anything else', async () => {
+		await insertUser(PUBLISH_ID, 'publisher@example.com');
+		await insertGoogleAccount(PUBLISH_ROW, PUBLISH_ID, BOTH_SCOPES);
+		await expect(publishStatus(ctxFor(PUBLISH_ID))).resolves.toMatchObject({
+			status: 'ROOT_REQUIRED',
+			hasDriveFileScope: true,
+			publishFolderId: null,
+			publishStatus: 'SETUP_REQUIRED'
+		});
+		await expect(publishStatus(ctxFor(PLAIN_ID))).resolves.toMatchObject({
+			hasDriveFileScope: false,
+			publishStatus: 'SETUP_REQUIRED'
+		});
+	});
+
+	it('asks for Drive backup setup, not reconnect, for an identity-only Google account', async () => {
+		await expect(publishStatus(ctxFor(NOSCOPE_ID))).resolves.toMatchObject({
+			status: 'RECONNECT_REQUIRED',
+			hasDriveFileScope: false,
+			publishStatus: 'SETUP_REQUIRED'
+		});
+	});
+
+	it('reports a missing drive.file as needed permission and keeps backup READY', async () => {
+		await seedPublisher(`openid ${DRIVE_READONLY_SCOPE}`);
+		await expect(publishStatus(ctxFor(PUBLISH_ID))).resolves.toMatchObject({
+			status: 'READY',
+			hasDriveFileScope: false,
+			publishStatus: 'PERMISSION_REQUIRED'
+		});
+	});
+
+	it('asks for a folder, then reports the saved one until it stops qualifying', async () => {
+		await seedPublisher();
+		await expect(publishStatus(ctxFor(PUBLISH_ID))).resolves.toMatchObject({
+			status: 'READY',
+			publishFolderId: null,
+			publishFolderName: null,
+			publishStatus: 'FOLDER_REQUIRED'
+		});
+
+		const saved = await setPublishFolder(ctxFor(PUBLISH_ID), 'share-1');
+		expect(saved.errors).toBeUndefined();
+		expect(saved.data?.setDrivePublishFolder).toMatchObject({
+			status: 'READY',
+			publishFolderId: 'share-1',
+			publishFolderName: 'Folder share-1',
+			publishStatus: 'READY'
+		});
+
+		publicIds.delete('share-1');
+		await expect(publishStatus(ctxFor(PUBLISH_ID))).resolves.toMatchObject({
+			publishFolderId: 'share-1',
+			publishFolderName: 'Folder share-1',
+			publishStatus: 'FOLDER_INVALID'
+		});
+	});
+
+	it('keeps the destination and scope visible while reconnect is needed', async () => {
+		await seedPublisher();
+		await setPublishFolder(ctxFor(PUBLISH_ID), 'share-1');
+		await db
+			.prepare('UPDATE account SET refresh_token = NULL WHERE id = ?')
+			.bind(PUBLISH_ROW)
+			.run();
+		await expect(publishStatus(ctxFor(PUBLISH_ID))).resolves.toMatchObject({
+			status: 'RECONNECT_REQUIRED',
+			hasDriveFileScope: true,
+			publishFolderId: 'share-1',
+			publishStatus: 'RECONNECT_REQUIRED'
+		});
+	});
+
+	it('keeps the saved destination in a failed root save result', async () => {
+		await seedPublisher();
+		await setPublishFolder(ctxFor(PUBLISH_ID), 'share-1');
+		await db
+			.prepare('UPDATE account SET refresh_token = NULL WHERE id = ?')
+			.bind(PUBLISH_ROW)
+			.run();
+
+		const result = await runQuery(ctxFor(PUBLISH_ID), {
+			query: `mutation { setDriveBackupRoot(accountId: "${PUBLISH_ROW}", folderIdOrUrl: "root-2") { ${PUBLISH_FIELDS} } }`
+		});
+
+		expect(result.data?.setDriveBackupRoot).toMatchObject({
+			status: 'RECONNECT_REQUIRED',
+			hasDriveFileScope: true,
+			publishFolderId: 'share-1'
+		});
+		await expect(savedPublishFolder()).resolves.toBe('share-1');
+	});
+
+	it('keeps backup READY but needs permission once a refresh narrows the grant', async () => {
+		await seedPublisher();
+		await narrowGrantOnRefresh();
+
+		await expect(publishStatus(ctxFor(PUBLISH_ID))).resolves.toMatchObject({
+			status: 'READY',
+			hasDriveFileScope: false,
+			publishStatus: 'PERMISSION_REQUIRED'
+		});
+		const row = await selectOwnedGoogleAccount(env, PUBLISH_ID, PUBLISH_ROW);
+		expect(row?.scope).not.toContain(DRIVE_FILE_SCOPE);
+	});
+
+	it('reports the narrowed grant on the pre-root request that refreshes it', async () => {
+		await seedPublisher();
+		await db.prepare('DELETE FROM drive_backup_settings').run();
+		await narrowGrantOnRefresh();
+
+		await expect(publishStatus(ctxFor(PUBLISH_ID))).resolves.toMatchObject({
+			status: 'ROOT_REQUIRED',
+			hasDriveFileScope: false
+		});
+	});
+
+	it('reports both scopes as lost on the status request that drops them', async () => {
+		await seedPublisher();
+		await narrowGrantOnRefresh();
+		refreshGrantedScope = 'openid';
+
+		await expect(publishStatus(ctxFor(PUBLISH_ID))).resolves.toMatchObject({
+			status: 'RECONNECT_REQUIRED',
+			hasDriveReadonlyScope: false,
+			hasDriveFileScope: false
+		});
+	});
+
+	it('reports both scopes as lost on the root save that drops them', async () => {
+		await seedPublisher();
+		await narrowGrantOnRefresh();
+		refreshGrantedScope = 'openid';
+
+		const result = await runQuery(ctxFor(PUBLISH_ID), {
+			query: `mutation { setDriveBackupRoot(accountId: "${PUBLISH_ROW}", folderIdOrUrl: "root-2") { ${PUBLISH_FIELDS} } }`
+		});
+
+		expect(result.data?.setDriveBackupRoot).toMatchObject({
+			status: 'RECONNECT_REQUIRED',
+			hasDriveReadonlyScope: false,
+			hasDriveFileScope: false
+		});
+	});
+
+	it('still asks to reconnect after a failed root save when no destination is saved', async () => {
+		await seedPublisher();
+		await db
+			.prepare('UPDATE account SET refresh_token = NULL WHERE id = ?')
+			.bind(PUBLISH_ROW)
+			.run();
+
+		const result = await runQuery(ctxFor(PUBLISH_ID), {
+			query: `mutation { setDriveBackupRoot(accountId: "${PUBLISH_ROW}", folderIdOrUrl: "root-2") { ${PUBLISH_FIELDS} } }`
+		});
+
+		expect(result.data?.setDriveBackupRoot).toMatchObject({
+			status: 'RECONNECT_REQUIRED',
+			publishStatus: 'RECONNECT_REQUIRED',
+			publishFolderId: null
+		});
+	});
+});
+
+describe('setDrivePublishFolder', () => {
+	it.each([
+		['the backup root itself', 'root-1'],
+		['an ancestor of the backup root', 'above-root'],
+		['a descendant of the backup root', 'artist-1'],
+		['a private folder', 'private-1'],
+		['a trashed folder', 'binned-1'],
+		['a folder the app is not authorized for', 'unpicked-1'],
+		['a folder it cannot add to', 'locked-1']
+	])('rejects %s and saves nothing', async (_label, folderId) => {
+		await seedPublisher();
+		// Make every candidate otherwise acceptable, so only the named
+		// property can reject it.
+		addPickedFolder('above-root');
+		addPickedFolder('root-1', ['above-root']);
+		addPickedFolder('artist-1', ['root-1']);
+		addPickedFolder('private-1');
+		publicIds.delete('private-1');
+		addPickedFolder('binned-1', [], { trashed: true });
+		addPickedFolder('unpicked-1', [], { isAppAuthorized: false });
+		addPickedFolder('locked-1', [], { capabilities: { canAddChildren: false } });
+
+		const result = await setPublishFolder(ctxFor(PUBLISH_ID), folderId);
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+		await expect(savedPublishFolder()).resolves.toBeNull();
+	});
+
+	it('saves nothing when a refresh narrows the grant to read-only', async () => {
+		await seedPublisher();
+		await narrowGrantOnRefresh();
+
+		const result = await setPublishFolder(ctxFor(PUBLISH_ID), 'share-1');
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('RECONNECT_REQUIRED');
+		await expect(savedPublishFolder()).resolves.toBeNull();
+	});
+
+	it('rejects a folder id that is not a Drive id', async () => {
+		await seedPublisher();
+		const result = await setPublishFolder(ctxFor(PUBLISH_ID), 'not a folder');
+		expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+	});
+
+	it("rejects another user's account and writes nothing", async () => {
+		await seedPublisher();
+		const result = await setPublishFolder(ctxFor(PUBLISH_ID), 'share-1', OWNER_ROW);
+		expect(result.errors?.[0]?.extensions?.code).toBe('SETUP_REQUIRED');
+		await expect(savedPublishFolder()).resolves.toBeNull();
+		await expect(getDriveBackupSettings(db, OWNER_ID)).resolves.toBeNull();
+	});
+
+	it('requires the account that Drive backup is configured with', async () => {
+		await seedPublisher();
+		await insertGoogleAccount('google-row-publisher-2', PUBLISH_ID, BOTH_SCOPES);
+		const result = await setPublishFolder(
+			ctxFor(PUBLISH_ID),
+			'share-1',
+			'google-row-publisher-2'
+		);
+		expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+		await expect(savedPublishFolder()).resolves.toBeNull();
+	});
+
+	it('requires a configured backup root and the publishing scope', async () => {
+		await insertUser(PUBLISH_ID, 'publisher@example.com');
+		await insertGoogleAccount(PUBLISH_ROW, PUBLISH_ID, BOTH_SCOPES);
+		addPickedFolder('share-1');
+		const noRoot = await setPublishFolder(ctxFor(PUBLISH_ID), 'share-1');
+		expect(noRoot.errors?.[0]?.extensions?.code).toBe('SETUP_REQUIRED');
+
+		await setRoot(ctxFor(PUBLISH_ID), 'root-1', PUBLISH_ROW);
+		await db
+			.prepare('UPDATE account SET scope = ? WHERE id = ?')
+			.bind(`openid ${DRIVE_READONLY_SCOPE}`, PUBLISH_ROW)
+			.run();
+		const noScope = await setPublishFolder(ctxFor(PUBLISH_ID), 'share-1');
+		expect(noScope.errors?.[0]?.extensions?.code).toBe('RECONNECT_REQUIRED');
+		await expect(savedPublishFolder()).resolves.toBeNull();
+	});
+
+	it('conflicts when the backup root changes while the folder is checked', async () => {
+		await seedPublisher();
+		driveFetchHook = async (url) => {
+			if (!url.includes('/permissions')) return;
+			driveFetchHook = null;
+			await db
+				.prepare(
+					'UPDATE drive_backup_settings SET backup_root_folder_id = ? WHERE user_id = ?'
+				)
+				.bind('root-2', PUBLISH_ID)
+				.run();
+		};
+		const result = await setPublishFolder(ctxFor(PUBLISH_ID), 'share-1');
+		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		await expect(savedPublishFolder()).resolves.toBeNull();
+	});
+
+	it('is closed to anonymous callers', async () => {
+		const result = await setPublishFolder(ctxFor(null), 'share-1');
+		expect(result.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
+	});
+});
+
+describe('publish destination lifetime', () => {
+	beforeEach(async () => {
+		await seedPublisher();
+		await setPublishFolder(ctxFor(PUBLISH_ID), 'share-1');
+		await expect(savedPublishFolder()).resolves.toBe('share-1');
+	});
+
+	it('survives saving the same root again', async () => {
+		const result = await setRoot(ctxFor(PUBLISH_ID), 'root-1', PUBLISH_ROW);
+		expect(result.errors).toBeUndefined();
+		await expect(savedPublishFolder()).resolves.toBe('share-1');
+	});
+
+	it('is cleared when the backup root changes', async () => {
+		const result = await setRoot(ctxFor(PUBLISH_ID), 'root-2', PUBLISH_ROW);
+		expect(result.errors).toBeUndefined();
+		await expect(savedPublishFolder()).resolves.toBeNull();
+	});
+
+	it('is cleared when the backup account changes', async () => {
+		await insertGoogleAccount('google-row-publisher-2', PUBLISH_ID, BOTH_SCOPES);
+		const result = await setRoot(ctxFor(PUBLISH_ID), 'root-1', 'google-row-publisher-2');
+		expect(result.errors).toBeUndefined();
+		await expect(savedPublishFolder()).resolves.toBeNull();
+	});
+
+	it('follows the same rule on the upsert without a credential snapshot', async () => {
+		const upsert = (backupRootFolderId: string) =>
+			upsertDriveBackupSettings(db, {
+				userId: PUBLISH_ID,
+				googleAccountRowId: PUBLISH_ROW,
+				backupRootFolderId
+			});
+		await expect(upsert('root-1')).resolves.toMatchObject({ publishFolderId: 'share-1' });
+		await expect(upsert('root-2')).resolves.toMatchObject({ publishFolderId: null });
+	});
+});
+
+describe('createLinkedDraft publish fields', () => {
+	const BUCKET = 'https://chart.example.com';
+	const createWithFields = (ctx: Ctx, variables: Record<string, unknown>) =>
+		runQuery(ctx, {
+			query: `mutation($bpm: Float!, $folderId: String!, $publishDate: String, $downloadUrl: String, $videoPreviewUrl: String) {
+				createLinkedDraft(bpm: $bpm, folderId: $folderId, publishDate: $publishDate, downloadUrl: $downloadUrl, videoPreviewUrl: $videoPreviewUrl) {
+					id isPublished downloadUrl videoPreviewUrl publishDate
+				}
+			}`,
+			variables: { bpm: 140, folderId: 'song-2', ...variables }
+		});
+	const bucketCtx = (): Ctx => ({
+		...ctxFor(OWNER_ID),
+		env: { ...env, PUBLIC_SIMFILE_BUCKET_URL: BUCKET }
+	});
+
+	beforeEach(async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+	});
+
+	it('stores the optional publish date, download link and video preview on an unpublished draft', async () => {
+		const result = await createWithFields(ctxFor(OWNER_ID), {
+			publishDate: '2026-01-15T00:00:00.000Z',
+			downloadUrl: 'https://www.dropbox.com/s/abc/song.zip',
+			videoPreviewUrl: 'https://www.youtube.com/watch?v=abc'
+		});
+		expect(result.errors).toBeUndefined();
+		expect(result.data?.createLinkedDraft).toMatchObject({
+			isPublished: false,
+			downloadUrl: 'https://www.dropbox.com/s/abc/song.zip',
+			videoPreviewUrl: 'https://www.youtube.com/watch?v=abc',
+			publishDate: '2026-01-15T00:00:00.000Z'
+		});
+		const row = await simfileDbRow(
+			Number((result.data?.createLinkedDraft as { id: string }).id)
+		);
+		expect(row).toMatchObject({
+			is_published: 0,
+			download_url: 'https://www.dropbox.com/s/abc/song.zip',
+			video_preview_url: 'https://www.youtube.com/watch?v=abc',
+			publish_date: '2026-01-15T00:00:00.000Z'
+		});
+	});
+
+	it('refuses a publish date that does not parse before any Drive read, and creates nothing', async () => {
+		let driveRequests = 0;
+		driveFetchHook = async () => {
+			driveRequests += 1;
+		};
+		const before = await simfileCount();
+		const result = await createWithFields(ctxFor(OWNER_ID), { publishDate: 'not a date' });
+		expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+		expect(result.errors?.[0]?.message).toBe('Invalid publishDate');
+		expect(driveRequests).toBe(0);
+		await expect(simfileCount()).resolves.toBe(before);
+	});
+
+	it.each(['javascript:alert(1)', `${BUCKET}/12/bass.ogg`])(
+		'refuses the download link %s the way updateSimfile does, and creates nothing',
+		async (downloadUrl) => {
+			const before = await simfileCount();
+			const result = await createWithFields(bucketCtx(), { downloadUrl });
+			expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
+			expect(result.errors?.[0]?.message).toBe('Invalid downloadUrl');
+			await expect(simfileCount()).resolves.toBe(before);
+		}
+	);
+});
+
+describe('createDrivePickerToken', () => {
+	const pickerToken = (ctx: Ctx, accountId = PUBLISH_ROW) =>
+		runQuery(ctx, {
+			query: `mutation { createDrivePickerToken(accountId: "${accountId}") }`
+		});
+	const ctxWithHeaders = (headers: Record<string, string>): Ctx => ({
+		...ctxFor(PUBLISH_ID),
+		request: new Request('http://test/graphql', { headers })
+	});
+
+	it('returns the access token of an owned account that holds both scopes', async () => {
+		await seedPublisher();
+		const result = await pickerToken(ctxWithHeaders({ cookie: 'session=1' }));
+		expect(result.errors).toBeUndefined();
+		expect(result.data?.createDrivePickerToken).toBe(DUMMY_ACCESS);
+	});
+
+	it.each(['Bearer desktop-session-token', 'Basic abc'])(
+		'rejects a request with an Authorization header (%s)',
+		async (authorization) => {
+			await seedPublisher();
+			const result = await pickerToken(
+				ctxWithHeaders({ authorization, cookie: 'session=1' })
+			);
+			expect(result.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
+			expect(JSON.stringify(result)).not.toContain(DUMMY_ACCESS);
+		}
+	);
+
+	it('refuses the token when a refresh narrows the grant to read-only', async () => {
+		await seedPublisher();
+		await narrowGrantOnRefresh();
+
+		const result = await pickerToken(ctxWithHeaders({ cookie: 'session=1' }));
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('RECONNECT_REQUIRED');
+		expect(result.data?.createDrivePickerToken ?? null).toBeNull();
+		expect(JSON.stringify(result)).not.toContain('refreshed-dummy-access');
+	});
+
+	it("rejects another user's account", async () => {
+		await seedPublisher();
+		const result = await pickerToken(ctxFor(PUBLISH_ID), OWNER_ROW);
+		expect(result.errors?.[0]?.extensions?.code).toBe('SETUP_REQUIRED');
+		expect(JSON.stringify(result)).not.toContain(DUMMY_ACCESS);
+	});
+
+	it('requires both scopes on the account', async () => {
+		await seedPublisher(`openid ${DRIVE_READONLY_SCOPE}`);
+		const result = await pickerToken(ctxFor(PUBLISH_ID));
+		expect(result.errors?.[0]?.extensions?.code).toBe('RECONNECT_REQUIRED');
+		expect(JSON.stringify(result)).not.toContain(DUMMY_ACCESS);
+	});
+
+	it('is closed to anonymous callers', async () => {
+		const result = await pickerToken(ctxFor(null));
+		expect(result.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
+	});
+});
+
+describe('relink and unlink while a Drive publication is running', () => {
+	const holdPublication = async (simfileId: number): Promise<void> => {
+		await db
+			.prepare(
+				`INSERT INTO drive_publications (simfile_id, job_id, user_id, status, google_account_row_id,
+				   backup_root_folder_id, source_folder_id, destination_folder_id, make_visible, updated_at)
+				 VALUES (?, 'job-held', ?, 'UPLOADING', ?, 'root-1', 'song-1', 'share-1', 0, '2026-06-01T00:00:00.000Z')`
+			)
+			.bind(simfileId, OWNER_ID, OWNER_ROW)
+			.run();
+	};
+
+	it('refuses unlink with CONFLICT and leaves the source linked', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		await holdPublication(linkedSongId);
+
+		const result = await unlinkFolder(ctxFor(OWNER_ID), linkedSongId);
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect((await simfileDbRow(linkedSongId)).google_drive_source_folder_id).toBe('song-1');
+	});
+
+	it('refuses a replacing relink with CONFLICT and keeps the current source', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		await holdPublication(linkedSongId);
+
+		const result = await linkFolder(ctxFor(OWNER_ID), linkedSongId, 'dup-nfd', true);
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect((await simfileDbRow(linkedSongId)).google_drive_source_folder_id).toBe('song-1');
+	});
+
+	it('marks a lost job first, so unlink proceeds once its Workflow has errored', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		await holdPublication(linkedSongId);
+		const liveEnv = env;
+		env = {
+			...liveEnv,
+			PUBLISH_DRIVE_ZIP_WORKFLOW: {
+				get: async () => ({ status: async () => ({ status: 'errored' }) })
+			} as unknown as Env['PUBLISH_DRIVE_ZIP_WORKFLOW']
+		};
+		try {
+			const result = await unlinkFolder(ctxFor(OWNER_ID), linkedSongId);
+
+			expect(result.errors).toBeUndefined();
+			expect((await simfileDbRow(linkedSongId)).google_drive_source_folder_id).toBeNull();
+			expect(
+				await db
+					.prepare(
+						'SELECT status, error_code FROM drive_publications WHERE simfile_id = ?'
+					)
+					.bind(linkedSongId)
+					.first()
+			).toEqual({ status: 'FAILED', error_code: 'JOB_LOST' });
+		} finally {
+			env = liveEnv;
+		}
+	});
+
+	it('a non-owner gets FORBIDDEN and the running publication is never reconciled', async () => {
+		await setRoot(ctxFor(OWNER_ID), 'root-1');
+		await holdPublication(linkedSongId);
+		const liveEnv = env;
+		const workflowGet = vi.fn(async () => ({ status: async () => ({ status: 'errored' }) }));
+		env = {
+			...liveEnv,
+			PUBLISH_DRIVE_ZIP_WORKFLOW: {
+				get: workflowGet
+			} as unknown as Env['PUBLISH_DRIVE_ZIP_WORKFLOW']
+		};
+		try {
+			const unlinked = await unlinkFolder(ctxFor(OTHER_ID), linkedSongId);
+			const replaced = await linkFolder(ctxFor(OTHER_ID), linkedSongId, 'dup-nfd', true);
+
+			expect(unlinked.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
+			expect(replaced.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
+			expect(workflowGet).not.toHaveBeenCalled();
+			expect(
+				await db
+					.prepare('SELECT status FROM drive_publications WHERE simfile_id = ?')
+					.bind(linkedSongId)
+					.first()
+			).toEqual({ status: 'UPLOADING' });
+			expect((await simfileDbRow(linkedSongId)).google_drive_source_folder_id).toBe('song-1');
+		} finally {
+			env = liveEnv;
+		}
 	});
 });

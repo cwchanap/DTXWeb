@@ -1,15 +1,8 @@
 <script lang="ts">
-	import { type Scene } from 'phaser';
 	import Main, { type TPhaserRef } from '@dtx/common/game';
 	import { Editor } from '@dtx/common/game';
-	import { Preview } from '@dtx/common/game';
 	import { onMount, onDestroy } from 'svelte';
-	import {
-		DTXFile,
-		SimFile,
-		decodeFileWithEncodingDetection,
-		LaneMeasureNote
-	} from '@dtx/common';
+	import { DTXFile, SimFile, decodeFileWithEncodingDetection, editorSession } from '@dtx/common';
 	import { get } from 'svelte/store';
 	import { EventType } from '@dtx/common/game';
 	import { PUBLIC_SIMFILE_BUCKET_URL } from '$env/static/public';
@@ -30,7 +23,6 @@
 	import { SoundLibrary } from '$lib/services/soundLibrary';
 	import toastStore from '$lib/toaster';
 	import { workspaceService, type Workspace } from '$lib/services/workspaceService';
-	import * as FileManager from '@dtx/common/services/fileManager';
 	// Use the data prop directly since SvelteKit handles the typing
 	interface SimFileMetadata {
 		title: string;
@@ -57,9 +49,16 @@
 	let currentTab: number = $state(0);
 	let isPreviewing = $state(false);
 	let isTabsCollapsed = $state(false);
-	let isEditorReady = $state(false);
 	let hasSimfile = $state(false);
+	// A remote chart is the only one whose SimFile carries SET.def levels;
+	// workspace SimFiles and file imports have none, matching the old
+	// getAvailableLevels() empty-modal behavior.
+	let isRemoteChart = $state(false);
+	// Route value: preload + redirect only. Children get the committed id —
+	// session.currentSimfileID — so a superseded remote route cannot leave
+	// them pointing at a chart the session no longer has open.
 	let simfileID = $state('');
+	let committedSimfileID = $state('');
 	let showDifficultyModal = $state(false);
 	let showTips = $state(false);
 	let showSoundLibraryModal = $state(false);
@@ -75,15 +74,30 @@
 	let importErrorMessage = $state('');
 	let currentWorkspace = $state<Workspace | null>(null);
 	let availableWorkspaces = $state<Workspace[]>([]);
-
-	// Event emitted from the PhaserGame component
-	const currentActiveScene = (scene: Scene) => {
-		// Check if the Editor scene is loaded when it becomes active
-		if (scene.scene.key === Editor.key) {
-			(scene as Editor).getIsLoaded();
-		}
-		return scene;
-	};
+	let destroyed = false;
+	let disconnect: (() => void) | undefined;
+	// Bumped by every chart intent — remote preload, file import, new-file
+	// reset, or a foreign session write such as the workspace switcher's
+	// open — so a late async continuation cannot open or reset a chart the
+	// user already replaced; onDestroy bumps it too.
+	let chartSeq = 0;
+	// Session writes this page initiates (open/switchDifficulty) publish
+	// loading:true synchronously; selfSessionWrite marks them so the state
+	// subscription below only counts foreign writes as newer chart intents.
+	let selfSessionWrite = false;
+	let unsubscribeSession: (() => void) | undefined;
+	const storeUnsubscribes: (() => void)[] = [];
+	// Top-level alias: $-subscription needs a plain identifier, not editorSession.state.
+	const sessionState = editorSession.state;
+	const availableLevels = $derived(
+		isRemoteChart
+			? $sessionState.levels.map((l) => ({
+					level: Number(l.id),
+					label: l.label,
+					isActive: l.id === $sessionState.current
+				}))
+			: []
+	);
 
 	function exportFile() {
 		const dtxFile = get(store.currentDtxFile);
@@ -150,42 +164,6 @@
 		}
 	}
 
-	// DTX switching is now handled by DTXSwitcherModal component
-	async function switchWorkspaceDTX(): Promise<void> {
-		// This will be called by DTXSwitcherModal after successful switch
-		// We need to handle the phaser-specific cleanup here
-		if (phaserRef.scene && phaserRef.scene.scene.key === Editor.key) {
-			return new Promise<void>((resolve) => {
-				const editorScene = phaserRef.scene as Editor;
-
-				// Set up a one-time listener for scene readiness
-				const handleSceneReadyForCleanup = () => {
-					if (
-						editorScene.scene.isActive(Preview.key) ||
-						editorScene.scene.isPaused(Preview.key)
-					) {
-						editorScene.scene.stop(Preview.key);
-					}
-					// Force editor to be dirty so Preview rebuilds completely
-					editorScene.setDirty(true);
-
-					// Clean up the listener
-					EventBus.off(EventType.SCENE_READY, handleSceneReadyForCleanup);
-					resolve();
-				};
-
-				// Listen for scene readiness
-				EventBus.once(EventType.SCENE_READY, handleSceneReadyForCleanup);
-
-				// Fallback timeout in case the event doesn't fire
-				setTimeout(() => {
-					EventBus.off(EventType.SCENE_READY, handleSceneReadyForCleanup);
-					resolve();
-				}, 1000);
-			});
-		}
-	}
-
 	function showWorkspaceManager() {
 		showWorkspaceSwitchModal = true;
 	}
@@ -218,6 +196,7 @@
 		const file = target.files?.[0];
 		if (!file) return;
 
+		const seq = ++chartSeq;
 		try {
 			// DTX file validation callback
 			const validateDtxContent = (content: string): boolean => {
@@ -238,28 +217,24 @@
 				['utf-8', 'shift-jis', 'utf-16le', 'utf-16be'], // Try UTF-8 first for exported files
 				'utf-8' // UTF-8 fallback for safety
 			);
+			if (destroyed || seq !== chartSeq) return;
 			const fileContent = result.content;
 
 			const dtxFile = new DTXFile();
 			// Store the detected encoding for proper export
 			dtxFile.detectedEncoding = result.encoding;
 			await dtxFile.parseFromText(fileContent);
+			if (destroyed || seq !== chartSeq) return;
 
-			// Parse notes and BPM changes from the imported DTX file
-			const notes = dtxFile.parseNotes();
-			const bpmNotes = dtxFile.parseBPMChanges();
-			const soundChips = dtxFile.parseSoundChips();
-
-			// Update stores with imported data
-			store.currentDtxFile.set(dtxFile);
-			store.currentSoundChip.set(soundChips);
-			store.currentSimfile.set(null); // Clear simfile as we're working with imported file
-			store.currentSimfileID.set(null);
-			store.currentDifficulty.set('Imported');
-
-			// Emit note import event directly - no need to wait
-			EventBus.emit(EventType.NOTE_IMPORT, notes, bpmNotes);
+			await sessionWrite(() =>
+				editorSession.open({
+					levels: [
+						{ id: file.name, label: 'Imported', fileName: file.name, dtx: dtxFile }
+					]
+				})
+			);
 		} catch (error) {
+			if (destroyed || seq !== chartSeq) return;
 			console.error('Error importing DTX file:', error);
 			importErrorMessage = 'Failed to import DTX file. Please check the file format.';
 			showImportErrorModal = true;
@@ -268,6 +243,23 @@
 
 	function getEditorScene(): Editor | null {
 		return (phaserRef.game?.scene.getScene(Editor.key) ?? null) as Editor | null;
+	}
+
+	// Runs a session mutation with selfSessionWrite held only for the
+	// synchronous call: open/switchDifficulty publish loading:true in their
+	// synchronous prefix, which the state subscription must not mistake for
+	// a foreign chart intent. The flag clears before awaiting so a foreign
+	// open publishing during the await still bumps chartSeq — e.g. it can
+	// then suppress this write's own failure handling in the caller.
+	async function sessionWrite<T>(write: () => Promise<T>): Promise<T> {
+		selfSessionWrite = true;
+		let result: Promise<T>;
+		try {
+			result = write();
+		} finally {
+			selfSessionWrite = false;
+		}
+		return await result;
 	}
 
 	function newFile() {
@@ -280,28 +272,9 @@
 	}
 
 	function createNewFile(redirectOnRemote = true) {
-		// Create new DTX file
-		const newDtxFile = new DTXFile();
-
-		// Create properly structured empty data
-		const emptyNotes: LaneMeasureNote[] = []; // Empty array, not object
-		const emptyBpmNotes: Record<string, number> = {};
-
-		// Clear stores and set new DTX file
-		store.currentDtxFile.set(newDtxFile);
-		store.currentSimfile.set(null);
-		store.currentSimfileID.set(null);
-		store.currentDifficulty.set('New Chart');
-		store.currentSoundChip.set([]);
-
-		// Get the editor scene and clear its state
-		const editorScene = getEditorScene();
-		if (editorScene) {
-			editorScene.setDirty(false);
-			// Clear the editor notes and reset the scene with proper empty data
-			// Pass default measureCount (10) so new charts don't inherit stale measure counts
-			EventBus.emit(EventType.NOTE_IMPORT, emptyNotes, emptyBpmNotes, 10);
-		}
+		// Invalidate any pending preload or import before resetting.
+		chartSeq++;
+		editorSession.reset(new DTXFile(), 'New Chart');
 
 		// If we're currently in a remote chart, redirect to local workspace after cleanup
 		if (redirectOnRemote && simfileID) {
@@ -309,106 +282,63 @@
 		}
 	}
 
-	async function switchToLevel(level: number) {
-		const simfile = get(store.currentSimfile);
-		if (!simfile || !simfile.levels[level]) {
-			console.error(`Level ${level} not found in simfile`);
-			return;
-		}
-
-		const dtxFile = simfile.levels[level].file;
-
-		// Parse notes and BPM changes for the selected difficulty
-		const notes = dtxFile.parseNotes();
-		const bpmNotes = dtxFile.parseBPMChanges();
-		const soundChips = dtxFile.parseSoundChips();
-
-		// Update stores
-		store.currentDtxFile.set(dtxFile);
-		store.currentSoundChip.set(soundChips);
-
-		// Set the current difficulty
-		const levelData = simfile.levels[level];
-		if (levelData) {
-			store.currentDifficulty.set(levelData.label);
-		}
-
-		// Fetch remote files for sound chips
-		await Promise.all(
-			soundChips.map(async (soundChip) => {
-				if (soundChip.fileName) {
-					try {
-						await soundChip.fetchRemote(simfileID, PUBLIC_SIMFILE_BUCKET_URL);
-
-						// Store file in FileManager to avoid Svelte store serialization issues
-						if (soundChip.file) {
-							const fileKey = FileManager.generateKey(simfileID, soundChip.fileName);
-							FileManager.setFile(fileKey, soundChip.file);
-
-							// Clear file from chip to avoid store issues
-							soundChip.file = undefined;
-						}
-					} catch (error) {
-						console.error(
-							'Failed to fetch remote file (switchToLevel):',
-							soundChip.fileName,
-							error
-						);
-					}
-				}
-			})
-		);
-
-		// Update store with fetched sound chips
-		store.currentSoundChip.set(soundChips);
-
-		// Emit note import event to update the editor
-		EventBus.emit(EventType.NOTE_IMPORT, notes, bpmNotes);
-
-		// Close modal
-		showDifficultyModal = false;
-	}
-
-	function getAvailableLevels() {
-		const simfile = get(store.currentSimfile);
-		if (!simfile) return [];
-
-		return Object.entries(simfile.levels)
-			.filter(([, level]) => level !== undefined)
-			.map(([levelNum, level]) => ({
-				level: parseInt(levelNum),
-				label: level!.label,
-				isActive: get(store.currentDtxFile) === level!.file
-			}));
-	}
-
-	// Set up event listeners for editor readiness (for preview button state)
-	const handleSceneReady = () => {
-		isEditorReady = true;
-	};
-	const handleEditorLoaded = () => {
-		isEditorReady = true;
-	};
-	const handleNoteImport = () => {
-		isEditorReady = false;
-	};
 	const handleValidationError = (message: string) => {
 		toastStore.error({ title: message });
 	};
 
-	onMount(async () => {
-		store.isPreviewing.subscribe((value) => {
-			isPreviewing = value;
-		});
-		store.currentSimfile.subscribe((value) => {
-			hasSimfile = !!value;
-		});
-		simfileID = data.simfileID || '';
-		store.currentSimfileID.set(simfileID || null);
+	// The directory part of a remote level's canonical object key inside the
+	// simfile, e.g. '42/song/a.dtx' → 'song'; undefined at the simfile root.
+	// Browser URL resolution applies dot segments in the fetched chart key, so
+	// the sample directory must follow the canonical key rather than the
+	// authored candidate string. Empty segments stay significant here: R2 keys
+	// can contain them, and collapsing them would point samples at a different
+	// directory.
+	function remoteSampleDir(simfileId: string, objectKey: string | undefined): string | undefined {
+		if (!objectKey) return undefined;
+		const canonicalSegments: string[] = [];
+		for (const segment of objectKey.split('/')) {
+			if (segment === '.') continue;
+			if (segment === '..') {
+				canonicalSegments.pop();
+				continue;
+			}
+			canonicalSegments.push(segment);
+		}
+		if (canonicalSegments[0] !== simfileId) return undefined;
+		const directorySegments = canonicalSegments.slice(1, -1);
+		return directorySegments.length > 0 ? directorySegments.join('/') : undefined;
+	}
 
-		EventBus.on(EventType.SCENE_READY, handleSceneReady);
-		EventBus.on(EventType.EDITOR_LOADED, handleEditorLoaded);
-		EventBus.on(EventType.NOTE_IMPORT, handleNoteImport);
+	onMount(async () => {
+		// Connect before any await so an unmount during the first load still
+		// bumps the session's sequence and drops the late open().
+		disconnect = editorSession.connect();
+		// A session write this page did not start — the workspace switcher's
+		// open — is a newer chart intent too: bump chartSeq so a pending
+		// preload or import cannot overwrite it. This page's own writes are
+		// flagged through sessionWrite and skipped here.
+		unsubscribeSession = sessionState.subscribe((s) => {
+			if (s.loading && !selfSessionWrite) {
+				chartSeq++;
+			}
+		});
+
+		storeUnsubscribes.push(
+			store.isPreviewing.subscribe((value) => {
+				isPreviewing = value;
+			}),
+			store.currentSimfile.subscribe((value) => {
+				hasSimfile = !!value;
+				isRemoteChart = !!value && Object.keys(value.levels ?? {}).length > 0;
+			}),
+			// Children key off the committed chart, not the route: a remote
+			// preload superseded by an import leaves the route id stale.
+			store.currentSimfileID.subscribe((value) => {
+				committedSimfileID = value ?? '';
+			})
+		);
+		simfileID = data.simfileID || '';
+
 		EventBus.on(EventType.VALIDATION_ERROR, handleValidationError);
 
 		// Load current workspace and available workspaces
@@ -419,7 +349,21 @@
 			// Try to restore workspace from localStorage or URL
 
 			if (currentWorkspace && currentWorkspace.currentDTX) {
-				// Restore workspace state
+				// Disconnect retains the session chart, so a chart left open by
+				// a previous mount is still here — whatever its provenance.
+				// The fresh Editor instance re-applies the committed chart's
+				// notes via editorSession's EDITOR_LOADED path, so scene,
+				// stores and measure count all land on committed content.
+				// But a fresh browser session has committed nothing: without
+				// a commit, remount rehydration skips (sessionChart stays
+				// null) while draft edits still accumulate in the stores —
+				// a later remount would draw a blank scene over notes export
+				// can still see. Commit the blank now so the same
+				// committed-state semantics apply uniformly; stores are
+				// pristine at this point, so nothing is lost.
+				if (!editorSession.hasCommittedChart()) {
+					createNewFile();
+				}
 				// Note: Detailed DTX switching is now handled by DTXSwitcherModal
 				// For initialization, we'll keep a simplified version
 				return;
@@ -429,6 +373,7 @@
 			return;
 		}
 
+		const seq = ++chartSeq;
 		try {
 			// In production, we should always have server-side metadata
 			// In development, fall back to client-side fetching if needed
@@ -440,96 +385,53 @@
 					)
 				: await SimFile.parseFromRemoteURL(simfileID, PUBLIC_SIMFILE_BUCKET_URL);
 
+			if (destroyed || seq !== chartSeq) return;
+
 			if (!data.metadata) {
 				console.warn(
 					'Using client-side SET.def fetching in development - this should not happen in production'
 				);
 			}
 
-			// Get the highest level DTX file from the simfile
-			const highestDtx = simfile.getHighestLevel();
-
-			// Parse notes and BPM changes
-			const notes = highestDtx.parseNotes();
-			const bpmNotes = highestDtx.parseBPMChanges();
-			const soundChips = highestDtx.parseSoundChips();
-
-			// Set the current DTX file and simfile in the store
-			store.currentDtxFile.set(highestDtx);
-			store.currentSimfile.set(simfile);
-			store.currentSoundChip.set(soundChips);
-
-			// Find and set the current difficulty
-			const currentLevel = Object.entries(simfile.levels).find(
-				([, level]) => level?.file === highestDtx
-			);
-			if (currentLevel && currentLevel[1]) {
-				store.currentDifficulty.set(currentLevel[1].label);
-			}
-
-			// Fetch remote files for sound chips
-			await Promise.all(
-				soundChips.map(async (soundChip) => {
-					if (soundChip.fileName) {
-						try {
-							await soundChip.fetchRemote(simfileID, PUBLIC_SIMFILE_BUCKET_URL);
-
-							// Store file in FileManager to avoid Svelte store serialization issues
-							if (soundChip.file) {
-								const fileKey = FileManager.generateKey(
-									simfileID,
-									soundChip.fileName
-								);
-								FileManager.setFile(fileKey, soundChip.file);
-
-								// Clear file from chip to avoid store issues
-								soundChip.file = undefined;
-							}
-						} catch (error) {
-							console.error(
-								'Failed to fetch remote file:',
-								soundChip.fileName,
-								error
-							);
+			// Highest numeric slot first; slot strings key the levels so two
+			// SET.def references to the same file stay distinct.
+			const levels = Object.entries(simfile.levels)
+				.flatMap(([slot, level]) => {
+					if (level === undefined) return [];
+					const dtx = level.file;
+					return [
+						{
+							id: String(slot),
+							label: level.label,
+							fileName: dtx.getFileName() ?? String(slot),
+							dtx,
+							sampleDir: remoteSampleDir(simfileID, level.objectKey)
 						}
-					}
+					];
+				})
+				.sort((a, b) => Number(b.id) - Number(a.id));
+
+			await sessionWrite(() =>
+				editorSession.open({
+					simfileId: simfileID,
+					simfile,
+					levels
 				})
 			);
-
-			// Update store with fetched sound chips
-			store.currentSoundChip.set(soundChips);
-
-			// Emit note import event
-			EventBus.emit(EventType.NOTE_IMPORT, notes, bpmNotes);
 		} catch (error) {
+			if (destroyed || seq !== chartSeq) return;
 			console.error('Error loading simfile:', error);
 			toastStore.error({ title: 'Failed to load chart', duration: 3000 });
-
-			// Clear all editor stores so stale data from a previous chart
-			// (e.g. client-side navigation /editor/:id1 → /editor/:id2)
-			// doesn't leak into the replacement chart.
-			store.currentDtxFile.set(null);
-			store.currentSimfile.set(null);
-			store.currentSoundChip.set([]);
-			store.currentDifficulty.set(null);
-
-			// Clear the editor scene so it doesn't render stale notes.
-			// Pass explicit baseline measureCount (10) so the scene fully resets
-			// instead of preserving a stale measureCount from a previous chart.
-			const editorScene = getEditorScene();
-			if (editorScene) {
-				editorScene.setDirty(false);
-				EventBus.emit(EventType.NOTE_IMPORT, [], {}, 10);
-			}
-
 			createNewFile();
 		}
 	});
 
 	onDestroy(() => {
-		EventBus.off(EventType.SCENE_READY, handleSceneReady);
-		EventBus.off(EventType.EDITOR_LOADED, handleEditorLoaded);
-		EventBus.off(EventType.NOTE_IMPORT, handleNoteImport);
+		disconnect?.();
+		unsubscribeSession?.();
+		for (const unsubscribe of storeUnsubscribes) unsubscribe();
+		destroyed = true;
+		chartSeq++;
 		EventBus.off(EventType.VALIDATION_ERROR, handleValidationError);
 	});
 
@@ -573,8 +475,8 @@
 				})
 			);
 
-			// Update the store
-			store.currentSoundChip.set(updatedSoundChips);
+			// Publish the chips with their refreshed library files
+			editorSession.setSoundChips(updatedSoundChips);
 
 			// Show result
 			let message = `Refresh complete:\n${matched} files matched`;
@@ -612,7 +514,7 @@
 	</div>
 
 	<EditorNavigation
-		{simfileID}
+		simfileID={committedSimfileID}
 		{isPreviewing}
 		{hasSimfile}
 		{currentWorkspace}
@@ -636,17 +538,16 @@
 			bind:currentTab
 			bind:isTabsCollapsed
 			{isPreviewing}
-			{isEditorReady}
-			{simfileID}
+			isEditorReady={$sessionState.ready && !$sessionState.loading}
+			simfileID={committedSimfileID}
 			{hasSimfile}
-			bucketUrl={PUBLIC_SIMFILE_BUCKET_URL}
 			onTabChange={() => {}}
 			onToggleCollapsed={() => (isTabsCollapsed = !isTabsCollapsed)}
 		/>
 
 		<!-- Center game component - expanded to fill remaining space -->
 		<div class="flex w-full justify-center p-5 2xl:w-[75%]">
-			<Main {phaserRef} {currentActiveScene} />
+			<Main {phaserRef} />
 		</div>
 	</div>
 </div>
@@ -657,8 +558,15 @@
 <!-- Difficulty Selection Modal -->
 <DifficultyModal
 	show={showDifficultyModal}
-	availableLevels={getAvailableLevels()}
-	onSwitchLevel={switchToLevel}
+	{availableLevels}
+	onSwitchLevel={(level) => {
+		// Difficulty selection is a newer chart intent even though sessionWrite
+		// suppresses the foreign-write subscription for its own loading edge.
+		chartSeq++;
+		return sessionWrite(() => editorSession.switchDifficulty(String(level)))
+			.then(() => (showDifficultyModal = false))
+			.catch(() => toastStore.error({ title: 'Failed to switch chart', duration: 3000 }));
+	}}
 	onClose={() => (showDifficultyModal = false)}
 />
 
@@ -688,7 +596,7 @@
 </Modal>
 
 <!-- Workspace DTX Switcher Modal -->
-<DTXSwitcherModal bind:show={showDTXSwitchModal} onSwitchDTX={switchWorkspaceDTX} />
+<DTXSwitcherModal bind:show={showDTXSwitchModal} />
 
 <!-- New File Confirmation Modal -->
 <NewFileModal

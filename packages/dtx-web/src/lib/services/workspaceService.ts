@@ -28,6 +28,13 @@ export interface Workspace {
 	lastModified: number;
 }
 
+export interface ParsedWorkspaceDTX {
+	dtxFile: DTXFile;
+	simFile: SimFile;
+	/** Commits the staged local audio cache and workspace snapshot. */
+	publish?: () => void;
+}
+
 export class WorkspaceService {
 	private static readonly STORAGE_KEY = 'dtx_workspaces';
 	private static sessionLargeFiles: Map<string, File> = new Map(); // Store large files in memory
@@ -172,11 +179,20 @@ export class WorkspaceService {
 
 	/**
 	 * Parse a DTX file in the workspace
+	 * @param options.isCurrent evaluated once after every await, immediately
+	 * before the shared local: audio cache is committed; return false to skip
+	 * the cache commit, the workspace entry mutation and saveWorkspace (a
+	 * superseded parse resolving last must not overwrite the winner's chips
+	 * or persist a stale snapshot)
+	 * @param options.deferPublish return `publish` instead of committing those
+	 * writes immediately, so the caller can publish them only after the editor
+	 * accepts the chart import
 	 */
 	async parseDTXFile(
 		workspace: Workspace,
-		dtxPath: string
-	): Promise<{ dtxFile: DTXFile; simFile: SimFile } | null> {
+		dtxPath: string,
+		options?: { isCurrent?: () => boolean; deferPublish?: boolean }
+	): Promise<ParsedWorkspaceDTX | null> {
 		const dtxEntry = workspace.dtxFiles.find((f) => f.path === dtxPath);
 		if (!dtxEntry) return null;
 
@@ -243,46 +259,70 @@ export class WorkspaceService {
 				return file;
 			};
 
-			// Store all files in FileManager for the FileProvider
-			// Use null as simfileId for local workspace files
+			// Await the FileManager import BEFORE the staleness check: once
+			// isCurrent passes, the cache commit, entry mutation and
+			// persistence below run synchronously — no await can interleave a
+			// newer parse's commit between the check and the writes.
 			const {
 				setFile: setFileInManager,
 				getKeys: getManagerKeys,
 				removeFile: removeFileInManager
 			} = await import('@dtx/common/services/fileManager');
-			// Drop entries left by a previous parse so a file missing from this
-			// workspace cannot resolve through a stale local:<filename> entry.
-			// Keys are lowercased to match SoundChip.fileName, which the parser
-			// lowercases.
-			for (const key of getManagerKeys()) {
-				if (key.startsWith('local:')) removeFileInManager(key);
-			}
 
-			for (const soundChip of soundChips) {
-				if (!soundChip.fileName) continue;
-				const audioFile = resolveChipPath(
-					dtxEntry.path,
-					soundChip.fileName,
-					audioByKey,
-					dtxFile.pathWav
-				);
-				const file = audioFile ? resolveAudioFile(audioFile) : null;
-				if (!file) {
-					console.warn(
-						`Unresolved sound chip "${soundChip.fileName}" in ${dtxEntry.path}: no workspace audio file resolved; the chip stays silent.`
-					);
-					continue;
+			// Store all files in FileManager for the FileProvider, but only
+			// while the caller still wants this chart: the local: namespace is
+			// shared, so a superseded parse resolving last would otherwise
+			// overwrite the winning chart's samples. Use null as simfileId for
+			// local workspace files. Deferred publication keeps the previous
+			// chart's samples authoritative until the new import is accepted.
+			let published = false;
+			const publish = (): void => {
+				if (published || !(options?.isCurrent?.() ?? true)) return;
+				// Drop entries left by a previous parse so a file missing from this
+				// workspace cannot resolve through a stale local:<filename> entry.
+				// Keys are lowercased to match SoundChip.fileName, which the parser
+				// lowercases.
+				for (const key of getManagerKeys()) {
+					if (key.startsWith('local:')) removeFileInManager(key);
 				}
-				setFileInManager(`local:${soundChip.fileName.toLowerCase()}`, file);
+
+				for (const soundChip of soundChips) {
+					if (!soundChip.fileName) continue;
+					const audioFile = resolveChipPath(
+						dtxEntry.path,
+						soundChip.fileName,
+						audioByKey,
+						dtxFile.pathWav
+					);
+					const file = audioFile ? resolveAudioFile(audioFile) : null;
+					if (!file) {
+						console.warn(
+							`Unresolved sound chip "${soundChip.fileName}" in ${dtxEntry.path}: no workspace audio file resolved; the chip stays silent.`
+						);
+						continue;
+					}
+					setFileInManager(`local:${soundChip.fileName.toLowerCase()}`, file);
+				}
+
+				// Update the workspace entry and persist only for the winning
+				// parse: a stale saveWorkspace could overwrite a newer
+				// currentDTX or resurrect a deleted workspace.
+				dtxEntry.parsed = dtxFile;
+				dtxEntry.simFile = simFile;
+
+				this.saveWorkspace(workspace);
+				published = true;
+			};
+
+			if (!options?.deferPublish) {
+				publish();
 			}
 
-			// Update the workspace entry
-			dtxEntry.parsed = dtxFile;
-			dtxEntry.simFile = simFile;
-
-			this.saveWorkspace(workspace);
-
-			return { dtxFile, simFile };
+			return {
+				dtxFile,
+				simFile,
+				...(options?.deferPublish ? { publish } : {})
+			};
 		} catch (error) {
 			console.error('Failed to parse DTX file:', error);
 			return null;

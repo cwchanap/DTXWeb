@@ -588,6 +588,53 @@ describe('SimFile', () => {
 			expect(simFile).toBeInstanceOf(SimFile);
 			expect(simFile.title).toBe('Remote Song');
 		});
+
+		it('records the winning objectKey for an ambiguous id-prefixed SET.def reference', async () => {
+			const defContent = '#TITLE Keys\n#L1LABEL LEAD\n#L1FILE 42/lead.dtx\n';
+			const defBlob = new Blob([defContent]);
+			const dtxBlob = new Blob(['dtx content']);
+			const fetchSpy = vi.fn(async (url: string) => {
+				if (url === 'https://cdn.example/42/set.def') {
+					return {
+						ok: true,
+						status: 200,
+						blob: () => Promise.resolve(defBlob),
+						clone() {
+							return this;
+						}
+					};
+				}
+				if (url === 'https://cdn.example/42/42/lead.dtx') {
+					return {
+						ok: true,
+						status: 200,
+						blob: () => Promise.resolve(dtxBlob),
+						clone() {
+							return this;
+						}
+					};
+				}
+				return {
+					ok: false,
+					status: 404,
+					blob: vi.fn(),
+					clone() {
+						return this;
+					}
+				};
+			});
+			vi.stubGlobal('fetch', fetchSpy);
+			MockDTXFile.mockImplementation(createMockDTXFile);
+
+			const simFile = await SimFile.parseFromRemoteURL('42', 'https://cdn.example');
+
+			expect(fetchSpy.mock.calls.map((c) => c[0])).toEqual([
+				'https://cdn.example/42/set.def',
+				'https://cdn.example/42/lead.dtx',
+				'https://cdn.example/42/42/lead.dtx'
+			]);
+			expect(simFile.levels[1]?.objectKey).toBe('42/42/lead.dtx');
+		});
 	});
 
 	describe('parseFromRemoteURLWithMetadata', () => {
@@ -799,6 +846,34 @@ describe('SimFile', () => {
 				'https://cdn.example/42/sub/lead%23take2.dtx'
 			]);
 			expect(simFile.levels[6]?.file.getFileName()).toBe('sub/lead#take2.dtx');
+		});
+
+		it('records the objectKey of the chart folder on the level', async () => {
+			const dtxBlob = new Blob(['dtx content']);
+			vi.stubGlobal(
+				'fetch',
+				vi.fn().mockResolvedValue({
+					ok: true,
+					blob: () => Promise.resolve(dtxBlob),
+					clone() {
+						return this;
+					}
+				})
+			);
+			MockDTXFile.mockImplementation(createMockDTXFile);
+
+			const simFile = await SimFile.parseFromRemoteURLWithMetadata(
+				'42',
+				'https://cdn.example',
+				{
+					title: 'Folder Song',
+					levels: {
+						5: { label: 'MASTER', fileName: 'song/master.dtx' }
+					}
+				}
+			);
+
+			expect(simFile.levels[5]?.objectKey).toBe('42/song/master.dtx');
 		});
 
 		it('preserves explicit-relative SET.def references through def regeneration', async () => {

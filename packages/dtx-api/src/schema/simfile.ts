@@ -6,8 +6,8 @@ import {
 	listUserScoredSimfiles,
 	searchSimfiles,
 	updateSimfile,
-	updateSimfileDriveFile,
 	deleteSimfile,
+	hasActiveDrivePublication,
 	listUserChartScores,
 	type SimfileObjectRow,
 	type SimfileUpdate,
@@ -17,6 +17,7 @@ import { builder } from './builder';
 import { ChartScoreRef } from './score';
 import { toPublicR2Url } from '../lib/r2Files';
 import { createSimfileWithDtx } from '../services/createSimfile';
+import { reconcileDrivePublicationJob } from '../services/drivePublication';
 import type { Ctx } from '../context';
 
 // --- enums ---
@@ -69,7 +70,7 @@ const nonBlank = (value: string | null | undefined): string | null =>
  *
  * Genuine external HTTP(S) links (Google Drive, etc.) are preserved.
  */
-const filterDownloadUrl = (
+export const filterDownloadUrl = (
 	value: string | null | undefined,
 	bucketUrl: string | undefined
 ): string | null => {
@@ -93,46 +94,27 @@ const filterDownloadUrl = (
 	return url;
 };
 
-const badDriveInput = (message: string): never => {
-	throw new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
+/**
+ * A download URL the owner submits, validated the same way for updateSimfile and
+ * createLinkedDraft: blank clears it, and a non-blank value that filterDownloadUrl
+ * refuses is BAD_USER_INPUT.
+ */
+export const submittedDownloadUrl = (
+	value: string | null | undefined,
+	bucketUrl: string | undefined
+): string | null => {
+	const downloadUrl = filterDownloadUrl(value, bucketUrl);
+	if (nonBlank(value) != null && downloadUrl == null) {
+		throw new GraphQLError('Invalid downloadUrl', { extensions: { code: 'BAD_USER_INPUT' } });
+	}
+	return downloadUrl;
 };
 
-const normalizeGoogleDriveFileId = (value: string): string => {
-	const trimmed = value.trim();
-	if (!trimmed) badDriveInput('Google Drive file ID is required');
-	if (trimmed.length > 256) badDriveInput('Google Drive file ID is too long');
-	return trimmed;
-};
-
-const normalizeGoogleDriveDownloadUrl = (value: string, bucketUrl: string | undefined): string => {
-	const trimmed = value.trim();
-	if (!trimmed) badDriveInput('Download URL is required');
-	if (trimmed.length > 2048) badDriveInput('Download URL is too long');
-	let parsed: URL;
-	try {
-		parsed = new URL(trimmed);
-	} catch {
-		throw new GraphQLError('Download URL must be a valid HTTPS URL', {
-			extensions: { code: 'BAD_USER_INPUT' }
-		});
+/** A publish date that does not parse is BAD_USER_INPUT, for every mutation that accepts one. */
+export const assertValidPublishDate = (value: string): void => {
+	if (Number.isNaN(Date.parse(value))) {
+		throw new GraphQLError('Invalid publishDate', { extensions: { code: 'BAD_USER_INPUT' } });
 	}
-	if (parsed.protocol !== 'https:') {
-		badDriveInput('Download URL must use HTTPS');
-	}
-	// Restrict to known Google Drive download hosts so a malicious owner
-	// cannot publish an arbitrary HTTPS URL as the simfile download target.
-	// `drive.google.com` covers the /uc?id=… redirect form;
-	// `drive.usercontent.google.com` covers the direct download endpoint.
-	if (
-		parsed.hostname !== 'drive.google.com' &&
-		parsed.hostname !== 'drive.usercontent.google.com'
-	) {
-		badDriveInput('Download URL must point to Google Drive');
-	}
-	if (filterDownloadUrl(trimmed, bucketUrl) == null) {
-		badDriveInput('Download URL must not point to the simfile bucket');
-	}
-	return trimmed;
 };
 
 type ChartObject = { r2Key: string; size: number };
@@ -140,8 +122,8 @@ type ChartObject = { r2Key: string; size: number };
 /**
  * Hydrates the chart through the shared request chart loader, which uses the
  * existing exact-key/same-song LEFT JOIN. A declared key without an inventory
- * match (or a legacy row without a key) stays unmatched, so fileUrl is null
- * and the size/encoding fields report INTERNAL.
+ * match (or a legacy row without a key) stays unmatched, so fileUrl,
+ * fileSizeBytes and fileEncoding are all null.
  */
 const findChartObject = async (file: DtxFileParent, ctx: Ctx): Promise<ChartObject | undefined> => {
 	const rows = await ctx.chartLoader.load(file.simfile.id);
@@ -152,27 +134,6 @@ const findChartObject = async (file: DtxFileParent, ctx: Ctx): Promise<ChartObje
 
 const chartFileUrl = (object: ChartObject | undefined, ctx: Ctx): string | null =>
 	object ? toPublicR2Url(ctx.env.PUBLIC_SIMFILE_BUCKET_URL, object.r2Key) : null;
-
-/**
- * Returns the chart's inventory row, or throws an INTERNAL GraphQLError if the
- * declared key has no uploaded object. fileUrl stays nullable so the preview
- * query can drop one missing level instead of null-propagating the whole
- * chart; fileSizeBytes/fileEncoding keep the existing missing-chart error.
- */
-const requireChartObject = async (file: DtxFileParent, ctx: Ctx): Promise<ChartObject> => {
-	const object = await findChartObject(file, ctx);
-	if (!object) {
-		ctx.logger.error('DTX chart file missing in R2', {
-			simfileId: file.simfile.id,
-			label: file.label,
-			level: file.level
-		});
-		throw new GraphQLError('DTX chart file not found in R2', {
-			extensions: { code: 'INTERNAL' }
-		});
-	}
-	return object;
-};
 
 type R2FileEntry = { key: string; size: number; uploaded: string };
 
@@ -199,11 +160,9 @@ const DtxFile = builder.objectRef<DtxFileParent>('DtxFile').implement({
 		}),
 		level: t.exposeFloat('level'),
 		label: t.exposeString('label'),
-		// Nullable + non-throwing: a declared key without an uploaded object
-		// returns null instead of an INTERNAL error, so the /preview query (the
-		// only consumer that selects fileUrl) can filter that level out rather
-		// than null-propagating and killing the entire chart. fileSizeBytes/
-		// fileEncoding still throw (they are not selected by the preview query).
+		// Nullable + non-throwing: a declared key without an uploaded object, and
+		// a Drive-only song with no R2 chart, return null. The /preview query
+		// filters a null fileUrl out so one missing level does not hide the chart.
 		fileUrl: t.string({
 			nullable: true,
 			resolve: async (file, _args, ctx) => {
@@ -220,17 +179,16 @@ const DtxFile = builder.objectRef<DtxFileParent>('DtxFile').implement({
 			}
 		}),
 		fileSizeBytes: t.int({
-			resolve: async (file, _args, ctx) => (await requireChartObject(file, ctx)).size
+			nullable: true,
+			resolve: async (file, _args, ctx) => (await findChartObject(file, ctx))?.size ?? null
 		}),
 		fileEncoding: t.field({
 			type: FileEncodingEnum,
-			resolve: async (file, _args, ctx) => {
-				// Presence check keeps the existing missing-chart INTERNAL error;
-				// encoding is always SHIFT_JIS because the parser treats absence
-				// that way.
-				await requireChartObject(file, ctx);
-				return 'SHIFT_JIS' as const;
-			}
+			nullable: true,
+			// Encoding is always SHIFT_JIS for an uploaded chart because the parser
+			// treats absence that way; a chart with no object has none.
+			resolve: async (file, _args, ctx) =>
+				(await findChartObject(file, ctx)) ? ('SHIFT_JIS' as const) : null
 		})
 	})
 });
@@ -532,11 +490,7 @@ builder.mutationField('createSimfile', (t) =>
 			if (!Number.isFinite(input.bpm)) {
 				throw new GraphQLError('Invalid bpm', { extensions: { code: 'BAD_USER_INPUT' } });
 			}
-			if (input.publishDate != null && Number.isNaN(Date.parse(input.publishDate))) {
-				throw new GraphQLError('Invalid publishDate', {
-					extensions: { code: 'BAD_USER_INPUT' }
-				});
-			}
+			if (input.publishDate != null) assertValidPublishDate(input.publishDate);
 
 			const { simfile, dtxFiles } = await createSimfileWithDtx(ctx.db, {
 				userId: ctx.user!.id,
@@ -569,135 +523,6 @@ builder.mutationField('createSimfile', (t) =>
 			void omittedSource;
 			return { ...general, dtxFiles };
 		}
-	})
-);
-
-// --- Mutation.updateSimfileDriveFile ---
-
-const resolveUpdateSimfileDriveFile = async (
-	ctx: Ctx,
-	id: string,
-	googleDriveFileId: string,
-	downloadUrl: string,
-	guards?: { expectedPreviousDriveFileId?: string; expectNoExistingDriveFile?: boolean }
-): Promise<SimfileWithDtxFiles> => {
-	const numeric = Number(id);
-	if (!Number.isSafeInteger(numeric)) {
-		throw new GraphQLError('Invalid simfile id', {
-			extensions: { code: 'BAD_USER_INPUT' }
-		});
-	}
-
-	const existing = await getSimfile(ctx.db, numeric);
-	if (!existing) {
-		throw new GraphQLError('Simfile not found', {
-			extensions: { code: 'NOT_FOUND' }
-		});
-	}
-	if (existing.userId !== ctx.user!.id) {
-		throw new GraphQLError('Forbidden', { extensions: { code: 'FORBIDDEN' } });
-	}
-
-	const normalizedDriveFileId = normalizeGoogleDriveFileId(googleDriveFileId);
-	const normalizedDownloadUrl = normalizeGoogleDriveDownloadUrl(
-		downloadUrl,
-		ctx.env.PUBLIC_SIMFILE_BUCKET_URL
-	);
-
-	try {
-		await updateSimfileDriveFile(ctx.db, numeric, ctx.user!.id, {
-			googleDriveFileId: normalizedDriveFileId,
-			downloadUrl: normalizedDownloadUrl,
-			expectedPreviousDriveFileId: guards?.expectedPreviousDriveFileId,
-			expectNoExistingDriveFile: guards?.expectNoExistingDriveFile
-		});
-	} catch (error) {
-		if (guards && error instanceof Error && error.message.includes('Drive binding mismatch')) {
-			throw new GraphQLError(
-				'Simfile Drive binding changed since the expected previous value',
-				{ extensions: { code: 'DRIVE_BINDING_MISMATCH' } }
-			);
-		}
-		if (error instanceof Error && error.message.includes('not found')) {
-			throw new GraphQLError('Simfile not found', {
-				extensions: { code: 'NOT_FOUND' }
-			});
-		}
-		throw error;
-	}
-
-	const full = await getSimfile(ctx.db, numeric);
-	if (!full) {
-		throw new GraphQLError('Simfile not found', {
-			extensions: { code: 'NOT_FOUND' }
-		});
-	}
-	ctx.inventoryLoader.clear(numeric);
-	ctx.inventoryExistenceLoader.clear(numeric);
-	ctx.chartLoader.clear(numeric);
-	return full;
-};
-
-builder.mutationField('updateSimfileDriveFile', (t) =>
-	t.field({
-		type: SimfileRef,
-		args: {
-			id: t.arg.id({ required: true }),
-			googleDriveFileId: t.arg.string({ required: true }),
-			downloadUrl: t.arg.string({ required: true })
-		},
-		authScopes: (_root, args) => ({ owner: { simfileId: String(args.id) } }),
-		resolve: async (_root, { id, googleDriveFileId, downloadUrl }, ctx) =>
-			resolveUpdateSimfileDriveFile(ctx, String(id), googleDriveFileId, downloadUrl)
-	})
-);
-
-// --- Mutation.updateSimfileDriveFileGuarded ---
-//
-// Desktop-only variant of `updateSimfileDriveFile` that adds
-// optimistic-concurrency guard arguments (`expectedPreviousDriveFileId` /
-// `expectNoExistingDriveFile`). The desktop Tauri client uses these to
-// prevent a TOCTOU race where a concurrent replacement on another device
-// could be silently overwritten. The web client does not participate in
-// Drive binding ownership and therefore calls the base
-// `updateSimfileDriveFile` mutation instead. Splitting the two keeps the
-// guard surface out of the public web schema while keeping it in the shared
-// API service for the desktop client.
-
-builder.mutationField('updateSimfileDriveFileGuarded', (t) =>
-	t.field({
-		type: SimfileRef,
-		args: {
-			id: t.arg.id({ required: true }),
-			googleDriveFileId: t.arg.string({ required: true }),
-			downloadUrl: t.arg.string({ required: true }),
-			expectedPreviousDriveFileId: t.arg.string({ required: false }),
-			expectNoExistingDriveFile: t.arg.boolean({ required: false })
-		},
-		authScopes: (_root, args) => ({ owner: { simfileId: String(args.id) } }),
-		resolve: async (
-			_root,
-			{
-				id,
-				googleDriveFileId,
-				downloadUrl,
-				expectedPreviousDriveFileId,
-				expectNoExistingDriveFile
-			},
-			ctx
-		) =>
-			resolveUpdateSimfileDriveFile(
-				ctx,
-				String(id),
-				googleDriveFileId,
-				downloadUrl,
-				expectedPreviousDriveFileId != null || expectNoExistingDriveFile != null
-					? {
-							expectedPreviousDriveFileId: expectedPreviousDriveFileId ?? undefined,
-							expectNoExistingDriveFile: expectNoExistingDriveFile ?? undefined
-						}
-					: undefined
-			)
 	})
 );
 
@@ -748,9 +573,8 @@ builder.mutationField('updateSimfile', (t) =>
 			if (input.isPublished != null) updateData.isPublished = input.isPublished;
 			if (input.displayId !== undefined) updateData.displayId = input.displayId;
 			// When the row is Drive-bound (google_drive_file_id is set), the
-			// download_url is owned by the `updateSimfileDriveFile` mutation,
-			// which atomically updates both fields with optimistic-concurrency
-			// guards.  Allowing a generic `updateSimfile` call to independently
+			// download_url is owned by the Drive publication bind, which sets
+			// both fields together.  Allowing a generic `updateSimfile` call to independently
 			// overwrite download_url would break the invariant
 			// (file_id <-> url) and reintroduce the cross-device race where a
 			// stale cached URL overwrites a newer binding URL without
@@ -760,26 +584,16 @@ builder.mutationField('updateSimfile', (t) =>
 			// switch to a manually managed URL must go through an explicit
 			// operation that atomically clears google_drive_file_id.
 			if (input.downloadUrl !== undefined && !existing.googleDriveFileId) {
-				const downloadUrl = filterDownloadUrl(
+				updateData.downloadUrl = submittedDownloadUrl(
 					input.downloadUrl,
 					ctx.env.PUBLIC_SIMFILE_BUCKET_URL
 				);
-				if (nonBlank(input.downloadUrl) != null && downloadUrl == null) {
-					throw new GraphQLError('Invalid downloadUrl', {
-						extensions: { code: 'BAD_USER_INPUT' }
-					});
-				}
-				updateData.downloadUrl = downloadUrl;
 			}
 			if (input.previewUrl !== undefined) updateData.previewUrl = input.previewUrl;
 			if (input.videoPreviewUrl !== undefined)
 				updateData.videoPreviewUrl = input.videoPreviewUrl;
 			if (input.publishDate != null) {
-				if (Number.isNaN(Date.parse(input.publishDate))) {
-					throw new GraphQLError('Invalid publishDate', {
-						extensions: { code: 'BAD_USER_INPUT' }
-					});
-				}
+				assertValidPublishDate(input.publishDate);
 				updateData.publishDate = input.publishDate;
 			}
 
@@ -843,6 +657,14 @@ builder.mutationField('deleteSimfile', (t) =>
 			if (existing.userId !== ctx.user!.id) {
 				throw new GraphQLError('Forbidden', { extensions: { code: 'FORBIDDEN' } });
 			}
+			// A publication whose Workflow was lost releases the song first. A running one holds it:
+			// refuse before any R2 work. The guarded D1 batch below repeats this check against races.
+			await reconcileDrivePublicationJob(ctx.env, numeric);
+			if (await hasActiveDrivePublication(ctx.db, numeric)) {
+				throw new GraphQLError('A Drive publication is running for this song', {
+					extensions: { code: 'CONFLICT' }
+				});
+			}
 
 			// Port of dtx-web's cursor-paginated R2 list+delete.
 			// Hard cap iterations so a misbehaving R2 (or test mock) can't loop us
@@ -898,10 +720,30 @@ builder.mutationField('deleteSimfile', (t) =>
 				}
 			}
 
-			// Phase 2: delete collected keys in bounded chunks to avoid exhausting
-			// Worker memory or R2 subrequest concurrency. Log failures but always
-			// remove the DB row — a simfile with missing backing files is worse
-			// than a clean delete.
+			// Phase 2: the guarded D1 batch runs first. A batch refused by a publication
+			// that started after the check above throws here, so no R2 object is touched.
+			try {
+				await deleteSimfile(ctx.db, numeric);
+			} catch (err) {
+				if (err instanceof Error && err.message.includes('not found')) {
+					throw new GraphQLError('Simfile not found', {
+						extensions: { code: 'NOT_FOUND' }
+					});
+				}
+				if (err instanceof Error && err.message.includes('publication is active')) {
+					throw new GraphQLError('A Drive publication is running for this song', {
+						extensions: { code: 'CONFLICT' }
+					});
+				}
+				throw err;
+			}
+			ctx.inventoryLoader.clear(numeric);
+			ctx.inventoryExistenceLoader.clear(numeric);
+			ctx.chartLoader.clear(numeric);
+
+			// Phase 3: delete collected keys in bounded chunks to avoid exhausting
+			// Worker memory or R2 subrequest concurrency. Failures are logged and
+			// reported as a partial deletion; the database rows are already gone.
 			const DELETE_CHUNK_SIZE = 50;
 			const allFailures: string[] = [];
 			for (let i = 0; i < allKeys.length; i += DELETE_CHUNK_SIZE) {
@@ -918,20 +760,6 @@ builder.mutationField('deleteSimfile', (t) =>
 					failedKeys: allFailures
 				});
 			}
-
-			try {
-				await deleteSimfile(ctx.db, numeric);
-			} catch (err) {
-				if (err instanceof Error && err.message.includes('not found')) {
-					throw new GraphQLError('Simfile not found', {
-						extensions: { code: 'NOT_FOUND' }
-					});
-				}
-				throw err;
-			}
-			ctx.inventoryLoader.clear(numeric);
-			ctx.inventoryExistenceLoader.clear(numeric);
-			ctx.chartLoader.clear(numeric);
 
 			return {
 				id: String(numeric),

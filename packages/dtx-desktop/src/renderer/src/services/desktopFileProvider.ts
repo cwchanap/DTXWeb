@@ -10,6 +10,7 @@ import { isWindowsPath } from '../utils/fileUtils';
 
 export class DesktopFileProvider implements IFileProvider {
 	private fileCache = new Map<string, File>();
+	private listedFileNames: Set<string> | null = null;
 	private _workspaceRoot: string | null = null;
 
 	get workspaceRoot() {
@@ -22,33 +23,39 @@ export class DesktopFileProvider implements IFileProvider {
 
 	setWorkspaceRoot(workspaceRoot: string): void {
 		this._workspaceRoot = workspaceRoot;
-		// Clear cache when workspace changes
+		// Clear cache and registered literal names when workspace changes
 		this.fileCache.clear();
+		this.listedFileNames = null;
 	}
 
 	getWorkspaceRoot(): string {
 		return this._workspaceRoot || '';
 	}
 
+	/**
+	 * Register the names that must resolve literally — entries that came
+	 * from the native directory listing and will be read back by name
+	 * (chart .dtx files, SET.def). On POSIX a '\' is a filename character,
+	 * not a separator. Names NOT registered keep authored-path semantics
+	 * (#WAV/#PATH_WAV references where '\' is a Windows-authored separator),
+	 * so a sample spelled `sound\kick.wav` still resolves to `sound/kick.wav`
+	 * even when the root literally contains a `sound\kick.wav` file.
+	 */
+	setListedFileNames(fileNames: string[]): void {
+		this.listedFileNames = new Set(fileNames);
+	}
+
 	async getFile(simfileId: string | null, fileName: string): Promise<File | undefined> {
 		try {
-			const normalizedFileName = this.normalizeFileName(fileName);
-
-			// Defense-in-depth: reject parent-directory traversal segments
-			// before building the IPC path. The authoritative containment
-			// check lives in the Rust read_file_path_inner (canonicalize +
-			// starts_with(workspace_root)), which defeats `..`, symlinks, and
-			// absolute paths; this renderer guard avoids sending the IPC call
-			// at all and guards against any future code path that bypasses it.
-			if (this.containsParentTraversal(normalizedFileName)) {
+			const windows = this._workspaceRoot ? isWindowsPath(this._workspaceRoot) : false;
+			const lookup = this.resolveFileName(simfileId, fileName, windows);
+			if (!lookup) {
 				return undefined;
 			}
 
-			const key = this.generateKey(simfileId, normalizedFileName);
-
 			// Check cache first
-			if (this.fileCache.has(key)) {
-				return this.fileCache.get(key);
+			if (this.fileCache.has(lookup.key)) {
+				return this.fileCache.get(lookup.key);
 			}
 
 			// Build file path relative to workspace root
@@ -60,14 +67,11 @@ export class DesktopFileProvider implements IFileProvider {
 			// For local files (simfileId is null), look in the workspace root
 			// Only real Windows path syntax (drive/UNC) selects '\'; a literal
 			// backslash inside a POSIX folder name is preserved.
-			const windows = isWindowsPath(this._workspaceRoot);
 			const separator = windows ? '\\' : '/';
 			const normalizedRoot = this._workspaceRoot.replace(windows ? /[/\\]+$/ : /\/+$/, '');
-			const relativeFileName =
-				separator === '\\' ? normalizedFileName.replaceAll('/', '\\') : normalizedFileName;
 			const filePath = simfileId
-				? `${normalizedRoot}${separator}${simfileId}${separator}${relativeFileName}`
-				: `${normalizedRoot}${separator}${relativeFileName}`;
+				? `${normalizedRoot}${separator}${simfileId}${separator}${lookup.relativeFileName}`
+				: `${normalizedRoot}${separator}${lookup.relativeFileName}`;
 
 			// Ask host process to read the local file
 			const result = await desktopHost.readFile(filePath);
@@ -76,16 +80,22 @@ export class DesktopFileProvider implements IFileProvider {
 				return undefined;
 			}
 
-			// Convert file content to File object
+			// Convert file content to File object. new File([blob], name) would
+			// drop the Blob's type; string content is decoded text, so declare
+			// UTF-8 for DTXFile's charset check.
 			const content =
 				result.content instanceof Uint8Array
 					? this.copyToArrayBuffer(result.content)
 					: result.content;
-			const blob = new Blob([content], { type: this.getFileType(fileName) });
-			const file = new File([blob], fileName);
+			const file = new File([content], fileName, {
+				type:
+					typeof content === 'string'
+						? 'text/plain;charset=utf-8'
+						: this.getFileType(fileName)
+			});
 
 			// Cache the file
-			this.fileCache.set(key, file);
+			this.fileCache.set(lookup.key, file);
 
 			return file;
 		} catch (error) {
@@ -96,11 +106,15 @@ export class DesktopFileProvider implements IFileProvider {
 
 	async setFile(simfileId: string | null, fileName: string, file: File): Promise<boolean> {
 		try {
-			const key = this.generateKey(simfileId, this.normalizeFileName(fileName));
+			const windows = this._workspaceRoot ? isWindowsPath(this._workspaceRoot) : false;
+			const lookup = this.resolveFileName(simfileId, fileName, windows);
+			if (!lookup) {
+				return false;
+			}
 
 			// For desktop app, we just cache the file in memory
 			// Actual file writing to disk would require additional IPC handlers
-			this.fileCache.set(key, file);
+			this.fileCache.set(lookup.key, file);
 
 			return true;
 		} catch (error) {
@@ -111,8 +125,9 @@ export class DesktopFileProvider implements IFileProvider {
 
 	async removeFile(simfileId: string | null, fileName: string): Promise<boolean> {
 		try {
-			const key = this.generateKey(simfileId, this.normalizeFileName(fileName));
-			return this.fileCache.delete(key);
+			const windows = this._workspaceRoot ? isWindowsPath(this._workspaceRoot) : false;
+			const lookup = this.resolveFileName(simfileId, fileName, windows);
+			return lookup ? this.fileCache.delete(lookup.key) : false;
 		} catch (error) {
 			console.error('Failed to remove file:', error);
 			return false;
@@ -152,8 +167,35 @@ export class DesktopFileProvider implements IFileProvider {
 			.map((key) => key.substring(prefix.length)); // Return just the filename part
 	}
 
-	private generateKey(simfileId: string | null, normalizedFileName: string): string {
-		return `${simfileId || 'local'}:${normalizedFileName}`;
+	/**
+	 * Resolve a requested name to its cache key and the relative path used
+	 * for the host read. A name registered via setListedFileNames is a
+	 * literal filesystem entry: on POSIX a '\' is a filename character,
+	 * so `AC\DC.dtx` opens that exact file — never the normalized
+	 * `AC/DC.dtx`, and never a fallback when the listed file is unreadable.
+	 * Unregistered names are authored paths (#WAV/#PATH_WAV references)
+	 * where '\' is a Windows-authored separator: they normalize to '/' and
+	 * are checked for '..' under that form. The literal form has no
+	 * directory semantics for '\' on POSIX, so `AC\..\DC.dtx` stays a
+	 * legal filename while `songs/../x` still rejects. Cache keys use the
+	 * logical name so the two resolved files never share an entry.
+	 */
+	private resolveFileName(
+		simfileId: string | null,
+		fileName: string,
+		windows: boolean
+	): { key: string; relativeFileName: string } | null {
+		const listed = simfileId === null && this.listedFileNames?.has(fileName) === true;
+		const logicalName = listed ? fileName : this.normalizeFileName(fileName);
+		const relativeFileName = windows ? logicalName.replaceAll('/', '\\') : logicalName;
+		if (this.containsParentTraversal(relativeFileName, windows)) {
+			return null;
+		}
+		return { key: this.generateKey(simfileId, logicalName), relativeFileName };
+	}
+
+	private generateKey(simfileId: string | null, logicalFileName: string): string {
+		return `${simfileId || 'local'}:${logicalFileName}`;
 	}
 
 	private normalizeFileName(fileName: string): string {
@@ -161,11 +203,14 @@ export class DesktopFileProvider implements IFileProvider {
 	}
 
 	/**
-	 * Returns true if any path segment is a parent-directory reference (`..`).
-	 * Used as defense-in-depth alongside the Rust-layer containment check.
+	 * Returns true if any path segment is a parent-directory reference (`..`)
+	 * under the platform's real separators — both '/' and '\' on Windows,
+	 * only '/' on POSIX where a literal '\' is a filename character. Used as
+	 * defense-in-depth alongside the Rust-layer containment check.
 	 */
-	private containsParentTraversal(normalizedFileName: string): boolean {
-		return normalizedFileName.split('/').some((segment) => segment === '..');
+	private containsParentTraversal(path: string, windows: boolean): boolean {
+		const segments = windows ? path.split(/[\\/]/) : path.split('/');
+		return segments.some((segment) => segment === '..');
 	}
 
 	private copyToArrayBuffer(bytes: Uint8Array): ArrayBuffer {

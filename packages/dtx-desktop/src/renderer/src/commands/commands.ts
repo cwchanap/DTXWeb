@@ -4,9 +4,7 @@ export type Command = {
 	id: string;
 	title: string;
 	group: 'Navigation' | 'Workspace' | 'Account';
-	// A command may be async (e.g. export). Callers should `await run()` so the
-	// handler's own error handling completes before the palette closes.
-	run: () => void | Promise<void>;
+	run: () => void;
 };
 export type CommandHandlers = {
 	goToSection: (s: ShellSection) => void;
@@ -17,19 +15,13 @@ export type CommandHandlers = {
 	clearCache: () => void;
 	login: () => void;
 	logout: () => void;
-	exportSelected: () => void | Promise<void>;
 };
 export type CommandContext = {
 	isAuthenticated: boolean;
-	hasSelectedSong: boolean;
 	handlers: CommandHandlers;
 };
 
-export const buildCommands = ({
-	isAuthenticated,
-	hasSelectedSong,
-	handlers: h
-}: CommandContext): Command[] => {
+export const buildCommands = ({ isAuthenticated, handlers: h }: CommandContext): Command[] => {
 	const cmds: Command[] = [
 		{
 			id: 'nav.library',
@@ -69,14 +61,6 @@ export const buildCommands = ({
 			run: h.clearWorkspace
 		}
 	];
-	if (hasSelectedSong) {
-		cmds.push({
-			id: 'workspace.exportSelected',
-			title: 'Export Selected Song',
-			group: 'Workspace',
-			run: h.exportSelected
-		});
-	}
 	if (isAuthenticated) {
 		cmds.splice(1, 0, {
 			id: 'nav.cloud',

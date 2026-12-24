@@ -5,10 +5,13 @@ import { routeSetDef } from './rest/setDef';
 import { routeLocalR2 } from './rest/localR2';
 import { handlePreflight, withCors } from './lib/cors';
 import { createAuth } from './auth/auth';
+import { ALLOWED_DRIVE_SCOPES, DRIVE_READONLY_SCOPE } from './auth/driveToken';
 import type { Env } from './env';
 
 export { BgmTranscoderContainer } from './containers/bgmTranscoder';
+export { DriveZipPublisherContainer } from './containers/driveZipPublisher';
 export { GenerateBgmM4aWorkflow } from './workflows/generateBgmM4a';
+export { PublishDriveZipWorkflow } from './workflows/publishDriveZip';
 
 const setDefPattern = /^\/simfiles\/([^/]+)\/set\.def$/;
 // Local-only R2 passthrough. `toPublicR2Url` encodes each path segment, so the
@@ -26,15 +29,15 @@ const internalError = () =>
 
 /**
  * Server-side Drive-consent gate (HPA-1191), enforced in BOTH flag states:
- * only the explicit link-social action may request the read-only Drive
- * scope, and only while the isolated-environment gate is on (default off
- * everywhere; enabled only after the credential reset is verified — see
- * runbook). Ordinary sign-in/social stays identity-only in both states,
- * and broader Drive scopes are never allowed through this surface.
- * Identity-only link/sign-in is unaffected.
+ * only the explicit link-social action may request Drive scopes —
+ * read-only, or read-only plus drive.file — and only while the
+ * isolated-environment gate is on (default off everywhere; enabled only
+ * after the credential reset is verified — see runbook). Ordinary
+ * sign-in/social stays identity-only in both states, and broader Drive
+ * scopes are never allowed through this surface. Identity-only
+ * link/sign-in is unaffected.
  */
 const DRIVE_CONSENT_PATHS = new Set(['/api/auth/link-social', '/api/auth/sign-in/social']);
-const DRIVE_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 
 const forbidden = (error: string) =>
 	new Response(JSON.stringify({ error }), {
@@ -102,11 +105,14 @@ const driveConsentGateResponse = async (request: Request, env: Env): Promise<Res
 	const enabled = env.DRIVE_BACKUP_CONSENT_ENABLED === 'true';
 	const isExplicitLink = pathname === '/api/auth/link-social';
 	const allowed =
-		enabled && isExplicitLink && driveTokens.every((token) => token === DRIVE_READONLY_SCOPE);
+		enabled &&
+		isExplicitLink &&
+		driveTokens.includes(DRIVE_READONLY_SCOPE) &&
+		driveTokens.every((token) => ALLOWED_DRIVE_SCOPES.has(token));
 	if (allowed) return null;
 	return forbidden(
 		enabled
-			? 'Only explicit linking may request the read-only Drive scope.'
+			? 'Only explicit linking may request Drive access: read-only, optionally with drive.file.'
 			: 'Drive backup access is not enabled in this environment.'
 	);
 };
@@ -141,8 +147,12 @@ export default {
 		}
 
 		if (url.pathname === '/graphql') {
+			// Responses are owner-scoped, and one mutation returns a Drive
+			// access token: nothing here may be cached.
 			const response = await yoga.fetch(request, { env, ctx });
-			return withCors(response, request, env);
+			const uncached = new Response(response.body, response);
+			uncached.headers.set('Cache-Control', 'no-store');
+			return withCors(uncached, request, env);
 		}
 
 		if (url.pathname === '/upload') {

@@ -55,13 +55,18 @@ export class Editor extends BaseGame {
 		bpmNotes: Record<string, number>,
 		draftMeasureCount?: number
 	) => {
+		const previousNotes = this.notes;
+		const previousBpmNotes = this.bpmNotes;
+		const previousMeasureCount = this.measureCount;
+		const previousMeasureLength = [...this.measureLength];
+		const previousDirty = this.isDirty;
+		const previousIsLoaded = this.isLoaded;
 		// EventBus.emit runs handlers synchronously, so a throw here would
 		// surface in the emitting UI; report it as a validation error instead.
 		try {
 			// Mark as not loaded at the start of import process
 			this.isLoaded = false;
 			this.notes = {};
-			this.sound.removeAll();
 			notes.forEach((note) => {
 				if (!(note.laneID in this.notes)) {
 					this.notes[note.laneID] = [];
@@ -81,13 +86,53 @@ export class Editor extends BaseGame {
 			this.bpmNotes = bpmNotes;
 			this.syncNotesToStore();
 			this.setDirty(false); // Clear dirty state after importing notes
+			// A Preview still running the previous chart's timing must stop so
+			// the restart below cannot leave it resumable. isActive()/isPaused()
+			// only cover RUNNING/PAUSED; a Preview mid-preload() sits in
+			// LOADING/CREATING and would finish loading into startPreview() with
+			// the old chart. Worse, a launch queued this frame is invisible to
+			// getStatus() — ScenePlugin ops drain on the next SceneManager
+			// update, so it still reads SHUTDOWN — and a status check would
+			// skip the stop. queueOp is FIFO, so an unconditional stop lands
+			// after any pending start; SceneManager.stop() itself no-ops on
+			// SHUTDOWN scenes. That ordering alone is not enough: a start op
+			// whose preload assets are already cached completes synchronously
+			// (LoaderPlugin skips cached keys, an empty list completes inside
+			// start()), so create() runs BEFORE the queued stop. The
+			// launchSeq bump below makes Preview.create() refuse that stale
+			// boot; the stop still covers the async-load path, where the
+			// pending start's loader is cancelled before it can complete.
+			this.scene.stop(Preview.key);
+			// Invalidate any Preview launch still queued in the SceneManager:
+			// with cached preload assets its start op reaches create()
+			// synchronously, ahead of the queued stop, and would boot the
+			// previous chart's preview. The id check in Preview.create()
+			// refuses it; a later Play re-stamps the new generation.
+			Preview.launchSeq++;
+			// Defer clearing sounds until the note/store mutations and Preview
+			// stop have succeeded, so those rollback paths leave it resumable.
+			this.sound.removeAll();
 			this.restart({ measureCount: this.measureCount });
 		} catch (error) {
+			this.notes = previousNotes;
+			this.bpmNotes = previousBpmNotes;
+			this.measureCount = previousMeasureCount;
+			this.measureLength = previousMeasureLength;
+			this.isLoaded = previousIsLoaded;
+			try {
+				store.measureCount.set(previousMeasureCount);
+				this.syncNotesToStore();
+			} catch (rollbackError) {
+				console.error(
+					'[Editor] failed to restore note stores after import failure:',
+					rollbackError
+				);
+			}
+			this.setDirty(previousDirty);
 			console.error('[Editor] handleNoteImport failed:', error);
-			EventBus.emit(
-				EventType.VALIDATION_ERROR,
-				`Failed to import notes: ${error instanceof Error ? error.message : String(error)}`
-			);
+			const message = `Failed to import notes: ${error instanceof Error ? error.message : String(error)}`;
+			EventBus.emit(EventType.NOTE_IMPORT_ERROR, message);
+			EventBus.emit(EventType.VALIDATION_ERROR, message);
 		}
 	};
 	private readonly handleMeasureGoto = (measure: number) => {
@@ -114,7 +159,8 @@ export class Editor extends BaseGame {
 				bpmNotes: this.bpmNotes,
 				notes: this.notes,
 				measureCount: this.measureCount,
-				startMeasure: currentMeasure
+				startMeasure: currentMeasure,
+				launchId: Preview.launchSeq
 			});
 
 			// Clear dirty state after successful preview creation
@@ -143,7 +189,8 @@ export class Editor extends BaseGame {
 					bpmNotes: this.bpmNotes,
 					notes: this.notes,
 					measureCount: this.measureCount,
-					startMeasure: currentMeasure
+					startMeasure: currentMeasure,
+					launchId: Preview.launchSeq
 				});
 
 				// Clear dirty state after successful preview creation

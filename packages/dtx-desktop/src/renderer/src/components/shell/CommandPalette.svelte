@@ -5,7 +5,6 @@
 	import { authService } from '../../services/authService';
 	import { simFileService } from '../../services/simFileService';
 	import { workspaceService } from '../../services/workspaceService';
-	import { exportSelectedSong } from '../../services/exportService';
 	import { buildCommands, type Command } from '../../commands/commands';
 	import { searchItems } from '../../lib/fuzzy';
 	import { toastStore } from '../../stores/toastStore';
@@ -46,20 +45,7 @@
 			localStorage.removeItem('song_templates');
 		},
 		login: () => void authService.login(),
-		logout: () => void authService.logout(),
-		// exportSelectedSong returns a structured result; surface it to the user
-		// via the global toast store rather than only console (the palette closes
-		// immediately, so there is no inline surface for a banner here).
-		exportSelected: async () => {
-			const result = await exportSelectedSong();
-			if (result.success) {
-				toastStore.success(
-					`Exported${result.filesCount ? ` ${result.filesCount} files` : ''} to ${result.zipPath}`
-				);
-			} else {
-				toastStore.error(result.error ?? 'Export failed');
-			}
-		}
+		logout: () => void authService.logout()
 	};
 
 	const flatten = (nodes: TreeNode[], acc: TreeNode[] = []): TreeNode[] => {
@@ -73,7 +59,6 @@
 	const commands = $derived(
 		buildCommands({
 			isAuthenticated: $authStore.isAuthenticated,
-			hasSelectedSong: !!$workspaceStore.selectedSong,
 			handlers
 		})
 	);
@@ -127,14 +112,12 @@
 		}
 	});
 
-	const runAt = async (i: number) => {
+	const runAt = (i: number) => {
 		const r = flatResults[i];
 		if (!r) return;
 		try {
 			if (r.kind === 'command') {
-				// Await so an async command (e.g. export) can surface its result/error
-				// to the toast store before the palette closes.
-				await r.c.run();
+				r.c.run();
 			} else if (r.kind === 'song') {
 				workspaceStore.setActiveSection('library');
 				workspaceStore.selectSong(r.s);

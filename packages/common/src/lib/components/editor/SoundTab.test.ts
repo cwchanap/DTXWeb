@@ -4,15 +4,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('@testing-library/svelte', async () => await vi.importActual('@testing-library/svelte'));
 vi.mock('@lucide/svelte');
 
-const { mockStore, MockSoundChip, mockXAaudioContext, mockFileManager } = vi.hoisted(() => {
+const { mockStore, MockSoundChip, mockXAaudioContext } = vi.hoisted(() => {
 	class MockSoundChip {
 		label: string;
 		id: number;
 		volume: number;
 		position: number;
 		fileName: string;
+		path?: string;
 		file?: File;
-		fetchRemote = vi.fn();
 
 		constructor(
 			label: string,
@@ -72,13 +72,7 @@ const { mockStore, MockSoundChip, mockXAaudioContext, mockFileManager } = vi.hoi
 		destination: {}
 	};
 
-	const mockFileManager = {
-		generateKey: vi.fn((id: string | null, file: string) => `${id ?? 'null'}/${file}`),
-		getFile: vi.fn((_key: string): File | undefined => undefined),
-		setFile: vi.fn()
-	};
-
-	return { mockStore, MockSoundChip, mockXAaudioContext, mockFileManager };
+	return { mockStore, MockSoundChip, mockXAaudioContext };
 });
 
 type MockSoundChipInstance = InstanceType<typeof MockSoundChip>;
@@ -87,6 +81,22 @@ const setCurrentSoundChips = (chips: MockSoundChipInstance[]): void => {
 	mockStore.currentSoundChip.subscribe.mockImplementation((cb) => {
 		cb(chips);
 		return () => {};
+	});
+};
+
+// Feed store.set() back into subscribers so the component re-renders the
+// replacement chip like a real writable would.
+const setWritableSoundChips = (initial: MockSoundChipInstance[]): void => {
+	const listeners = new Set<(v: MockSoundChipInstance[]) => void>();
+	let chips = initial;
+	mockStore.currentSoundChip.subscribe.mockImplementation((cb) => {
+		listeners.add(cb);
+		cb(chips);
+		return () => listeners.delete(cb);
+	});
+	mockStore.currentSoundChip.set.mockImplementation((next: MockSoundChipInstance[]) => {
+		chips = next;
+		listeners.forEach((cb) => cb(chips));
 	});
 };
 
@@ -99,10 +109,21 @@ vi.mock('../../browser/audioDecoder', () => ({
 	XAaudioContext: mockXAaudioContext
 }));
 
-vi.mock('../../services/fileManager', () => mockFileManager);
-
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { setFileProvider, type IFileProvider } from '../../services/fileProvider';
 import SoundTab from './SoundTab.svelte';
+
+// Real fileProvider module (not mocked) so the component's getFileProvider()
+// resolves this fake; only getFile is exercised by playAudio.
+const fileProvider: IFileProvider = {
+	getFile: vi.fn(),
+	setFile: vi.fn(),
+	removeFile: vi.fn(),
+	clearFiles: vi.fn(),
+	getFileKeys: vi.fn()
+};
+const mockGetFile = vi.mocked(fileProvider.getFile);
+setFileProvider(fileProvider);
 
 // ── utility tests (no component rendering) ──────────────────────────────────
 
@@ -189,6 +210,7 @@ describe('SoundTab utilities', () => {
 describe('SoundTab component', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mockGetFile.mockResolvedValue(undefined);
 		setCurrentSoundChips([]);
 		mockStore.currentSimfile.subscribe.mockImplementation((cb: (v: null) => void) => {
 			cb(null);
@@ -307,15 +329,16 @@ describe('SoundTab component', () => {
 		);
 	});
 
-	it('auditions a desktop sample on demand without requiring an upload', async () => {
+	it('auditions a desktop sample on demand through the file provider', async () => {
 		const file = new File(['content'], 'song.wav', { type: 'audio/wav' });
-		const loadLocalFile = vi.fn().mockResolvedValue(file);
 		URL.createObjectURL = vi.fn(() => 'blob:mock-url');
+		mockGetFile.mockResolvedValue(file);
 		setCurrentSoundChips([new MockSoundChip('song', 1, 100, 0, 'song.wav')]);
-		render(SoundTab, { props: { loadLocalFile } });
-		expect(loadLocalFile).not.toHaveBeenCalled();
+		render(SoundTab, { props: { compact: true } });
+		expect(mockGetFile).not.toHaveBeenCalled();
 		await fireEvent.click(screen.getByRole('button', { name: 'song.wav' }));
 		await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(file));
+		expect(mockGetFile).toHaveBeenCalledWith(null, 'song.wav');
 	});
 
 	it('keeps the blob URL alive until playback ends, then revokes it', async () => {
@@ -377,7 +400,7 @@ describe('SoundTab component', () => {
 
 	it('keeps desktop sample controls available from the compact sound list', async () => {
 		setCurrentSoundChips([new MockSoundChip('Snare', 2, 75, 0, 'snare.wav')]);
-		render(SoundTab, { props: { loadLocalFile: vi.fn() } });
+		render(SoundTab, { props: { compact: true } });
 		const select = screen.getByRole('button', { name: 'Select sound 02' });
 		await fireEvent.click(select);
 		expect(mockStore.activeNote.set).toHaveBeenCalledWith('02');
@@ -416,61 +439,101 @@ describe('SoundTab component', () => {
 		expect(screen.getByText('No file assigned')).toBeInTheDocument();
 	});
 
-	it('plays remote audio when remote fileName button clicked (file in FileManager)', async () => {
+	it('plays remote audio resolved through the file provider', async () => {
 		const file = new File(['content'], 'snare.wav', { type: 'audio/wav' });
 		(URL as unknown as Record<string, unknown>).createObjectURL = vi.fn(() => 'blob:mock-url');
-		mockFileManager.generateKey.mockReturnValue('sim-1/snare.wav');
-		mockFileManager.getFile.mockReturnValue(file);
+		mockGetFile.mockResolvedValue(file);
 		const chip = new MockSoundChip('snare', 1, 100, 0, 'snare.wav');
 		setCurrentSoundChips([chip]);
 		render(SoundTab, {
-			props: { simfileID: 'sim-1', hasSimfile: true, bucketUrl: 'https://cdn.example.com' }
+			props: { simfileID: 'sim-1', hasSimfile: true }
 		});
 		const fileBtn = screen.getByText('snare.wav');
 		await fireEvent.click(fileBtn);
-		expect(URL.createObjectURL).toHaveBeenCalled();
+		await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(file));
+		expect(mockGetFile).toHaveBeenCalledWith('sim-1', 'snare.wav');
 	});
 
-	it('fetches and plays remote audio when not in FileManager but bucketUrl provided', async () => {
-		mockFileManager.getFile.mockReturnValue(undefined);
+	it('requests a remote chip sample by its path when set', async () => {
+		const file = new File(['audio'], 'snare.wav', { type: 'audio/wav' });
 		(URL as unknown as Record<string, unknown>).createObjectURL = vi.fn(() => 'blob:mock-url');
-
-		const fetchedFile = new File(['audio'], 'snare.wav', { type: 'audio/wav' });
+		mockGetFile.mockResolvedValue(file);
 		const chip = new MockSoundChip('snare', 1, 100, 0, 'snare.wav');
-		chip.fetchRemote = vi.fn().mockImplementation(async () => {
-			chip.file = fetchedFile;
-		});
+		chip.path = 'song/snare.wav';
 		setCurrentSoundChips([chip]);
 		render(SoundTab, {
-			props: { simfileID: 'sim-1', hasSimfile: true, bucketUrl: 'https://cdn.example.com' }
+			props: { simfileID: 'sim-1', hasSimfile: true }
 		});
 		await fireEvent.click(screen.getByText('snare.wav'));
-		await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalled());
-		expect(mockFileManager.setFile).toHaveBeenCalled();
+		await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(file));
+		expect(mockGetFile).toHaveBeenCalledWith('sim-1', 'song/snare.wav');
 	});
 
-	it('shows error toast when remote file fetch throws', async () => {
-		mockFileManager.getFile.mockReturnValue(undefined);
-
+	it('shows an error toast when no file source resolves', async () => {
+		mockGetFile.mockResolvedValue(undefined);
 		const chip = new MockSoundChip('snare', 1, 100, 0, 'snare.wav');
-		chip.fetchRemote = vi.fn().mockRejectedValue(new Error('Network error'));
-		setCurrentSoundChips([chip]);
-		render(SoundTab, {
-			props: { simfileID: 'sim-1', hasSimfile: true, bucketUrl: 'https://cdn.example.com' }
-		});
-		await fireEvent.click(screen.getByText('snare.wav'));
-		await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument());
-		expect(screen.getByRole('alert').textContent).toContain('Failed to load remote audio file');
-	});
-
-	it('shows warning toast when remote file is not yet loaded', async () => {
-		mockFileManager.getFile.mockReturnValue(undefined);
-		const chip = new MockSoundChip('snare', 1, 100, 0, 'snare.wav');
-		// chip.file is undefined and no bucketUrl provided
 		setCurrentSoundChips([chip]);
 		render(SoundTab, { props: { simfileID: 'sim-1', hasSimfile: true } });
 		await fireEvent.click(screen.getByText('snare.wav'));
-		expect(screen.getByRole('alert')).toBeInTheDocument();
+		await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument());
+		expect(screen.getByRole('alert').textContent).toContain(
+			'Could not load sound file "snare.wav"'
+		);
+	});
+
+	it('falls back to simfile files when the provider misses', async () => {
+		const file = new File(['audio'], 'snare.wav', { type: 'audio/wav' });
+		(URL as unknown as Record<string, unknown>).createObjectURL = vi.fn(() => 'blob:mock-url');
+		mockGetFile.mockResolvedValue(undefined);
+		mockStore.currentSimfile.subscribe.mockImplementation((cb: (v: null) => void) => {
+			cb({ files: [file] } as unknown as null);
+			return () => {};
+		});
+		const chip = new MockSoundChip('snare', 1, 100, 0, 'snare.wav');
+		setCurrentSoundChips([chip]);
+		render(SoundTab, { props: { compact: true } });
+		await fireEvent.click(screen.getByRole('button', { name: 'snare.wav' }));
+		await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledWith(file));
+	});
+
+	it('keeps the chart-relative provider path after pick-then-remove', async () => {
+		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav');
+		chip.path = 'song/kick.wav';
+		setWritableSoundChips([chip]);
+		(URL as unknown as Record<string, unknown>).createObjectURL = vi.fn(() => 'blob:mock-url');
+		mockGetFile.mockResolvedValue(new File(['audio'], 'kick.wav', { type: 'audio/wav' }));
+
+		render(SoundTab, { props: { simfileID: 'sim-1', hasSimfile: true, compact: true } });
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Sound 01 settings' }));
+		await fireEvent.change(screen.getByLabelText('Choose sound 01 file'), {
+			target: { files: [new File(['picked'], 'kick.wav', { type: 'audio/wav' })] }
+		});
+		await fireEvent.click(screen.getByText('Remove file'));
+
+		await fireEvent.click(screen.getByRole('button', { name: 'kick.wav' }));
+		await waitFor(() => expect(mockGetFile).toHaveBeenCalledWith('sim-1', 'song/kick.wav'));
+	});
+
+	it('keeps the directory prefix for an empty-name chip across pick-then-remove', async () => {
+		// Nested chart whose #WAV value is empty: editorSession still records
+		// chip.path as the bare directory prefix ("song/").
+		const chip = new MockSoundChip('empty', 1, 100, 0, '');
+		chip.path = 'song/';
+		setWritableSoundChips([chip]);
+		(URL as unknown as Record<string, unknown>).createObjectURL = vi.fn(() => 'blob:mock-url');
+		mockGetFile.mockResolvedValue(new File(['audio'], 'kick.wav', { type: 'audio/wav' }));
+
+		render(SoundTab, { props: { simfileID: 'sim-1', hasSimfile: true, compact: true } });
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Sound 01 settings' }));
+		await fireEvent.change(screen.getByLabelText('Choose sound 01 file'), {
+			target: { files: [new File(['picked'], 'kick.wav', { type: 'audio/wav' })] }
+		});
+		await fireEvent.click(screen.getByText('Remove file'));
+
+		await fireEvent.click(screen.getByRole('button', { name: 'kick.wav' }));
+		await waitFor(() => expect(mockGetFile).toHaveBeenCalledWith('sim-1', 'song/kick.wav'));
 	});
 
 	it('plays XA file using XAaudioContext', async () => {
@@ -524,7 +587,7 @@ describe('SoundTab component', () => {
 	it('sets fileName from the chosen file for a new desktop sound, preserving case', async () => {
 		const chip = new MockSoundChip('', 1, 100, 0, '');
 		setCurrentSoundChips([chip]);
-		render(SoundTab, { props: { loadLocalFile: vi.fn() } });
+		render(SoundTab, { props: { compact: true } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Sound 01 settings' }));
 		const newFile = new File(['audio'], 'KICK.WAV', { type: 'audio/wav' });
 		await fireEvent.change(screen.getByLabelText('Choose sound 01 file'), {
@@ -556,6 +619,7 @@ describe('SoundTab component', () => {
 describe('SoundTab key binding', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mockGetFile.mockReset();
 		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav');
 		setCurrentSoundChips([chip]);
 		mockStore.currentSimfile.subscribe.mockImplementation((cb: (v: null) => void) => {
@@ -673,36 +737,23 @@ describe('SoundTab key binding', () => {
 		expect(chip.position).toBe(5);
 	});
 
-	it('plays remote audio when chip.file is set as fallback (not in FileManager)', async () => {
+	it('plays a remote chip file held in memory without a provider lookup', async () => {
 		const fallbackFile = new File(['audio'], 'snare.wav', { type: 'audio/wav' });
 		const createObjectURLFn = vi.fn(() => 'blob:mock-url');
 		(URL as unknown as Record<string, unknown>).createObjectURL = createObjectURLFn;
-		mockFileManager.getFile.mockReturnValue(undefined);
+		mockGetFile.mockResolvedValue(undefined);
 
 		const chip = new MockSoundChip('snare', 1, 100, 0, 'snare.wav');
 		chip.file = fallbackFile;
 		setCurrentSoundChips([chip]);
 
 		render(SoundTab, {
-			props: { simfileID: 'sim-1', hasSimfile: true, bucketUrl: 'https://cdn.example.com' }
+			props: { simfileID: 'sim-1', hasSimfile: true }
 		});
 
 		await fireEvent.click(screen.getByText('snare.wav'));
 
 		await waitFor(() => expect(createObjectURLFn).toHaveBeenCalled());
-	});
-
-	it('shows warning toast when remote audio has no available file source', async () => {
-		mockFileManager.getFile.mockReturnValue(undefined);
-
-		const chip = new MockSoundChip('snare', 1, 100, 0, 'snare.wav');
-		setCurrentSoundChips([chip]);
-		render(SoundTab, { props: { simfileID: 'sim-1', hasSimfile: true } });
-
-		await fireEvent.click(screen.getByText('snare.wav'));
-
-		expect(screen.getByRole('alert').textContent).toContain(
-			'Sound file "snare.wav" is not yet loaded from remote'
-		);
+		expect(mockGetFile).not.toHaveBeenCalled();
 	});
 });

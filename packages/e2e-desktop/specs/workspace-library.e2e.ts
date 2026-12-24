@@ -95,6 +95,88 @@ describe('Desktop workspace library', () => {
 		await expect(
 			$('//*[contains(normalize-space(), "Could not load chart files")]')
 		).not.toExist();
+
+		// ext.dtx is the priority pick and opens first; its Shift-JIS #COMMENT
+		// round-trips through the native read → provider → DTXFile path.
+		const difficultySelect = $('select[aria-label="Difficulty"]');
+		await difficultySelect.waitForDisplayed();
+		await expect(difficultySelect).toHaveValue('ext.dtx');
+		await expect($('#level-input')).toHaveValue('70');
+		await expect($('#comment-input')).toHaveValue('テスト');
+
+		// NOTE_IMPORT_ERROR restores session readiness over the stale
+		// chart, and its dock banner auto-hides after 5s — a not.toExist()
+		// poll passes if the banner appears and expires inside the window.
+		// Record every banner text for the whole switch window instead; the
+		// observer microtask runs before paint, so even a 1-frame banner is
+		// captured.
+		await browser.execute(() => {
+			const w = window as unknown as { __e2eValidationErrors?: string[] };
+			w.__e2eValidationErrors = [];
+			const scan = () => {
+				const banners = document.evaluate(
+					"//*[contains(normalize-space(.), 'Failed to import notes')]",
+					document,
+					null,
+					XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,
+					null
+				);
+				for (let i = 0; i < banners.snapshotLength; i += 1) {
+					w.__e2eValidationErrors?.push(banners.snapshotItem(i)?.textContent ?? '');
+				}
+			};
+			// Scan once up front: a banner already visible from the initial
+			// load predates the observer — and if the switch re-raises the
+			// same error Svelte may not mutate it — so mutations alone can
+			// miss it.
+			scan();
+			new MutationObserver(scan).observe(document.body, {
+				childList: true,
+				subtree: true,
+				characterData: true
+			});
+		});
+
+		// wdio's selectBy* commands click the <option> element, which the
+		// embedded webview drivers (webkit on macOS, msedge on Windows) do
+		// not honor — option elements are not independently hit-testable in
+		// their native dropdowns, so no selection or change event results.
+		// Set the value and dispatch the change a real selection produces,
+		// which exercises the same handler → session → commit path.
+		await browser.execute(() => {
+			const select = document.querySelector<HTMLSelectElement>(
+				'select[aria-label="Difficulty"]'
+			);
+			if (!select) throw new Error('difficulty select not found');
+			select.value = 'basic.dtx';
+			select.dispatchEvent(new Event('change', { bubbles: true }));
+		});
+		await expect($('#level-input')).toHaveValue('50');
+		await expect($('//*[contains(normalize-space(), "Could not load")]')).not.toExist();
+
+		// The dock fields update before the session's queued scene import is
+		// acknowledged; the transport Play button is enabled only once the
+		// session reports the chart drawn. Wait for it and the Phaser canvas
+		// so the capture cannot be blank or stale, then confirm the picker
+		// still shows the switched level.
+		await $('button[aria-label="Play preview"]').waitForEnabled();
+		await $('#game-container canvas').waitForDisplayed();
+		await expect(difficultySelect).toHaveValue('basic.dtx');
+
+		// Any banner recorded during the switch window means the import
+		// failed validation even though readiness was restored over the
+		// stale chart.
+		const validationErrors = await browser.execute(
+			() => (window as { __e2eValidationErrors?: string[] }).__e2eValidationErrors
+		);
+		expect(validationErrors).toEqual([]);
+
+		const screenshotPath = fileURLToPath(
+			new URL('../test-results/hpa-1042/desktop-editor.png', import.meta.url)
+		);
+		mkdirSync(dirname(screenshotPath), { recursive: true });
+		await browser.saveScreenshot(screenshotPath);
+		expect(existsSync(screenshotPath) && statSync(screenshotPath).size > 0).toBe(true);
 	});
 
 	it('clears and reselects the fixture workspace through the real native folder picker', async function () {

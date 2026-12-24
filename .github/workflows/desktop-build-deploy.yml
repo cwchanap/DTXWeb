@@ -51,9 +51,9 @@ jobs:
     # the signing secrets: TAURI_SIGNING_PRIVATE_KEY (required) and
     # TAURI_SIGNING_PRIVATE_KEY_PASSWORD (optional; only needed if the key
     # itself is password-protected).
-    # The build vars (VITE_DTX_API_URL, PUBLIC_SIMFILE_BUCKET_URL,
-    # GOOGLE_DRIVE_OAUTH_CLIENT_ID) live at repo level and are inherited by
-    # every environment, so they do not need to be duplicated here.
+    # The build vars (VITE_DTX_API_URL, PUBLIC_SIMFILE_BUCKET_URL) live at
+    # repo level and are inherited by every environment, so they do not need to
+    # be duplicated here.
     environment: Desktop-Windows
     env:
       VITE_DTX_API_URL: ${{ vars.VITE_DTX_API_URL }}
@@ -80,20 +80,6 @@ jobs:
 
       - name: Install Dependencies
         run: bun install --frozen-lockfile
-
-      - name: Configure Google Drive build for preproduction
-        if: github.ref == 'refs/heads/preview'
-        shell: bash
-        env:
-          GOOGLE_DRIVE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_DRIVE_OAUTH_CLIENT_ID }}
-        run: bash packages/dtx-desktop/src-tauri/scripts/validate_google_drive_build_env.sh preproduction
-
-      - name: Configure Google Drive build for production
-        if: github.ref != 'refs/heads/preview'
-        shell: bash
-        env:
-          GOOGLE_DRIVE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_DRIVE_OAUTH_CLIENT_ID }}
-        run: bash packages/dtx-desktop/src-tauri/scripts/validate_google_drive_build_env.sh production
 
       - name: Set Release Version
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main'
@@ -198,20 +184,6 @@ jobs:
 
       - name: Install Dependencies
         run: bun install --frozen-lockfile
-
-      - name: Configure Google Drive build for preproduction
-        if: github.ref == 'refs/heads/preview'
-        shell: bash
-        env:
-          GOOGLE_DRIVE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_DRIVE_OAUTH_CLIENT_ID }}
-        run: bash packages/dtx-desktop/src-tauri/scripts/validate_google_drive_build_env.sh preproduction
-
-      - name: Configure Google Drive build for production
-        if: github.ref != 'refs/heads/preview'
-        shell: bash
-        env:
-          GOOGLE_DRIVE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_DRIVE_OAUTH_CLIENT_ID }}
-        run: bash packages/dtx-desktop/src-tauri/scripts/validate_google_drive_build_env.sh production
 
       - name: Set Release Version
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main'

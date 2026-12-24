@@ -200,6 +200,12 @@ describe('/preview page', () => {
 		await waitFor(() => expect(screen.getByText('preview.not_available')).toBeTruthy());
 	});
 
+	it('shows "not available" for a Drive-only song with no level that has a file URL', async () => {
+		getPreviewSimfileMock.mockResolvedValue({ id: 5, title: 'Song', artist: 'A', levels: [] });
+		render(PreviewPage);
+		await waitFor(() => expect(screen.getByText('preview.not_available')).toBeTruthy());
+	});
+
 	it('shows "not available" when the route has no id', async () => {
 		routeId = null;
 		getPreviewSimfileMock.mockResolvedValue({ id: 5, title: 'Song', artist: 'A', levels: [] });

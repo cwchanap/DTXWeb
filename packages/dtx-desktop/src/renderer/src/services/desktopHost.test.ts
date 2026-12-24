@@ -1,15 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
-import { listen as tauriListen } from '@tauri-apps/api/event';
 import { getVersion, getTauriVersion } from '@tauri-apps/api/app';
 import { desktopHost, setDesktopHostRuntimeForTests, type DesktopHostRuntime } from './desktopHost';
 
 vi.mock('@tauri-apps/api/core', () => ({
 	invoke: vi.fn()
-}));
-
-vi.mock('@tauri-apps/api/event', () => ({
-	listen: vi.fn()
 }));
 
 vi.mock('@tauri-apps/api/app', () => ({
@@ -21,10 +16,7 @@ const makeRuntime = (): DesktopHostRuntime => ({
 	kind: 'tauri',
 	invoke: vi.fn(),
 	send: vi.fn(),
-	listen: vi.fn(),
-	removeAllListeners: vi.fn(),
 	getPlatform: vi.fn(() => 'darwin'),
-	getDefaultDownloadsDir: vi.fn(async () => '/Users/Test/Downloads'),
 	getVersions: vi.fn(async () => ({ app: '1.0.0', tauri: '2' }))
 });
 
@@ -308,12 +300,10 @@ describe('desktopHost', () => {
 					artist: 'Artist',
 					bpm: 120,
 					displayId: null,
-					isPublished: false,
 					publishDate: '',
 					downloadUrl: '',
 					videoPreviewUrl: '',
-					levels: [],
-					songPath: '/songs'
+					levels: []
 				}),
 			'create_simfile_record',
 			{
@@ -322,12 +312,10 @@ describe('desktopHost', () => {
 					artist: 'Artist',
 					bpm: 120,
 					displayId: null,
-					isPublished: false,
 					publishDate: '',
 					downloadUrl: '',
 					videoPreviewUrl: '',
-					levels: [],
-					songPath: '/songs'
+					levels: []
 				}
 			}
 		);
@@ -366,14 +354,6 @@ describe('desktopHost', () => {
 			{
 				simfileId: '42',
 				updateData: { title: 'Updated' }
-			}
-		);
-		await expectTauriInvoke(
-			{ success: true },
-			() => desktopHost.exportSongToZip({ songPath: '/songs/A' }),
-			'export_song_to_zip',
-			{
-				songPath: '/songs/A'
 			}
 		);
 		await expectTauriInvoke(
@@ -439,73 +419,6 @@ describe('desktopHost', () => {
 		});
 	});
 
-	it('maps the bounded Drive connection commands without renderer-controlled identity data', async () => {
-		vi.mocked(runtime.invoke)
-			.mockResolvedValueOnce({ connected: false })
-			.mockResolvedValueOnce({
-				connected: true,
-				folder: { id: 'folder-id', name: 'Exports' }
-			})
-			.mockResolvedValueOnce({
-				connected: true,
-				folder: { id: 'folder-id', name: 'Exports' }
-			})
-			.mockResolvedValueOnce({
-				connected: true,
-				folder: { id: 'folder-id', name: 'Exports' }
-			})
-			.mockResolvedValueOnce({
-				connection: { connected: false },
-				revocationUnconfirmed: false,
-				revocationConfirmed: true
-			});
-
-		await desktopHost.getGoogleDriveConnectionState();
-		await desktopHost.connectGoogleDriveAndChooseFolder();
-		await desktopHost.changeGoogleDriveFolder();
-		await desktopHost.recheckGoogleDriveSharing();
-		await desktopHost.disconnectGoogleDrive();
-
-		expect(runtime.invoke.mock.calls).toEqual([
-			['get_google_drive_connection_state'],
-			['connect_google_drive_and_choose_folder'],
-			['change_google_drive_folder'],
-			['recheck_google_drive_sharing'],
-			['disconnect_google_drive']
-		]);
-	});
-
-	it('serializes only the bounded Drive upload transaction input', async () => {
-		vi.mocked(runtime.invoke).mockResolvedValue({ success: false, errorCode: 'CANCELED' });
-
-		await desktopHost.uploadSongZipToGoogleDrive({
-			operationId: 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8',
-			simfileId: 'simfile-42',
-			songRelativePath: 'songs/alpha',
-			workspacePath: '/Users/test/DTX',
-			forceCreateReplacement: true
-		});
-		await desktopHost.cancelGoogleDriveUpload('f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8');
-
-		expect(runtime.invoke).toHaveBeenNthCalledWith(1, 'upload_song_zip_to_google_drive', {
-			input: {
-				operationId: 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8',
-				simfileId: 'simfile-42',
-				songRelativePath: 'songs/alpha',
-				workspacePath: '/Users/test/DTX',
-				forceCreateReplacement: true
-			}
-		});
-		expect(runtime.invoke).toHaveBeenNthCalledWith(2, 'cancel_google_drive_upload', {
-			operationId: 'f5ca4b7c-c7bb-4f01-a9f4-e42b6b3043a8'
-		});
-
-		// No forbidden-key sweep needed: toHaveBeenNthCalledWith above asserts
-		// the exact payload shape for every invoke call in this test, so any
-		// leaked key (userId, workspaceRoot, absolutePath, folderId, title,
-		// existingDriveId, downloadUrl, credential) would already fail.
-	});
-
 	it('maps multi-part pathExists arguments for Tauri', async () => {
 		vi.mocked(runtime.invoke).mockResolvedValue({ exists: true, error: null });
 
@@ -567,8 +480,6 @@ describe('desktopHost', () => {
 
 	it('maps HPA-1191 Drive backup commands to native IPC without renderer identity data', async () => {
 		vi.mocked(runtime.invoke)
-			.mockResolvedValueOnce({ status: 'READY' })
-			.mockResolvedValueOnce({ status: 'ROOT_REQUIRED' })
 			.mockResolvedValueOnce([{ path: 'Artist/Song', status: 'UNIQUE' }])
 			.mockResolvedValueOnce({ simfileId: '42', folderId: 'song-1', status: 'LINKED' })
 			.mockResolvedValueOnce({ success: true })
@@ -576,8 +487,6 @@ describe('desktopHost', () => {
 			.mockResolvedValueOnce({ success: true, simfileId: '99' })
 			.mockResolvedValueOnce(undefined);
 
-		await expect(desktopHost.getDriveBackupStatus()).resolves.toEqual({ status: 'READY' });
-		await desktopHost.getDriveBackupStatus('row-1');
 		await desktopHost.discoverBackupFolders(['/songs/Artist/Song', '/etc/passwd']);
 		await desktopHost.simfileDriveBackup('42');
 		await desktopHost.linkBackupFolder({ simfileId: '42', folderId: 'song-1', replace: true });
@@ -596,8 +505,6 @@ describe('desktopHost', () => {
 		await desktopHost.openAccountDriveSettings();
 
 		expect(runtime.invoke.mock.calls).toEqual([
-			['drive_backup_status', { accountId: null }],
-			['drive_backup_status', { accountId: 'row-1' }],
 			['discover_backup_folders', { songPaths: ['/songs/Artist/Song', '/etc/passwd'] }],
 			['simfile_drive_backup', { simfileId: '42' }],
 			['link_backup_folder', { simfileId: '42', folderId: 'song-1', replace: true }],
@@ -616,16 +523,99 @@ describe('desktopHost', () => {
 					expectedOwnerId: 'user-1'
 				}
 			],
-			['open_account_drive_settings']
+			['open_account_drive_settings', { simfileId: null }]
 		]);
 		// The draft payload carries no local path and no identity/root fields:
 		// native owns workspace containment and the publisher stays untouched.
 		const draftPayload = (
-			runtime.invoke.mock.calls[6]?.[1] as { draft: Record<string, unknown> }
+			runtime.invoke.mock.calls[4]?.[1] as { draft: Record<string, unknown> }
 		).draft;
 		expect(Object.keys(draftPayload)).not.toContain('songPath');
 		expect(Object.keys(draftPayload)).not.toContain('userId');
 		expect(Object.keys(draftPayload)).not.toContain('workspaceRoot');
+	});
+
+	it('forwards the optional publish date and links on a linked draft', async () => {
+		vi.mocked(runtime.invoke).mockResolvedValueOnce({ success: true, simfileId: '99' });
+
+		await desktopHost.createLinkedDraft(
+			{
+				title: 'Draft',
+				artist: 'Artist',
+				bpm: 140,
+				displayId: null,
+				folderId: 'song-2',
+				levels: [],
+				publishDate: '2026-12-01',
+				downloadUrl: 'https://drive.google.com/uc?id=zip-1',
+				videoPreviewUrl: 'https://www.youtube.com/watch?v=preview'
+			},
+			'user-1'
+		);
+
+		expect(runtime.invoke).toHaveBeenLastCalledWith('create_linked_draft', {
+			draft: {
+				title: 'Draft',
+				artist: 'Artist',
+				bpm: 140,
+				displayId: null,
+				folderId: 'song-2',
+				levels: [],
+				publishDate: '2026-12-01',
+				downloadUrl: 'https://drive.google.com/uc?id=zip-1',
+				videoPreviewUrl: 'https://www.youtube.com/watch?v=preview'
+			},
+			expectedOwnerId: 'user-1'
+		});
+	});
+
+	it('sends publish, publication and archive-authorization requests with explicit nulls', async () => {
+		const envelope = { success: true, data: null, error: null, code: null };
+		vi.mocked(runtime.invoke)
+			.mockResolvedValueOnce(envelope)
+			.mockResolvedValueOnce(envelope)
+			.mockResolvedValueOnce(envelope)
+			.mockResolvedValueOnce(undefined)
+			.mockResolvedValueOnce(undefined);
+
+		await desktopHost.publishSimfile({
+			simfileId: '42',
+			expectedDownloadUrl: null,
+			expectedOwnerId: 'user-1'
+		});
+		await desktopHost.publishSimfile({
+			simfileId: '42',
+			expectedDownloadUrl: 'https://drive.google.com/uc?id=zip-1',
+			archive: 'REPLACE_LINKED',
+			expectedOwnerId: 'user-1'
+		});
+		await desktopHost.simfilePublication('42', 'user-1');
+		await desktopHost.openAccountDriveSettings();
+		await desktopHost.openAccountDriveSettings('7');
+
+		expect(runtime.invoke.mock.calls).toEqual([
+			[
+				'publish_simfile',
+				{
+					simfileId: '42',
+					expectedDownloadUrl: null,
+					archive: null,
+					expectedOwnerId: 'user-1'
+				}
+			],
+			[
+				'publish_simfile',
+				{
+					simfileId: '42',
+					expectedDownloadUrl: 'https://drive.google.com/uc?id=zip-1',
+					archive: 'REPLACE_LINKED',
+					expectedOwnerId: 'user-1'
+				}
+			],
+			['simfile_publication', { simfileId: '42', expectedOwnerId: 'user-1' }],
+			['open_account_drive_settings', { simfileId: null }],
+			['open_account_drive_settings', { simfileId: '7' }]
+		]);
 	});
 
 	it('maps workspace song-link commands; writes carry expected scope for native comparison only', async () => {
@@ -695,19 +685,6 @@ describe('desktopHost', () => {
 		});
 	});
 
-	it('removes host listeners by event name', () => {
-		desktopHost.removeAllListeners('google-drive-upload-progress');
-
-		expect(runtime.removeAllListeners).toHaveBeenCalledWith('google-drive-upload-progress');
-	});
-
-	it('delegates getDefaultDownloadsDir to the active runtime', async () => {
-		vi.mocked(runtime.getDefaultDownloadsDir).mockResolvedValue('/Users/Test/Downloads');
-
-		await expect(desktopHost.getDefaultDownloadsDir()).resolves.toBe('/Users/Test/Downloads');
-		expect(runtime.getDefaultDownloadsDir).toHaveBeenCalled();
-	});
-
 	it('uses Tauri runtime when the global Tauri marker is present', async () => {
 		setDesktopHostRuntimeForTests(null);
 		Object.defineProperty(window, '__TAURI__', {
@@ -721,36 +698,6 @@ describe('desktopHost', () => {
 			filePaths: ['/songs']
 		});
 		expect(tauriInvoke).toHaveBeenCalledWith('select_folder');
-	});
-
-	it('invokes get_default_downloads_dir through the Tauri runtime', async () => {
-		// When the runtime falls back to createTauriRuntime() (no test runtime
-		// set, __TAURI__ present), getDefaultDownloadsDir must invoke the
-		// registered `get_default_downloads_dir` Rust command rather than
-		// hard-coding null, so the native OS Downloads path is returned.
-		setDesktopHostRuntimeForTests(null);
-		Object.defineProperty(window, '__TAURI__', {
-			configurable: true,
-			value: {}
-		});
-		vi.mocked(tauriInvoke).mockResolvedValue('/native/Downloads');
-
-		await expect(desktopHost.getDefaultDownloadsDir()).resolves.toBe('/native/Downloads');
-		expect(tauriInvoke).toHaveBeenCalledWith('get_default_downloads_dir');
-	});
-
-	it('falls back to null when get_default_downloads_dir IPC rejects', async () => {
-		// If the command is unavailable (e.g. a headless/CI window without the
-		// command wired up), resolve to null instead of surfacing the error.
-		setDesktopHostRuntimeForTests(null);
-		Object.defineProperty(window, '__TAURI__', {
-			configurable: true,
-			value: {}
-		});
-		vi.mocked(tauriInvoke).mockRejectedValue(new Error('command not registered'));
-
-		await expect(desktopHost.getDefaultDownloadsDir()).resolves.toBeNull();
-		expect(tauriInvoke).toHaveBeenCalledWith('get_default_downloads_dir');
 	});
 
 	it('uses the Tauri runtime when the global Tauri marker is absent', async () => {
@@ -783,62 +730,6 @@ describe('desktopHost', () => {
 		expect(tauriInvoke).toHaveBeenCalledWith('open_external_url', {
 			url: 'https://example.com'
 		});
-	});
-
-	it('wraps tauri listen callbacks and tracks unlisten registration', async () => {
-		setDesktopHostRuntimeForTests(null);
-		const tauriUnlisten = vi.fn();
-		let capturedCallback: ((event: { payload: unknown }) => void) | null = null;
-		vi.mocked(tauriListen).mockImplementation(async (_event, cb) => {
-			capturedCallback = cb;
-			return tauriUnlisten;
-		});
-
-		const userCallback = vi.fn();
-		const stop = await desktopHost.onGoogleDriveUploadProgress(userCallback);
-
-		expect(tauriListen).toHaveBeenCalledWith(
-			'google-drive-upload-progress',
-			expect.any(Function)
-		);
-
-		// Verify the payload is unwrapped before reaching the user callback
-		capturedCallback!({ payload: { success: true } });
-		expect(userCallback).toHaveBeenCalledWith({ success: true });
-
-		// Calling stop should invoke the underlying tauri unlisten
-		stop();
-		expect(tauriUnlisten).toHaveBeenCalledTimes(1);
-	});
-
-	it('removes all tracked listeners for a specific event via removeAllListeners', async () => {
-		setDesktopHostRuntimeForTests(null);
-		const tauriUnlisten = vi.fn();
-		vi.mocked(tauriListen).mockResolvedValue(tauriUnlisten);
-
-		await desktopHost.onGoogleDriveUploadProgress(vi.fn());
-		await desktopHost.onGoogleDriveUploadProgress(vi.fn());
-
-		desktopHost.removeAllListeners('google-drive-upload-progress');
-
-		// Both registrations should have been cleaned up
-		expect(tauriUnlisten).toHaveBeenCalledTimes(2);
-	});
-
-	it('removes all tracked listeners across every event when no event name is given', async () => {
-		setDesktopHostRuntimeForTests(null);
-		const tauriUnlisten = vi.fn();
-		vi.mocked(tauriListen).mockResolvedValue(tauriUnlisten);
-
-		await desktopHost.onGoogleDriveUploadProgress(vi.fn());
-
-		desktopHost.removeAllListeners();
-		expect(tauriUnlisten).toHaveBeenCalledTimes(1);
-	});
-
-	it('does not throw when removeAllListeners targets an event with no listeners', () => {
-		setDesktopHostRuntimeForTests(null);
-		expect(() => desktopHost.removeAllListeners('nonexistent-event')).not.toThrow();
 	});
 
 	it('normalizes readFile text results through the Tauri runtime without conversion', async () => {

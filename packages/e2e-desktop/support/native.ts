@@ -7,10 +7,6 @@ import type {
 	ReadFileResultWire,
 	TreeNode as GeneratedTreeNode
 } from './generated/native-types';
-import type {
-	E2eDriveControl as GeneratedE2eDriveControl,
-	E2eDriveSnapshot as GeneratedE2eDriveSnapshot
-} from './generated/native-types-e2e';
 
 export type PathExistsResult = GeneratedPathExistsResult;
 export type ReadFileResult = ReadFileResultWire;
@@ -23,14 +19,6 @@ export type CreateSongResult = {
 	success: boolean;
 	songFolderPath: string;
 };
-export type ExportSongResult = {
-	success: boolean;
-	zipPath?: string;
-	filesCount?: number;
-	error?: string;
-};
-export type E2eDriveControl = GeneratedE2eDriveControl;
-export type E2eDriveSnapshot = GeneratedE2eDriveSnapshot;
 
 const waitForAppHydration = async (): Promise<void> => {
 	await browser.waitUntil(
@@ -104,39 +92,27 @@ export const parseDtxFiles = async (folderPath: string): Promise<DtxParseResult>
 		folderPath
 	);
 
-export const createSong = async ({
-	selectedPath,
-	sanitizedFolderName,
-	sanitizedSongName,
-	templateFolderPath
-}: {
-	selectedPath: string;
-	sanitizedFolderName: string;
-	sanitizedSongName: string;
-	templateFolderPath?: string;
-}): Promise<CreateSongResult> =>
-	await browser.tauri.execute<
-		CreateSongResult,
-		[
-			{
-				selectedPath: string;
-				sanitizedFolderName: string;
-				sanitizedSongName: string;
-				templateFolderPath?: string;
-			}
-		]
-	>(
-		({ core }, options) =>
-			core.invoke('create_song', { options }) as unknown as CreateSongResult,
-		{ selectedPath, sanitizedFolderName, sanitizedSongName, templateFolderPath }
+// Removes a device-side song link through the real native preferences store.
+export const removeWorkspaceSongLink = async (
+	songPath: string,
+	expectedOwnerId: string,
+	expectedWorkspaceRoot: string
+): Promise<void> => {
+	await browser.tauri.execute<void, [string, string, string]>(
+		({ core }, targetSongPath: string, targetOwnerId: string, targetWorkspaceRoot: string) =>
+			core.invoke('remove_workspace_song_link', {
+				songPath: targetSongPath,
+				expectedSimfileId: null,
+				expectedOwnerId: targetOwnerId,
+				expectedWorkspaceRoot: targetWorkspaceRoot
+			}) as unknown as void,
+		songPath,
+		expectedOwnerId,
+		expectedWorkspaceRoot
 	);
+};
 
-/**
- * Seeds a durable device song link through the native preferences command.
- * The renderer no longer hydrates identity from the v2 localStorage cache,
- * so E2E fixtures that need a pre-linked song must write the native
- * song_links entry the app will read on tree load.
- */
+// Links a local song to a cloud record through the real native preferences store.
 export const seedWorkspaceSongLink = async (
 	songPath: string,
 	simfileId: string,
@@ -164,42 +140,29 @@ export const seedWorkspaceSongLink = async (
 	);
 };
 
-export const exportSongToZip = async ({
-	songPath,
-	songTitle,
-	exportDirectory
+export const createSong = async ({
+	selectedPath,
+	sanitizedFolderName,
+	sanitizedSongName,
+	templateFolderPath
 }: {
-	songPath: string;
-	songTitle?: string;
-	exportDirectory?: string;
-}): Promise<ExportSongResult> =>
-	await browser.tauri.execute<ExportSongResult, [string, string | undefined, string | undefined]>(
-		(
-			{ core },
-			requestedSongPath: string,
-			requestedSongTitle?: string,
-			requestedExportDirectory?: string
-		) =>
-			core.invoke('export_song_to_zip', {
-				songPath: requestedSongPath,
-				songTitle: requestedSongTitle,
-				exportDirectory: requestedExportDirectory
-			}) as unknown as ExportSongResult,
-		songPath,
-		songTitle,
-		exportDirectory
-	);
-
-export const configureGoogleDriveE2e = async (control: E2eDriveControl): Promise<void> =>
-	await browser.tauri.execute<void, [E2eDriveControl]>(
-		({ core }, requestedControl) =>
-			core.invoke('configure_google_drive_e2e', {
-				control: requestedControl
-			}) as Promise<void>,
-		control
-	);
-
-export const snapshotGoogleDriveE2e = async (): Promise<E2eDriveSnapshot> =>
-	await browser.tauri.execute<E2eDriveSnapshot, []>(
-		({ core }) => core.invoke('snapshot_google_drive_e2e') as unknown as E2eDriveSnapshot
+	selectedPath: string;
+	sanitizedFolderName: string;
+	sanitizedSongName: string;
+	templateFolderPath?: string;
+}): Promise<CreateSongResult> =>
+	await browser.tauri.execute<
+		CreateSongResult,
+		[
+			{
+				selectedPath: string;
+				sanitizedFolderName: string;
+				sanitizedSongName: string;
+				templateFolderPath?: string;
+			}
+		]
+	>(
+		({ core }, options) =>
+			core.invoke('create_song', { options }) as unknown as CreateSongResult,
+		{ selectedPath, sanitizedFolderName, sanitizedSongName, templateFolderPath }
 	);

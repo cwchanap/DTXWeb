@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { run } from 'svelte/legacy';
+	import { get } from 'svelte/store';
 
 	import { EventBus } from '../../game/EventBus';
 	import EventType from '../../game/EventType';
@@ -36,6 +37,13 @@
 	const gridButtonUnselected =
 		'bg-slate-800/50 text-slate-300 border-purple-500/30 hover:bg-slate-700/50 hover:text-slate-200';
 
+	// The number inputs' max attribute only constrains the spinner; typed
+	// values still reach handleMeasureChange, so the bound lives here too.
+	// DTX measure headers are three digits with zero-based indices 0-999,
+	// so a chart may contain 1000 measures.
+	const MAX_MEASURE_COUNT = 1000;
+	const MAX_MEASURE_INDEX = MAX_MEASURE_COUNT - 1;
+
 	run(() => {
 		if (dtxFile) {
 			dtxFile.title = title;
@@ -48,6 +56,23 @@
 	});
 
 	function handleMeasureChange() {
+		// Same contract as cell height: only an in-range integer may reach the
+		// scene/store — fractional or empty input would throw in
+		// buildTimingInput's `new Array(measureCount)`. The store still holds
+		// the last committed count because set() runs only on success, so
+		// restore from it.
+		if (
+			!Number.isInteger(measureCount) ||
+			measureCount < 1 ||
+			measureCount > MAX_MEASURE_COUNT
+		) {
+			EventBus.emit(
+				EventType.VALIDATION_ERROR,
+				`Number of measures must be an integer between 1 and ${MAX_MEASURE_COUNT}`
+			);
+			measureCount = get(store.measureCount);
+			return;
+		}
 		store.measureCount.set(measureCount);
 		EventBus.emit(EventType.MEASURE_UPDATE, measureCount);
 	}
@@ -171,8 +196,8 @@
 			id="measure-input"
 			type="number"
 			class="music-input w-24"
-			min="0"
-			max="499"
+			min="1"
+			max={MAX_MEASURE_COUNT}
 			bind:value={measureCount}
 			onchange={handleMeasureChange}
 			disabled={isPreviewing}
@@ -243,7 +268,7 @@
 				type="number"
 				class="music-input w-24"
 				min="0"
-				max="499"
+				max={MAX_MEASURE_INDEX}
 				bind:value={gotoMeasure}
 				disabled={isPreviewing}
 			/>

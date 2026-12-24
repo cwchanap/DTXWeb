@@ -4,6 +4,7 @@ import {
 	decodeFileWithEncodingDetectionLegacy,
 	decodeFileWithSpecificEncoding,
 	decodeArrayBufferWithBomDetection,
+	decodeChartText,
 	type ContentValidationCallback
 } from './encoding-utils';
 
@@ -30,6 +31,18 @@ const createMockFile = (content: string, fileName: string = 'test.dtx'): File =>
 	const blob = new Blob([content], { type: 'text/plain' });
 	return new File([blob], fileName);
 };
+
+const utf16le = (text: string): number[] =>
+	[...text].flatMap((char) => {
+		const code = char.charCodeAt(0);
+		return [code & 0xff, code >> 8];
+	});
+
+const utf16be = (text: string): number[] =>
+	[...text].flatMap((char) => {
+		const code = char.charCodeAt(0);
+		return [code >> 8, code & 0xff];
+	});
 
 const createMockArrayBuffer = (content: string): ArrayBuffer => {
 	const encoder = new TextEncoder();
@@ -698,6 +711,96 @@ describe('encoding-utils', () => {
 		it('handles single-byte buffer without throwing (no BOM match)', () => {
 			const buffer = new Uint8Array([0x41]).buffer; // "A"
 			expect(decodeArrayBufferWithBomDetection(buffer)).toBe('A');
+		});
+	});
+	describe('decodeChartText', () => {
+		const originalDecoder = global.TextDecoder;
+		beforeEach(() => {
+			global.TextDecoder = RealTextDecoder;
+		});
+		afterEach(() => {
+			global.TextDecoder = originalDecoder;
+		});
+
+		const bytesOf = (...values: number[]): ArrayBuffer => new Uint8Array(values).buffer;
+		// Shift_JIS for "#TITLE: 日本" and "#L1FILE: 曲.dtx" (checked with Python's codec).
+		const SHIFT_JIS_TITLE = bytesOf(
+			0x23,
+			0x54,
+			0x49,
+			0x54,
+			0x4c,
+			0x45,
+			0x3a,
+			0x20,
+			0x93,
+			0xfa,
+			0x96,
+			0x7b
+		);
+		const SHIFT_JIS_FILE = bytesOf(
+			0x23,
+			0x4c,
+			0x31,
+			0x46,
+			0x49,
+			0x4c,
+			0x45,
+			0x3a,
+			0x20,
+			0x8b,
+			0xc8,
+			0x2e,
+			0x64,
+			0x74,
+			0x78
+		);
+
+		it('decodes UTF-8 with a BOM and strips the BOM character', () => {
+			const bytes = new Uint8Array([
+				0xef,
+				0xbb,
+				0xbf,
+				...new TextEncoder().encode('#TITLE: 曲')
+			]);
+			expect(decodeChartText(bytes.buffer)).toBe('#TITLE: 曲');
+		});
+
+		it('decodes BOM-less UTF-8 Japanese text', () => {
+			const buffer = new TextEncoder().encode('#L1FILE: 曲.dtx').buffer;
+			expect(decodeChartText(buffer)).toBe('#L1FILE: 曲.dtx');
+		});
+
+		it('decodes UTF-16LE and UTF-16BE with a BOM', () => {
+			const le = new Uint8Array([0xff, 0xfe, ...utf16le('#TITLE: Song')]);
+			const be = new Uint8Array([0xfe, 0xff, ...utf16be('#TITLE: Song')]);
+
+			expect(decodeChartText(le.buffer)).toBe('#TITLE: Song');
+			expect(decodeChartText(be.buffer)).toBe('#TITLE: Song');
+		});
+
+		it('decodes BOM-less UTF-16LE with a Japanese file name', () => {
+			const le = new Uint8Array([...utf16le('#TITLE: 曲\r\n#L1FILE: 曲.dtx\r\n')]);
+			expect(decodeChartText(le.buffer)).toBe('#TITLE: 曲\r\n#L1FILE: 曲.dtx\r\n');
+		});
+
+		it('falls back to Shift_JIS when the bytes are not valid UTF-8', () => {
+			expect(decodeChartText(SHIFT_JIS_TITLE)).toBe('#TITLE: 日本');
+			expect(decodeChartText(SHIFT_JIS_FILE)).toBe('#L1FILE: 曲.dtx');
+		});
+
+		it('does not fall back to Shift_JIS when a UTF-8 BOM is malformed', () => {
+			const malformed = bytesOf(0xef, 0xbb, 0xbf, 0x93, 0xfa);
+			expect(decodeChartText(malformed)).toBeNull();
+		});
+
+		it('returns null when neither UTF-8 nor Shift_JIS can decode the bytes', () => {
+			// 0x80 alone is not a Shift_JIS character boundary: strict decoding fails.
+			expect(decodeChartText(bytesOf(0x41, 0x81))).toBeNull();
+		});
+
+		it('returns an empty string for an empty buffer', () => {
+			expect(decodeChartText(new ArrayBuffer(0))).toBe('');
 		});
 	});
 });

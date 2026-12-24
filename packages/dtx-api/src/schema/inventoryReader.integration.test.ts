@@ -398,7 +398,7 @@ describe('D1 GraphQL reader (real D1, instrumented R2)', () => {
 		expect(counted.existenceQueries[0]).not.toContain('uploaded');
 	});
 
-	it('returns INTERNAL for missing chart size/encoding and isolates scores per user', async () => {
+	it('returns null chart size/encoding for a missing object and isolates scores per user', async () => {
 		await insertSimfile(11);
 		await insertChart(110, 11, 'BSC', 4, '11/missing.dtx');
 		await insertChart(111, 11, 'ADV', 8, '11/adv.dtx');
@@ -408,10 +408,15 @@ describe('D1 GraphQL reader (real D1, instrumented R2)', () => {
 		const sizeCounted = countInventoryQueries();
 		const sizeResult = await runQuery(
 			makeReadCtx({ db: sizeCounted.db, bucket: instrumentR2Bucket(bucket) }),
-			{ query: '{ simfile(id: "11") { dtxFiles { fileSizeBytes } } }' }
+			{ query: '{ simfile(id: "11") { dtxFiles { label fileSizeBytes fileEncoding } } }' }
 		);
-		expect(sizeResult.errors?.[0]?.message).toBe('DTX chart file not found in R2');
-		expect(sizeResult.errors?.[0]?.extensions?.code).toBe('INTERNAL');
+		expect(sizeResult.errors).toBeUndefined();
+		expect(sizeResult.data?.simfile).toEqual({
+			dtxFiles: expect.arrayContaining([
+				{ label: 'BSC', fileSizeBytes: null, fileEncoding: null },
+				{ label: 'ADV', fileSizeBytes: 12, fileEncoding: 'SHIFT_JIS' }
+			])
+		});
 		// Chart-only hydration uses the indexed join, not the inventory loader.
 		expect(sizeCounted.chartJoinQueries).toHaveLength(1);
 		expect(sizeCounted.inventoryQueries).toHaveLength(0);

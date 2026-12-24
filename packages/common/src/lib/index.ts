@@ -40,6 +40,16 @@ export { default as store } from './store';
 export type { IFileProvider } from './services/fileProvider';
 export { setFileProvider, getFileProvider } from './services/fileProvider';
 
+// Shared editor session — plain TS over the stores/EventBus, no Phaser, so it
+// stays safe in this SSR-clean barrel.
+export {
+	editorSession,
+	type ChartLevel,
+	type EditorChart,
+	type EditorOpenOptions,
+	type EditorSessionState
+} from './services/editorSession';
+
 // Notation model (pure; safe for SSR — no Phaser/Svelte)
 export {
 	laneToStaff,

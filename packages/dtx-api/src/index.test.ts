@@ -65,7 +65,6 @@ vi.mock('./db/queries', () => ({
 	listUserScoredSimfiles: vi.fn(),
 	searchSimfiles: vi.fn(),
 	updateSimfile: vi.fn(),
-	updateSimfileDriveFile: vi.fn(),
 	getUserChartScore: vi.fn(),
 	listUserChartScores: vi.fn()
 }));
@@ -207,6 +206,21 @@ describe('worker fetch router', () => {
 		expect(authMocks.handler).toHaveBeenCalled();
 	});
 
+	it('marks GraphQL responses as not cacheable', async () => {
+		const request = new Request('https://api.test/graphql', {
+			method: 'POST',
+			headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' },
+			body: JSON.stringify({ query: '{ __typename }' })
+		});
+
+		const response = await worker.fetch(request, makeEnv(), makeExecutionCtx());
+
+		expect(response.status).toBe(200);
+		expect(response.headers.get('Cache-Control')).toBe('no-store');
+		expect(response.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173');
+		expect(await response.json()).toEqual({ data: { __typename: 'Query' } });
+	});
+
 	it.each(['/api/auth/link-social', '/api/auth/sign-in/social'])(
 		'refuses include_granted_scopes overrides on %s even without Drive scopes',
 		async (path) => {
@@ -313,14 +327,57 @@ describe('worker fetch router', () => {
 		expect(authMocks.handler).not.toHaveBeenCalled();
 	});
 
+	it('allows a link for read-only plus drive.file while the gate is on', async () => {
+		authMocks.handler.mockResolvedValue(new Response('better-auth POST', { status: 201 }));
+		const request = new Request('https://api.test/api/auth/link-social', {
+			method: 'POST',
+			headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				provider: 'google',
+				scopes: [
+					'https://www.googleapis.com/auth/drive.readonly',
+					'https://www.googleapis.com/auth/drive.file'
+				]
+			})
+		});
+
+		const response = await worker.fetch(
+			request,
+			makeEnv({ DRIVE_BACKUP_CONSENT_ENABLED: 'true' }),
+			makeExecutionCtx()
+		);
+
+		expect(response.status).toBe(201);
+		expect(authMocks.handler).toHaveBeenCalled();
+	});
+
+	it('refuses read-only plus drive.file while the gate is off', async () => {
+		const request = new Request('https://api.test/api/auth/link-social', {
+			method: 'POST',
+			headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				provider: 'google',
+				scopes: [
+					'https://www.googleapis.com/auth/drive.readonly',
+					'https://www.googleapis.com/auth/drive.file'
+				]
+			})
+		});
+
+		const response = await worker.fetch(request, makeEnv(), makeExecutionCtx());
+
+		expect(response.status).toBe(403);
+		expect(authMocks.handler).not.toHaveBeenCalled();
+	});
+
 	it.each([
-		['broader drive.file scope', ['https://www.googleapis.com/auth/drive.file']],
+		['drive.file scope without read-only', ['https://www.googleapis.com/auth/drive.file']],
 		['full drive scope', ['https://www.googleapis.com/auth/drive']],
 		[
 			'readonly smuggled with a broader scope',
 			[
 				'openid https://www.googleapis.com/auth/drive.readonly',
-				'https://www.googleapis.com/auth/drive.file'
+				'https://www.googleapis.com/auth/drive'
 			]
 		]
 	])('refuses link-social with a %s while the gate is on', async (_label, scopes) => {
@@ -716,6 +773,11 @@ describe('wrangler BGM Workflow names', () => {
 				name: 'dtx-api-bgm-m4a',
 				binding: 'BGM_M4A_WORKFLOW',
 				class_name: 'GenerateBgmM4aWorkflow'
+			},
+			{
+				name: 'dtx-api-publish-drive-zip',
+				binding: 'PUBLISH_DRIVE_ZIP_WORKFLOW',
+				class_name: 'PublishDriveZipWorkflow'
 			}
 		]);
 		expect(wrangler.env['pre-prod'].workflows).toEqual([
@@ -723,6 +785,11 @@ describe('wrangler BGM Workflow names', () => {
 				name: 'dtx-api-bgm-m4a-preprod',
 				binding: 'BGM_M4A_WORKFLOW',
 				class_name: 'GenerateBgmM4aWorkflow'
+			},
+			{
+				name: 'dtx-api-publish-drive-zip-preprod',
+				binding: 'PUBLISH_DRIVE_ZIP_WORKFLOW',
+				class_name: 'PublishDriveZipWorkflow'
 			}
 		]);
 		expect(wrangler.env['pre-prod'].workflows?.[0]?.name).not.toBe(wrangler.workflows[0].name);

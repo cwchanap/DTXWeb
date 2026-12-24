@@ -5,12 +5,11 @@ import { get } from 'svelte/store';
 import store from '../../store';
 import { getFileProvider } from '../../services/fileProvider';
 import type { LaneMeasureNote } from '../../chart/note';
-import type { SoundChip } from '../../chart/dtx';
+import { DTXFile, type SoundChip } from '../../chart/dtx';
 import { BaseGame } from './BaseGame';
 import { AssetName, type LaneConfig } from '../interface';
 import { getAssetPath } from '../utils';
-import { buildTimingInput } from '../../notation/quantize';
-import { PreviewCalculations } from './previewCalculations';
+import { editorTimingInput, PreviewCalculations } from './previewCalculations';
 import { getSoundCacheKey, prepareSoundChipAudioSource } from '../audio/soundChipPreparation';
 
 interface Data {
@@ -19,6 +18,7 @@ interface Data {
 	bpm: number;
 	bpmNotes: Record<string, number>;
 	startMeasure: number;
+	launchId?: number;
 }
 
 export class Preview extends BaseGame {
@@ -63,6 +63,20 @@ export class Preview extends BaseGame {
 
 	private lifecycleGeneration = 0;
 
+	// Staleness token for queued launches, keyed on chart generation: the
+	// Editor bumps launchSeq only on NOTE_IMPORT — the event that makes a
+	// queued launch's chart data stale — and launches stamp the current
+	// value. init() records it and create() refuses a launch the Editor
+	// has since superseded. Needed because Phaser's SceneManager drains
+	// queueOps FIFO but a preload whose assets are already cached completes
+	// synchronously inside the start op — create() would run before the
+	// import's queued stop and boot the previous chart's preview. Launches
+	// must NOT bump it: SceneManager.start() no-ops on a scene still
+	// booting, so Play→Stop→Play inside the first preload would strand the
+	// in-flight boot on a superseded id and leave the scene blank.
+	static launchSeq = 0;
+	private launchId = -1;
+
 	private setupSoundsSeq = 0;
 
 	private previewSoundSetup: Promise<void> | null = null;
@@ -72,11 +86,6 @@ export class Preview extends BaseGame {
 	// scene's chart data at the same points it was previously updated directly
 	// (init() and updateData()).
 	private calculations: PreviewCalculations = new PreviewCalculations({
-		bpm: this.bpm,
-		notes: this.notes,
-		bpmNotes: this.bpmNotes,
-		measureCount: this.measureCount,
-		measureLength: this.measureLength,
 		cellHeight: this.cellHeight,
 		cellsPerMeasure: this.cellsPerMeasure
 	});
@@ -100,29 +109,18 @@ export class Preview extends BaseGame {
 
 		// The editor owns the live note positions. The file also carries decimal
 		// channel-02 lengths and the definitions needed for legacy channel 03.
-		this.measureLength = [];
-		this.parseMeasureLength();
-		const dtx = get(store.currentDtxFile);
-		const timing =
-			dtx && (data.notes['02'] || data.notes['03'])
-				? buildTimingInput(
-						dtx,
-						Object.values(data.notes).flat(),
-						data.notes,
-						data.measureCount
-					)
-				: null;
-		this.calculations.update({
-			bpm: data.bpm,
-			notes: timing ? { '08': timing.bpmChanges } : data.notes,
-			bpmNotes: timing ? { ...timing.bpmValueMap, ...data.bpmNotes } : data.bpmNotes,
-			measureCount: data.measureCount,
-			measureLength: timing?.measureLengths ?? this.measureLength
-		});
+		const input = editorTimingInput(get(store.currentDtxFile) ?? new DTXFile(), data);
+		// this.measureLength stays empty: it only feeds the legacy
+		// note.measureLength stamp, and parsed positions are bar fractions that
+		// serialize correctly only with measureLength = 1. Real channel-02
+		// lengths belong to the timing input alone.
+		this.calculations.update(input);
 	}
 
 	init(data: Data) {
 		super.init(data);
+		// A launch without an id (direct init in tests) counts as current.
+		this.launchId = data.launchId ?? Preview.launchSeq;
 		this.setChartData(data);
 
 		this.unsubscribePlaySpeed?.();
@@ -162,6 +160,12 @@ export class Preview extends BaseGame {
 	}
 
 	async create() {
+		// A launch the Editor already superseded (NOTE_IMPORT bumped
+		// launchSeq) must not boot: with cached preload assets this runs
+		// synchronously inside the queued start op, ahead of the import's
+		// stop op, and would draw and start sound loads for the old chart.
+		if (this.launchId !== Preview.launchSeq) return;
+
 		// Each new game owns its animations. Only scene restarts reuse them.
 		if (this.laneConfigs.some(({ id }) => !this.anims.exists(`note-${id}-base`))) {
 			this.createNoteAnimations();
@@ -188,6 +192,11 @@ export class Preview extends BaseGame {
 				skipInitialSoundChipReplay = false;
 				return;
 			}
+			// A paused preview is about to be stopped by NOTE_IMPORT on a
+			// difficulty switch; don't download the new chips into it. A chip
+			// edit made while paused still reloads on the next Play via
+			// updateData() → startPreview().
+			if (this.scene.isPaused()) return;
 			if (
 				!soundChips?.some((chip) => chip.fileName) &&
 				this.pendingPreviewStart === 'with-sounds'
@@ -323,7 +332,10 @@ export class Preview extends BaseGame {
 				// files from other directories or return an older same-name file.
 				const actualFile =
 					soundChip.file ??
-					(await fileProvider.getFile(currentSimfileID, soundChip.fileName));
+					(await fileProvider.getFile(
+						currentSimfileID,
+						soundChip.path ?? soundChip.fileName
+					));
 				if (generation !== this.lifecycleGeneration || setupSeq !== this.setupSoundsSeq) {
 					return;
 				}
@@ -791,9 +803,7 @@ export class Preview extends BaseGame {
 	}
 
 	override getTotalMeasureOffset(measure: number): number {
-		return this.calculations.getCachedMeasureOffset(measure, () =>
-			this.calculations.getPositionOffset(measure)
-		);
+		return this.calculations.getPositionOffset(measure);
 	}
 
 	override getMeasureHeight(measure: number): number {

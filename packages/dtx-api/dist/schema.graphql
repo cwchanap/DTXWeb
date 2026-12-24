@@ -68,10 +68,14 @@ type DriveBackupStatus {
   backupRootFolderId: ID
   backupRootFolderName: String
   googleAccountRowId: ID
+  hasDriveFileScope: Boolean!
   hasDriveReadonlyScope: Boolean!
   hasGoogleAccount: Boolean!
   hasRefreshToken: Boolean!
   hasUsableAccessToken: Boolean!
+  publishFolderId: ID
+  publishFolderName: String
+  publishStatus: DrivePublishStatus!
   status: DriveBackupStatusValue!
 }
 
@@ -90,9 +94,68 @@ type DriveFolderCandidate {
   linkedSimfileId: ID
 }
 
+enum DrivePublicationErrorCode {
+  ARCHIVE_CONFLICT
+  ARCHIVE_GONE
+  ARCHIVE_MISMATCH
+  ARCHIVE_NOT_AUTHORIZED
+  ARCHIVE_NOT_FOUND
+  ARCHIVE_NOT_PUBLIC
+  ARCHIVE_NOT_ZIP
+  ARCHIVE_OUTSIDE_DESTINATION
+  CATALOG_MISMATCH
+  CHART_ENCODING_UNSUPPORTED
+  CHART_TEXT_TOO_LARGE
+  CONTAINER_UNAVAILABLE
+  DEADLINE_EXCEEDED
+  DESTINATION_INVALID
+  DRIVE_CONFLICT
+  DRIVE_REQUEST_REJECTED
+  DRIVE_STORAGE_QUOTA_EXCEEDED
+  DRIVE_UNAVAILABLE
+  DUPLICATE_PATH
+  INTERNAL_ERROR
+  INVALID_REFERENCE
+  INVALID_REQUEST
+  JOB_LOST
+  NO_CHART_FILES
+  PERMISSION_REQUIRED
+  RECONNECT_REQUIRED
+  SETUP_REQUIRED
+  SOURCE_CHANGED
+  SOURCE_TOO_LARGE
+  TARGET_CHANGED
+  TOO_MANY_FILES
+  UNSAFE_PATH
+  UPLOAD_INTERRUPTED
+  WORKFLOW_UNAVAILABLE
+}
+
+enum DrivePublicationStatus {
+  FAILED
+  PREPARING
+  PUBLISHED
+  UPLOADING
+}
+
+enum DrivePublishArchive {
+  CREATE_NEW
+  REPLACE_LINKED
+}
+
+enum DrivePublishStatus {
+  FOLDER_INVALID
+  FOLDER_REQUIRED
+  PERMISSION_REQUIRED
+  READY
+  RECONNECT_REQUIRED
+  SETUP_REQUIRED
+  UNAVAILABLE
+}
+
 type DtxFile {
-  fileEncoding: FileEncoding!
-  fileSizeBytes: Int!
+  fileEncoding: FileEncoding
+  fileSizeBytes: Int
   fileUrl: String
   id: ID!
   label: String!
@@ -112,15 +175,16 @@ enum FileEncoding {
 }
 
 type Mutation {
-  createLinkedDraft(artist: String, bpm: Float!, displayId: Int, dtxFiles: [DtxFileInput!], folderId: String!, title: String): Simfile!
+  createDrivePickerToken(accountId: ID!): String!
+  createLinkedDraft(artist: String, bpm: Float!, displayId: Int, downloadUrl: String, dtxFiles: [DtxFileInput!], folderId: String!, publishDate: String, title: String, videoPreviewUrl: String): Simfile!
   createSimfile(input: CreateSimfileInput!): Simfile!
   deleteSimfile(id: ID!): DeleteResult!
   linkBackupFolder(folderId: String!, replace: Boolean!, simfileId: ID!): SimfileDriveBackup!
+  publishSimfile(archive: DrivePublishArchive, expectedDownloadUrl: String, id: ID!): SimfilePublication!
   setDriveBackupRoot(accountId: ID!, folderIdOrUrl: String!): DriveBackupStatus!
+  setDrivePublishFolder(accountId: ID!, folderId: String!): DriveBackupStatus!
   unlinkBackupFolder(simfileId: ID!): SimfileDriveBackup
   updateSimfile(id: ID!, input: UpdateSimfileInput!): Simfile!
-  updateSimfileDriveFile(downloadUrl: String!, googleDriveFileId: String!, id: ID!): Simfile!
-  updateSimfileDriveFileGuarded(downloadUrl: String!, expectNoExistingDriveFile: Boolean, expectedPreviousDriveFileId: String, googleDriveFileId: String!, id: ID!): Simfile!
   uploadScores(input: UploadScoresInput!): UploadScoresResult!
   upsertUserProfile(input: UpsertUserProfileInput!): UserProfile!
 }
@@ -134,6 +198,7 @@ type Query {
   nextDisplayId: Int!
   simfile(id: ID!): Simfile
   simfileDriveBackup(simfileId: ID!): SimfileDriveBackup
+  simfilePublication(id: ID!): SimfilePublication
   simfileSearch(excludeIds: [ID!], limit: Int = 8, query: String!): [SimfileSearchResult!]!
   simfiles(page: Int = 1, pageSize: Int = 20, scope: SimfileScope!, search: String): SimfileConnection!
 }
@@ -216,6 +281,17 @@ enum SimfileDriveBackupStatus {
   SETUP_REQUIRED
   STALE
   UNAVAILABLE
+}
+
+type SimfilePublication {
+  archiveFileId: String
+  canPublish: Boolean!
+  errorCode: DrivePublicationErrorCode
+  errorPathCount: Int!
+  errorPaths: [String!]!
+  isRepublish: Boolean!
+  publishedAt: String
+  status: DrivePublicationStatus
 }
 
 enum SimfileScope {

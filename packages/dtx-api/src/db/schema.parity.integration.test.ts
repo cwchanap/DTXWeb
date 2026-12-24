@@ -15,6 +15,7 @@ import type { D1Database } from '@cloudflare/workers-types';
 import {
 	chartScores,
 	driveBackupSettings,
+	drivePublications,
 	dtxFiles,
 	scores,
 	simfileObjects,
@@ -253,6 +254,7 @@ const APP_TABLES: Record<string, AppTable> = {
 	chart_scores: chartScores,
 	dtx_files: dtxFiles,
 	drive_backup_settings: driveBackupSettings,
+	drive_publications: drivePublications,
 	scores,
 	simfile_objects: simfileObjects,
 	simfiles,
@@ -484,9 +486,10 @@ describe('drive backup migration upgrade (pre-0010 D1)', () => {
 		});
 		try {
 			const upgradeDb = await upgradeMf.getD1Database('UPGRADE_DB');
+			// Later migrations build on 0010, so only the earlier ones apply here.
 			const preMigrations = readdirSync(MIGRATIONS_DIR)
 				.filter(
-					(fileName) => /^\d{4}_.+\.sql$/.test(fileName) && fileName !== DRIVE_MIGRATION
+					(fileName) => /^\d{4}_.+\.sql$/.test(fileName) && fileName < DRIVE_MIGRATION
 				)
 				.sort()
 				.flatMap(migrationStatements);

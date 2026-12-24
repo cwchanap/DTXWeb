@@ -169,8 +169,18 @@ const Events = {
 	}
 };
 
-// Mock Phaser.Scenes (lifecycle event name constants used by scene code)
+// Mock Phaser.Scenes (status constants + lifecycle event names used by scene code)
 const Scenes = {
+	PENDING: 0,
+	INIT: 1,
+	START: 2,
+	LOADING: 3,
+	CREATING: 4,
+	RUNNING: 5,
+	PAUSED: 6,
+	SLEEPING: 7,
+	SHUTDOWN: 8,
+	DESTROYED: 9,
 	Events: {
 		DESTROY: 'destroy',
 		SHUTDOWN: 'shutdown',
@@ -267,9 +277,12 @@ const Scene = class MockScene {
 
 	scene = {
 		pause: vi.fn(),
+		stop: vi.fn(),
 		setVisible: vi.fn(),
 		isPaused: vi.fn().mockReturnValue(false),
 		isActive: vi.fn().mockReturnValue(true),
+		// Default matches isActive() -> RUNNING; tests override per scene state.
+		getStatus: vi.fn().mockReturnValue(Scenes.RUNNING),
 		resume: vi.fn(),
 		launch: vi.fn(),
 		restart: vi.fn()

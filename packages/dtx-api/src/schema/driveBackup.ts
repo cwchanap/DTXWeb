@@ -5,15 +5,18 @@ import {
 	getDriveBackupSettings,
 	getOwnedSimfileDriveSource,
 	getSimfileOwner,
+	setDrivePublishFolderId,
 	setSimfileDriveSource,
 	upsertDriveBackupSettings,
 	type DriveBackupSettingsGuard,
 	type DriveBackupSettingsRow
 } from '../db/queries';
 import { createSimfileWithDtx } from '../services/createSimfile';
-import { DtxFileInput, SimfileRef } from './simfile';
+import { assertValidPublishDate, DtxFileInput, SimfileRef, submittedDownloadUrl } from './simfile';
 import {
+	hasDriveFileScope,
 	hasDriveReadonlyScope,
+	isPublishingAllowed,
 	probeDriveGrant,
 	runWithDriveToken,
 	selectOwnedGoogleAccount,
@@ -21,25 +24,32 @@ import {
 	type GoogleAccountRow
 } from '../auth/driveToken';
 import {
+	checkSourceAncestry,
+	folderIsReadable,
 	getDriveFolder,
 	isDriveFolder,
 	listAllDriveChildFolders,
 	parseDriveFolderIdOrUrl,
 	resolveBackupPaths,
+	validateDriveAccess,
+	validatePublishFolder,
 	type BackupPathResolution,
 	type DriveFileSummary,
-	type DriveFolderSummary
+	type PublishFolderRejection
 } from '../services/driveBackup';
+import { reconcileDrivePublicationJob } from '../services/drivePublication';
 import { builder } from './builder';
 import type { Ctx } from '../context';
 
 /**
  * Owner-only HPA-1191 Drive backup operations (Task 1): grant/root status,
  * root selection, read-only folder discovery, and per-simfile backup
- * status. The owner always comes from the authenticated session — never
- * from an argument. No operation here writes to Drive, and discovery
- * never writes anywhere. The private source folder id is exposed only
- * through these dedicated operations, never on the general Simfile type.
+ * status, plus the HPA-1046 archive publishing setup (public destination
+ * folder and Picker token). The owner always comes from the authenticated
+ * session — never from an argument. No operation here writes to Drive, and
+ * discovery never writes anywhere. The private source folder id is exposed
+ * only through these dedicated operations, never on the general Simfile
+ * type.
  */
 
 // --- enums ---
@@ -73,6 +83,20 @@ export const DriveBackupDiscoveryStatusEnum = builder.enumType('DriveBackupDisco
 	values: ['UNIQUE', 'AMBIGUOUS', 'MISSING', 'INVALID'] as const
 });
 
+const DRIVE_PUBLISH_STATUS_VALUES = [
+	'SETUP_REQUIRED',
+	'PERMISSION_REQUIRED',
+	'RECONNECT_REQUIRED',
+	'UNAVAILABLE',
+	'FOLDER_REQUIRED',
+	'FOLDER_INVALID',
+	'READY'
+] as const;
+export const DrivePublishStatusEnum = builder.enumType('DrivePublishStatus', {
+	values: DRIVE_PUBLISH_STATUS_VALUES
+});
+type DrivePublishStatusValue = (typeof DRIVE_PUBLISH_STATUS_VALUES)[number];
+
 // --- object types ---
 
 type DriveBackupStatusInfo = {
@@ -84,6 +108,57 @@ type DriveBackupStatusInfo = {
 	googleAccountRowId: string | null;
 	backupRootFolderId: string | null;
 	backupRootFolderName: string | null;
+	hasDriveFileScope: boolean;
+	/** The saved destination of the configured account, valid or not. */
+	publishFolderId: string | null;
+};
+
+type PublishState = { status: DrivePublishStatusValue; folderName: string | null };
+
+/** Publishing readiness on top of one backup status, checking the folder live. */
+const computePublishState = async (
+	ctx: Ctx,
+	info: DriveBackupStatusInfo
+): Promise<PublishState> => {
+	const state = (
+		status: DrivePublishStatusValue,
+		folderName: string | null = null
+	): PublishState => ({ status, folderName });
+	const { googleAccountRowId, backupRootFolderId, publishFolderId } = info;
+	// Nothing to reconnect for publishing until a backup root or destination exists.
+	if (!googleAccountRowId || (!backupRootFolderId && !publishFolderId)) {
+		return state('SETUP_REQUIRED');
+	}
+	if (info.status === 'RECONNECT_REQUIRED' || info.status === 'UNAVAILABLE') {
+		return state(info.status);
+	}
+	// Publishing packages the backup, so a saved and valid root comes first.
+	if (info.status !== 'READY' || !backupRootFolderId) {
+		return state('SETUP_REQUIRED');
+	}
+	if (!info.hasDriveFileScope) return state('PERMISSION_REQUIRED');
+	if (!publishFolderId) return state('FOLDER_REQUIRED');
+	const run = await runWithDriveToken(ctx.env, ctx.user!.id, googleAccountRowId, {}, (token) =>
+		validatePublishFolder(token, publishFolderId, backupRootFolderId)
+	);
+	if (run.kind === 'ok') {
+		if (!isPublishingAllowed(run.grantSnapshot)) return state('PERMISSION_REQUIRED');
+		return state(run.value.rejection ? 'FOLDER_INVALID' : 'READY', run.value.folderName);
+	}
+	if (run.kind === 'reconnect-required') return state('RECONNECT_REQUIRED');
+	return state(run.kind === 'setup-required' ? 'SETUP_REQUIRED' : 'UNAVAILABLE');
+};
+
+// The two publish fields share one live check, and it only runs when a
+// client selects them.
+const publishStates = new WeakMap<DriveBackupStatusInfo, Promise<PublishState>>();
+const publishStateOf = (ctx: Ctx, info: DriveBackupStatusInfo): Promise<PublishState> => {
+	let pending = publishStates.get(info);
+	if (!pending) {
+		pending = computePublishState(ctx, info);
+		publishStates.set(info, pending);
+	}
+	return pending;
 };
 
 const DriveBackupStatusRef = builder
@@ -106,6 +181,16 @@ const DriveBackupStatusRef = builder
 			backupRootFolderName: t.string({
 				nullable: true,
 				resolve: (info) => info.backupRootFolderName
+			}),
+			hasDriveFileScope: t.exposeBoolean('hasDriveFileScope'),
+			publishFolderId: t.id({ nullable: true, resolve: (info) => info.publishFolderId }),
+			publishFolderName: t.string({
+				nullable: true,
+				resolve: async (info, _args, ctx) => (await publishStateOf(ctx, info)).folderName
+			}),
+			publishStatus: t.field({
+				type: DrivePublishStatusEnum,
+				resolve: async (info, _args, ctx) => (await publishStateOf(ctx, info)).status
 			})
 		})
 	});
@@ -226,13 +311,6 @@ const ownershipError = (ctx: Ctx, failure: AuthFailure): GraphQLError => {
 	return driveOpError('Forbidden', 'FORBIDDEN');
 };
 
-/** Proves a folder is list-readable; an incomplete first page still proves readability. */
-const folderIsReadable = async (accessToken: string, folderId: string) => {
-	const listed = await listAllDriveChildFolders(accessToken, folderId, fetch, 1);
-	if (listed.kind === 'ok' || listed.kind === 'incomplete') return { kind: 'ok' as const };
-	return { kind: listed.kind };
-};
-
 type RootLiveState =
 	{ state: 'valid'; folderName: string | null } | { state: 'invalid'; folderName: string | null };
 
@@ -271,6 +349,15 @@ const throwForRunFailure = (kind: string, context: string): never => {
 	}
 };
 
+/**
+ * Whether the stored grant still has drive.file. Read this after a Drive
+ * check, because a refresh during the check can narrow the grant.
+ */
+const storedFileScope = async (ctx: Ctx, accountRowId: string): Promise<boolean> => {
+	const row = await selectOwnedGoogleAccount(ctx.env, ctx.user!.id, accountRowId);
+	return hasDriveFileScope(row?.scope);
+};
+
 // --- Query.driveBackupStatus ---
 
 const computeDriveBackupStatus = async (
@@ -301,15 +388,11 @@ const computeDriveBackupStatus = async (
 			hasUsableAccessToken: false,
 			googleAccountRowId: null,
 			backupRootFolderId: null,
-			backupRootFolderName: null
+			backupRootFolderName: null,
+			hasDriveFileScope: false,
+			publishFolderId: null
 		};
 	}
-	const base = {
-		hasGoogleAccount: true,
-		hasDriveReadonlyScope: hasDriveReadonlyScope(row.scope),
-		hasRefreshToken: Boolean(row.refreshToken),
-		googleAccountRowId: row.id
-	};
 	const configured = settingsForRow(settings, row.id);
 
 	if (!configured) {
@@ -332,13 +415,23 @@ const computeDriveBackupStatus = async (
 			hasUsableAccessToken: probe.hasUsableAccessToken,
 			googleAccountRowId: row.id,
 			backupRootFolderId: null,
-			backupRootFolderName: null
+			backupRootFolderName: null,
+			hasDriveFileScope: await storedFileScope(ctx, row.id),
+			publishFolderId: null
 		};
 	}
 
 	const run = await runWithDriveToken(ctx.env, userId, row.id, {}, (token) =>
 		checkConfiguredRoot(token, configured.backupRootFolderId)
 	);
+	const base = {
+		hasGoogleAccount: true,
+		hasDriveReadonlyScope: hasDriveReadonlyScope(row.scope),
+		hasRefreshToken: Boolean(row.refreshToken),
+		googleAccountRowId: row.id,
+		hasDriveFileScope: await storedFileScope(ctx, row.id),
+		publishFolderId: configured.publishFolderId
+	};
 	if (run.kind === 'ok') {
 		return {
 			...base,
@@ -368,7 +461,9 @@ const computeDriveBackupStatus = async (
 			hasUsableAccessToken: false,
 			googleAccountRowId: null,
 			backupRootFolderId: configured.backupRootFolderId,
-			backupRootFolderName: null
+			backupRootFolderName: null,
+			hasDriveFileScope: false,
+			publishFolderId: null
 		};
 	}
 	return {
@@ -428,7 +523,9 @@ builder.mutationField('setDriveBackupRoot', (t) =>
 					hasUsableAccessToken: false,
 					googleAccountRowId: null,
 					backupRootFolderId: null,
-					backupRootFolderName: null
+					backupRootFolderName: null,
+					hasDriveFileScope: false,
+					publishFolderId: null
 				} satisfies DriveBackupStatusInfo;
 			}
 			// Exact settings snapshot at request start: the atomic write only
@@ -465,15 +562,26 @@ builder.mutationField('setDriveBackupRoot', (t) =>
 					};
 				}
 			);
-			const failure = (status: DriveBackupStatusValue): DriveBackupStatusInfo => ({
+			// A failed save writes nothing, so the root and destination still
+			// saved for this account at request start stay in effect.
+			const failure = async (
+				status: DriveBackupStatusValue
+			): Promise<DriveBackupStatusInfo> => ({
 				status,
 				hasGoogleAccount: true,
-				hasDriveReadonlyScope: hasDriveReadonlyScope(rowAtStart.scope),
+				hasDriveReadonlyScope:
+					run.kind === 'reconnect-required'
+						? run.hasDriveReadonlyScope
+						: hasDriveReadonlyScope(rowAtStart.scope),
 				hasRefreshToken: Boolean(rowAtStart.refreshToken),
 				hasUsableAccessToken: false,
 				googleAccountRowId: rowAtStart.id,
-				backupRootFolderId: null,
-				backupRootFolderName: null
+				backupRootFolderId:
+					settingsForRow(settingsAtStart, rowAtStart.id)?.backupRootFolderId ?? null,
+				backupRootFolderName: null,
+				hasDriveFileScope: await storedFileScope(ctx, rowAtStart.id),
+				publishFolderId:
+					settingsForRow(settingsAtStart, rowAtStart.id)?.publishFolderId ?? null
 			});
 			if (run.kind === 'reconnect-required') return failure('RECONNECT_REQUIRED');
 			if (run.kind === 'setup-required') return failure('SETUP_REQUIRED');
@@ -528,8 +636,133 @@ builder.mutationField('setDriveBackupRoot', (t) =>
 				hasUsableAccessToken: true,
 				googleAccountRowId: saved.googleAccountRowId,
 				backupRootFolderId: saved.backupRootFolderId,
-				backupRootFolderName: run.value.folderName
+				backupRootFolderName: run.value.folderName,
+				hasDriveFileScope: hasDriveFileScope(run.grantSnapshot.scope),
+				publishFolderId: saved.publishFolderId
 			} satisfies DriveBackupStatusInfo;
+		}
+	})
+);
+
+// --- Mutation.setDrivePublishFolder / createDrivePickerToken (HPA-1046) ---
+
+/** Throws unless the grant may publish (see `isPublishingAllowed`). */
+const requirePublishingGrant = (grant: GoogleAccountRow): void => {
+	if (!isPublishingAllowed(grant)) {
+		throw driveOpError('Google Drive publishing permission is needed', 'RECONNECT_REQUIRED');
+	}
+};
+
+/** The caller's Google row when it may publish; no fallback to another row. */
+const requirePublishingAccount = async (ctx: Ctx, accountId: string): Promise<GoogleAccountRow> => {
+	const row = await selectOwnedGoogleAccount(ctx.env, ctx.user!.id, accountId);
+	if (!row) throw driveOpError('Drive backup account is not connected', 'SETUP_REQUIRED');
+	requirePublishingGrant(row);
+	return row;
+};
+
+const PUBLISH_FOLDER_REJECTIONS: Record<PublishFolderRejection, string> = {
+	'not-found': 'Drive folder was not found for the selected account',
+	'not-folder': 'Drive selection is not a folder',
+	trashed: 'Drive folder is trashed; choose a folder that is not in trash',
+	'overlaps-backup':
+		'The publish folder cannot be the backup folder, inside it or a folder containing it',
+	'not-authorized': 'Choose the folder with Google Picker so files can be added to it',
+	'not-writable': 'Files cannot be added to this folder',
+	'not-public': 'The publish folder must be shared with anyone with the link'
+};
+
+builder.mutationField('setDrivePublishFolder', (t) =>
+	t.field({
+		type: DriveBackupStatusRef,
+		args: {
+			accountId: t.arg.id({ required: true }),
+			folderId: t.arg.string({ required: true })
+		},
+		authScopes: { user: true },
+		resolve: async (_root, args, ctx) => {
+			const userId = ctx.user!.id;
+			const folderId = parseDriveFolderIdOrUrl(args.folderId);
+			if (!folderId) {
+				throw driveOpError(
+					'Folder must be a Google Drive folder ID or Drive folder URL',
+					'BAD_USER_INPUT'
+				);
+			}
+			const row = await requirePublishingAccount(ctx, String(args.accountId));
+			const settings = await getDriveBackupSettings(ctx.db, userId);
+			if (!settings) {
+				throw driveOpError('Drive backup root is not configured', 'SETUP_REQUIRED');
+			}
+			if (settings.googleAccountRowId !== row.id) {
+				throw driveOpError(
+					'Publishing uses the Google account configured for Drive backup',
+					'BAD_USER_INPUT'
+				);
+			}
+			const run = await runWithDriveToken(ctx.env, userId, row.id, {}, (token) =>
+				validatePublishFolder(token, folderId, settings.backupRootFolderId)
+			);
+			if (run.kind !== 'ok') return throwForRunFailure(run.kind, 'folder check');
+			const { value: check, grantSnapshot } = run;
+			requirePublishingGrant(grantSnapshot);
+			if (check.rejection) {
+				throw driveOpError(PUBLISH_FOLDER_REJECTIONS[check.rejection], 'BAD_USER_INPUT');
+			}
+			// The write carries the account, root and grant the folder was
+			// checked against, so a change meanwhile saves nothing.
+			try {
+				await setDrivePublishFolderId(ctx.db, check.folderId, {
+					userId,
+					googleAccountRowId: settings.googleAccountRowId,
+					backupRootFolderId: settings.backupRootFolderId,
+					credentialSnapshot: grantSnapshot
+				});
+			} catch (error) {
+				if (isGuardFailure(error, 'Drive backup configuration changed')) {
+					throw driveOpError(
+						'Drive backup configuration or grant changed during folder save; retry',
+						'CONFLICT'
+					);
+				}
+				throw error;
+			}
+			return computeDriveBackupStatus(ctx, row.id);
+		}
+	})
+);
+
+/**
+ * Short-lived access token for one Google Picker session on the account
+ * page. Cookie sessions only, so desktop and other Bearer clients never get
+ * one; the refresh token is never returned.
+ */
+builder.mutationField('createDrivePickerToken', (t) =>
+	t.string({
+		args: { accountId: t.arg.id({ required: true }) },
+		authScopes: { user: true },
+		resolve: async (_root, args, ctx) => {
+			if (ctx.request.headers.has('authorization')) {
+				throw driveOpError('Folder selection needs a browser session', 'FORBIDDEN');
+			}
+			const row = await requirePublishingAccount(ctx, String(args.accountId));
+			// The live read proves the grant, so a revoked one asks for
+			// reconnect instead of failing inside Picker.
+			const run = await runWithDriveToken(
+				ctx.env,
+				ctx.user!.id,
+				row.id,
+				{},
+				async (token): Promise<DriveOpResult<string>> => {
+					const validation = await validateDriveAccess(token);
+					return validation === 'ok'
+						? { kind: 'ok' as const, value: token }
+						: { kind: validation };
+				}
+			);
+			if (run.kind !== 'ok') return throwForRunFailure(run.kind, 'folder selection');
+			requirePublishingGrant(run.grantSnapshot);
+			return run.value;
 		}
 	})
 );
@@ -709,61 +942,6 @@ builder.queryField('discoverBackupFolders', (t) =>
 );
 
 // --- Query.simfileDriveBackup ---
-
-/**
- * Live ancestry check for a persisted source folder: the folder itself and
- * every ancestor up to (and including) the configured root must be
- * readable, untrashed folders. A folder that moved out of the root, was
- * trashed, or no longer resolves is invalid (STALE), never linked.
- */
-const checkSourceAncestry = async (
-	accessToken: string,
-	sourceFolderId: string,
-	rootFolderId: string
-): Promise<DriveOpResult<{ valid: boolean; folderName: string | null }>> => {
-	const first = await getDriveFolder(accessToken, sourceFolderId);
-	if (first.kind === 'not-found')
-		return { kind: 'ok', value: { valid: false, folderName: null } };
-	if (first.kind !== 'ok') return { kind: first.kind };
-	const folderName = nonEmpty(first.folder.name);
-	if (!isDriveFolder(first.folder)) {
-		return { kind: 'ok', value: { valid: false, folderName } };
-	}
-	// The backup root itself is never a song folder: linking it would
-	// claim every song under the root as one simfile's source.
-	if (first.folder.id === rootFolderId) {
-		return { kind: 'ok', value: { valid: false, folderName } };
-	}
-	const atRoot = async (): Promise<
-		DriveOpResult<{ valid: boolean; folderName: string | null }>
-	> => {
-		const root = await getDriveFolder(accessToken, rootFolderId);
-		if (root.kind === 'not-found') return { kind: 'ok', value: { valid: false, folderName } };
-		if (root.kind !== 'ok') return { kind: root.kind };
-		return { kind: 'ok', value: { valid: isDriveFolder(root.folder), folderName } };
-	};
-	const visited = new Set<string>([first.folder.id]);
-	let current: DriveFolderSummary = first.folder;
-	// Bound the ancestor walk: legit nesting is shallow, and each step is
-	// one Drive request.
-	const MAX_ANCESTORS = 100;
-	for (let depth = 0; depth < MAX_ANCESTORS; depth += 1) {
-		const parents = current.parents ?? [];
-		if (parents.length === 0) return { kind: 'ok', value: { valid: false, folderName } };
-		const parentId = parents[0];
-		if (parentId === rootFolderId) return atRoot();
-		if (visited.has(parentId)) return { kind: 'ok', value: { valid: false, folderName } };
-		visited.add(parentId);
-		const parent = await getDriveFolder(accessToken, parentId);
-		if (parent.kind === 'not-found') return { kind: 'ok', value: { valid: false, folderName } };
-		if (parent.kind !== 'ok') return { kind: parent.kind };
-		if (!isDriveFolder(parent.folder)) {
-			return { kind: 'ok', value: { valid: false, folderName } };
-		}
-		current = parent.folder;
-	}
-	return { kind: 'ok', value: { valid: false, folderName } };
-};
 
 builder.queryField('simfileDriveBackup', (t) =>
 	t.field({
@@ -984,6 +1162,8 @@ builder.mutationField('linkBackupFolder', (t) =>
 			}
 			const userId = ctx.user!.id;
 			const owned = await requireOwnedSimfileSource(ctx, numeric, userId);
+			// A publication whose Workflow was lost releases the song before this write is refused.
+			await reconcileDrivePublicationJob(ctx.env, numeric);
 			const currentSource = owned.googleDriveSourceFolderId;
 
 			if (currentSource !== folderId) {
@@ -1042,6 +1222,12 @@ builder.mutationField('linkBackupFolder', (t) =>
 						'Simfile backup link changed during link; reload and retry'
 					);
 				}
+				if (isGuardFailure(error, 'Simfile publication is active')) {
+					throw driveOpError(
+						'A Drive publication is running for this song; wait for it to finish',
+						'CONFLICT'
+					);
+				}
 				if (isDriveSourceUniqueViolation(error)) {
 					// Lost a concurrent link race: name the owned holder if any.
 					const holders = await findSimfileIdsByDriveSourceFolderIds(ctx.db, userId, [
@@ -1079,6 +1265,8 @@ builder.mutationField('unlinkBackupFolder', (t) =>
 			// Clearing the source is idempotent and touches nothing else;
 			// success reads back as null (no backup linked), like the query.
 			const owned = await requireOwnedSimfileSource(ctx, numeric, userId);
+			// A publication whose Workflow was lost releases the song before this write is refused.
+			await reconcileDrivePublicationJob(ctx.env, numeric);
 			try {
 				// Conditional on the source value just read: a concurrent link
 				// landing between read and write is a CONFLICT, not cleared.
@@ -1089,6 +1277,12 @@ builder.mutationField('unlinkBackupFolder', (t) =>
 				if (isGuardFailure(error, 'Drive backup source changed')) {
 					throw sourceConflictError(
 						'Simfile backup link changed during unlink; reload and retry'
+					);
+				}
+				if (isGuardFailure(error, 'Simfile publication is active')) {
+					throw driveOpError(
+						'A Drive publication is running for this song; wait for it to finish',
+						'CONFLICT'
 					);
 				}
 				throw error;
@@ -1107,7 +1301,10 @@ builder.mutationField('createLinkedDraft', (t) =>
 			bpm: t.arg.float({ required: true }),
 			folderId: t.arg.string({ required: true }),
 			displayId: t.arg.int({ required: false }),
-			dtxFiles: t.arg({ type: [DtxFileInput], required: false })
+			dtxFiles: t.arg({ type: [DtxFileInput], required: false }),
+			publishDate: t.arg.string({ required: false }),
+			downloadUrl: t.arg.string({ required: false }),
+			videoPreviewUrl: t.arg.string({ required: false })
 		},
 		authScopes: { user: true },
 		resolve: async (_root, args, ctx) => {
@@ -1121,6 +1318,12 @@ builder.mutationField('createLinkedDraft', (t) =>
 			if (!Number.isFinite(args.bpm)) {
 				throw driveOpError('Invalid bpm', 'BAD_USER_INPUT');
 			}
+			// The same checks updateSimfile applies, before any Drive read.
+			if (args.publishDate != null) assertValidPublishDate(args.publishDate);
+			const downloadUrl = submittedDownloadUrl(
+				args.downloadUrl,
+				ctx.env.PUBLIC_SIMFILE_BUCKET_URL
+			);
 			const userId = ctx.user!.id;
 			const { settingsGuard } = await validateLinkedSourceFolder(ctx, userId, folderId);
 			let created: Awaited<ReturnType<typeof createSimfileWithDtx>>;
@@ -1130,12 +1333,13 @@ builder.mutationField('createLinkedDraft', (t) =>
 					title: args.title ?? '',
 					artist: args.artist ?? '',
 					bpm: args.bpm,
-					// Pure metadata-only draft: never published, no public URLs.
+					// Never published. Preview uploads are not part of creation.
 					isPublished: false,
 					displayId: args.displayId ?? null,
-					downloadUrl: null,
+					downloadUrl,
 					previewUrl: null,
-					videoPreviewUrl: null,
+					videoPreviewUrl: args.videoPreviewUrl ?? null,
+					publishDate: args.publishDate ?? undefined,
 					// Fix round 1: the initial insert only lands while the
 					// validated settings snapshot is still current.
 					driveBackupSettingsGuard: settingsGuard,

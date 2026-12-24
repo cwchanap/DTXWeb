@@ -1,0 +1,1954 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { get } from 'svelte/store';
+import { editorSession, type ChartLevel, type EditorSessionState } from './editorSession';
+import { DTXFile, SoundChip } from '../chart/dtx';
+import { LaneMeasureNote } from '../chart/note';
+import { SimFile } from '../chart/simFile';
+import store from '../store';
+import { EventBus } from '../game/EventBus';
+import EventType from '../game/EventType';
+import { setFileProvider, type IFileProvider } from './fileProvider';
+
+const chartText = (title = 'Session Song', extra: string[] = []): string =>
+	[`#TITLE: ${title}`, '#ARTIST: Tester', '#BPM: 120', '#DLEVEL: 5', ...extra].join('\r\n');
+
+const parsedLevel = async (
+	id: string,
+	text = chartText(),
+	label = id
+): Promise<{ level: ChartLevel; dtx: DTXFile }> => {
+	const dtx = new DTXFile(text);
+	await dtx.parse();
+	return { level: { id, label, fileName: `${id}.dtx`, dtx }, dtx };
+};
+
+const fileLevel = (id: string, fileName: string, label = id): ChartLevel => ({
+	id,
+	label,
+	fileName
+});
+
+const dtxFile = (title: string, name: string): File => new File([chartText(title)], name);
+
+const createProvider = (
+	files: Record<string, File | undefined> = {},
+	getFile?: IFileProvider['getFile']
+): IFileProvider => ({
+	getFile:
+		getFile ??
+		vi.fn(
+			async (simfileId: string | null, fileName: string) =>
+				files[`${simfileId ?? 'null'}|${fileName}`]
+		),
+	setFile: vi.fn(async () => true),
+	removeFile: vi.fn(async () => true),
+	clearFiles: vi.fn(async () => true),
+	getFileKeys: vi.fn(async () => [])
+});
+
+const state = () => get(editorSession.state);
+
+// Mimics the real Editor scene's handleNoteImport -> syncNotesToStore: the
+// flat import is regrouped into the lane-keyed map store.editorNotes holds,
+// and the resolved measure count lands in store.measureCount exactly as the
+// scene computes it (max note measure + 1, floored by any draft count).
+const applyImportToStores = (
+	notes: LaneMeasureNote[],
+	_draftBpmNotes: unknown,
+	draftMeasureCount?: number
+) => {
+	const grouped: Record<string, LaneMeasureNote[]> = {};
+	for (const note of notes) {
+		(grouped[note.laneID] ??= []).push(note);
+	}
+	store.editorNotes.set(grouped);
+	const resolved =
+		notes.length > 0
+			? Math.max(
+					notes.reduce((max, note) => Math.max(max, note.measure), 0) + 1,
+					draftMeasureCount || 0
+				)
+			: draftMeasureCount || get(store.measureCount);
+	store.measureCount.set(resolved);
+};
+
+describe('editorSession', () => {
+	let disconnect: (() => void) | null = null;
+
+	beforeEach(() => {
+		disconnect?.();
+		disconnect = null;
+		// Blank stores/state, then connect+disconnect once so no blank import
+		// stays queued for the next test's first EDITOR_LOADED.
+		editorSession.reset();
+		const dc = editorSession.connect();
+		dc();
+		setFileProvider(createProvider());
+	});
+
+	afterEach(() => {
+		disconnect?.();
+		disconnect = null;
+		EventBus.removeAllListeners();
+		vi.restoreAllMocks();
+	});
+
+	it('open writes the five stores in order, simfile id before chips', async () => {
+		disconnect = editorSession.connect();
+		const { level, dtx } = await parsedLevel('bas', chartText('Base', ['#WAV01: kick.wav']));
+		level.label = 'BASIC';
+		const simfile = new SimFile([]);
+		const stores = {
+			currentSimfileID: store.currentSimfileID,
+			currentSimfile: store.currentSimfile,
+			currentDtxFile: store.currentDtxFile,
+			currentDifficulty: store.currentDifficulty,
+			currentSoundChip: store.currentSoundChip
+		} as const;
+		const spies = Object.entries(stores).map(
+			([name, s]) => [name, vi.spyOn(s, 'set')] as const
+		);
+
+		await editorSession.open({ levels: [level], simfileId: 'sim-1', simfile });
+
+		const order = spies
+			.map(([name, spy]) => [name, spy.mock.invocationCallOrder[0]] as const)
+			.sort((a, b) => a[1] - b[1])
+			.map(([name]) => name);
+		expect(order).toEqual([
+			'currentSimfileID',
+			'currentSimfile',
+			'currentDtxFile',
+			'currentDifficulty',
+			'currentSoundChip'
+		]);
+		expect(get(store.currentSimfileID)).toBe('sim-1');
+		expect(get(store.currentSimfile)).toBe(simfile);
+		expect(get(store.currentDtxFile)?.title).toBe(dtx.title);
+		expect(get(store.currentDifficulty)).toBe('BASIC');
+		expect(get(store.currentSoundChip)[0]?.fileName).toBe('kick.wav');
+		expect(state().current).toBe('bas');
+	});
+
+	it('holds NOTE_IMPORT until EDITOR_LOADED, emits it once, and toggles ready', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const { level, dtx } = await parsedLevel('bas', chartText('Base', ['#00011: 01000000']));
+
+		await editorSession.open({ levels: [level] });
+
+		expect(noteImports).toHaveLength(0);
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0]).toHaveLength(2);
+		expect(noteImports[0][0]).toEqual(dtx.parseNotes());
+		expect(noteImports[0][1]).toEqual(dtx.parseBPMChanges());
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+
+		expect(state().ready).toBe(true);
+		expect(noteImports).toHaveLength(1);
+	});
+
+	it('reads an uncached level through the provider once and caches it', async () => {
+		disconnect = editorSession.connect();
+		const provider = createProvider({
+			'sim-1|bas.dtx': dtxFile('Base', 'bas.dtx'),
+			'sim-1|adv.dtx': dtxFile('Advanced', 'adv.dtx')
+		});
+		setFileProvider(provider);
+
+		await editorSession.open({
+			levels: [fileLevel('bas', 'bas.dtx', 'BASIC'), fileLevel('adv', 'adv.dtx', 'ADVANCED')],
+			simfileId: 'sim-1'
+		});
+
+		expect(provider.getFile).toHaveBeenCalledTimes(1);
+		expect(provider.getFile).toHaveBeenCalledWith('sim-1', 'bas.dtx');
+		expect(get(store.currentDtxFile)?.title).toBe('Base');
+
+		await editorSession.switchDifficulty('adv');
+		expect(provider.getFile).toHaveBeenCalledTimes(2);
+		expect(get(store.currentDtxFile)?.title).toBe('Advanced');
+
+		await editorSession.switchDifficulty('bas');
+		expect(provider.getFile).toHaveBeenCalledTimes(2);
+		expect(get(store.currentDtxFile)?.title).toBe('Base');
+	});
+
+	it('re-reads a provider-backed level when parsing it fails', async () => {
+		disconnect = editorSession.connect();
+		const provider = createProvider({
+			'null|bad.dtx': dtxFile('Bad', 'bad.dtx')
+		});
+		setFileProvider(provider);
+		vi.spyOn(DTXFile.prototype, 'parseNotes').mockImplementationOnce(() => {
+			throw new Error('malformed chart');
+		});
+		const levels = [fileLevel('bad', 'bad.dtx')];
+
+		await expect(editorSession.open({ levels })).rejects.toThrow('malformed chart');
+		expect(provider.getFile).toHaveBeenCalledTimes(1);
+
+		// The shell keeps the same level objects when a user retries after the
+		// file is fixed, so caching the unparseable read would skip the provider.
+		await editorSession.open({ levels });
+
+		expect(provider.getFile).toHaveBeenCalledTimes(2);
+		expect(get(store.currentDtxFile)?.title).toBe('Bad');
+	});
+
+	it('keeps cached chart sources separate from mutable editor metadata', async () => {
+		disconnect = editorSession.connect();
+		const { level: first, dtx: firstSource } = await parsedLevel('one', chartText('One'));
+		const { level: second } = await parsedLevel('two', chartText('Two'));
+
+		await editorSession.open({ levels: [first, second] });
+		const editable = get(store.currentDtxFile);
+		expect(editable?.title).toBe('One');
+		editable!.title = 'Draft title';
+
+		await editorSession.switchDifficulty('two');
+		await editorSession.switchDifficulty('one');
+
+		expect(get(store.currentDtxFile)?.title).toBe('One');
+		expect(firstSource.title).toBe('One');
+	});
+
+	it('reapplies the cached source rather than mutable editor state to a fresh editor', async () => {
+		disconnect = editorSession.connect();
+		EventBus.on(EventType.NOTE_IMPORT, vi.fn());
+		const { level } = await parsedLevel('one', chartText('One'));
+
+		await editorSession.open({ levels: [level] });
+		const firstScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, firstScene);
+		EventBus.emit(EventType.EDITOR_LOADED, firstScene);
+		expect(state().ready).toBe(true);
+
+		get(store.currentDtxFile)!.title = 'Draft title';
+		EventBus.emit(EventType.EDITOR_LOADED, {});
+
+		expect(get(store.currentDtxFile)?.title).toBe('One');
+	});
+
+	it('keeps levels with the same fileName distinct by id', async () => {
+		disconnect = editorSession.connect();
+		const shared = 'song/chart.dtx';
+		const { level: first } = await parsedLevel('slot1', chartText('One'));
+		first.fileName = shared;
+		const { level: second } = await parsedLevel('slot2', chartText('Two'));
+		second.fileName = shared;
+
+		await editorSession.open({ levels: [first, second] });
+
+		expect(state().levels.map((l) => l.id)).toEqual(['slot1', 'slot2']);
+		await editorSession.switchDifficulty('slot2');
+		expect(state().current).toBe('slot2');
+		expect(get(store.currentDtxFile)?.title).toBe('Two');
+		await editorSession.switchDifficulty('slot1');
+		expect(state().current).toBe('slot1');
+		expect(get(store.currentDtxFile)?.title).toBe('One');
+	});
+
+	it('prefixes chip.path with sampleDir while fileName stays authored', async () => {
+		disconnect = editorSession.connect();
+		const text = chartText('Song', ['#WAV01: kick.wav']);
+		const { level: song } = await parsedLevel('song-slot', text);
+		song.sampleDir = 'song';
+		const { level: other } = await parsedLevel('other-slot', text);
+		other.sampleDir = 'other';
+		const { level: emptySegment } = await parsedLevel('empty-segment-slot', text);
+		emptySegment.sampleDir = 'song/';
+		const { level: plain } = await parsedLevel('plain-slot', text);
+
+		await editorSession.open({ levels: [song, other, emptySegment, plain] });
+
+		let chips = get(store.currentSoundChip);
+		expect(chips[0]?.fileName).toBe('kick.wav');
+		expect(chips[0]?.path).toBe('song/kick.wav');
+
+		await editorSession.switchDifficulty('other-slot');
+		chips = get(store.currentSoundChip);
+		expect(chips[0]?.path).toBe('other/kick.wav');
+
+		await editorSession.switchDifficulty('empty-segment-slot');
+		chips = get(store.currentSoundChip);
+		expect(chips[0]?.path).toBe('song//kick.wav');
+
+		await editorSession.switchDifficulty('plain-slot');
+		chips = get(store.currentSoundChip);
+		expect(chips[0]?.fileName).toBe('kick.wav');
+		expect(chips[0]?.path).toBeUndefined();
+	});
+
+	it('does not publish a failed first open, but can reopen it at a selected level', async () => {
+		disconnect = editorSession.connect();
+		setFileProvider(
+			createProvider({
+				'null|bad.dtx': undefined,
+				'null|good.dtx': dtxFile('Good', 'good.dtx')
+			})
+		);
+		const levels = [fileLevel('bad', 'bad.dtx'), fileLevel('good', 'good.dtx', 'GOOD')];
+
+		const openPromise = editorSession.open({ levels });
+
+		expect(state().levels).toEqual([]);
+		expect(state().loading).toBe(true);
+
+		await expect(openPromise).rejects.toThrow('Could not read bad.dtx');
+
+		expect(state().levels).toEqual([]);
+		expect(state().current).toBeNull();
+		expect(state().loading).toBe(false);
+
+		await editorSession.open({ levels, initialLevelId: 'good' });
+
+		expect(state().levels.map((l) => l.id)).toEqual(['bad', 'good']);
+		expect(state().current).toBe('good');
+		expect(get(store.currentDtxFile)?.title).toBe('Good');
+		expect(get(store.currentDifficulty)).toBe('GOOD');
+	});
+
+	it('keeps the previous chart info and stores when a replacement open fails', async () => {
+		disconnect = editorSession.connect();
+		setFileProvider(
+			createProvider({
+				'null|good.dtx': dtxFile('Good', 'good.dtx'),
+				'null|missing.dtx': undefined
+			})
+		);
+
+		await editorSession.open({ levels: [fileLevel('good', 'good.dtx')] });
+		const previousDtx = get(store.currentDtxFile);
+
+		const replacementOpen = editorSession.open({
+			levels: [fileLevel('missing', 'missing.dtx')],
+			simfileId: 'new'
+		});
+		expect(state().levels.map((l) => l.id)).toEqual(['good']);
+		expect(state().loading).toBe(true);
+
+		await expect(replacementOpen).rejects.toThrow('Could not read missing.dtx');
+
+		expect(state().levels.map((l) => l.id)).toEqual(['good']);
+		expect(state().current).toBe('good');
+		expect(get(store.currentDtxFile)).toBe(previousDtx);
+		expect(get(store.currentSimfileID)).toBeNull();
+		expect(state().loading).toBe(false);
+	});
+
+	it('honours #PATH_WAV when localSamplePaths is true', async () => {
+		disconnect = editorSession.connect();
+		const { level } = await parsedLevel(
+			'bas',
+			chartText('Local', ['#PATH_WAV: samples', '#WAV01: kick.wav'])
+		);
+
+		await editorSession.open({ levels: [level], localSamplePaths: true });
+
+		const chips = get(store.currentSoundChip);
+		expect(chips[0]?.fileName).toBe('samples/kick.wav');
+	});
+
+	it('switchDifficulty emits STOP_PREVIEW and clears isPreviewing', async () => {
+		disconnect = editorSession.connect();
+		const stops: unknown[][] = [];
+		EventBus.on(EventType.STOP_PREVIEW, (...args: unknown[]) => stops.push(args));
+		const { level: first } = await parsedLevel('one', chartText('One'));
+		const { level: second } = await parsedLevel('two', chartText('Two'));
+
+		await editorSession.open({ levels: [first, second] });
+		stops.length = 0;
+		store.isPreviewing.set(true);
+
+		await editorSession.switchDifficulty('two');
+
+		expect(stops).toHaveLength(1);
+		expect(get(store.isPreviewing)).toBe(false);
+	});
+
+	it('drops a slower open that finishes after a newer one', async () => {
+		disconnect = editorSession.connect();
+		let resolveSlow: (file: File) => void = () => {};
+		setFileProvider(
+			createProvider(
+				{},
+				vi.fn((simfileId: string | null, fileName: string) => {
+					if (fileName === 'slow.dtx') {
+						return new Promise<File | undefined>((resolve) => {
+							resolveSlow = resolve as (file: File) => void;
+						});
+					}
+					return Promise.resolve(dtxFile('Fast', 'fast.dtx'));
+				})
+			)
+		);
+
+		const slowOpen = editorSession.open({ levels: [fileLevel('slow', 'slow.dtx')] });
+		const fastOpen = editorSession.open({ levels: [fileLevel('fast', 'fast.dtx')] });
+
+		await fastOpen;
+		expect(get(store.currentDtxFile)?.title).toBe('Fast');
+
+		resolveSlow(dtxFile('Slow', 'slow.dtx'));
+		await expect(slowOpen).resolves.toBeUndefined();
+
+		expect(get(store.currentDtxFile)?.title).toBe('Fast');
+		expect(state().current).toBe('fast');
+		expect(state().levels.map((level) => level.id)).toEqual(['fast']);
+	});
+
+	it('rejects a provider miss and keeps the previous chart in stores and state.current', async () => {
+		disconnect = editorSession.connect();
+		setFileProvider(
+			createProvider({
+				'null|good.dtx': dtxFile('Good', 'good.dtx'),
+				'null|missing.dtx': undefined
+			})
+		);
+
+		await editorSession.open({
+			levels: [fileLevel('good', 'good.dtx'), fileLevel('missing', 'missing.dtx')]
+		});
+		expect(get(store.currentDtxFile)?.title).toBe('Good');
+
+		await expect(editorSession.switchDifficulty('missing')).rejects.toThrow(
+			'Could not read missing.dtx'
+		);
+
+		expect(get(store.currentDtxFile)?.title).toBe('Good');
+		expect(state().current).toBe('good');
+		expect(state().loading).toBe(false);
+	});
+
+	it('ignores unrelated validation errors and restores ready only on import failure', async () => {
+		disconnect = editorSession.connect();
+		// The import only goes in flight when a NOTE_IMPORT listener exists —
+		// the Editor scene's own listener stands in for it here.
+		EventBus.on(EventType.NOTE_IMPORT, vi.fn());
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.VALIDATION_ERROR, 'Number of measures must be an integer');
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.NOTE_IMPORT_ERROR, 'import failed');
+		expect(state().ready).toBe(true);
+	});
+
+	it('rolls back the previous chart when a replacement import fails', async () => {
+		disconnect = editorSession.connect();
+		let importCount = 0;
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			importCount++;
+			if (importCount === 1) {
+				applyImportToStores(
+					args[0] as LaneMeasureNote[],
+					args[1],
+					args[2] as number | undefined
+				);
+				return;
+			}
+			// A late failure in Editor.handleNoteImport can already have written
+			// partial note state before it emits NOTE_IMPORT_ERROR.
+			store.editorNotes.set({ broken: [] });
+			store.measureCount.set(99);
+			EventBus.emit(EventType.NOTE_IMPORT_ERROR, 'import failed');
+		});
+		const firstSimfile = new SimFile([]);
+		const secondSimfile = new SimFile([]);
+		const { level: first } = await parsedLevel(
+			'one',
+			chartText('One', ['#WAV01: kick.wav', '#00011: 01000000']),
+			'ONE'
+		);
+		const { level: second } = await parsedLevel(
+			'two',
+			chartText('Two', ['#WAV01: snare.wav', '#00012: 01000000']),
+			'TWO'
+		);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		await editorSession.open({
+			levels: [first],
+			simfileId: 'one-sim',
+			simfile: firstSimfile
+		});
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+
+		const previous = {
+			levels: state().levels,
+			simfileId: get(store.currentSimfileID),
+			simfile: get(store.currentSimfile),
+			dtx: get(store.currentDtxFile),
+			difficulty: get(store.currentDifficulty),
+			chips: get(store.currentSoundChip),
+			notes: get(store.editorNotes),
+			measureCount: get(store.measureCount)
+		};
+
+		await editorSession.open({
+			levels: [second],
+			simfileId: 'two-sim',
+			simfile: secondSimfile
+		});
+
+		expect(importCount).toBe(2);
+		expect(state().ready).toBe(true);
+		expect(state().levels).toBe(previous.levels);
+		expect(state().current).toBe('one');
+		expect(get(store.currentSimfileID)).toBe(previous.simfileId);
+		expect(get(store.currentSimfile)).toBe(previous.simfile);
+		expect(get(store.currentDtxFile)).toBe(previous.dtx);
+		expect(get(store.currentDifficulty)).toBe(previous.difficulty);
+		expect(get(store.currentSoundChip)).toBe(previous.chips);
+		expect(get(store.editorNotes)).toBe(previous.notes);
+		expect(get(store.measureCount)).toBe(previous.measureCount);
+	});
+
+	it('keeps a waited open pending until the editor acknowledges the import', async () => {
+		disconnect = editorSession.connect();
+		EventBus.on(EventType.NOTE_IMPORT, vi.fn());
+		const { level } = await parsedLevel('bas');
+
+		const openPromise = editorSession.open({ levels: [level] }, { waitForImport: true });
+		let settled = false;
+		openPromise.then(
+			() => (settled = true),
+			() => (settled = true)
+		);
+		await vi.waitFor(() => expect(state().current).toBe('bas'));
+		expect(state().ready).toBe(false);
+		expect(settled).toBe(false);
+
+		// The first loaded signal only puts NOTE_IMPORT in flight; the chart is
+		// not accepted until the restarted Editor signals loaded again.
+		EventBus.emit(EventType.EDITOR_LOADED);
+		await Promise.resolve();
+		expect(settled).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		await expect(openPromise).resolves.toBeUndefined();
+		expect(settled).toBe(true);
+	});
+
+	it('rejects a waited open when a synchronous import error rolls back', async () => {
+		disconnect = editorSession.connect();
+		let importCount = 0;
+		EventBus.on(EventType.NOTE_IMPORT, () => {
+			importCount++;
+			if (importCount > 1) {
+				EventBus.emit(EventType.NOTE_IMPORT_ERROR, 'import failed');
+			}
+		});
+		const { level: first } = await parsedLevel('one', chartText('One'), 'ONE');
+		const { level: second } = await parsedLevel('two', chartText('Two'), 'TWO');
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		await editorSession.open({ levels: [first] });
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+
+		const waitedOpen = editorSession.open({ levels: [second] }, { waitForImport: true });
+		const rejection = expect(waitedOpen).rejects.toThrow('import failed');
+
+		await rejection;
+		expect(state().current).toBe('one');
+		expect(get(store.currentDtxFile)?.title).toBe('One');
+	});
+
+	it('rejects a waited in-flight import when the session disconnects', async () => {
+		disconnect = editorSession.connect();
+		EventBus.on(EventType.NOTE_IMPORT, vi.fn());
+		const { level } = await parsedLevel('bas');
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		const waitedOpen = editorSession.open({ levels: [level] }, { waitForImport: true });
+		await vi.waitFor(() => expect(state().current).toBe('bas'));
+		const rejection = expect(waitedOpen).rejects.toThrow('Chart import was superseded');
+
+		disconnect();
+		disconnect = null;
+
+		await rejection;
+	});
+
+	it('rejects a waited queued import when a newer import supersedes it', async () => {
+		disconnect = editorSession.connect();
+		EventBus.on(EventType.NOTE_IMPORT, vi.fn());
+		const { level: first } = await parsedLevel('one', chartText('One'), 'ONE');
+		const { level: second } = await parsedLevel('two', chartText('Two'), 'TWO');
+		const { level: third } = await parsedLevel('three', chartText('Three'), 'THREE');
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		await editorSession.open({ levels: [first] });
+		// Leave the first import in flight so the second chart's import queues.
+		const waitedOpen = editorSession.open({ levels: [second] }, { waitForImport: true });
+		await vi.waitFor(() => expect(state().current).toBe('two'));
+		const rejection = expect(waitedOpen).rejects.toThrow('Chart import was superseded');
+
+		await editorSession.open({ levels: [third] });
+
+		await rejection;
+	});
+
+	it('publishes rolled-back state before later NOTE_IMPORT_ERROR listeners run', async () => {
+		disconnect = editorSession.connect();
+		let importCount = 0;
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			importCount++;
+			if (importCount === 1) {
+				applyImportToStores(
+					args[0] as LaneMeasureNote[],
+					args[1],
+					args[2] as number | undefined
+				);
+				return;
+			}
+			EventBus.emit(EventType.NOTE_IMPORT_ERROR, 'import failed');
+		});
+		const observedCurrent: Array<string | null> = [];
+		EventBus.on(EventType.NOTE_IMPORT_ERROR, () => {
+			observedCurrent.push(state().current);
+		});
+		const { level: first } = await parsedLevel('one', chartText('One'), 'ONE');
+		const { level: second } = await parsedLevel('two', chartText('Two'), 'TWO');
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		await editorSession.open({ levels: [first] });
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+
+		await editorSession.open({ levels: [second] });
+
+		expect(importCount).toBe(2);
+		expect(observedCurrent).toEqual(['one']);
+		expect(state().current).toBe('one');
+	});
+
+	it('does not roll a superseded import failure back over a newer chart application', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const { level: first } = await parsedLevel('one', chartText('One'), 'ONE');
+		const { level: second } = await parsedLevel('two', chartText('Two'), 'TWO');
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		await editorSession.open({ levels: [first] });
+		expect(noteImports).toHaveLength(1);
+		expect(state().ready).toBe(false);
+
+		// The replacement commits its stores but its import queues behind the
+		// first one. If that first import now fails, rolling it back would
+		// clobber the newer chart even though the replacement import is next.
+		await editorSession.open({ levels: [second] });
+		const replacementDtx = get(store.currentDtxFile);
+		expect(noteImports).toHaveLength(1);
+		expect(state().current).toBe('two');
+
+		EventBus.emit(EventType.NOTE_IMPORT_ERROR, 'first import failed');
+
+		expect(noteImports).toHaveLength(2);
+		expect(state().current).toBe('two');
+		expect(get(store.currentDtxFile)).toBe(replacementDtx);
+		expect(get(store.currentDifficulty)).toBe('TWO');
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+	});
+
+	it('anchors rollback for a superseded queued import at the last delivered chart', async () => {
+		disconnect = editorSession.connect();
+		let importCount = 0;
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			importCount++;
+			if (importCount === 1) {
+				applyImportToStores(
+					args[0] as LaneMeasureNote[],
+					args[1],
+					args[2] as number | undefined
+				);
+				return;
+			}
+			store.editorNotes.set({ broken: [] });
+			store.measureCount.set(99);
+			EventBus.emit(EventType.NOTE_IMPORT_ERROR, 'import failed');
+		});
+		const { level: first } = await parsedLevel(
+			'one',
+			chartText('One', ['#00011: 01000000']),
+			'ONE'
+		);
+		const { level: second } = await parsedLevel(
+			'two',
+			chartText('Two', ['#00012: 01000000']),
+			'TWO'
+		);
+		const { level: third } = await parsedLevel(
+			'three',
+			chartText('Three', ['#00013: 01000000']),
+			'THREE'
+		);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		await editorSession.open({ levels: [first] });
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+		const deliveredNotes = get(store.editorNotes);
+		const deliveredMeasureCount = get(store.measureCount);
+
+		// With no loaded editor, both replacement imports queue and the newer
+		// one supersedes the first before either reaches a scene. If the newer
+		// import then fails, rollback must restore the chart the scene actually
+		// received — not the superseded optimistic commit.
+		disconnect();
+		disconnect = null;
+		disconnect = editorSession.connect();
+		await editorSession.open({ levels: [second] });
+		await editorSession.open({ levels: [third] });
+		expect(importCount).toBe(1);
+		expect(state().current).toBe('three');
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+
+		expect(importCount).toBe(2);
+		expect(state().current).toBe('one');
+		expect(get(store.currentDtxFile)?.title).toBe('One');
+		expect(get(store.currentDifficulty)).toBe('ONE');
+		expect(get(store.editorNotes)).toBe(deliveredNotes);
+		expect(get(store.measureCount)).toBe(deliveredMeasureCount);
+	});
+
+	it('stops the preview when a provider-backed switch starts, before the read finishes', async () => {
+		disconnect = editorSession.connect();
+		let resolveRead: (file: File) => void = () => {};
+		setFileProvider(
+			createProvider(
+				{
+					'null|a.dtx': dtxFile('A', 'a.dtx')
+				},
+				vi.fn((simfileId: string | null, fileName: string) => {
+					if (fileName === 'b.dtx') {
+						return new Promise<File | undefined>((resolve) => {
+							resolveRead = resolve as (file: File) => void;
+						});
+					}
+					return Promise.resolve(dtxFile('A', 'a.dtx'));
+				})
+			)
+		);
+		const stops: unknown[][] = [];
+		EventBus.on(EventType.STOP_PREVIEW, (...args: unknown[]) => stops.push(args));
+
+		await editorSession.open({
+			levels: [fileLevel('a', 'a.dtx'), fileLevel('b', 'b.dtx')]
+		});
+		stops.length = 0;
+		store.isPreviewing.set(true);
+
+		const switchPromise = editorSession.switchDifficulty('b');
+
+		expect(stops).toHaveLength(1);
+		expect(get(store.isPreviewing)).toBe(false);
+
+		resolveRead(dtxFile('B', 'b.dtx'));
+		await switchPromise;
+		expect(stops).toHaveLength(1);
+	});
+
+	it('stops the preview when open starts, before the first read finishes', async () => {
+		disconnect = editorSession.connect();
+		let resolveRead: (file: File) => void = () => {};
+		setFileProvider(
+			createProvider(
+				{},
+				vi.fn(
+					() =>
+						new Promise<File | undefined>((resolve) => {
+							resolveRead = resolve as (file: File) => void;
+						})
+				)
+			)
+		);
+		const stops: unknown[][] = [];
+		EventBus.on(EventType.STOP_PREVIEW, (...args: unknown[]) => stops.push(args));
+		store.isPreviewing.set(true);
+
+		const openPromise = editorSession.open({ levels: [fileLevel('a', 'a.dtx')] });
+
+		expect(stops).toHaveLength(1);
+		expect(get(store.isPreviewing)).toBe(false);
+
+		resolveRead(dtxFile('A', 'a.dtx'));
+		await openPromise;
+		expect(stops).toHaveLength(1);
+	});
+
+	it('reset writes the blank chart state and queues NOTE_IMPORT([], {}, 10)', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const { level } = await parsedLevel('bas');
+		await editorSession.open({ levels: [level] });
+		EventBus.emit(EventType.EDITOR_LOADED);
+		noteImports.length = 0;
+
+		const dtx = new DTXFile(chartText('Fresh'));
+		await dtx.parse();
+		editorSession.reset(dtx, 'Fresh');
+
+		expect(get(store.currentSimfileID)).toBeNull();
+		expect(get(store.currentSimfile)).toBeNull();
+		expect(get(store.currentDtxFile)).toBe(dtx);
+		expect(get(store.currentDifficulty)).toBe('Fresh');
+		expect(get(store.editorNotes)).toEqual({});
+		expect(get(store.currentSoundChip)).toEqual([]);
+		expect(get(store.measureCount)).toBe(10);
+		expect(get(store.isPreviewing)).toBe(false);
+		expect(state()).toEqual({
+			levels: [],
+			current: null,
+			loading: false,
+			ready: false
+		});
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0]).toEqual([[], {}, 10]);
+	});
+
+	it('disconnect drops a pending import', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		disconnect();
+		disconnect = null;
+
+		expect(state().ready).toBe(false);
+
+		// Even a reconnect + EDITOR_LOADED must not flush the dropped import.
+		disconnect = editorSession.connect();
+		EventBus.emit(EventType.EDITOR_LOADED);
+
+		expect(noteImports).toHaveLength(0);
+	});
+
+	it('disconnect drops an in-flight load', async () => {
+		disconnect = editorSession.connect();
+		let resolveRead: (file: File) => void = () => {};
+		setFileProvider(
+			createProvider(
+				{},
+				vi.fn(
+					() =>
+						new Promise<File | undefined>((resolve) => {
+							resolveRead = resolve as (file: File) => void;
+						})
+				)
+			)
+		);
+
+		const openPromise = editorSession.open({ levels: [fileLevel('bas', 'bas.dtx')] });
+		disconnect();
+		disconnect = null;
+
+		// The stale completion can no longer clear loading, so disconnect must.
+		expect(state().loading).toBe(false);
+
+		resolveRead(dtxFile('Late', 'bas.dtx'));
+		await expect(openPromise).resolves.toBeUndefined();
+
+		expect(get(store.currentDtxFile)).toBeNull();
+		expect(state().current).toBeNull();
+		expect(state().loading).toBe(false);
+	});
+
+	it('switchDifficulty rejects an unknown id without touching the stores', async () => {
+		disconnect = editorSession.connect();
+		const { level } = await parsedLevel('bas', chartText('Base'));
+		await editorSession.open({ levels: [level] });
+		const before = get(store.currentDtxFile);
+		const dtxSet = vi.spyOn(store.currentDtxFile, 'set');
+
+		await expect(editorSession.switchDifficulty('nope')).rejects.toThrow();
+
+		expect(dtxSet).not.toHaveBeenCalled();
+		expect(get(store.currentDtxFile)).toBe(before);
+		expect(state().current).toBe('bas');
+		expect(state().loading).toBe(false);
+	});
+
+	it('open rejects an empty levels array', async () => {
+		disconnect = editorSession.connect();
+
+		await expect(editorSession.open({ levels: [] })).rejects.toThrow();
+
+		expect(state().levels).toEqual([]);
+		expect(state().current).toBeNull();
+	});
+
+	it('open rejects an unknown initialLevelId without touching the session', async () => {
+		disconnect = editorSession.connect();
+
+		await expect(
+			editorSession.open({ levels: [fileLevel('bas', 'bas.dtx')], initialLevelId: 'nope' })
+		).rejects.toThrow('Unknown level id: nope');
+
+		expect(state().levels).toEqual([]);
+		expect(state().current).toBeNull();
+		expect(state().loading).toBe(false);
+	});
+
+	it('publishes loading while a provider-backed switchDifficulty is in flight', async () => {
+		disconnect = editorSession.connect();
+		let resolveRead: (file: File) => void = () => {};
+		setFileProvider(
+			createProvider(
+				{
+					'null|a.dtx': dtxFile('A', 'a.dtx')
+				},
+				vi.fn((simfileId: string | null, fileName: string) => {
+					if (fileName === 'b.dtx') {
+						return new Promise<File | undefined>((resolve) => {
+							resolveRead = resolve as (file: File) => void;
+						});
+					}
+					return Promise.resolve(dtxFile('A', 'a.dtx'));
+				})
+			)
+		);
+
+		await editorSession.open({
+			levels: [fileLevel('a', 'a.dtx'), fileLevel('b', 'b.dtx')]
+		});
+
+		const switchPromise = editorSession.switchDifficulty('b');
+		expect(state().loading).toBe(true);
+
+		resolveRead(dtxFile('B', 'b.dtx'));
+		await switchPromise;
+
+		expect(state().loading).toBe(false);
+		expect(state().current).toBe('b');
+		expect(get(store.currentDtxFile)?.title).toBe('B');
+	});
+
+	it('does not let a stale load overwrite the shared level cache', async () => {
+		disconnect = editorSession.connect();
+		let resolveSlow: (file: File) => void = () => {};
+		const provider = createProvider(
+			{},
+			vi.fn((simfileId: string | null, fileName: string) => {
+				if (simfileId === 'a') {
+					return new Promise<File | undefined>((resolve) => {
+						resolveSlow = resolve as (file: File) => void;
+					});
+				}
+				return Promise.resolve(dtxFile('B-chart', fileName));
+			})
+		);
+		setFileProvider(provider);
+		// One ChartLevel object shared by two charts under different simfileIds.
+		const shared = fileLevel('bas', 'bas.dtx');
+
+		const slowOpen = editorSession.open({ levels: [shared], simfileId: 'a' });
+		const fastOpen = editorSession.open({ levels: [shared], simfileId: 'b' });
+
+		await fastOpen;
+		expect(get(store.currentDtxFile)?.title).toBe('B-chart');
+
+		resolveSlow(dtxFile('A-chart', 'bas.dtx'));
+		await expect(slowOpen).resolves.toBeUndefined();
+
+		// The stale 'a' load must not have cached its chart on the shared level.
+		expect(shared.dtx?.title).toBe('B-chart');
+
+		await editorSession.switchDifficulty('bas');
+		expect(get(store.currentDtxFile)?.title).toBe('B-chart');
+		expect(provider.getFile).toHaveBeenCalledTimes(2);
+	});
+
+	it('rejects without committing stores when note parsing fails after the preview stop', async () => {
+		disconnect = editorSession.connect();
+		const stops: unknown[][] = [];
+		EventBus.on(EventType.STOP_PREVIEW, (...args: unknown[]) => stops.push(args));
+		const { level: good } = await parsedLevel('good', chartText('Good'));
+		const { level: bad } = await parsedLevel('bad', chartText('Bad'));
+		await editorSession.open({ levels: [good, bad] });
+		expect(get(store.currentDtxFile)?.title).toBe('Good');
+		stops.length = 0;
+
+		// applyLevel parses a clone, so the failure has to come from the
+		// prototype rather than the cached source instance.
+		vi.spyOn(DTXFile.prototype, 'parseNotes').mockImplementation(() => {
+			throw new Error('note parse boom');
+		});
+
+		await expect(editorSession.switchDifficulty('bad')).rejects.toThrow('note parse boom');
+
+		expect(get(store.currentDtxFile)?.title).toBe('Good');
+		expect(get(store.currentDifficulty)).toBe('good');
+		expect(state().current).toBe('good');
+		expect(state().loading).toBe(false);
+		expect(stops).toHaveLength(1);
+	});
+
+	it('invalidates in-flight loads on every disconnect, not only the last', async () => {
+		const dc1 = editorSession.connect();
+		const dc2 = editorSession.connect();
+		disconnect = () => {
+			dc1();
+			dc2();
+		};
+		let resolveRead: (file: File) => void = () => {};
+		setFileProvider(
+			createProvider(
+				{},
+				vi.fn(
+					() =>
+						new Promise<File | undefined>((resolve) => {
+							resolveRead = resolve as (file: File) => void;
+						})
+				)
+			)
+		);
+
+		const openPromise = editorSession.open({ levels: [fileLevel('bas', 'bas.dtx')] });
+		expect(state().loading).toBe(true);
+
+		dc1(); // connections 2 -> 1: still connected, but this disconnect's work dies
+
+		expect(state().loading).toBe(false);
+		resolveRead(dtxFile('Late', 'bas.dtx'));
+		await expect(openPromise).resolves.toBeUndefined();
+
+		expect(get(store.currentDtxFile)).toBeNull();
+		expect(state().current).toBeNull();
+		expect(state().loading).toBe(false);
+	});
+
+	it('drops a pending import on a non-final disconnect', async () => {
+		const dc1 = editorSession.connect();
+		const dc2 = editorSession.connect();
+		disconnect = () => {
+			dc1();
+			dc2();
+		};
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		expect(noteImports).toHaveLength(0); // held: no EDITOR_LOADED yet
+
+		dc1();
+
+		// The surviving connection still hears EDITOR_LOADED, but the dropped
+		// import must not flush.
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(noteImports).toHaveLength(0);
+	});
+
+	it('preserves the editor handshake for a surviving connection', async () => {
+		const dc1 = editorSession.connect();
+		const dc2 = editorSession.connect();
+		disconnect = () => {
+			dc1();
+			dc2();
+		};
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+
+		dc1(); // non-final: the surviving shell's editor is still loaded
+
+		expect(state().ready).toBe(true);
+		const { level } = await parsedLevel('bas');
+		await editorSession.open({ levels: [level] });
+
+		// The import dispatches immediately — no second EDITOR_LOADED needed.
+		expect(noteImports).toHaveLength(1);
+	});
+
+	it('does not emit the queued import when a subscriber resets during dispatch publish', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		// Fire the reset on the publish that precedes the NOTE_IMPORT emit:
+		// the state where the chart is applied, loading is done and ready
+		// just went false for the in-flight import.
+		let fired = false;
+		const unsubscribe = editorSession.state.subscribe((s) => {
+			if (!fired && s.current === 'bas' && !s.ready && !s.loading) {
+				fired = true;
+				editorSession.reset();
+			}
+		});
+		// Editor already up: the import would emit synchronously inside open().
+		EventBus.emit(EventType.EDITOR_LOADED);
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		unsubscribe();
+
+		// Only the reset blank import went out; the old chart's notes never did.
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0]).toEqual([[], {}, 10]);
+		expect(get(store.currentDtxFile)).toBeNull();
+		expect(state().levels).toEqual([]);
+	});
+
+	it('does not emit the queued import when a subscriber disconnects during dispatch publish', async () => {
+		const dc = editorSession.connect();
+		disconnect = dc;
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		let fired = false;
+		const unsubscribe = editorSession.state.subscribe((s) => {
+			if (!fired && s.current === 'bas' && !s.ready && !s.loading) {
+				fired = true;
+				dc();
+			}
+		});
+		EventBus.emit(EventType.EDITOR_LOADED);
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		unsubscribe();
+
+		expect(noteImports).toHaveLength(0);
+	});
+
+	it('publishes ready=false before NOTE_IMPORT reaches listeners', async () => {
+		disconnect = editorSession.connect();
+		let readyDuringEmit: boolean | undefined;
+		EventBus.on(EventType.NOTE_IMPORT, () => {
+			readyDuringEmit = state().ready;
+		});
+		// Editor already up: the next import emits synchronously inside open().
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+
+		expect(readyDuringEmit).toBe(false);
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+	});
+
+	it('cancels a reserved import on non-final disconnect and keeps the handshake', async () => {
+		const dc1 = editorSession.connect();
+		const dc2 = editorSession.connect();
+		disconnect = () => {
+			dc1();
+			dc2();
+		};
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		let fired = false;
+		const unsubscribe = editorSession.state.subscribe((s) => {
+			if (!fired && s.current === 'bas' && !s.ready && !s.loading) {
+				fired = true;
+				dc1(); // non-final: the surviving shell keeps the loaded editor
+			}
+		});
+		EventBus.emit(EventType.EDITOR_LOADED);
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		unsubscribe();
+
+		// The not-yet-emitted import was cancelled at its sequence re-check.
+		expect(noteImports).toHaveLength(0);
+
+		// The surviving connection's handshake survived: the next import
+		// dispatches immediately, without another EDITOR_LOADED.
+		const { level: next } = await parsedLevel('next', chartText('Next'));
+		await editorSession.open({ levels: [next] });
+
+		expect(noteImports).toHaveLength(1);
+	});
+
+	it('keeps a post-disconnect reset import queued until a fresh EDITOR_LOADED', async () => {
+		const dc = editorSession.connect();
+		disconnect = dc;
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		let fired = false;
+		const unsubscribe = editorSession.state.subscribe((s) => {
+			if (!fired && s.current === 'bas' && !s.ready && !s.loading) {
+				fired = true;
+				dc(); // final disconnect tears the handshake down
+				editorSession.reset(); // new blank work arrives while disconnected
+			}
+		});
+		EventBus.emit(EventType.EDITOR_LOADED);
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		unsubscribe();
+
+		// Neither the cancelled chart import nor the post-disconnect blank
+		// import may be emitted while no connection remains.
+		expect(noteImports).toHaveLength(0);
+		expect(state().ready).toBe(false);
+
+		// Reconnect: the blank import is new work and waits for a fresh
+		// EDITOR_LOADED, then dispatches exactly once.
+		disconnect = editorSession.connect();
+		EventBus.emit(EventType.EDITOR_LOADED);
+
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0]).toEqual([[], {}, 10]);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(noteImports).toHaveLength(1);
+		expect(state().ready).toBe(true);
+	});
+
+	it('emits a reserved import exactly once when EDITOR_LOADED arrives mid-dispatch', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		let fired = false;
+		const unsubscribe = editorSession.state.subscribe((s) => {
+			if (!fired && s.current === 'bas' && !s.ready && !s.loading) {
+				fired = true;
+				// A fresh loaded signal during the pre-dispatch publish must
+				// neither cancel nor acknowledge the not-yet-emitted import.
+				EventBus.emit(EventType.EDITOR_LOADED);
+			}
+		});
+		EventBus.emit(EventType.EDITOR_LOADED); // initial handshake
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		unsubscribe();
+
+		expect(noteImports).toHaveLength(1);
+		// The emitted import still awaits its post-restart acknowledgement.
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+		expect(noteImports).toHaveLength(1);
+	});
+
+	it('still emits the reserved import when a replacement load started during publish fails', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		setFileProvider(
+			createProvider({
+				'null|bas.dtx': dtxFile('Base', 'bas.dtx'),
+				'null|missing.dtx': undefined
+			})
+		);
+		// Editor already up: the chart import would dispatch inside open().
+		EventBus.emit(EventType.EDITOR_LOADED);
+		let fired = false;
+		let switchPromise: Promise<void> = Promise.resolve();
+		const unsubscribe = editorSession.state.subscribe((s) => {
+			if (!fired && s.current === 'bas' && !s.ready && !s.loading) {
+				fired = true;
+				// Starting a replacement load is not a cancellation: it may
+				// fail, and the previous chart's import must still go out.
+				switchPromise = editorSession.switchDifficulty('missing');
+			}
+		});
+
+		await editorSession.open({
+			levels: [fileLevel('bas', 'bas.dtx'), fileLevel('missing', 'missing.dtx', 'MISSING')]
+		});
+		unsubscribe();
+
+		await expect(switchPromise).rejects.toThrow('Could not read missing.dtx');
+
+		// The previous chart's import was emitted, not silently dropped, and
+		// the previous chart remains fully selected.
+		expect(noteImports).toHaveLength(1);
+		expect(get(store.currentDtxFile)?.title).toBe('Base');
+		expect(state().current).toBe('bas');
+		expect(state().loading).toBe(false);
+		// The emitted import still awaits its post-restart acknowledgement.
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+		expect(noteImports).toHaveLength(1);
+	});
+
+	it('queues the replacement import behind the emitted one when the new load succeeds', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const basFile = new File([chartText('Base', ['#00011: 01000000'])], 'bas.dtx');
+		const advFile = new File([chartText('Advanced', ['#00011: 10000000'])], 'adv.dtx');
+		setFileProvider(createProvider({ 'null|bas.dtx': basFile, 'null|adv.dtx': advFile }));
+		EventBus.emit(EventType.EDITOR_LOADED);
+		const levels = [fileLevel('bas', 'bas.dtx'), fileLevel('adv', 'adv.dtx', 'ADVANCED')];
+		let fired = false;
+		let switchPromise: Promise<void> = Promise.resolve();
+		const unsubscribe = editorSession.state.subscribe((s) => {
+			if (!fired && s.current === 'bas' && !s.ready && !s.loading) {
+				fired = true;
+				switchPromise = editorSession.switchDifficulty('adv');
+			}
+		});
+
+		await editorSession.open({ levels });
+		unsubscribe();
+		await switchPromise;
+
+		// The reserved import went out first; the replacement then applied on
+		// top and its import queues behind the in-flight one.
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0][0]).toEqual(levels[0].dtx?.parseNotes());
+		expect(get(store.currentDtxFile)?.title).toBe('Advanced');
+		expect(state().current).toBe('adv');
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(noteImports).toHaveLength(2);
+		expect(noteImports[1][0]).toEqual(levels[1].dtx?.parseNotes());
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+		expect(noteImports).toHaveLength(2);
+	});
+
+	it('publishes the cleared state synchronously when a NOTE_IMPORT listener calls reset', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		let stateAtReset: EditorSessionState | undefined;
+		let dtxAtReset: DTXFile | null | undefined;
+		let fired = false;
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			if (fired) return;
+			fired = true;
+			editorSession.reset();
+			// reset() mutates public state synchronously: it must not return
+			// while editorSession.state still shows the previous chart, even
+			// though the blank import's emission stays serialized.
+			stateAtReset = state();
+			dtxAtReset = get(store.currentDtxFile);
+		});
+		EventBus.emit(EventType.EDITOR_LOADED);
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+
+		expect(stateAtReset?.levels).toEqual([]);
+		expect(stateAtReset?.current).toBeNull();
+		expect(stateAtReset?.loading).toBe(false);
+		expect(stateAtReset?.ready).toBe(false);
+		expect(dtxAtReset).toBeNull();
+
+		// No recursive NOTE_IMPORT: only the original chart import went out,
+		// and the blank import waits for the handshake like any queued work.
+		expect(noteImports).toHaveLength(1);
+		expect(state().levels).toEqual([]);
+		expect(state().current).toBeNull();
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(noteImports).toHaveLength(2);
+		expect(noteImports[1]).toEqual([[], {}, 10]);
+	});
+
+	it('retains an import queued while the Editor restart has no NOTE_IMPORT listener', async () => {
+		disconnect = editorSession.connect();
+		// The Editor scene's own listener stands in for the real handler; the
+		// session only checks that somebody is listening before emitting.
+		const editorListener = vi.fn();
+		EventBus.on(EventType.NOTE_IMPORT, editorListener);
+		const { level: first } = await parsedLevel('one', chartText('One'));
+		const { level: second } = await parsedLevel('two', chartText('Two'));
+
+		await editorSession.open({ levels: [first, second] });
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+		expect(editorListener).toHaveBeenCalledTimes(1);
+
+		// Editor.restart() (e.g. a measure-count update) removes the NOTE_IMPORT
+		// listener synchronously in tearDown() while scene.restart() finishes
+		// asynchronously. editorLoaded stays true — there is no unloading
+		// signal — so an import completing in this window must wait for the
+		// restarted scene instead of emitting into the empty bus.
+		EventBus.off(EventType.NOTE_IMPORT, editorListener);
+
+		await editorSession.switchDifficulty('two');
+		expect(editorListener).toHaveBeenCalledTimes(1);
+
+		// The restarted scene re-registers its listeners before emitting
+		// EDITOR_LOADED, so the retained import lands on the next handshake.
+		EventBus.on(EventType.NOTE_IMPORT, editorListener);
+		EventBus.emit(EventType.EDITOR_LOADED);
+
+		expect(editorListener).toHaveBeenCalledTimes(2);
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+		expect(editorListener).toHaveBeenCalledTimes(2);
+	});
+
+	it('retains an import whose NOTE_IMPORT listener is removed during the dispatch publish', async () => {
+		disconnect = editorSession.connect();
+		// The Editor scene's own listener stands in for the real handler.
+		const editorListener = vi.fn();
+		EventBus.on(EventType.NOTE_IMPORT, editorListener);
+		const { level: first } = await parsedLevel('one', chartText('One'));
+		const { level: second } = await parsedLevel('two', chartText('Two'));
+
+		await editorSession.open({ levels: [first, second] });
+		EventBus.emit(EventType.EDITOR_LOADED);
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+		expect(editorListener).toHaveBeenCalledTimes(1);
+
+		// The listenerCount pre-check passes, but a synchronous state
+		// subscriber can still remove the last listener during the
+		// pre-dispatch publish — e.g. a scene teardown triggered by the same
+		// state change. emit() reports the truth, so the import must roll
+		// back to pending instead of being marked in-flight and later
+		// acknowledged by an EDITOR_LOADED for work that never ran.
+		let fired = false;
+		const unsubscribe = editorSession.state.subscribe((s) => {
+			if (!fired && s.current === 'two' && !s.ready && !s.loading) {
+				fired = true;
+				EventBus.off(EventType.NOTE_IMPORT, editorListener);
+			}
+		});
+
+		await editorSession.switchDifficulty('two');
+		unsubscribe();
+
+		// The emit reached nobody: nothing was delivered and the import is
+		// still owed to the Editor — ready stays false, not a stale ack.
+		expect(editorListener).toHaveBeenCalledTimes(1);
+		expect(state().ready).toBe(false);
+
+		// Once a listener is back, the retained import dispatches on the
+		// next EDITOR_LOADED like any queued work.
+		EventBus.on(EventType.NOTE_IMPORT, editorListener);
+		EventBus.emit(EventType.EDITOR_LOADED);
+
+		expect(editorListener).toHaveBeenCalledTimes(2);
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED);
+		expect(state().ready).toBe(true);
+		expect(editorListener).toHaveBeenCalledTimes(2);
+	});
+
+	it('re-applies the committed chart to a fresh Editor instance after remount', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			applyImportToStores(
+				args[0] as LaneMeasureNote[],
+				args[1],
+				args[2] as number | undefined
+			);
+		});
+		const { level, dtx } = await parsedLevel('bas', chartText('Base', ['#00011: 01000000']));
+
+		await editorSession.open({ levels: [level] });
+		const firstScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, firstScene);
+		expect(noteImports).toHaveLength(1);
+		EventBus.emit(EventType.EDITOR_LOADED, firstScene);
+		expect(state().ready).toBe(true);
+		noteImports.length = 0;
+
+		// Remount: the last disconnect keeps the chart but drops the
+		// handshake, so the next scene instance starts with no notes.
+		disconnect();
+		disconnect = null;
+		disconnect = editorSession.connect();
+
+		const secondScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, secondScene);
+
+		// The fresh instance is handed the COMMITTED chart — the level's
+		// parsed notes and bpmNotes with no measure-count override — not
+		// an empty grid and not whatever the draft stores happened to hold.
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0]).toEqual([dtx.parseNotes(), dtx.parseBPMChanges()]);
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED, secondScene);
+		expect(state().ready).toBe(true);
+		expect(noteImports).toHaveLength(1);
+	});
+
+	it('drops unsaved draft edits on remount — the fresh instance re-applies the committed chart', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			applyImportToStores(
+				args[0] as LaneMeasureNote[],
+				args[1],
+				args[2] as number | undefined
+			);
+		});
+		const { level, dtx } = await parsedLevel('bas', chartText('Base', ['#00011: 01000000']));
+
+		await editorSession.open({ levels: [level] });
+		const scene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		expect(state().ready).toBe(true);
+		noteImports.length = 0;
+
+		// Simulate unsaved edits the way the scene leaves them: an added
+		// note synced into store.editorNotes and a user-set measure count.
+		// Remounting loses them everywhere — scene, stores, measure count —
+		// matching the pre-session behavior where a remount rebuilt the
+		// scene from the committed file.
+		const draft = get(store.editorNotes);
+		(draft['11'] ??= []).push(new LaneMeasureNote(3, '11', [{ noteID: '01', position: 0.5 }]));
+		store.editorNotes.set(draft);
+		store.measureCount.set(20);
+
+		disconnect();
+		disconnect = null;
+		disconnect = editorSession.connect();
+
+		const remountScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, remountScene);
+
+		// The re-applied import carries the committed chart only: the
+		// file's single note and its bpmNotes, no measure-count override.
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0]).toEqual([dtx.parseNotes(), dtx.parseBPMChanges()]);
+		const rehydrated = noteImports[0][0] as LaneMeasureNote[];
+		expect(rehydrated).toHaveLength(1);
+		expect(rehydrated[0].measure).toBe(0);
+		// The import ack rewrote the draft stores back to committed content:
+		// the added note is gone and the measure count is the committed one.
+		expect(get(store.measureCount)).toBe(1);
+		expect(Object.values(get(store.editorNotes)).flat()).toHaveLength(1);
+	});
+
+	it('re-applies the newly committed chart when its import was still in flight at remount', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			applyImportToStores(
+				args[0] as LaneMeasureNote[],
+				args[1],
+				args[2] as number | undefined
+			);
+		});
+		const { level: first, dtx: firstDtx } = await parsedLevel(
+			'one',
+			chartText('One', ['#00011: 01000000'])
+		);
+		const { level: second, dtx: secondDtx } = await parsedLevel(
+			'two',
+			chartText('Two', ['#00011: 10000000'])
+		);
+
+		await editorSession.open({ levels: [first] });
+		const scene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		expect(state().ready).toBe(true);
+		noteImports.length = 0;
+
+		// Chart B commits and its import goes in flight; the remount
+		// disconnect drops the unacknowledged import before the scene
+		// restart that would have acknowledged it.
+		await editorSession.open({ levels: [second] });
+		expect(noteImports).toHaveLength(1);
+		expect(state().current).toBe('two');
+		disconnect();
+		disconnect = null;
+		disconnect = editorSession.connect();
+
+		const remountScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, remountScene);
+
+		// Re-application reads the committed stores — chart B's dtx — so
+		// the fresh scene gets B's notes, not the previous chart's.
+		expect(noteImports).toHaveLength(2);
+		expect(noteImports[1]).toEqual([secondDtx.parseNotes(), secondDtx.parseBPMChanges()]);
+		expect(noteImports[1][0]).not.toEqual(firstDtx.parseNotes());
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED, remountScene);
+		expect(state().ready).toBe(true);
+	});
+
+	it('restores the last accepted chart when disconnect cancels an unacknowledged workspace switch', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			applyImportToStores(
+				args[0] as LaneMeasureNote[],
+				args[1],
+				args[2] as number | undefined
+			);
+		});
+		const { level: first, dtx: firstDtx } = await parsedLevel(
+			'one',
+			chartText('One', ['#WAV01: kick-a.wav', '#00011: 01000000'])
+		);
+		const { level: second } = await parsedLevel(
+			'two',
+			chartText('Two', ['#WAV01: kick-b.wav', '#00211: 01000000'])
+		);
+
+		await editorSession.open({ levels: [first] });
+		const scene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		expect(state().ready).toBe(true);
+		expect(get(store.measureCount)).toBe(1);
+		expect(get(store.currentSoundChip)[0]?.fileName).toBe('kick-a.wav');
+
+		const waitedOpen = editorSession.open({ levels: [second] }, { waitForImport: true });
+		const rejection = expect(waitedOpen).rejects.toThrow('Chart import was superseded');
+		await vi.waitFor(() => expect(state().current).toBe('two'));
+		expect(noteImports).toHaveLength(2);
+		expect(get(store.measureCount)).toBe(3);
+		expect(get(store.currentSoundChip)[0]?.fileName).toBe('kick-b.wav');
+
+		disconnect();
+		disconnect = null;
+		await rejection;
+
+		expect(state().current).toBe('one');
+		expect(get(store.currentDtxFile)?.title).toBe('One');
+		expect(get(store.measureCount)).toBe(1);
+		expect(get(store.currentSoundChip)[0]?.fileName).toBe('kick-a.wav');
+
+		disconnect = editorSession.connect();
+		noteImports.length = 0;
+		const remountScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, remountScene);
+
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0]).toEqual([firstDtx.parseNotes(), firstDtx.parseBPMChanges()]);
+
+		EventBus.emit(EventType.EDITOR_LOADED, remountScene);
+		expect(state().ready).toBe(true);
+		expect(get(store.currentDtxFile)?.title).toBe('One');
+		expect(get(store.measureCount)).toBe(1);
+	});
+
+	it('restores the last accepted chart when disconnect cancels a queued workspace switch', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			applyImportToStores(
+				args[0] as LaneMeasureNote[],
+				args[1],
+				args[2] as number | undefined
+			);
+		});
+		const { level: first } = await parsedLevel('one', chartText('One', ['#00011: 01000000']));
+		const { level: second } = await parsedLevel('two', chartText('Two', ['#00211: 01000000']));
+
+		await editorSession.open({ levels: [first] });
+		const scene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		expect(state().ready).toBe(true);
+		noteImports.length = 0;
+
+		// Reconnect before the replacement shell's fresh editor signals loaded:
+		// the next optimistic chart application cannot even emit its import yet.
+		disconnect();
+		disconnect = null;
+		disconnect = editorSession.connect();
+
+		const waitedOpen = editorSession.open({ levels: [second] }, { waitForImport: true });
+		const rejection = expect(waitedOpen).rejects.toThrow('Chart import was superseded');
+		await vi.waitFor(() => expect(state().current).toBe('two'));
+		expect(noteImports).toHaveLength(0);
+		expect(get(store.currentDtxFile)?.title).toBe('Two');
+
+		disconnect();
+		disconnect = null;
+		await rejection;
+
+		expect(state().current).toBe('one');
+		expect(get(store.currentDtxFile)?.title).toBe('One');
+		expect(get(store.measureCount)).toBe(1);
+	});
+
+	it('does not re-dispatch on a same-instance EDITOR_LOADED (scene restart)', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const { level } = await parsedLevel('bas');
+
+		await editorSession.open({ levels: [level] });
+		const scene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		expect(state().ready).toBe(true);
+		expect(noteImports).toHaveLength(1);
+
+		// Editor.restart() (measure update, import ack) reuses the scene
+		// instance — its notes survived, so a repeated loaded signal must
+		// not queue another import or every restart would re-import.
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+
+		expect(noteImports).toHaveLength(1);
+		expect(state().ready).toBe(true);
+	});
+
+	it('re-applies the committed blank chart to a fresh Editor instance after remount', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			applyImportToStores(
+				args[0] as LaneMeasureNote[],
+				args[1],
+				args[2] as number | undefined
+			);
+		});
+		const { level } = await parsedLevel('bas', chartText('Base', ['#00011: 01000000']));
+
+		await editorSession.open({ levels: [level] });
+		const scene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		expect(state().ready).toBe(true);
+		noteImports.length = 0;
+
+		// Reset to a blank chart — the same path New File and the desktop
+		// boot take — then leave unsaved draft edits behind: an added note,
+		// a user-set measure count, metadata and a chip. reset's own blank
+		// import dispatches on the still-connected scene, so re-baseline after it.
+		const blank = new DTXFile();
+		blank.title = 'Clean blank';
+		blank.artist = 'Clean artist';
+		editorSession.reset(blank, 'New Chart');
+		noteImports.length = 0;
+		const draft = get(store.editorNotes);
+		(draft['11'] ??= []).push(new LaneMeasureNote(3, '11', [{ noteID: '01', position: 0.5 }]));
+		store.editorNotes.set(draft);
+		store.measureCount.set(20);
+		get(store.currentDtxFile)!.title = 'Draft title';
+		get(store.currentDtxFile)!.artist = 'Draft artist';
+		store.currentDifficulty.set('Draft label');
+		store.currentSoundChip.set([new SoundChip('', 1, 100, 0, 'kick.wav')]);
+
+		disconnect();
+		disconnect = null;
+		disconnect = editorSession.connect();
+		const remountScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, remountScene);
+
+		// The committed blank chart re-applies verbatim — the same
+		// {[], {}, 10} reset() queued — so the fresh scene and the stores
+		// land on committed blank together; without it the scene draws
+		// empty while the draft stays in the stores and export writes
+		// notes the user cannot see.
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0]).toEqual([[], {}, 10]);
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED, remountScene);
+		expect(state().ready).toBe(true);
+		expect(get(store.measureCount)).toBe(10);
+		expect(Object.values(get(store.editorNotes)).flat()).toHaveLength(0);
+		expect(get(store.currentDtxFile)?.title).toBe('Clean blank');
+		expect(get(store.currentDtxFile)?.artist).toBe('Clean artist');
+		expect(get(store.currentDifficulty)).toBe('New Chart');
+		expect(get(store.currentSoundChip)).toEqual([]);
+	});
+
+	it('does not re-apply when no chart was ever committed (stores and scene both pristine)', async () => {
+		// The singleton starts with sessionChart=null; only a fresh module
+		// instance reaches the never-committed path since reset() now
+		// commits the blank chart. Re-importing gives a pristine session
+		// wired to its own bus and stores.
+		vi.resetModules();
+		const session = await import('./editorSession');
+		const bus = await import('../game/EventBus');
+		const types = await import('../game/EventType');
+		const noteImports: unknown[][] = [];
+		bus.EventBus.on(types.default.NOTE_IMPORT, (...args: unknown[]) => noteImports.push(args));
+		const dc = session.editorSession.connect();
+
+		bus.EventBus.emit(types.default.EDITOR_LOADED, {});
+
+		expect(noteImports).toHaveLength(0);
+		dc();
+	});
+
+	it('hasCommittedChart flips on the first commit and survives disconnect', async () => {
+		// Fresh module instance: the flag starts false and only a commit —
+		// reset's blank or applyLevel's chart — sets it. Disconnect retains
+		// the session, so it must stay true across mounts.
+		vi.resetModules();
+		const session = await import('./editorSession');
+
+		expect(session.editorSession.hasCommittedChart()).toBe(false);
+
+		const dc = session.editorSession.connect();
+		session.editorSession.reset();
+		expect(session.editorSession.hasCommittedChart()).toBe(true);
+
+		dc();
+		expect(session.editorSession.hasCommittedChart()).toBe(true);
+	});
+
+	it('does not rehydrate while a load is in flight', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			applyImportToStores(
+				args[0] as LaneMeasureNote[],
+				args[1],
+				args[2] as number | undefined
+			);
+		});
+		const { level } = await parsedLevel('bas', chartText('Base', ['#00011: 01000000']));
+
+		await editorSession.open({ levels: [level] });
+		const scene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		expect(state().ready).toBe(true);
+		noteImports.length = 0;
+
+		// While a replacement open is in flight its own import is coming;
+		// rehydrating the previous chart would only flash the wrong notes.
+		let resolveRead: (file: File) => void = () => {};
+		setFileProvider(
+			createProvider(
+				{},
+				vi.fn(
+					() =>
+						new Promise<File | undefined>((resolve) => {
+							resolveRead = resolve as (file: File) => void;
+						})
+				)
+			)
+		);
+		const slowOpen = editorSession.open({ levels: [fileLevel('slow', 'slow.dtx')] });
+		expect(state().loading).toBe(true);
+
+		const freshScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, freshScene);
+		expect(noteImports).toHaveLength(0);
+
+		const slowText = chartText('Slow', ['#00011: 10000000']);
+		resolveRead(new File([slowText], 'slow.dtx'));
+		await slowOpen;
+		EventBus.emit(EventType.EDITOR_LOADED, freshScene);
+
+		// Exactly the slow chart's import went out — no rehydrated 'bas'.
+		const expected = new DTXFile(slowText);
+		await expected.parse();
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0][0]).toEqual(expected.parseNotes());
+		expect(state().ready).toBe(true);
+	});
+
+	it('rehydrates the committed chart when a replacement load fails after a remount', async () => {
+		disconnect = editorSession.connect();
+		const noteImports: unknown[][] = [];
+		EventBus.on(EventType.NOTE_IMPORT, (...args: unknown[]) => {
+			noteImports.push(args);
+			applyImportToStores(
+				args[0] as LaneMeasureNote[],
+				args[1],
+				args[2] as number | undefined
+			);
+		});
+		const { level, dtx } = await parsedLevel('bas', chartText('Base', ['#00011: 01000000']));
+
+		await editorSession.open({ levels: [level] });
+		const scene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		expect(state().ready).toBe(true);
+		noteImports.length = 0;
+
+		// Remount, then start a provider-backed replacement before the fresh
+		// scene signals readiness. Its load failure must not leave that scene
+		// blank while the stores still point at the committed chart.
+		disconnect();
+		disconnect = null;
+		disconnect = editorSession.connect();
+		let rejectRead: (error: Error) => void = () => {};
+		setFileProvider(
+			createProvider(
+				{},
+				vi.fn(
+					() =>
+						new Promise<File | undefined>((_resolve, reject) => {
+							rejectRead = reject;
+						})
+				)
+			)
+		);
+		const failedOpen = editorSession.open({ levels: [fileLevel('slow', 'slow.dtx')] });
+		expect(state().loading).toBe(true);
+
+		const freshScene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, freshScene);
+		expect(noteImports).toHaveLength(0);
+
+		rejectRead(new Error('read failed'));
+		await expect(failedOpen).rejects.toThrow('read failed');
+
+		expect(noteImports).toHaveLength(1);
+		expect(noteImports[0]).toEqual([dtx.parseNotes(), dtx.parseBPMChanges()]);
+		expect(state().current).toBe('bas');
+		expect(state().ready).toBe(false);
+
+		EventBus.emit(EventType.EDITOR_LOADED, freshScene);
+		expect(state().ready).toBe(true);
+	});
+
+	it('clears isPreviewing on the last disconnect', () => {
+		disconnect = editorSession.connect();
+		store.isPreviewing.set(true);
+
+		disconnect();
+		disconnect = null;
+
+		// The Preview scene died with the game; a retained true would leave
+		// the next mount's transport claiming a live preview.
+		expect(get(store.isPreviewing)).toBe(false);
+	});
+});

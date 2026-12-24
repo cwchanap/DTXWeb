@@ -3,6 +3,11 @@ import type { R2Bucket } from '@cloudflare/workers-types';
 import type { Ctx } from '../context';
 import { makeEnv, makeCtx, runQuery } from './simfileTestHarness';
 
+vi.mock('../services/drivePublication', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../services/drivePublication')>();
+	return { ...actual, reconcileDrivePublicationJob: vi.fn() };
+});
+
 vi.mock('../db/queries', async () => {
 	const actual = await vi.importActual<typeof import('../db/queries')>('../db/queries');
 	return {
@@ -15,8 +20,8 @@ vi.mock('../db/queries', async () => {
 		createSimfile: vi.fn(),
 		createDtxFiles: vi.fn(),
 		updateSimfile: vi.fn(),
-		updateSimfileDriveFile: vi.fn(),
 		deleteSimfile: vi.fn(),
+		hasActiveDrivePublication: vi.fn(),
 		listSimfileObjects: vi.fn(),
 		listSimfileContentExistence: vi.fn(),
 		listChartsWithObjects: vi.fn(),
@@ -24,13 +29,12 @@ vi.mock('../db/queries', async () => {
 	};
 });
 
-const { getSimfile, getSimfileOwner, getNextDisplayId, updateSimfile, updateSimfileDriveFile } =
+const { getSimfile, getSimfileOwner, getNextDisplayId, updateSimfile } =
 	await import('../db/queries');
 const mockedGetSimfile = vi.mocked(getSimfile);
 const mockedGetOwner = vi.mocked(getSimfileOwner);
 const mockedNextDisplayId = vi.mocked(getNextDisplayId);
 const mockedUpdate = vi.mocked(updateSimfile);
-const mockedUpdateDriveFile = vi.mocked(updateSimfileDriveFile);
 
 const {
 	listSimfileObjects,
@@ -724,7 +728,7 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 		expect(mockedListObjects).not.toHaveBeenCalled();
 	});
 
-	it('returns null fileUrl and INTERNAL size/encoding when the declared key has no inventory row', async () => {
+	it('returns null fileUrl, fileSizeBytes and fileEncoding when the declared key has no inventory row', async () => {
 		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
 		mockedGetSimfile.mockResolvedValue({
 			...publishedSimfile,
@@ -757,16 +761,14 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 		const sizeResult = await runQuery(makeCtx(), {
 			query: '{ simfile(id: "42") { dtxFiles { fileSizeBytes } } }'
 		});
-		expect(sizeResult.errors?.[0]?.message).toBe('DTX chart file not found in R2');
-		expect(sizeResult.errors?.[0]?.extensions?.code).toBe('INTERNAL');
-		// A non-null field error null-propagates to the simfile, as before.
-		expect(sizeResult.data?.simfile).toBeNull();
+		expect(sizeResult.errors).toBeUndefined();
+		expect(sizeResult.data?.simfile).toEqual({ dtxFiles: [{ fileSizeBytes: null }] });
 
 		const encodingResult = await runQuery(makeCtx(), {
 			query: '{ simfile(id: "42") { dtxFiles { fileEncoding } } }'
 		});
-		expect(encodingResult.errors?.[0]?.message).toBe('DTX chart file not found in R2');
-		expect(encodingResult.errors?.[0]?.extensions?.code).toBe('INTERNAL');
+		expect(encodingResult.errors).toBeUndefined();
+		expect(encodingResult.data?.simfile).toEqual({ dtxFiles: [{ fileEncoding: null }] });
 	});
 
 	it('keeps a legacy row without a declared key unmatched even when inventory exists', async () => {
@@ -788,15 +790,79 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 		]);
 
 		const result = await runQuery(makeCtx(), {
-			query: '{ simfile(id: "42") { dtxFiles { fileUrl } } }'
+			query: '{ simfile(id: "42") { dtxFiles { fileUrl fileSizeBytes fileEncoding } } }'
 		});
 		expect(result.errors).toBeUndefined();
-		expect(result.data?.simfile).toEqual({ dtxFiles: [{ fileUrl: null }] });
-
-		const sizeResult = await runQuery(makeCtx(), {
-			query: '{ simfile(id: "42") { dtxFiles { fileSizeBytes } } }'
+		expect(result.data?.simfile).toEqual({
+			dtxFiles: [{ fileUrl: null, fileSizeBytes: null, fileEncoding: null }]
 		});
-		expect(sizeResult.errors?.[0]?.extensions?.code).toBe('INTERNAL');
+	});
+
+	it('returns null chart URL, size and encoding for a Drive-only song and a metadata-only draft', async () => {
+		// Drive-only: published with an external link and no R2 chart objects.
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 1 });
+		mockedGetSimfile.mockResolvedValue(publishedSimfile);
+		const chartFields = 'dtxFiles { label level fileUrl fileSizeBytes fileEncoding }';
+		const driveOnlyDetail = await runQuery(makeCtx(), {
+			query: `{ simfile(id: "42") { hasUploadedFiles ${chartFields} } }`
+		});
+		expect(driveOnlyDetail.errors).toBeUndefined();
+		expect(driveOnlyDetail.data?.simfile).toEqual({
+			hasUploadedFiles: false,
+			dtxFiles: [
+				{ label: 'BSC', level: 7.5, fileUrl: null, fileSizeBytes: null, fileEncoding: null }
+			]
+		});
+
+		// Metadata-only draft: unpublished, owner-only, no uploads at all.
+		const draft = {
+			...publishedSimfile,
+			id: 43,
+			isPublished: 0 as const,
+			downloadUrl: null
+		};
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue(draft);
+		const owner = makeCtx({ user: { id: 'u1' } as Ctx['user'] });
+		const draftDetail = await runQuery(owner, {
+			query: `{ simfile(id: "43") { isPublished hasUploadedFiles ${chartFields} } }`
+		});
+		expect(draftDetail.errors).toBeUndefined();
+		expect(draftDetail.data?.simfile).toEqual({
+			isPublished: false,
+			hasUploadedFiles: false,
+			dtxFiles: [
+				{ label: 'BSC', level: 7.5, fileUrl: null, fileSizeBytes: null, fileEncoding: null }
+			]
+		});
+	});
+
+	it('lists a Drive-only song publicly and a metadata-only draft to its owner with null chart fields', async () => {
+		const chartFields = 'dtxFiles { fileUrl fileSizeBytes fileEncoding }';
+		const nullCharts = {
+			dtxFiles: [{ fileUrl: null, fileSizeBytes: null, fileEncoding: null }]
+		};
+
+		mockedList.mockResolvedValueOnce({ data: [publishedSimfile], count: 1 });
+		const published = await runQuery(makeCtx(), {
+			query: `{ simfiles(scope: PUBLISHED) { count data { id hasUploadedFiles ${chartFields} } } }`
+		});
+		expect(published.errors).toBeUndefined();
+		expect(published.data?.simfiles).toEqual({
+			count: 1,
+			data: [{ id: '42', hasUploadedFiles: false, ...nullCharts }]
+		});
+
+		const draft = { ...publishedSimfile, id: 43, isPublished: 0 as const, downloadUrl: null };
+		mockedList.mockResolvedValueOnce({ data: [draft], count: 1 });
+		const mine = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
+			query: `{ simfiles(scope: MINE) { count data { id ${chartFields} } } }`
+		});
+		expect(mine.errors).toBeUndefined();
+		expect(mine.data?.simfiles).toEqual({
+			count: 1,
+			data: [{ id: '43', ...nullCharts }]
+		});
 	});
 
 	it('serves the explicit preview_url override, then the stored preview key, else null', async () => {
@@ -1176,155 +1242,7 @@ describe('D1 inventory reader (files, chart metadata, preview)', () => {
 	});
 });
 
-describe('Mutation.updateSimfileDriveFile', () => {
-	beforeEach(() => {
-		mockedUpdateDriveFile.mockReset();
-		mockedGetOwner.mockReset();
-		mockedGetSimfile.mockReset();
-	});
-
-	it('rejects anonymous and cross-user callers', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
-		const mutation = `mutation {
-			updateSimfileDriveFile(
-				id: "42"
-				googleDriveFileId: "drive-file-123"
-				downloadUrl: "https://drive.google.com/uc?id=drive-file-123"
-			) { id }
-		}`;
-
-		const anonymous = await runQuery(makeCtx(), { query: mutation });
-		const crossUser = await runQuery(makeCtx({ user: { id: 'u2' } as Ctx['user'] }), {
-			query: mutation
-		});
-
-		expect(anonymous.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
-		expect(crossUser.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
-		expect(mockedUpdateDriveFile).not.toHaveBeenCalled();
-	});
-
-	it('rechecks ownership immediately before atomically updating the Drive binding', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
-		mockedGetSimfile.mockResolvedValue({ ...publishedSimfile, userId: 'attacker' });
-
-		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
-			query: `mutation {
-				updateSimfileDriveFile(
-					id: "42"
-					googleDriveFileId: "drive-file-123"
-					downloadUrl: "https://drive.google.com/uc?id=drive-file-123"
-				) { id }
-			}`
-		});
-
-		expect(result.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
-		expect(mockedUpdateDriveFile).not.toHaveBeenCalled();
-	});
-
-	it('trims a Drive ID and preserves the trimmed HTTPS URL query, resource key, and fragment', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
-		const url = 'https://drive.google.com/uc?export=download&resourcekey=abc123#section';
-		mockedGetSimfile
-			.mockResolvedValueOnce({
-				...publishedSimfile,
-				googleDriveFileId: 'drive-file-123',
-				downloadUrl: 'https://drive.google.com/old'
-			})
-			.mockResolvedValueOnce({
-				...publishedSimfile,
-				googleDriveFileId: 'drive-file-456',
-				downloadUrl: url
-			});
-		mockedUpdateDriveFile.mockResolvedValue(
-			{} as Awaited<ReturnType<typeof updateSimfileDriveFile>>
-		);
-
-		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
-			query: `mutation {
-				updateSimfileDriveFile(
-					id: "42"
-					googleDriveFileId: "  drive-file-456  "
-					downloadUrl: "  ${url}  "
-				) { id googleDriveFileId downloadUrl }
-			}`
-		});
-
-		expect(mockedUpdateDriveFile).toHaveBeenCalledWith(expect.anything(), 42, 'u1', {
-			googleDriveFileId: 'drive-file-456',
-			downloadUrl: url
-		});
-		expect(result.data?.updateSimfileDriveFile).toEqual({
-			id: '42',
-			googleDriveFileId: 'drive-file-456',
-			downloadUrl: url
-		});
-	});
-
-	it.each([
-		['blank Drive ID', '   ', 'https://drive.google.com/uc?id=file'],
-		['overlong Drive ID', 'x'.repeat(257), 'https://drive.google.com/uc?id=file'],
-		['blank URL', 'drive-file', '   '],
-		['non-HTTPS URL', 'drive-file', 'http://drive.google.com/uc?id=file'],
-		['overlong URL', 'drive-file', `https://drive.google.com/${'x'.repeat(2049)}`],
-		['non-Drive host', 'drive-file', 'https://evil.example/download?id=file'],
-		['R2 bucket URL', 'drive-file', 'https://bucket.example/42/chart.zip'],
-		['R2 bucket prefix collision URL', 'drive-file', 'https://bucket.example.evil/42/chart.zip']
-	])(
-		'rejects %s without changing either existing Drive field',
-		async (_case, googleDriveFileId, downloadUrl) => {
-			mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
-			const existing = {
-				...publishedSimfile,
-				googleDriveFileId: 'old-drive-file',
-				downloadUrl: 'https://drive.google.com/old'
-			};
-			mockedGetSimfile.mockResolvedValue(existing);
-
-			const result = await runQuery(
-				makeCtx({
-					user: { id: 'u1' } as Ctx['user'],
-					env: { ...makeEnv(), PUBLIC_SIMFILE_BUCKET_URL: 'https://bucket.example' }
-				}),
-				{
-					query: `mutation UpdateDrive($id: ID!, $googleDriveFileId: String!, $downloadUrl: String!) {
-					updateSimfileDriveFile(
-						id: $id
-						googleDriveFileId: $googleDriveFileId
-						downloadUrl: $downloadUrl
-					) { id }
-				}`,
-					variables: { id: '42', googleDriveFileId, downloadUrl }
-				}
-			);
-
-			expect(result.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
-			expect(mockedUpdateDriveFile).not.toHaveBeenCalled();
-		}
-	);
-
-	it('leaves both fields unchanged when the atomic update fails', async () => {
-		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
-		const existing = {
-			...publishedSimfile,
-			googleDriveFileId: 'old-drive-file',
-			downloadUrl: 'https://drive.google.com/old'
-		};
-		mockedGetSimfile.mockResolvedValue(existing);
-		mockedUpdateDriveFile.mockRejectedValue(new Error('Simfile not found'));
-
-		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
-			query: `mutation {
-				updateSimfileDriveFile(
-					id: "42"
-					googleDriveFileId: "new-drive-file"
-					downloadUrl: "https://drive.google.com/uc?id=new-drive-file"
-				) { id }
-			}`
-		});
-
-		expect(result.errors?.[0]?.extensions?.code).toBe('NOT_FOUND');
-	});
-
+describe('Drive IDs in general simfile inputs', () => {
 	it('keeps Drive IDs out of general create and update inputs', async () => {
 		const create = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'] }), {
 			query: `mutation {
@@ -1548,7 +1466,7 @@ describe('Mutation.updateSimfile', () => {
 
 	it('drops downloadUrl when the row is Drive-bound (google_drive_file_id set)', async () => {
 		// Invariant: when google_drive_file_id is set, download_url is owned by
-		// the guarded updateSimfileDriveFile mutation.  A generic updateSimfile
+		// the Drive publication bind.  A generic updateSimfile
 		// call that sends a cached downloadUrl must not independently overwrite
 		// it — that would break the file_id <-> url pair and reintroduce the
 		// cross-device race where a stale URL overwrites a newer binding.
@@ -1673,14 +1591,91 @@ const makeR2ListFailure = (): R2Bucket => {
 	return { list: listMock, delete: deleteMock } as unknown as R2Bucket;
 };
 
-const { deleteSimfile } = await import('../db/queries');
+const { deleteSimfile, hasActiveDrivePublication } = await import('../db/queries');
 const mockedDelete = vi.mocked(deleteSimfile);
+const mockedHasActivePublication = vi.mocked(hasActiveDrivePublication);
+const { reconcileDrivePublicationJob } = await import('../services/drivePublication');
+const mockedReconcile = vi.mocked(reconcileDrivePublicationJob);
 
 describe('Mutation.deleteSimfile', () => {
 	beforeEach(() => {
 		mockedDelete.mockReset();
 		mockedGetOwner.mockReset();
 		mockedGetSimfile.mockReset();
+		mockedHasActivePublication.mockReset();
+		mockedHasActivePublication.mockResolvedValue(false);
+		mockedReconcile.mockReset();
+		mockedReconcile.mockResolvedValue('idle');
+	});
+
+	it('reconciles a lost publication before refusing, and deletes once it is marked lost', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue({ id: 42, userId: 'u1' } as never);
+		mockedHasActivePublication.mockResolvedValue(true);
+		mockedReconcile.mockImplementation(async () => {
+			mockedHasActivePublication.mockResolvedValue(false);
+			return 'lost';
+		});
+		const r2 = makeR2([]);
+
+		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'], r2 }), {
+			query: 'mutation { deleteSimfile(id: "42") { id deleted } }'
+		});
+
+		expect(result.errors).toBeUndefined();
+		expect(mockedReconcile.mock.invocationCallOrder[0]).toBeLessThan(
+			mockedHasActivePublication.mock.invocationCallOrder[0]
+		);
+		expect(mockedDelete).toHaveBeenCalledWith(expect.anything(), 42);
+	});
+
+	it('refuses with CONFLICT before any R2 work while a publication runs', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue({ id: 42, userId: 'u1' } as never);
+		mockedHasActivePublication.mockResolvedValue(true);
+		const r2 = makeR2([{ key: '42/a.dtx' }]);
+
+		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'], r2 }), {
+			query: 'mutation { deleteSimfile(id: "42") { id deleted } }'
+		});
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect(mockedDelete).not.toHaveBeenCalled();
+		expect(r2.list).not.toHaveBeenCalled();
+		expect(r2.delete).not.toHaveBeenCalled();
+	});
+
+	it('refuses a publication that starts after the check, and deletes no R2 object', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue({ id: 42, userId: 'u1' } as never);
+		mockedDelete.mockRejectedValue(new Error('Simfile publication is active'));
+		const r2 = makeR2([{ key: '42/a.dtx' }]);
+
+		const result = await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'], r2 }), {
+			query: 'mutation { deleteSimfile(id: "42") { id deleted } }'
+		});
+
+		expect(result.errors?.[0]?.extensions?.code).toBe('CONFLICT');
+		expect(r2.delete).not.toHaveBeenCalled();
+	});
+
+	it('deletes the D1 rows before any R2 object', async () => {
+		mockedGetOwner.mockResolvedValue({ userId: 'u1', isPublished: 0 });
+		mockedGetSimfile.mockResolvedValue({ id: 42, userId: 'u1' } as never);
+		const order: string[] = [];
+		mockedDelete.mockImplementation(async () => {
+			order.push('d1');
+		});
+		const r2 = makeR2([{ key: '42/a.dtx' }, { key: '42/b.dtx' }]);
+		vi.mocked(r2.delete).mockImplementation(async () => {
+			order.push('r2');
+		});
+
+		await runQuery(makeCtx({ user: { id: 'u1' } as Ctx['user'], r2 }), {
+			query: 'mutation { deleteSimfile(id: "42") { id deleted } }'
+		});
+
+		expect(order).toEqual(['d1', 'r2', 'r2']);
 	});
 
 	it('rejects anonymous (FORBIDDEN via owner scope)', async () => {

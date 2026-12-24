@@ -36,10 +36,6 @@ vi.mock('./simFileService', () => ({
 	}
 }));
 
-vi.mock('./googleDriveService', () => ({
-	googleDriveService: { refreshConnection: vi.fn().mockResolvedValue(undefined) }
-}));
-
 const host = vi.mocked(desktopHost, true);
 
 const modelA = {

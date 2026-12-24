@@ -7,6 +7,13 @@ import type { Env } from '../env';
 
 /** Incremental scope requested only by the explicit Enable/Reconnect action. */
 export const DRIVE_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+/** Requested together with read-only, to publish ZIPs into a picked folder. */
+export const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+/** The only Drive scopes this app may request, store or use. */
+export const ALLOWED_DRIVE_SCOPES: ReadonlySet<string> = new Set([
+	DRIVE_READONLY_SCOPE,
+	DRIVE_FILE_SCOPE
+]);
 
 export type DriveGrantStatus = 'ready' | 'setup-required' | 'reconnect-required' | 'unavailable';
 
@@ -69,7 +76,8 @@ type TokenResolution =
 			 */
 			row: GoogleAccountRow;
 	  }
-	| { kind: 'authorization-rejected' }
+	// False when the refresh succeeded but no longer grants drive.readonly.
+	| { kind: 'authorization-rejected'; hasDriveReadonlyScope: boolean }
 	| { kind: 'unexpected-scopes' }
 	| { kind: 'transient' };
 
@@ -85,22 +93,25 @@ export const parseStoredScopes = (scope: string | null | undefined): string[] =>
 export const hasDriveReadonlyScope = (scope: string | null | undefined): boolean =>
 	parseStoredScopes(scope).includes(DRIVE_READONLY_SCOPE);
 
+export const hasDriveFileScope = (scope: string | null | undefined): boolean =>
+	parseStoredScopes(scope).includes(DRIVE_FILE_SCOPE);
+
 const DRIVE_SCOPE_PREFIX = 'https://www.googleapis.com/auth/drive';
 
 /**
  * Drive scopes in an explicitly returned or stored scope list that this
- * app must never accept: any `auth/drive*` scope other than the
- * read-only one (and, when `allowReadonly` is false, the read-only
- * scope itself). Non-Drive scopes are ignored — providers may return
+ * app must never accept: any `auth/drive*` scope outside
+ * `ALLOWED_DRIVE_SCOPES` (and, when `consentEnabled` is false, every
+ * Drive scope). Non-Drive scopes are ignored — providers may return
  * unrelated OIDC scopes legitimately. Accepts BA's parsed string[]
  * form and the space/comma-joined string form used on Google token
- * responses and stored rows. Membership of `drive.readonly` alone is
+ * responses and stored rows. Membership of an allowed scope alone is
  * not a boundary: a token carrying a broader Drive grant must be
- * rejected even when read-only is also present.
+ * rejected even when the allowed scopes are also present.
  */
 export const findUnexpectedDriveScopes = (
 	returned: string[] | string | null | undefined,
-	allowReadonly: boolean
+	consentEnabled: boolean
 ): string[] => {
 	const tokens = (
 		Array.isArray(returned)
@@ -110,9 +121,21 @@ export const findUnexpectedDriveScopes = (
 	return tokens.filter(
 		(token) =>
 			token.startsWith(DRIVE_SCOPE_PREFIX) &&
-			(token !== DRIVE_READONLY_SCOPE || !allowReadonly)
+			(!consentEnabled || !ALLOWED_DRIVE_SCOPES.has(token))
 	);
 };
+
+/**
+ * Publishing is allowed on a grant that holds both Drive scopes and a
+ * refresh token, with no broader Drive grant.
+ */
+export const isPublishingAllowed = (
+	row: Pick<GoogleAccountRow, 'scope' | 'refreshToken'>
+): boolean =>
+	Boolean(row.refreshToken) &&
+	hasDriveReadonlyScope(row.scope) &&
+	hasDriveFileScope(row.scope) &&
+	findUnexpectedDriveScopes(row.scope, true).length === 0;
 
 /**
  * Selects the owner's existing Google account row (never a caller-supplied
@@ -176,19 +199,22 @@ const eqOrNull = (column: Column, value: unknown): SQL => {
  * to retry once after Drive rejects a cached access token with 401. On
  * success the minted tokens are persisted encrypted exactly like BA's
  * refresh path (a replacement refresh token only when Google returns
- * one), and the row is re-read so the returned snapshot carries the
- * newly persisted state forward (the 401 retry guards its own refresh
- * with it). The persist is conditional on the FULL selected credential
- * snapshot still matching (refresh and access ciphertexts, scope, id
+ * one). A returned scope list narrows the stored Drive scopes to the
+ * ones Google still grants, and a grant left without drive.readonly is
+ * rejected once that narrowing is persisted. The row is then re-read so
+ * the returned snapshot carries the newly persisted state forward (the
+ * 401 retry guards its own refresh with it). The persist is conditional
+ * on the FULL selected credential snapshot still matching (refresh and
+ * access ciphertexts, scope, id
  * token, both expiries, updatedAt) — if a reset/reconnect changed the
  * row while the refresh was in flight (even a reconnect retaining the
  * same refresh token), the write is skipped and the stale result is
  * treated as transient, never as a usable grant. The one exception is
  * a concurrent refresh of the same grant winning the conditional
  * update first: the winner's persisted token is re-read and reused
- * only when scope/id-token are unchanged and the refresh token is
- * unchanged or rotated to this call's minted token. Tokens are handled
- * in-memory only and never logged.
+ * only when its scope matches the list this call computed, its id-token is
+ * unchanged, and its refresh token is unchanged or rotated to this call's
+ * minted token. Tokens are handled in-memory only and never logged.
  */
 const attemptDirectRefresh = async (
 	env: Env,
@@ -219,13 +245,23 @@ const attemptDirectRefresh = async (
 			};
 			if (!data.access_token) return { kind: 'transient' };
 			// Effective-grant boundary: when Google explicitly returns the
-			// granted scope set on refresh, a broader Drive grant than the
-			// read-only scope this path exists for must never be persisted
-			// or used (stored scope metadata alone does not bound the
-			// refresh grant). An absent scope keeps the stored metadata.
+			// granted scope set on refresh, a Drive grant outside the
+			// allowed scopes must never be persisted or used (stored
+			// scope metadata alone does not bound the refresh grant). An
+			// absent scope keeps the stored metadata.
 			if (findUnexpectedDriveScopes(data.scope, true).length > 0) {
 				return { kind: 'unexpected-scopes' };
 			}
+			// A returned scope list is the grant as it is now: stored Drive scopes it no
+			// longer names are dropped. An absent list keeps the stored metadata.
+			const granted = data.scope ? parseStoredScopes(data.scope) : null;
+			const stored = parseStoredScopes(row.scope);
+			const kept = granted
+				? stored.filter(
+						(entry) => !entry.startsWith(DRIVE_SCOPE_PREFIX) || granted.includes(entry)
+					)
+				: stored;
+			const scope = kept.length < stored.length ? kept.join(',') : row.scope;
 			const encryptedAccess = await setTokenUtil(data.access_token, ctx);
 			const encryptedRefresh = data.refresh_token
 				? await setTokenUtil(data.refresh_token, ctx)
@@ -243,7 +279,8 @@ const attemptDirectRefresh = async (
 					accessToken: encryptedAccess,
 					...(accessExpiresAt ? { accessTokenExpiresAt: accessExpiresAt } : {}),
 					...(encryptedRefresh ? { refreshToken: encryptedRefresh } : {}),
-					...(refreshExpiresAt ? { refreshTokenExpiresAt: refreshExpiresAt } : {})
+					...(refreshExpiresAt ? { refreshTokenExpiresAt: refreshExpiresAt } : {}),
+					...(scope !== row.scope ? { scope } : {})
 				})
 				.where(
 					and(
@@ -266,16 +303,17 @@ const attemptDirectRefresh = async (
 			// refresh of the SAME grant won the update first, or a
 			// reset/reconnect superseded the grant mid-refresh. Re-read
 			// the row: only reuse the winner's token when the row still
-			// belongs to this grant — scope and id-token unchanged and
-			// the refresh token unchanged (or rotated to the token this
-			// call minted). A reset clears/replaces those fields and a
-			// reconnect rewrites scope/id-token, so both stay transient
-			// and never restore or overwrite newer credential state.
+			// belongs to this grant — scope matching the list this call
+			// computed, id-token unchanged, and the refresh token
+			// unchanged (or rotated to the token this call minted). A reset
+			// clears/replaces those fields and a reconnect rewrites the scope
+			// and id-token, so both stay transient and never restore or
+			// overwrite newer credential state.
 			if ((updated.meta?.changes ?? 0) === 0) {
 				const current = await selectOwnedGoogleAccount(env, row.userId, row.id);
 				if (!current?.accessToken || !current.refreshToken) return { kind: 'transient' };
 				if (
-					current.scope !== row.scope ||
+					current.scope !== scope ||
 					current.idToken !== row.idToken ||
 					!hasDriveReadonlyScope(current.scope)
 				) {
@@ -298,8 +336,8 @@ const attemptDirectRefresh = async (
 			const fresh = await selectOwnedGoogleAccount(env, row.userId, row.id);
 			if (!fresh) return { kind: 'transient' };
 			// Bind the minted token to THIS conditional update's snapshot:
-			// the re-read row must carry exactly the ciphertexts/expiries
-			// just persisted. A reset/reconnect landing between the update
+			// the re-read row must carry exactly the ciphertexts, expiries and
+			// scope just persisted. A reset/reconnect landing between the update
 			// and this re-read supersedes the grant — the pre-reset token
 			// must never be paired with the post-reset row (dependent
 			// writes such as saving a root read this pairing as authority).
@@ -312,9 +350,12 @@ const attemptDirectRefresh = async (
 					sameSnapshotValue(fresh.accessTokenExpiresAt, accessExpiresAt)) &&
 				(!refreshExpiresAt ||
 					sameSnapshotValue(fresh.refreshTokenExpiresAt, refreshExpiresAt)) &&
-				fresh.scope === row.scope &&
+				fresh.scope === scope &&
 				fresh.idToken === row.idToken;
 			if (!boundToPersistedSnapshot) return { kind: 'transient' };
+			if (!hasDriveReadonlyScope(scope)) {
+				return { kind: 'authorization-rejected', hasDriveReadonlyScope: false };
+			}
 			return { kind: 'token', accessToken: data.access_token, row: fresh };
 		}
 		const error = await response
@@ -323,7 +364,7 @@ const attemptDirectRefresh = async (
 			.then((body: unknown) => (body as { error?: string })?.error)
 			.catch(() => undefined);
 		return error === 'invalid_grant'
-			? { kind: 'authorization-rejected' }
+			? { kind: 'authorization-rejected', hasDriveReadonlyScope: true }
 			: { kind: 'transient' };
 	} catch {
 		return { kind: 'transient' };
@@ -347,11 +388,12 @@ const resolveDriveToken = async (
 	env: Env,
 	userId: string,
 	row: GoogleAccountRow,
-	deps: DriveTokenDeps
+	deps: DriveTokenDeps,
+	minTokenLifetimeMs: number
 ): Promise<TokenResolution> => {
 	const expired =
 		row.accessTokenExpiresAt !== null &&
-		row.accessTokenExpiresAt.getTime() - Date.now() < 5_000;
+		row.accessTokenExpiresAt.getTime() - Date.now() < minTokenLifetimeMs;
 	if (!row.accessToken || expired) return attemptDirectRefresh(env, row, deps);
 	try {
 		const accessToken = await decryptOAuthToken(row.accessToken, tokenContext(env));
@@ -395,6 +437,18 @@ export type DriveRunResult<T> =
 	| { kind: 'setup-required' }
 	| { kind: 'unavailable' };
 
+export type DriveRunOptions = {
+	/**
+	 * Minimum time the cached access token must still have. A token that
+	 * expires sooner is refreshed first through the existing direct path.
+	 * Never lower than the built-in five-second margin.
+	 */
+	minTokenLifetimeMs?: number;
+};
+
+/** Built-in margin: a cached token within five seconds of expiry is refreshed. */
+const DEFAULT_MIN_TOKEN_LIFETIME_MS = 5_000;
+
 /**
  * Runs one narrow Drive operation through the trusted token path:
  * selects the owner's row, resolves a token, executes the operation, and
@@ -409,15 +463,16 @@ export const runWithDriveToken = async <T>(
 	userId: string,
 	accountId: string | undefined,
 	deps: DriveTokenDeps,
-	operation: (accessToken: string) => Promise<DriveOpResult<T>>
+	operation: (accessToken: string) => Promise<DriveOpResult<T>>,
+	options: DriveRunOptions = {}
 ): Promise<DriveRunResult<T>> => {
 	const row = await selectOwnedGoogleAccount(env, userId, accountId);
 	if (!row) return { kind: 'setup-required' };
 	const scopeOk = hasDriveReadonlyScope(row.scope);
 	const refreshOk = Boolean(row.refreshToken);
 	// Exclusion, not just membership: a stored scope carrying any broader
-	// Drive grant alongside (or instead of) read-only is not a usable
-	// read-only grant, whatever the metadata claims.
+	// Drive grant alongside (or instead of) the allowed scopes is not a
+	// usable grant, whatever the metadata claims.
 	if (!scopeOk || !refreshOk || findUnexpectedDriveScopes(row.scope, true).length > 0) {
 		return {
 			kind: 'reconnect-required',
@@ -425,7 +480,11 @@ export const runWithDriveToken = async <T>(
 			hasRefreshToken: refreshOk
 		};
 	}
-	const resolution = await resolveDriveToken(env, userId, row, deps);
+	const minTokenLifetimeMs = Math.max(
+		DEFAULT_MIN_TOKEN_LIFETIME_MS,
+		options.minTokenLifetimeMs ?? 0
+	);
+	const resolution = await resolveDriveToken(env, userId, row, deps, minTokenLifetimeMs);
 	if (resolution.kind === 'unexpected-scopes') {
 		return {
 			kind: 'reconnect-required',
@@ -436,7 +495,7 @@ export const runWithDriveToken = async <T>(
 	if (resolution.kind === 'authorization-rejected') {
 		return {
 			kind: 'reconnect-required',
-			hasDriveReadonlyScope: true,
+			hasDriveReadonlyScope: resolution.hasDriveReadonlyScope,
 			hasRefreshToken: true
 		};
 	}
@@ -489,7 +548,7 @@ export const runWithDriveToken = async <T>(
 	if (refreshed.kind === 'authorization-rejected') {
 		return {
 			kind: 'reconnect-required',
-			hasDriveReadonlyScope: true,
+			hasDriveReadonlyScope: refreshed.hasDriveReadonlyScope,
 			hasRefreshToken: true
 		};
 	}

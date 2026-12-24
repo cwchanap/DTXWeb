@@ -5,7 +5,6 @@ import { browser, expect } from '@wdio/globals';
 
 import {
 	createSong,
-	exportSongToZip,
 	getWorkspaceRoot,
 	listFiles,
 	loadTree,
@@ -79,6 +78,7 @@ describe('Desktop native filesystem boundary', () => {
 		expect(result.files.map((file) => file.fileName).sort()).toEqual([
 			'SET.def',
 			'basic.dtx',
+			'ext.dtx',
 			'preview.wav'
 		]);
 		for (const file of result.files) {
@@ -105,27 +105,17 @@ describe('Desktop native filesystem boundary', () => {
 		});
 	});
 
-	it('parses and exports an in-root fixture through real IPC', async () => {
+	it('parses an in-root fixture through real IPC', async () => {
 		const parsed = await parseDtxFiles(fixture.songFolder);
 		expect(parsed).toMatchObject({ bpm: 120, artist: 'Integration Test' });
 		// Generated DtxParseResult/DtxLevel carry the exact top-level basename
-		// from the real Rust IPC response instead of a handwritten shape.
-		expect(parsed.levels).toEqual([{ label: 'BASIC', level: 50, fileName: 'basic.dtx' }]);
-
-		const exported = await exportSongToZip({
-			songPath: fixture.songFolder,
-			songTitle: 'Fixture Export',
-			exportDirectory: fixture.exportRoot
-		});
-		expect(exported).toEqual({
-			success: true,
-			zipPath: join(fixture.exportRoot, 'Fixture Export.zip'),
-			filesCount: 3
-		});
-		expect(await pathExists(fixture.exportRoot, 'Fixture Export.zip')).toEqual({
-			exists: true,
-			error: null
-		});
+		// from the real Rust IPC response instead of a handwritten shape. ext.dtx
+		// is absent from SET.def, so it takes the EXT fallback label; sorting by
+		// fileName removes the dependence on directory read order.
+		expect([...parsed.levels].sort((a, b) => a.fileName.localeCompare(b.fileName))).toEqual([
+			{ label: 'BASIC', level: 50, fileName: 'basic.dtx' },
+			{ label: 'EXT', level: 70, fileName: 'ext.dtx' }
+		]);
 	});
 
 	it('keeps the Rust-owned workspace root after renderer storage is spoofed', async () => {
@@ -159,9 +149,6 @@ describe('Desktop native filesystem boundary', () => {
 
 		await expectOutsideWorkspaceRejection(loadTree(fixture.outsideRoot));
 		await expectOutsideWorkspaceRejection(parseDtxFiles(fixture.outsideRoot));
-		await expectOutsideWorkspaceRejection(
-			exportSongToZip({ songPath: fixture.outsideRoot, songTitle: 'Outside Workspace Song' })
-		);
 	});
 
 	it('rejects alternate-separator traversal on Windows', async function () {
@@ -200,9 +187,6 @@ describe('Desktop native filesystem boundary', () => {
 		});
 		await expectOutsideWorkspaceRejection(loadTree(fixture.escapeLinkPath));
 		await expectOutsideWorkspaceRejection(parseDtxFiles(fixture.escapeLinkPath));
-		await expectOutsideWorkspaceRejection(
-			exportSongToZip({ songPath: fixture.escapeLinkPath, songTitle: 'Symlink Escape' })
-		);
 	});
 
 	it('does not let forged legacy workspaceRoot fields redirect native authority', async () => {

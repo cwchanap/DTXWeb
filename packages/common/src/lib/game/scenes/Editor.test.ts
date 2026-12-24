@@ -2761,7 +2761,7 @@ describe('Editor Scene', () => {
 			restartSpy.mockRestore();
 		});
 
-		it('emits VALIDATION_ERROR when handleNoteImport throws so the UI can surface it', () => {
+		it('emits import failure and validation events when handleNoteImport throws', () => {
 			// A throw inside the import body must not be swallowed silently —
 			// DesktopEditor listens for VALIDATION_ERROR and shows it in the UI.
 			// Only console.error would leave the user with a blank editor and no
@@ -2785,6 +2785,36 @@ describe('Editor Scene', () => {
 				EventType.VALIDATION_ERROR,
 				expect.stringContaining('Failed to import notes')
 			);
+			expect(EventBus.emit).toHaveBeenCalledWith(
+				EventType.NOTE_IMPORT_ERROR,
+				expect.stringContaining('Failed to import notes')
+			);
+		});
+
+		it('stops a paused Preview scene before restarting on NOTE_IMPORT', () => {
+			// A difficulty switch pauses Preview rather than destroying it; the
+			// import restart must stop it or the stale chart stays resumable.
+			editorScene.create();
+
+			const restartSpy = vi.spyOn(editorScene as any, 'restart').mockImplementation(() => {});
+			vi.spyOn(editorScene as any, 'syncNotesToStore').mockImplementation(() => {});
+			(editorScene.scene as any).isActive = vi.fn().mockReturnValue(false);
+			(editorScene.scene as any).isPaused = vi.fn().mockReturnValue(true);
+
+			const eventBusOnMock = EventBus.on as MockedFn;
+			const noteImportCallback = eventBusOnMock.mock.calls.find(
+				(call) => call[0] === EventType.NOTE_IMPORT
+			)?.[1];
+			expect(noteImportCallback).toBeDefined();
+
+			noteImportCallback?.([], {});
+
+			expect(editorScene.scene.stop).toHaveBeenCalledWith('Preview');
+			expect(vi.mocked(editorScene.scene.stop).mock.invocationCallOrder[0]).toBeLessThan(
+				restartSpy.mock.invocationCallOrder[0]
+			);
+
+			restartSpy.mockRestore();
 		});
 	});
 

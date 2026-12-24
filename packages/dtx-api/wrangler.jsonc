@@ -47,6 +47,11 @@
 			"name": "dtx-api-bgm-m4a",
 			"binding": "BGM_M4A_WORKFLOW",
 			"class_name": "GenerateBgmM4aWorkflow"
+		},
+		{
+			"name": "dtx-api-publish-drive-zip",
+			"binding": "PUBLISH_DRIVE_ZIP_WORKFLOW",
+			"class_name": "PublishDriveZipWorkflow"
 		}
 	],
 	"containers": [
@@ -55,6 +60,12 @@
 			"image": "./container/bgm-transcoder/Dockerfile",
 			"instance_type": "basic",
 			"max_instances": 1
+		},
+		{
+			"class_name": "DriveZipPublisherContainer",
+			"image": "./container/drive-zip-publisher/Dockerfile",
+			"instance_type": "basic",
+			"max_instances": 2
 		}
 	],
 	"durable_objects": {
@@ -62,6 +73,10 @@
 			{
 				"name": "BGM_TRANSCODER",
 				"class_name": "BgmTranscoderContainer"
+			},
+			{
+				"name": "DRIVE_ZIP_PUBLISHER",
+				"class_name": "DriveZipPublisherContainer"
 			}
 		]
 	},
@@ -69,6 +84,10 @@
 		{
 			"tag": "bgm-transcoder-v1",
 			"new_sqlite_classes": ["BgmTranscoderContainer"]
+		},
+		{
+			"tag": "drive-zip-publisher-v1",
+			"new_sqlite_classes": ["DriveZipPublisherContainer"]
 		}
 	],
 	"env": {
@@ -113,6 +132,11 @@
 					"name": "dtx-api-bgm-m4a",
 					"binding": "BGM_M4A_WORKFLOW",
 					"class_name": "GenerateBgmM4aWorkflow"
+				},
+				{
+					"name": "dtx-api-publish-drive-zip",
+					"binding": "PUBLISH_DRIVE_ZIP_WORKFLOW",
+					"class_name": "PublishDriveZipWorkflow"
 				}
 			],
 			"containers": [
@@ -122,6 +146,13 @@
 					"image": "./container/bgm-transcoder/Dockerfile",
 					"instance_type": "basic",
 					"max_instances": 1
+				},
+				{
+					"class_name": "DriveZipPublisherContainer",
+					"name": "dtx-api-drivezipcontainer",
+					"image": "./container/drive-zip-publisher/Dockerfile",
+					"instance_type": "basic",
+					"max_instances": 2
 				}
 			],
 			"durable_objects": {
@@ -129,6 +160,10 @@
 					{
 						"name": "BGM_TRANSCODER",
 						"class_name": "BgmTranscoderContainer"
+					},
+					{
+						"name": "DRIVE_ZIP_PUBLISHER",
+						"class_name": "DriveZipPublisherContainer"
 					}
 				]
 			},
@@ -136,6 +171,10 @@
 				{
 					"tag": "bgm-transcoder-v1",
 					"new_sqlite_classes": ["BgmTranscoderContainer"]
+				},
+				{
+					"tag": "drive-zip-publisher-v1",
+					"new_sqlite_classes": ["DriveZipPublisherContainer"]
 				}
 			]
 		},
@@ -180,6 +219,11 @@
 					"name": "dtx-api-bgm-m4a-preprod",
 					"binding": "BGM_M4A_WORKFLOW",
 					"class_name": "GenerateBgmM4aWorkflow"
+				},
+				{
+					"name": "dtx-api-publish-drive-zip-preprod",
+					"binding": "PUBLISH_DRIVE_ZIP_WORKFLOW",
+					"class_name": "PublishDriveZipWorkflow"
 				}
 			],
 			"containers": [
@@ -189,6 +233,13 @@
 					"image": "./container/bgm-transcoder/Dockerfile",
 					"instance_type": "basic",
 					"max_instances": 1
+				},
+				{
+					"class_name": "DriveZipPublisherContainer",
+					"name": "dtx-api-pre-prod-drivezipcontainer-pre-prod",
+					"image": "./container/drive-zip-publisher/Dockerfile",
+					"instance_type": "basic",
+					"max_instances": 2
 				}
 			],
 			"durable_objects": {
@@ -196,6 +247,10 @@
 					{
 						"name": "BGM_TRANSCODER",
 						"class_name": "BgmTranscoderContainer"
+					},
+					{
+						"name": "DRIVE_ZIP_PUBLISHER",
+						"class_name": "DriveZipPublisherContainer"
 					}
 				]
 			},
@@ -203,6 +258,10 @@
 				{
 					"tag": "bgm-transcoder-v1",
 					"new_sqlite_classes": ["BgmTranscoderContainer"]
+				},
+				{
+					"tag": "drive-zip-publisher-v1",
+					"new_sqlite_classes": ["DriveZipPublisherContainer"]
 				}
 			]
 		}

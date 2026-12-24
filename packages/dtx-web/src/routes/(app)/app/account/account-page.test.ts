@@ -26,7 +26,20 @@ vi.mock('$app/navigation', () => ({
 
 const webEnvMock = vi.hoisted(() => ({
 	PUBLIC_DTX_API_URL: 'http://localhost:8787',
-	PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED: 'true'
+	PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED: 'true',
+	PUBLIC_GOOGLE_PICKER_API_KEY: 'picker-key',
+	PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER: '1234'
+}));
+
+const publishMock = vi.hoisted(() => ({
+	createToken: vi.fn(),
+	setFolder: vi.fn(),
+	pickFolder: vi.fn(),
+	pickFile: vi.fn()
+}));
+
+const archiveMock = vi.hoisted(() => ({
+	get: vi.fn()
 }));
 
 const statusMock = vi.hoisted(() => ({
@@ -46,9 +59,25 @@ const statusMock = vi.hoisted(() => ({
 
 vi.mock('$env/dynamic/public', () => ({ env: webEnvMock }));
 vi.mock('$lib/auth/client', () => ({ authClient: authClientMock }));
+vi.mock('$lib/services/googlePicker', () => ({
+	pickDriveFolder: publishMock.pickFolder,
+	pickDriveFile: publishMock.pickFile
+}));
 vi.mock('$lib/api/driveBackup', () => ({
 	getDriveBackupStatus: statusMock.get,
+	getPublishArchiveSimfile: archiveMock.get,
 	setDriveBackupRoot: statusMock.setRoot,
+	createDrivePickerToken: publishMock.createToken,
+	setDrivePublishFolder: publishMock.setFolder,
+	DrivePublishStatus: {
+		FolderInvalid: 'FOLDER_INVALID',
+		FolderRequired: 'FOLDER_REQUIRED',
+		PermissionRequired: 'PERMISSION_REQUIRED',
+		Ready: 'READY',
+		ReconnectRequired: 'RECONNECT_REQUIRED',
+		SetupRequired: 'SETUP_REQUIRED',
+		Unavailable: 'UNAVAILABLE'
+	},
 	DriveBackupStatusValue: {
 		Ready: 'READY',
 		ReconnectRequired: 'RECONNECT_REQUIRED',
@@ -61,6 +90,12 @@ vi.mock('$lib/api/driveBackup', () => ({
 vi.mock('@lucide/svelte');
 
 import AccountPage from './+page.svelte';
+
+/** A GraphQL failure shaped like graphql-request's ClientError. */
+const graphQlError = (code: string) =>
+	Object.assign(new Error('GraphQL request failed'), {
+		response: { errors: [{ message: code, extensions: { code } }] }
+	});
 
 const makeData = (
 	user: App.PageData['user'] = { id: 'user-1', email: 'owner@example.com' }
@@ -78,6 +113,9 @@ describe('/app/account page', () => {
 		vi.clearAllMocks();
 		sessionStorage.clear();
 		webEnvMock.PUBLIC_DRIVE_BACKUP_CONSENT_ENABLED = 'true';
+		webEnvMock.PUBLIC_GOOGLE_PICKER_API_KEY = 'picker-key';
+		webEnvMock.PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER = '1234';
+		publishMock.createToken.mockResolvedValue('picker-token');
 		statusMock.info = {
 			status: 'SETUP_REQUIRED',
 			hasGoogleAccount: false,
@@ -836,6 +874,7 @@ describe('/app/account page', () => {
 			screen.queryByRole('button', { name: 'Enable Drive backup access' })
 		).not.toBeInTheDocument();
 		expect(statusMock.get).not.toHaveBeenCalled();
+		expect(screen.queryByText('Archive publishing')).not.toBeInTheDocument();
 		// Identity-only linking stays available with the gate off.
 		expect(screen.getByRole('button', { name: 'Connect Google' })).toBeInTheDocument();
 	});
@@ -1059,6 +1098,578 @@ describe('/app/account page', () => {
 
 		await vi.waitFor(() => {
 			expect(screen.getByText('Google account connected.')).toBeInTheDocument();
+		});
+	});
+
+	describe('archive publishing', () => {
+		const bothScopes = [
+			'https://www.googleapis.com/auth/drive.readonly',
+			'https://www.googleapis.com/auth/drive.file'
+		];
+
+		const publisher = (overrides: Record<string, unknown> = {}) => ({
+			status: 'READY',
+			hasGoogleAccount: true,
+			hasDriveReadonlyScope: true,
+			hasRefreshToken: true,
+			hasUsableAccessToken: true,
+			googleAccountRowId: 'google-row-1',
+			backupRootFolderId: 'root-1',
+			backupRootFolderName: 'Backup Root',
+			hasDriveFileScope: true,
+			publishFolderId: null,
+			publishFolderName: null,
+			publishStatus: 'FOLDER_REQUIRED',
+			...overrides
+		});
+
+		const expectConsentForBothScopes = () =>
+			vi.waitFor(() => {
+				expect(authClientMock.linkSocial).toHaveBeenCalledWith(
+					expect.objectContaining({
+						scopes: bothScopes,
+						additionalParams: { prompt: 'consent' }
+					})
+				);
+			});
+
+		beforeEach(() => {
+			authClientMock.listAccounts.mockResolvedValue({
+				data: [{ id: 'google-row-1', providerId: 'google', accountId: 'subject-1' }],
+				error: null
+			});
+		});
+
+		it('asks for both scopes when publishing permission is needed', async () => {
+			statusMock.info = publisher({
+				hasDriveFileScope: false,
+				publishStatus: 'PERMISSION_REQUIRED'
+			});
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.click(await screen.findByRole('button', { name: 'Enable publishing' }));
+
+			expect(screen.getByText(/Publishing permission needed/)).toBeInTheDocument();
+			// Backup linking stays usable without the publishing scope.
+			expect(screen.getByText('Drive backup access is enabled')).toBeInTheDocument();
+			await expectConsentForBothScopes();
+		});
+
+		it.each([
+			['drive.file is stored', { hasDriveFileScope: true }],
+			['a destination is saved', { hasDriveFileScope: false, publishFolderId: 'pub-1' }]
+		])('reconnects with both scopes when %s', async (_name, overrides) => {
+			statusMock.info = publisher({
+				status: 'RECONNECT_REQUIRED',
+				publishStatus: 'RECONNECT_REQUIRED',
+				...overrides
+			});
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.click(
+				await screen.findByRole('button', { name: 'Reconnect Drive backup access' })
+			);
+
+			await expectConsentForBothScopes();
+		});
+
+		it('offers a publishing reconnect that asks for both scopes', async () => {
+			statusMock.info = publisher({
+				status: 'RECONNECT_REQUIRED',
+				hasDriveFileScope: false,
+				publishStatus: 'RECONNECT_REQUIRED'
+			});
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.click(
+				await screen.findByRole('button', { name: 'Reconnect publishing access' })
+			);
+
+			await expectConsentForBothScopes();
+		});
+
+		it('disables Reconnect while Drive access is still being checked', async () => {
+			let finishCheck: (info: unknown) => void = () => {};
+			statusMock.get.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						finishCheck = resolve;
+					})
+			);
+			render(AccountPage, { props: makeData() });
+
+			const reconnect = await screen.findByRole('button', {
+				name: 'Reconnect Drive backup access'
+			});
+			expect(screen.getByText('Checking Drive backup access...')).toBeInTheDocument();
+			expect(reconnect).toBeDisabled();
+
+			finishCheck(publisher({ hasDriveFileScope: true }));
+			await vi.waitFor(() => {
+				expect(reconnect).toBeEnabled();
+			});
+		});
+
+		it('requests both scopes when the status request fails', async () => {
+			statusMock.get.mockRejectedValueOnce(new Error('Drive status unavailable'));
+			render(AccountPage, { props: makeData() });
+
+			const reconnect = await screen.findByRole('button', {
+				name: 'Reconnect Drive backup access'
+			});
+			await vi.waitFor(() => {
+				expect(reconnect).toBeEnabled();
+			});
+			await fireEvent.click(reconnect);
+
+			await expectConsentForBothScopes();
+		});
+
+		it('keeps the readonly-only request for a verified backup with no publishing grant or destination', async () => {
+			statusMock.info = publisher({ hasDriveFileScope: false, publishFolderId: null });
+			render(AccountPage, { props: makeData() });
+
+			const reconnect = await screen.findByRole('button', {
+				name: 'Reconnect Drive backup access'
+			});
+			await vi.waitFor(() => {
+				expect(reconnect).toBeEnabled();
+			});
+			await fireEvent.click(reconnect);
+
+			await vi.waitFor(() => {
+				expect(authClientMock.linkSocial).toHaveBeenCalledWith(
+					expect.objectContaining({
+						scopes: ['https://www.googleapis.com/auth/drive.readonly']
+					})
+				);
+			});
+		});
+
+		it('saves the folder chosen in Picker and shows the destination', async () => {
+			statusMock.info = publisher();
+			publishMock.pickFolder.mockResolvedValue('pub-1');
+			publishMock.setFolder.mockResolvedValue(
+				publisher({
+					publishFolderId: 'pub-1',
+					publishFolderName: 'Public ZIPs',
+					publishStatus: 'READY'
+				})
+			);
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.click(await screen.findByRole('button', { name: 'Choose folder' }));
+
+			await vi.waitFor(() => {
+				expect(screen.getByText('Publish folder: Public ZIPs')).toBeInTheDocument();
+			});
+			expect(screen.getByText('Publish folder saved.')).toBeInTheDocument();
+			expect(publishMock.createToken).toHaveBeenCalledWith('google-row-1');
+			expect(publishMock.pickFolder).toHaveBeenCalledWith({
+				accessToken: 'picker-token',
+				apiKey: 'picker-key',
+				appId: '1234'
+			});
+			expect(publishMock.setFolder).toHaveBeenCalledWith('google-row-1', 'pub-1');
+		});
+
+		it('keeps the saved destination when Picker is cancelled', async () => {
+			statusMock.info = publisher({
+				publishFolderId: 'pub-1',
+				publishFolderName: 'Public ZIPs',
+				publishStatus: 'READY'
+			});
+			publishMock.pickFolder.mockResolvedValue(null);
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.click(await screen.findByRole('button', { name: 'Change folder' }));
+
+			await vi.waitFor(() => expect(publishMock.pickFolder).toHaveBeenCalled());
+			expect(publishMock.setFolder).not.toHaveBeenCalled();
+			expect(screen.getByText('Publish folder: Public ZIPs')).toBeInTheDocument();
+		});
+
+		it('explains the folder requirements when the choice is rejected', async () => {
+			statusMock.info = publisher({
+				publishFolderId: 'pub-old',
+				publishStatus: 'FOLDER_INVALID'
+			});
+			publishMock.pickFolder.mockResolvedValue('private-folder');
+			publishMock.setFolder.mockRejectedValue(graphQlError('BAD_USER_INPUT'));
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.click(await screen.findByRole('button', { name: 'Choose folder' }));
+
+			await vi.waitFor(() => {
+				expect(screen.getByRole('alert')).toHaveTextContent(
+					/publish folder could not be saved.*Anyone with the link/
+				);
+			});
+			await vi.waitFor(() => expect(statusMock.get).toHaveBeenCalledTimes(2));
+		});
+
+		it('asks to try again and reloads the status when the save fails otherwise', async () => {
+			statusMock.info = publisher();
+			publishMock.pickFolder.mockResolvedValue('pub-1');
+			publishMock.setFolder.mockRejectedValue(graphQlError('CONFLICT'));
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.click(await screen.findByRole('button', { name: 'Choose folder' }));
+
+			await vi.waitFor(() => {
+				expect(screen.getByRole('alert')).toHaveTextContent(
+					'The publish folder could not be saved. Please try again.'
+				);
+			});
+			expect(screen.getByRole('alert')).not.toHaveTextContent('Anyone with the link');
+			await vi.waitFor(() => expect(statusMock.get).toHaveBeenCalledTimes(2));
+		});
+
+		it('keeps the backup root save disabled while a folder is being chosen', async () => {
+			statusMock.info = publisher();
+			let closePicker: (folderId: string | null) => void = () => {};
+			publishMock.pickFolder.mockImplementation(
+				() =>
+					new Promise<string | null>((resolve) => {
+						closePicker = resolve;
+					})
+			);
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.input(await screen.findByLabelText('Backup root folder ID or URL'), {
+				target: { value: 'root-2' }
+			});
+			await fireEvent.click(await screen.findByRole('button', { name: 'Choose folder' }));
+			await vi.waitFor(() => expect(publishMock.pickFolder).toHaveBeenCalled());
+
+			const save = screen.getByRole('button', { name: 'Save backup root' });
+			expect(save).toBeDisabled();
+			await fireEvent.click(save);
+			expect(statusMock.setRoot).not.toHaveBeenCalled();
+
+			closePicker(null);
+			await vi.waitFor(() => expect(save).toBeEnabled());
+		});
+
+		it('keeps folder choice disabled while the backup root is being saved', async () => {
+			statusMock.info = publisher();
+			let finishSave: (info: unknown) => void = () => {};
+			statusMock.setRoot.mockImplementation(
+				() =>
+					new Promise((resolve) => {
+						finishSave = resolve;
+					})
+			);
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.input(await screen.findByLabelText('Backup root folder ID or URL'), {
+				target: { value: 'root-2' }
+			});
+			await fireEvent.click(screen.getByRole('button', { name: 'Save backup root' }));
+			await vi.waitFor(() =>
+				expect(statusMock.setRoot).toHaveBeenCalledWith('google-row-1', 'root-2')
+			);
+
+			const choose = screen.getByRole('button', { name: 'Choose folder' });
+			expect(choose).toBeDisabled();
+			await fireEvent.click(choose);
+			expect(publishMock.createToken).not.toHaveBeenCalled();
+
+			finishSave(publisher());
+			await vi.waitFor(() => expect(choose).toBeEnabled());
+		});
+
+		it('rechecks the status when Picker cannot be opened', async () => {
+			statusMock.info = publisher();
+			publishMock.createToken.mockRejectedValue(new Error('RECONNECT_REQUIRED'));
+			render(AccountPage, { props: makeData() });
+
+			await fireEvent.click(await screen.findByRole('button', { name: 'Choose folder' }));
+
+			await vi.waitFor(() => expect(statusMock.get).toHaveBeenCalledTimes(2));
+			expect(screen.getByRole('alert')).toHaveTextContent(/could not be opened/);
+			expect(publishMock.pickFolder).not.toHaveBeenCalled();
+		});
+
+		it.each(['PUBLIC_GOOGLE_PICKER_API_KEY', 'PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER'] as const)(
+			'reports folder selection as unavailable without %s',
+			async (name) => {
+				webEnvMock[name] = '';
+				statusMock.info = publisher();
+				render(AccountPage, { props: makeData() });
+
+				await vi.waitFor(() => {
+					expect(
+						screen.getByText('Folder selection is not available in this environment.')
+					).toBeInTheDocument();
+				});
+				expect(
+					screen.queryByRole('button', { name: 'Choose folder' })
+				).not.toBeInTheDocument();
+			}
+		);
+
+		describe('authorizing an existing ZIP', () => {
+			const linkedZip = { id: '7', title: 'Song Seven', archiveFileId: 'zip-7' };
+			const readyPublisher = () =>
+				publisher({
+					publishFolderId: 'pub-1',
+					publishFolderName: 'Public ZIPs',
+					publishStatus: 'READY'
+				});
+
+			beforeEach(() => {
+				pageMock.url = new URL('http://localhost/app/account?authorizeArchive=7');
+				statusMock.info = readyPublisher();
+				archiveMock.get.mockResolvedValue(linkedZip);
+			});
+
+			it('reads the song named by the link and asks Picker for that one file', async () => {
+				publishMock.pickFile.mockResolvedValue('zip-7');
+				render(AccountPage, { props: makeData() });
+
+				await fireEvent.click(await screen.findByRole('button', { name: 'Choose ZIP' }));
+
+				await vi.waitFor(() => expect(publishMock.pickFile).toHaveBeenCalled());
+				expect(archiveMock.get).toHaveBeenCalledWith('7');
+				expect(publishMock.createToken).toHaveBeenCalledWith('google-row-1');
+				expect(publishMock.pickFile).toHaveBeenCalledWith({
+					accessToken: 'picker-token',
+					apiKey: 'picker-key',
+					appId: '1234',
+					fileId: 'zip-7'
+				});
+				expect(
+					await screen.findByText(/ZIP authorized\. Publish the song again/)
+				).toBeInTheDocument();
+			});
+
+			it('does not report success for a file other than the one named', async () => {
+				publishMock.pickFile.mockResolvedValue('other-file');
+				render(AccountPage, { props: makeData() });
+
+				await fireEvent.click(await screen.findByRole('button', { name: 'Choose ZIP' }));
+
+				await vi.waitFor(() => {
+					expect(screen.getByRole('alert')).toHaveTextContent(
+						'Choose the ZIP named on this page.'
+					);
+				});
+				expect(screen.queryByText(/ZIP authorized/)).not.toBeInTheDocument();
+			});
+
+			it('does nothing when Picker is cancelled', async () => {
+				publishMock.pickFile.mockResolvedValue(null);
+				render(AccountPage, { props: makeData() });
+
+				await fireEvent.click(await screen.findByRole('button', { name: 'Choose ZIP' }));
+
+				await vi.waitFor(() => expect(publishMock.pickFile).toHaveBeenCalled());
+				expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+				expect(screen.queryByText(/ZIP authorized/)).not.toBeInTheDocument();
+			});
+
+			it('rechecks the status when Picker cannot be opened', async () => {
+				publishMock.createToken.mockRejectedValue(new Error('RECONNECT_REQUIRED'));
+				render(AccountPage, { props: makeData() });
+
+				await fireEvent.click(await screen.findByRole('button', { name: 'Choose ZIP' }));
+
+				await vi.waitFor(() => expect(statusMock.get).toHaveBeenCalledTimes(2));
+				expect(screen.getByRole('alert')).toHaveTextContent(
+					'Google Drive file selection could not be opened.'
+				);
+				expect(publishMock.pickFile).not.toHaveBeenCalled();
+			});
+
+			it.each([
+				'PUBLIC_GOOGLE_PICKER_API_KEY',
+				'PUBLIC_GOOGLE_CLOUD_PROJECT_NUMBER'
+			] as const)('reports file selection as unavailable without %s', async (name) => {
+				webEnvMock[name] = '';
+				render(AccountPage, { props: makeData() });
+
+				await vi.waitFor(() => {
+					expect(
+						screen.getByText('File selection is not available in this environment.')
+					).toBeInTheDocument();
+				});
+				expect(
+					screen.queryByRole('button', { name: 'Choose ZIP' })
+				).not.toBeInTheDocument();
+			});
+
+			it('says the song was not found when it is not in the account', async () => {
+				archiveMock.get.mockResolvedValue(null);
+				render(AccountPage, { props: makeData() });
+
+				expect(
+					await screen.findByText('This song was not found in your account.')
+				).toBeInTheDocument();
+				expect(
+					screen.queryByText('Could not load this song. Please try again.')
+				).not.toBeInTheDocument();
+				expect(
+					screen.queryByRole('button', { name: 'Choose ZIP' })
+				).not.toBeInTheDocument();
+				expect(publishMock.pickFile).not.toHaveBeenCalled();
+			});
+
+			it('offers Try again instead of "not found" when the song cannot be loaded', async () => {
+				archiveMock.get.mockRejectedValue(new Error('FORBIDDEN'));
+				render(AccountPage, { props: makeData() });
+
+				expect(
+					await screen.findByText('Could not load this song. Please try again.')
+				).toBeInTheDocument();
+				expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+				expect(
+					screen.queryByText('This song was not found in your account.')
+				).not.toBeInTheDocument();
+				expect(
+					screen.queryByRole('button', { name: 'Choose ZIP' })
+				).not.toBeInTheDocument();
+				expect(publishMock.pickFile).not.toHaveBeenCalled();
+			});
+
+			it('loads the song again when Try again is pressed and then offers the ZIP', async () => {
+				archiveMock.get.mockRejectedValueOnce(new Error('FORBIDDEN'));
+				render(AccountPage, { props: makeData() });
+
+				await fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+
+				expect(
+					await screen.findByRole('button', { name: 'Choose ZIP' })
+				).toBeInTheDocument();
+				expect(archiveMock.get).toHaveBeenCalledTimes(2);
+				expect(archiveMock.get).toHaveBeenLastCalledWith('7');
+				expect(
+					screen.queryByText('Could not load this song. Please try again.')
+				).not.toBeInTheDocument();
+			});
+
+			it('keeps folder change and the backup root save disabled while the ZIP is being chosen', async () => {
+				let closePicker: (fileId: string | null) => void = () => {};
+				publishMock.pickFile.mockImplementation(
+					() =>
+						new Promise<string | null>((resolve) => {
+							closePicker = resolve;
+						})
+				);
+				render(AccountPage, { props: makeData() });
+
+				await fireEvent.input(
+					await screen.findByLabelText('Backup root folder ID or URL'),
+					{
+						target: { value: 'root-2' }
+					}
+				);
+				await fireEvent.click(await screen.findByRole('button', { name: 'Choose ZIP' }));
+				await vi.waitFor(() => expect(publishMock.pickFile).toHaveBeenCalled());
+
+				const save = screen.getByRole('button', { name: 'Save backup root' });
+				const changeFolder = screen.getByRole('button', { name: 'Change folder' });
+				expect(save).toBeDisabled();
+				expect(changeFolder).toBeDisabled();
+				await fireEvent.click(save);
+				await fireEvent.click(changeFolder);
+				expect(statusMock.setRoot).not.toHaveBeenCalled();
+				expect(publishMock.pickFolder).not.toHaveBeenCalled();
+
+				closePicker(null);
+				await vi.waitFor(() => expect(save).toBeEnabled());
+				expect(changeFolder).toBeEnabled();
+			});
+
+			it('says a publish folder is still needed once the ZIP is authorized', async () => {
+				statusMock.info = publisher({
+					publishFolderId: null,
+					publishStatus: 'FOLDER_REQUIRED'
+				});
+				publishMock.pickFile.mockResolvedValue('zip-7');
+				render(AccountPage, { props: makeData() });
+
+				await fireEvent.click(await screen.findByRole('button', { name: 'Choose ZIP' }));
+
+				expect(
+					await screen.findByText(
+						'ZIP authorized. Choose a publish folder, then publish the song again from the desktop app.'
+					)
+				).toBeInTheDocument();
+			});
+
+			it('shows that the song is loading directly under the authorization heading', async () => {
+				let finishLoad: (song: unknown) => void = () => {};
+				archiveMock.get.mockImplementationOnce(
+					() =>
+						new Promise((resolve) => {
+							finishLoad = resolve;
+						})
+				);
+				render(AccountPage, { props: makeData() });
+
+				const loading = await screen.findByText('Loading song…');
+				expect(
+					screen.getByRole('heading', { name: "Authorize a song's ZIP" })
+						.nextElementSibling
+				).toBe(loading);
+
+				finishLoad(linkedZip);
+				expect(
+					await screen.findByRole('button', { name: 'Choose ZIP' })
+				).toBeInTheDocument();
+				expect(screen.queryByText('Loading song…')).not.toBeInTheDocument();
+			});
+
+			it('keeps the song link through the Google consent round trip', async () => {
+				statusMock.info = publisher({ publishStatus: 'PERMISSION_REQUIRED' });
+				render(AccountPage, { props: makeData() });
+
+				await fireEvent.click(
+					await screen.findByRole('button', { name: 'Enable publishing' })
+				);
+
+				await vi.waitFor(() => {
+					expect(authClientMock.linkSocial).toHaveBeenCalledWith(
+						expect.objectContaining({
+							callbackURL:
+								'http://localhost/app/account?linked=google&driveAccountId=google-row-1&authorizeArchive=7'
+						})
+					);
+				});
+			});
+
+			it('says there is no linked ZIP when the song has none', async () => {
+				archiveMock.get.mockResolvedValue({ ...linkedZip, archiveFileId: null });
+				render(AccountPage, { props: makeData() });
+
+				expect(
+					await screen.findByText('This song has no linked ZIP to authorize.')
+				).toBeInTheDocument();
+				expect(
+					screen.queryByRole('button', { name: 'Choose ZIP' })
+				).not.toBeInTheDocument();
+			});
+
+			it('ignores a link whose song ID is not a number', async () => {
+				pageMock.url = new URL('http://localhost/app/account?authorizeArchive=../7');
+				render(AccountPage, { props: makeData() });
+
+				await screen.findByText('Publish folder: Public ZIPs');
+				expect(archiveMock.get).not.toHaveBeenCalled();
+				expect(screen.queryByText("Authorize a song's ZIP")).not.toBeInTheDocument();
+			});
+
+			it('shows no authorization step without the link', async () => {
+				pageMock.url = new URL('http://localhost/app/account');
+				render(AccountPage, { props: makeData() });
+
+				await screen.findByText('Publish folder: Public ZIPs');
+				expect(archiveMock.get).not.toHaveBeenCalled();
+				expect(
+					screen.queryByRole('button', { name: 'Choose ZIP' })
+				).not.toBeInTheDocument();
+			});
 		});
 	});
 });

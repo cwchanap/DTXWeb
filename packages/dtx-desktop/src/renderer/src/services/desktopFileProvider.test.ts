@@ -6,7 +6,8 @@ import { DTXFile, SoundChip, store } from '@dtx/common';
 vi.mock('./desktopHost', () => ({
 	desktopHost: {
 		readFile: vi.fn(),
-		writeFile: vi.fn()
+		writeFile: vi.fn(),
+		pathExists: vi.fn()
 	}
 }));
 
@@ -606,6 +607,8 @@ describe('DesktopFileProvider', () => {
 		beforeEach(() => {
 			provider.setWorkspaceRoot('/workspace');
 			store.currentDtxFile.set(null);
+			// Default: the song folder exists on disk (tests can override).
+			host.pathExists.mockResolvedValue({ exists: true, error: null });
 		});
 
 		/** Opens `text` as the chart a save would write through the target. */
@@ -641,6 +644,23 @@ describe('DesktopFileProvider', () => {
 
 			await expect(rootless.saveTarget.writeChart('ext.dtx', 'x')).rejects.toThrow();
 			await expect(rootless.saveTarget.copyAddedSounds([])).rejects.toThrow();
+			expect(host.writeFile).not.toHaveBeenCalled();
+		});
+
+		it('refuses both save steps when the song folder was deleted on disk', async () => {
+			// The renderer owns song-folder semantics (R20′): before anything is
+			// written, both target steps must refuse a missing song folder so the
+			// native write can never resurrect it.
+			await openChart('#TITLE: Sky\n#PATH_WAV: samples');
+			host.pathExists.mockResolvedValue({ exists: false, error: 'not-found' });
+			host.writeFile.mockResolvedValue({ kind: 'written' });
+
+			await expect(
+				provider.saveTarget.copyAddedSounds([makeChip('', [1, 2, 3])])
+			).rejects.toThrow('Song folder is missing');
+			await expect(provider.saveTarget.writeChart('ext.dtx', '#TITLE: Sky')).rejects.toThrow(
+				'Song folder is missing'
+			);
 			expect(host.writeFile).not.toHaveBeenCalled();
 		});
 

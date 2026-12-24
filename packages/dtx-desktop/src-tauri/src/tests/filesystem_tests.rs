@@ -1085,34 +1085,53 @@ async fn write_file_creates_a_missing_path_wav_folder_for_a_chart() {
     assert_eq!(fs::read(&file).await.expect("bytes"), b"#TITLE: Restored");
 }
 
-// The song folder was deleted on disk: a save must surface an error and
-// create nothing, not silently resurrect the song.
+// The song folder was deleted on disk: the RENDERER owns song-folder
+// semantics (R20′) and refuses the save before invoking write_file, so the
+// native command itself only guarantees containment + parent creation; the
+// deleted-folder refusal is covered by the provider unit tests.
+
+// A missing nested #PATH_WAV under a living song folder (`sounds/drums`)
+// is created along with its parents: the save must land.
 #[tokio::test]
-async fn write_file_errors_when_the_song_folder_is_deleted() {
+async fn write_file_creates_a_missing_nested_path_wav_folder() {
     let root = tempdir().expect("tempdir");
     let song_dir = root.path().join("DTXFiles.Song");
     fs::create_dir(&song_dir).await.expect("mkdir");
-    let file = song_dir.join("bas.dtx");
-    fs::write(&file, "#TITLE: Gone").await.expect("seed");
-    fs::remove_dir_all(&song_dir)
-        .await
-        .expect("delete song folder");
+    let file = song_dir.join("sounds").join("drums").join("kick.wav");
     let state = managed_workspace_state(root.path());
 
     let result = write_file_with_workspace_state(
         &state,
         file.to_string_lossy().into_owned(),
-        b"#TITLE: Gone".to_vec(),
+        b"sound".to_vec(),
+        false,
+    )
+    .await
+    .expect("write");
+
+    assert!(matches!(result, WriteFileResult::Written));
+    assert_eq!(fs::read(&file).await.expect("bytes"), b"sound");
+}
+
+// A chart placed directly in the workspace root still gets its missing
+// root-level #PATH_WAV folder: there is no song folder to protect here.
+#[tokio::test]
+async fn write_file_creates_a_root_level_path_wav_for_a_root_chart() {
+    let root = tempdir().expect("tempdir");
+    let file = root.path().join("#PATH_WAV").join("root.dtx");
+    let state = managed_workspace_state(root.path());
+
+    let result = write_file_with_workspace_state(
+        &state,
+        file.to_string_lossy().into_owned(),
+        b"#TITLE: Root".to_vec(),
         true,
     )
-    .await;
+    .await
+    .expect("write");
 
-    assert!(result
-        .expect_err("song folder is gone")
-        .to_string()
-        .contains("Song folder is missing"));
-    assert!(!song_dir.exists(), "song folder must not be recreated");
-    assert!(!file.exists(), "chart must not be recreated");
+    assert!(matches!(result, WriteFileResult::Written));
+    assert_eq!(fs::read(&file).await.expect("bytes"), b"#TITLE: Root");
 }
 
 // A deleted #PATH_WAV folder under a living song folder is still created.
@@ -1138,32 +1157,6 @@ async fn write_file_recreates_a_deleted_path_wav_folder() {
 
     assert!(matches!(result, WriteFileResult::Written));
     assert_eq!(fs::read(&file).await.expect("bytes"), b"sound");
-}
-
-// Two missing levels (song folder and #PATH_WAV both gone) are a refusal:
-// only the immediate parent may be created.
-#[tokio::test]
-async fn write_file_errors_when_two_folder_levels_are_missing() {
-    let root = tempdir().expect("tempdir");
-    let file = root
-        .path()
-        .join("DTXFiles.Song")
-        .join("#PATH_WAV")
-        .join("kick.wav");
-    let song_dir = root.path().join("DTXFiles.Song");
-    let state = managed_workspace_state(root.path());
-
-    let result = write_file_with_workspace_state(
-        &state,
-        file.to_string_lossy().into_owned(),
-        b"sound".to_vec(),
-        false,
-    )
-    .await;
-
-    assert!(result.is_err(), "two missing levels are refused");
-    assert!(!song_dir.exists(), "song folder must not be recreated");
-    assert!(!file.exists(), "sound must not be written");
 }
 
 #[cfg(unix)]

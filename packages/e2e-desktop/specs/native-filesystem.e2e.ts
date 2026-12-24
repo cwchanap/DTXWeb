@@ -67,10 +67,12 @@ describe('Desktop native filesystem boundary', () => {
 
 	it('discovers SET.def metadata and exposes stable file metadata', async () => {
 		const tree = await loadTree(fixture.workspaceRoot);
-		expect(tree.map((node) => node.name).sort()).toEqual([
-			fixtureFolderName,
-			losslessFolderName
-		]);
+		// The fixture songs must be present with their metadata; other songs
+		// created by later specs may legitimately share the workspace, so the
+		// tree is asserted as containing the fixtures, not equal to them.
+		const treeNames = tree.map((node) => node.name);
+		expect(treeNames).toContain(fixtureFolderName);
+		expect(treeNames).toContain(losslessFolderName);
 		const songNode = tree.find((node) => node.name === fixtureFolderName);
 		expect(songNode).toMatchObject({
 			path: fixture.songFolder,

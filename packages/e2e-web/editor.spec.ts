@@ -260,7 +260,7 @@ test.describe('Editor page', () => {
 		test.slow();
 		test.use({ viewport: { width: 1920, height: 1280 } });
 
-		const importChart = async (page: Page, fixturePath: string) => {
+		const importChart = async (page: Page, fixturePath: string, expectedTitle: string) => {
 			await page.getByRole('button', { name: 'File', exact: true }).click();
 			const chooserPromise = page.waitForEvent('filechooser');
 			await page
@@ -269,7 +269,10 @@ test.describe('Editor page', () => {
 			const chooser = await chooserPromise;
 			await recordToastTitles(page);
 			await chooser.setFiles(fixturePath);
-			await expect(page.locator('#title-input')).toHaveValue('ロストワード', {
+			// The title input carrying THIS fixture's title is the completed-
+			// import transition: the two fixtures have different titles, so a
+			// second import that silently kept the first chart cannot pass.
+			await expect(page.locator('#title-input')).toHaveValue(expectedTitle, {
 				timeout: 15000
 			});
 		};
@@ -294,10 +297,13 @@ test.describe('Editor page', () => {
 			await waitForXaDecoder(page);
 			await expect(page.getByTestId('editor-root')).toBeVisible({ timeout: 15000 });
 
-			await importChart(page, 'fixtures/shift-jis.dtx');
-			// Both fixtures carry the same title; the second import replaces the
-			// first, so this one value proves both decoders.
-			await importChart(page, 'fixtures/utf8-japanese.dtx');
+			await importChart(page, 'fixtures/shift-jis.dtx', 'ロストワード');
+			// The first import is fully drawn before the second one starts, so
+			// each title assertion observes its own import's outcome; toast
+			// monitoring is re-installed per import and asserted by
+			// waitForDrawnChart below.
+			await waitForDrawnChart(page);
+			await importChart(page, 'fixtures/utf8-japanese.dtx', 'もうひとつの譜面');
 
 			await waitForDrawnChart(page);
 		});
@@ -311,7 +317,7 @@ test.describe('Editor page', () => {
 			await waitForXaDecoder(page);
 			await expect(page.getByTestId('editor-root')).toBeVisible({ timeout: 15000 });
 
-			await importChart(page, 'fixtures/shift-jis.dtx');
+			await importChart(page, 'fixtures/shift-jis.dtx', 'ロストワード');
 			await waitForDrawnChart(page);
 
 			const exported = await exportChart(page);
@@ -329,7 +335,7 @@ test.describe('Editor page', () => {
 			await waitForXaDecoder(page);
 			await expect(page.getByTestId('editor-root')).toBeVisible({ timeout: 15000 });
 
-			await importChart(page, 'fixtures/shift-jis.dtx');
+			await importChart(page, 'fixtures/shift-jis.dtx', 'ロストワード');
 			await waitForDrawnChart(page);
 
 			// The Sound tab's New Sound takes the first free number (02) and

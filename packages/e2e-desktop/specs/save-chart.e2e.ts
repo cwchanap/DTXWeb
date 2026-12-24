@@ -17,22 +17,26 @@ import {
 const CHART_FILE = 'ext.dtx';
 const BASIC_FILE = 'bas.dtx';
 const DAMAGED_FILE = 'damaged.dtx';
-// The chart's one note: measure 0, SN lane, 16th cell 1 — spelled as
-// `#00012: 0001` (cell 1 carries object 01, the labelled kick).
-const NOTE_CELL = 1;
-const MOVE_TARGET_CELL = 3;
-// The exact bytes the move must replace: only this CRLF-terminated line
-// changes, everything else stays byte-identical.
+// The chart's one note: measure 0, SN lane. The reader maps the two-slot
+// pattern `0001` to position 0.5 of the measure, so the drawn graphic sits
+// half a measure above the footer; the move drops it on the next quarter
+// (16th cell 12, position 0.75).
+const MOVE_TARGET_CELL = 12;
+// The exact bytes the move must replace and produce: only this CRLF-
+// terminated line changes, everything else stays byte-identical.
 const NOTE_LINE = Buffer.from('#00012: 0001\r\n', 'ascii');
-const MOVED_LINE = Buffer.from('#00012: 00000010\r\n', 'ascii');
+const MOVED_LINE = Buffer.from('#00012: 00000001\r\n', 'ascii');
 // bas.dtx's authored title, shown when a switch to the BASIC level lands.
 const BASIC_TITLE = 'Lost Song';
+// The New Song placement target: the measure-0 SN 16th cell 1.
+const PLACE_TARGET_CELL = 1;
 
-// Grid geometry mirrored from BaseGame/Editor: 13 lanes, 25 px cells, 16
-// cells per measure, a 40 px lane footer, and DesktopEditorScene's dynamic
-// cellWidth (`min(50, floor((scale.width - 80) / lanes))`). The scene loads
-// scrolled to measure 0, so no scroll correction is needed for measure 0.
-const LANE_COUNT = 13;
+// Grid geometry mirrored from BaseGame/Editor: the 14 LANE_CONFIGS lanes,
+// 25 px cells, 16 cells per measure, a 40 px lane footer, and
+// DesktopEditorScene's dynamic cellWidth (`min(50, floor((scale.width -
+// 80) / lanes))`). The scene loads scrolled to measure 0, so no scroll
+// correction is needed for measure 0.
+const LANE_COUNT = 14;
 const CELL_HEIGHT = 25;
 const BOTTOM_MARGIN = 40;
 const SN_LANE_INDEX = 6;
@@ -127,50 +131,51 @@ const canvasPoint = (
 	const offsetX = (geometry.width - LANE_COUNT * cellWidth) / 2;
 	const offsetY = geometry.height - BOTTOM_MARGIN;
 	const fraction = aim === 'centre' ? cell + 0.5 : cell;
+	// The WebKitGTK Actions endpoint deserializes only integer coordinates;
+	// sub-pixel rounding cannot cross a 25 px cell boundary.
 	return {
-		x: geometry.left + offsetX + SN_LANE_INDEX * cellWidth + cellWidth / 2,
-		y: geometry.top + offsetY - fraction * CELL_HEIGHT
+		x: Math.round(geometry.left + offsetX + SN_LANE_INDEX * cellWidth + cellWidth / 2),
+		y: Math.round(geometry.top + offsetY - fraction * CELL_HEIGHT)
 	};
 };
 
 // Canvas input goes through the WebDriver Actions API (R23): trusted motion
 // and button events, because WebKitGTK ignores synthetic PointerEvents on
-// the Phaser canvas. Coordinates are viewport-absolute, which is what both
-// the driver and the canvas rect report.
+// the Phaser canvas. Coordinates are viewport-absolute and must be integers
+// (the WebKitGTK Actions endpoint rejects floating-point values).
 const pointer = () => browser.action('pointer', { parameters: { pointerType: 'mouse' } });
 
-// Left-clicks a measure-0 cell in editing mode (a plain press places a note
-// there); outside editing mode a press on a note selects it.
+// Left-clicks a canvas point; outside editing mode a press on a note
+// selects it, inside editing mode a plain press places a note.
 const clickCanvasPoint = async (point: { x: number; y: number }): Promise<void> => {
 	await pointer().move({ x: point.x, y: point.y }).down().up().perform();
 };
 
-// Drags the fixture's note to a target cell: a first click selects it, a
-// second press on the selected note starts the drag, the move feeds the drop
-// position and the release completes the move.
-const dragNoteTo = async (targetCell: number): Promise<void> => {
-	const geometry = await getCanvasGeometry();
-	const from = canvasPoint(geometry, NOTE_CELL, 'centre');
-	const to = canvasPoint(geometry, targetCell, 'start');
-	await pointer()
-		.move({ x: from.x, y: from.y })
-		.down()
-		.up()
-		.pause(150)
-		.down()
-		.move({ x: to.x, y: to.y, duration: 200 })
-		.up()
-		.perform();
+// Keyboard shortcuts reach Phaser only with UPPERCASE letters: WebKitGTK's
+// WebDriver derives keydown keyCode from the character code (q → 113), so
+// Phaser emits 'keydown-F2'; uppercase Q carries the virtual-key code 81
+// that the app's 'keydown-Q' handler listens for.
+const pressEditorKey = async (key: string): Promise<void> => {
+	await browser.keys(key.toUpperCase());
 };
+
+// The fixture note's drawn graphics key: `note-{laneIndex}-{measure}-
+// {position}` (SN is lane 6; the note sits at position 0.5 of measure 0).
+const FIXTURE_NOTE_KEY = 'note-6-0-0.5';
 
 // The editor exposes its Phaser game to WDIO builds (DesktopEditor's
 // `__dtxEditorGame` seam): the webview DOM cannot show scene state, so the
-// editor's loaded notes and the current selection are read through it.
+// editor's loaded notes, the current selection and the drawn note's exact
+// bounds are read through it.
 const readEditorSceneState = async (): Promise<{
 	noteCount: number;
 	selectedNoteCount: number;
+	isEditing: boolean;
+	sceneBooted: boolean;
+	noteDrawn: boolean;
+	noteBounds: { x: number; y: number; width: number; height: number } | null;
 }> =>
-	await browser.execute(() => {
+	await browser.execute((noteKey) => {
 		const game = (
 			window as unknown as {
 				__dtxEditorGame?: { scene: { getScene: (key: string) => unknown } };
@@ -181,6 +186,13 @@ const readEditorSceneState = async (): Promise<{
 		const scene = game.scene.getScene('Editor') as {
 			notes?: Record<string, { notes: unknown[] }[]>;
 			selectedNotes?: Set<string>;
+			isEditing?: boolean;
+			getPanelContainer?: () => { list?: { name?: string }[] };
+			noteManager?: {
+				calculateNoteBounds?: (
+					key: string
+				) => { x: number; y: number; width: number; height: number } | null;
+			};
 		} | null;
 		if (!scene) throw new Error('the editor scene has not started');
 		const noteCount = Object.values(scene.notes ?? {}).reduce(
@@ -188,8 +200,77 @@ const readEditorSceneState = async (): Promise<{
 				total + groups.reduce((sum, group) => sum + (group.notes as unknown[]).length, 0),
 			0
 		);
-		return { noteCount, selectedNoteCount: scene.selectedNotes?.size ?? 0 };
+		const drawn = scene.noteManager?.calculateNoteBounds?.(noteKey) ?? null;
+		return {
+			noteCount,
+			selectedNoteCount: scene.selectedNotes?.size ?? 0,
+			isEditing: scene.isEditing === true,
+			sceneBooted: typeof scene.notes === 'object',
+			noteDrawn: Boolean(
+				scene.getPanelContainer?.().list?.some((child) => child.name?.startsWith('note-'))
+			),
+			noteBounds: drawn
+				? { x: drawn.x, y: drawn.y, width: drawn.width, height: drawn.height }
+				: null
+		};
+	}, FIXTURE_NOTE_KEY);
+
+// Waits until the scene booted and loaded the chart, and — when the fixture
+// note belongs to it — until that note's graphic is drawn, so interactions
+// below cannot race the async Phaser boot.
+const waitForEditorScene = async (requireDrawnNote: boolean): Promise<void> => {
+	await browser.waitUntil(
+		async () => {
+			const state = await readEditorSceneState();
+			return state.sceneBooted && (!requireDrawnNote || state.noteDrawn);
+		},
+		{ timeoutMsg: 'Expected the editor scene to boot and draw the chart' }
+	);
+};
+
+// Viewport point for a canvas-local position (integers for the Actions API).
+const viewportPoint = (
+	geometry: { left: number; top: number },
+	point: { x: number; y: number }
+): { x: number; y: number } => ({
+	x: Math.round(geometry.left + point.x),
+	y: Math.round(geometry.top + point.y)
+});
+
+// Clicks the fixture note where it is actually drawn (the seam's bounds sit
+// on the graphic, not its anchor). Selection only exists outside editing
+// mode, which a freshly opened editor is.
+const clickFixtureNote = async (): Promise<void> => {
+	const geometry = await getCanvasGeometry();
+	const state = await readEditorSceneState();
+	if (!state.noteBounds) throw new Error('the fixture note is not drawn (bounds unavailable)');
+	await clickCanvasPoint(
+		viewportPoint(geometry, {
+			x: state.noteBounds.x + state.noteBounds.width / 2,
+			y: state.noteBounds.y + state.noteBounds.height / 2
+		})
+	);
+};
+
+// Drags the already-selected fixture note to a target 16th cell: a press on
+// the selected note starts the drag, the move feeds the drop position and
+// the release completes the move.
+const dragSelectedNoteTo = async (targetCell: number): Promise<void> => {
+	const geometry = await getCanvasGeometry();
+	const state = await readEditorSceneState();
+	if (!state.noteBounds) throw new Error('the fixture note is not drawn (bounds unavailable)');
+	const notePoint = viewportPoint(geometry, {
+		x: state.noteBounds.x + state.noteBounds.width / 2,
+		y: state.noteBounds.y + state.noteBounds.height / 2
 	});
+	const dropPoint = canvasPoint(geometry, targetCell, 'start');
+	await pointer()
+		.move({ x: notePoint.x, y: notePoint.y })
+		.down()
+		.move({ x: dropPoint.x, y: dropPoint.y, duration: 250 })
+		.up()
+		.perform();
+};
 
 // Commits a dock field: WDIO setValue fires input events; MainTab commits on
 // change, which the browser raises on blur.
@@ -349,8 +430,15 @@ describe('Desktop lossless chart save', () => {
 		await openLosslessEditor();
 		const original = await readChartBytes(fixture.losslessChartPath);
 		await expect($('[data-testid="unsaved-dot"]')).not.toBeDisplayed();
+		await waitForEditorScene(true);
 
-		await dragNoteTo(MOVE_TARGET_CELL);
+		// Select the note where it is drawn, then drag it to the drop cell.
+		await clickFixtureNote();
+		await browser.waitUntil(
+			async () => (await readEditorSceneState()).selectedNoteCount === 1,
+			{ timeoutMsg: 'Expected the fixture note to be selected for the drag' }
+		);
+		await dragSelectedNoteTo(MOVE_TARGET_CELL);
 		await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
 		await saveAndAwait();
 
@@ -407,7 +495,7 @@ describe('Desktop lossless chart save', () => {
 		await expect($('#title-input')).toHaveValue('한국어 제목');
 	});
 
-	it('finds the labelled sound and keeps its label and pan across a save', async () => {
+	it('finds the labelled sound, plays it and keeps its label and pan across a save', async () => {
 		await openLosslessEditor();
 
 		// The Sounds dock (open by default) lists the chip from
@@ -429,10 +517,13 @@ describe('Desktop lossless chart save', () => {
 		const text = decodeShiftJis(saved);
 		expect(text).toContain('#WAV01: kick.wav ; Kick Drum');
 		expect(text).toContain('#PAN01: -50');
+	});
+
+	it('reads the labelled sound back after a reopen and plays it', async () => {
+		await openLosslessEditor();
 
 		// Reopen through a new provider: the dock reads the values back and
-		// the sound still loads.
-		await openLosslessEditor();
+		// the sound loads.
 		const reopened = $('[aria-label="Sound 01 settings"]');
 		await reopened.waitForDisplayed();
 		await reopened.click();
@@ -539,22 +630,32 @@ describe('Desktop lossless chart save', () => {
 			await card.waitForDisplayed({ timeout: 60_000 });
 			await card.click();
 
-			// Its details show a BASIC difficulty (bas.dtx, #DLEVEL 10
-			// renders as 1.00) inside the song details pane.
-			await $('[aria-label="Song details"]').waitForDisplayed({ timeout: 60_000 });
+			// The song details pane opens for the selected card. Scoped to THIS
+			// song: its pane heading is the created name, and its own difficulty
+			// cards show a BASIC one (bas.dtx, #DLEVEL 10 renders as 1.00) —
+			// not some other library entry's `Levels:` text.
+			await $('.song-details').waitForDisplayed({ timeout: 60_000 });
 			await browser.waitUntil(
 				async () =>
-					await browser.execute(() => {
-						const detail = document.querySelector('[aria-label="Song details"]');
-						const heading = Array.from(detail?.querySelectorAll('h4') ?? []).find(
-							(h4) => h4.textContent?.trim() === 'BASIC'
-						);
-						return Boolean(heading?.parentElement?.textContent?.includes('1.00'));
-					}),
+					await browser.execute(
+						({ paneSelector, expectedTitle }) => {
+							const pane = document.querySelector(paneSelector);
+							const heading = Array.from(pane?.querySelectorAll('h1') ?? []).find(
+								(h1) => h1.textContent?.trim() === expectedTitle
+							);
+							const basic = Array.from(pane?.querySelectorAll('h4') ?? []).find(
+								(h4) => h4.textContent?.trim() === 'BASIC'
+							);
+							return Boolean(
+								heading && basic?.parentElement?.textContent?.includes('1.00')
+							);
+						},
+						{ paneSelector: '.song-details', expectedTitle: songName }
+					),
 				{
 					timeout: 60_000,
 					interval: 1_000,
-					timeoutMsg: `Expected ${songName}'s details to show a BASIC difficulty of 1.00`
+					timeoutMsg: `Expected ${songName}'s details pane to show the created title and a BASIC difficulty of 1.00`
 				}
 			);
 
@@ -564,8 +665,14 @@ describe('Desktop lossless chart save', () => {
 			await $('button[aria-label="Open Editor"]').click();
 			await waitForUiDisplayed('#title-input');
 			await expect($('#title-input')).toHaveValue(songName);
-			await browser.keys('q');
-			await clickCanvasPoint(canvasPoint(await getCanvasGeometry(), NOTE_CELL, 'centre'));
+			await waitForEditorScene(false);
+			await pressEditorKey('q');
+			await browser.waitUntil(async () => (await readEditorSceneState()).isEditing, {
+				timeoutMsg: 'Expected Q to toggle editing mode'
+			});
+			await clickCanvasPoint(
+				canvasPoint(await getCanvasGeometry(), PLACE_TARGET_CELL, 'centre')
+			);
 			await browser.waitUntil(async () => (await readEditorSceneState()).noteCount === 1, {
 				timeoutMsg: 'Expected the click to place one note in the editor scene'
 			});
@@ -575,7 +682,10 @@ describe('Desktop lossless chart save', () => {
 			const basPath = join(songFolder, 'bas.dtx');
 			await waitForChart(
 				basPath,
-				(saved) => new TextDecoder('utf-8').decode(saved).includes('#00012: 0001'),
+				(saved) =>
+					new TextDecoder('utf-8')
+						.decode(saved)
+						.includes('#00012: 00010000000000000000000000000000'),
 				'Expected the added note in the saved bas.dtx'
 			);
 
@@ -589,6 +699,7 @@ describe('Desktop lossless chart save', () => {
 			await $('button[aria-label="Open Editor"]').click();
 			await waitForUiDisplayed('#title-input');
 			await expect($('#title-input')).toHaveValue(songName);
+			await waitForEditorScene(true);
 			await browser.waitUntil(async () => (await readEditorSceneState()).noteCount === 1, {
 				timeout: 20_000,
 				timeoutMsg: 'Expected the reopened editor to load the saved note'
@@ -607,21 +718,38 @@ describe('Desktop lossless chart save', () => {
 		// Select the fixture note and prove the selection through the scene
 		// seam before any field edit: Backspace in the inputs below must
 		// not reach the note.
-		await clickCanvasPoint(canvasPoint(await getCanvasGeometry(), NOTE_CELL, 'centre'));
+		await waitForEditorScene(true);
+		await clickFixtureNote();
 		await browser.waitUntil(
 			async () => (await readEditorSceneState()).selectedNoteCount === 1,
 			{ timeoutMsg: 'Expected the fixture note to be selected before Backspace' }
 		);
 
 		// Type into the Title box and delete a character, then into the
-		// Level number box and delete a character.
+		// Level number box and delete a character. WebKitGTK's driver edits
+		// field values without raising the blur-time `change` a real user
+		// gets, so each field's commit is raised explicitly afterwards
+		// (same shape as requestDifficulty above).
+		const commitField = async (selector: string): Promise<void> => {
+			await browser.execute((requestedSelector) => {
+				const input = document.querySelector<HTMLInputElement>(requestedSelector);
+				if (!input) throw new Error(`field not found: ${requestedSelector}`);
+				input.dispatchEvent(new Event('change', { bubbles: true }));
+			}, selector);
+		};
 		const title = await $('#title-input');
 		await title.click();
 		await browser.keys('End');
 		await browser.keys('Backspace');
+		await expect($('#title-input')).toHaveValue('ロストソン');
+		await commitField('#title-input');
 		const level = await $('#level-input');
 		await level.click();
 		await browser.keys('Backspace');
+		await expect($('#level-input')).toHaveValue('7');
+		await commitField('#level-input');
+		// Both commits applied: the session carries unsaved changes.
+		await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
 
 		await saveAndAwait();
 		// The note is still there — and only the title line changed, proving

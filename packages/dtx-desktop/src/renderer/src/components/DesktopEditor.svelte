@@ -40,6 +40,7 @@
 	import { isWindowsPath } from '../utils/fileUtils';
 	import { editorMappingStore } from '../stores/editorMappingStore';
 	import { workspaceStore } from '../stores/workspaceStore';
+	import { toastStore } from '../stores/toastStore';
 
 	// Top-level alias: $-subscription needs a plain identifier, not editorSession.state.
 	const sessionState = editorSession.state;
@@ -109,6 +110,26 @@
 	const handleBackToWorkspace = () => {
 		// Navigate back to workspace
 		window.location.hash = '';
+	};
+
+	// One save attempt through the platform target; a failure keeps the chart
+	// unsaved and is reported once through the app's notification path.
+	const handleSave = async () => {
+		if (!fileProvider) return;
+		try {
+			await editorSession.save(fileProvider.saveTarget);
+		} catch (error) {
+			toastStore.error(
+				`Could not save the chart: ${error instanceof Error ? error.message : String(error)}`
+			);
+		}
+	};
+
+	const handleEditorKeydown = (event: KeyboardEvent) => {
+		if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+			event.preventDefault();
+			void handleSave();
+		}
 	};
 
 	const handleMouseDown = (e: MouseEvent) => {
@@ -463,7 +484,7 @@
 	};
 </script>
 
-<svelte:window bind:innerWidth={windowWidth} />
+<svelte:window bind:innerWidth={windowWidth} onkeydown={handleEditorKeydown} />
 
 <div class="bg-base text-base-text flex h-screen flex-col">
 	<EditorContextBar
@@ -473,6 +494,8 @@
 		currentDtx={selectedDtx}
 		onBack={handleBackToWorkspace}
 		onSwitchDifficulty={switchChartDifficulty}
+		hasUnsavedChanges={$sessionState.hasUnsavedChanges}
+		onSave={() => void handleSave()}
 	/>
 	<div class="relative flex min-h-0 flex-1">
 		<div

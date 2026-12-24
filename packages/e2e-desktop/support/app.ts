@@ -1,3 +1,8 @@
+import { execFile } from 'node:child_process';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
 import { browser, $ } from '@wdio/globals';
 
 export const waitForUiDisplayed = async (
@@ -53,23 +58,53 @@ export const openWorkspace = async (): Promise<void> => {
 	});
 };
 
-// Resolves only once WebDriver commands consistently fail — the window was
-// destroyed and the Tauri process with it. Used by the window-close exit
-// specs, which must not issue a browser command afterwards.
+// Resolves only once the app PROCESS is gone. The spec runs in Node on the
+// same machine as the app, so it polls the process table for the Tauri
+// binary (the same path the WDIO config launches, including the
+// DTX_DESKTOP_BINARY override): WebDriver errors alone never prove an exit,
+// because a wedged embedded endpoint also rejects commands while the app is
+// still running. Used by the window-close exit specs, which must not issue
+// a browser command afterwards.
+const execFileAsync = promisify(execFile);
+
+const binaryName = process.platform === 'win32' ? 'dtx-desktop.exe' : 'dtx-desktop';
+
+const appBinaryPath = (): string =>
+	process.env.DTX_DESKTOP_BINARY ??
+	resolve(
+		dirname(fileURLToPath(import.meta.url)),
+		'../../dtx-desktop/src-tauri/target-e2e/debug',
+		binaryName
+	);
+
 export const waitForSessionGone = async (timeout = 30_000): Promise<void> => {
+	const binaryPath = appBinaryPath();
 	const deadline = Date.now() + timeout;
-	let consecutiveFailures = 0;
 	while (Date.now() < deadline) {
 		try {
-			await browser.getTitle();
-			consecutiveFailures = 0;
+			if (process.platform === 'win32') {
+				// No pgrep on Windows: tasklist with an image-name filter lists
+				// nothing but a header once the process is gone.
+				const { stdout } = await execFileAsync('tasklist', [
+					'/FI',
+					`IMAGENAME eq ${binaryName}`,
+					'/FO',
+					'CSV'
+				]);
+				if (!stdout.includes(binaryName)) return;
+			} else {
+				// pgrep exits non-zero (and rejects) when nothing matches: gone.
+				await execFileAsync('pgrep', ['-f', binaryPath]);
+			}
 		} catch {
-			consecutiveFailures += 1;
-			// One rejection could be transient; three in a row mean the
-			// session's webview is really gone.
-			if (consecutiveFailures >= 3) return;
+			return;
 		}
-		await new Promise((resolve) => setTimeout(resolve, 500));
+		await new Promise((resolveSleep) => setTimeout(resolveSleep, 500));
 	}
-	throw new Error('Expected the app window to be destroyed and the session to end');
+	throw new Error(`Expected the app process (${binaryPath}) to exit within ${timeout}ms`);
 };
+
+// Positive evidence that the app is still alive: a real WebDriver command
+// must succeed. Pair with a visible element (e.g. the still-open prompt)
+// wherever a spec asserts the app stayed open.
+export const assertAppResponsive = async (): Promise<string> => await browser.getTitle();

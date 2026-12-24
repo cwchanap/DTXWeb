@@ -1753,6 +1753,9 @@ describe('DesktopEditor', () => {
 
 			await waitFor(() => expect(errors).toHaveLength(1));
 			expect(errors[0]).toContain('disk full');
+			// The leave decision finishes only after the newest (rejected)
+			// attempt settles — wait for it before asserting the outcome.
+			await waitFor(() => expect(screen.getByTestId('save-prompt-save')).toBeEnabled());
 			// The earlier success left the chart clean, but the newest attempt's
 			// rejection keeps the prompt open and the route unchanged.
 			expect(get(editorSession.state).hasUnsavedChanges).toBe(false);
@@ -1813,6 +1816,9 @@ describe('DesktopEditor', () => {
 
 			await waitFor(() => expect(errors).toHaveLength(1));
 			expect(errors[0]).toContain('disk full');
+			// The leave decision finishes after the rejected save settles — wait
+			// for it before asserting the prompt/route outcome.
+			await waitFor(() => expect(screen.getByTestId('save-prompt-save')).toBeEnabled());
 			expect(screen.getByTestId('save-prompt')).toBeInTheDocument();
 			expect(get(editorSession.state).hasUnsavedChanges).toBe(true);
 			// The route is unchanged too.

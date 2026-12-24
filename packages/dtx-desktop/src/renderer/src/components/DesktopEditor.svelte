@@ -128,13 +128,13 @@
 	});
 
 	// Cancel, Escape and the close button leave everything as it was; the
-	// difficulty picker goes back to the chart still open.
+	// difficulty picker goes back to the chart still open — even when a
+	// superseding trigger replaced the attempted difficulty.
 	const closeSavePrompt = () => {
-		const hadDifficulty = pendingDifficultyId !== null;
 		pendingLeave = null;
 		pendingDifficultyId = null;
 		promptChartId = null;
-		if (hadDifficulty) selectedDtx = $sessionState.current ?? '';
+		selectedDtx = $sessionState.current ?? '';
 	};
 
 	const leaveNow = async () => {
@@ -170,13 +170,26 @@
 		promptChartId = $sessionState.current;
 	};
 
+	// R18: the newest save promise issued by any Save control (button,
+	// Ctrl/Cmd+S, the prompt). A press during a save coalesces in the session
+	// into one follow-up whose promise lands here, so the prompt's leave
+	// decision can never precede the last requested write.
+	let newestSave: Promise<void> | null = null;
+
 	const handlePromptSave = async () => {
 		if (!fileProvider || isPromptSaving) return;
 		isPromptSaving = true;
-		await saveThroughTarget();
-		isPromptSaving = false;
-		// After Save resolves, re-read the session: leave only if that chart
-		// is still open and has no newer edits; otherwise the prompt stays.
+		try {
+			await saveThroughTarget();
+			// A Save pressed while this save ran coalesced into a follow-up;
+			// the decision waits for that newest write too.
+			await newestSave;
+		} finally {
+			isPromptSaving = false;
+		}
+		// After the last requested write settles, re-read the session: leave
+		// only if that chart is still open and has no newer edits; otherwise
+		// the prompt stays.
 		if (!$sessionState.hasUnsavedChanges && $sessionState.current === promptChartId) {
 			await leaveNow();
 		}
@@ -191,16 +204,16 @@
 	};
 
 	// One save attempt through the platform target; a failure keeps the chart
-	// unsaved and is reported once through the app's notification path.
-	const saveThroughTarget = async () => {
-		if (!fileProvider) return;
-		try {
-			await editorSession.save(fileProvider.saveTarget);
-		} catch (error) {
+	// unsaved and is reported once through the app's notification path. The
+	// returned promise is recorded as the newest save (R18).
+	const saveThroughTarget = (): Promise<void> => {
+		if (!fileProvider) return Promise.resolve();
+		newestSave = editorSession.save(fileProvider.saveTarget).catch((error) => {
 			toastStore.error(
 				`Could not save the chart: ${error instanceof Error ? error.message : String(error)}`
 			);
-		}
+		});
+		return newestSave;
 	};
 
 	const handleSave = () => {

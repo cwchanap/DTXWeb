@@ -11,10 +11,22 @@ This directory contains TypeScript-generated MIDI test fixtures for the Playwrig
 - **`multi-track-sample.mid`** - Multi-track MIDI (Format 1) with melody and bass tracks
 - **`invalid-file.txt`** - Text file for testing error handling
 
+### Generated DTX Charts
+
+- **`shift-jis.dtx`** - Shift-JIS-encoded chart with a Japanese title (ロストワード),
+  comments, DTXC_* settings, images, bar length, BPM change and a labelled/panned
+  sound — the import/export fixture for the editor suite
+- **`utf8-japanese.dtx`** - The same Japanese title as strict UTF-8
+- **`preview-capitals.dtx`** - Chart whose sound name uses capital letters
+  (`KickDrum.WAV`) for the preview page's lowercase lookup check
+
 ### Scripts
 
 - **`create-test-midi.ts`** - TypeScript script that generates all MIDI fixtures
-- **`verify-fixtures.ts`** - Validation script to ensure fixtures are valid MIDI files
+- **`create-test-dtx.ts`** - TypeScript script that generates the DTX chart fixtures
+  as bytes (Shift-JIS through the shared chart encoder, since text editors and git
+  store UTF-8)
+- **`verify-fixtures.ts`** - Validation script to ensure fixtures are valid
 
 ## Usage
 

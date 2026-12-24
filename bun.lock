@@ -170,6 +170,7 @@
       "name": "dtx-e2e-desktop",
       "version": "0.0.1",
       "devDependencies": {
+        "@dtx/common": "workspace:*",
         "@types/mocha": "^10.0.10",
         "@wdio/cli": "^9.32.0",
         "@wdio/globals": "^9.29.1",

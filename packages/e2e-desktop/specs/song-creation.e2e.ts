@@ -42,6 +42,15 @@ describe('Desktop song creation', () => {
 		expect(setDef.error).toBeNull();
 		expect(setDef.content).toContain(`#TITLE ${createdSongName}`);
 		expect(setDef.content).toContain('#L1FILE bas.dtx');
+
+		// New Song creates bas.dtx so the song opens right away, and gives it
+		// #DLEVEL: 10 because the library hides difficulties without a level.
+		const basDtx = await readFile(join(fixture.workspaceRoot, createdSongName, 'bas.dtx'));
+		expect(basDtx).toMatchObject({ kind: 'binary', error: null });
+		const basDtxText = Buffer.from(basDtx.content).toString('utf-8');
+		expect(basDtxText).toContain(`#TITLE: ${createdSongName}`);
+		expect(basDtxText).toContain('#BPM: 120');
+		expect(basDtxText).toContain('#DLEVEL: 10');
 	});
 
 	it('blocks creation when the target folder already exists', async () => {

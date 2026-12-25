@@ -6,6 +6,7 @@ import { getFileProvider } from './fileProvider';
 import { DTXFile, SoundChip } from '../chart/dtx';
 import type { SimFile } from '../chart/simFile';
 import { LaneMeasureNote } from '../chart/note';
+import { containedPathWavDirectory } from '../chart/dtxReferences';
 
 export interface ChartLevel {
 	id: string; // unique per chart: the SET.def slot on web remote charts, the file name elsewhere
@@ -46,9 +47,17 @@ export interface ChartSaveTarget {
 	 * so an id-keyed map could not carry both renames. `fileName` is the open
 	 * level's ChartLevel.fileName: the sounds land in that folder or its
 	 * contained `#PATH_WAV`, so a target must treat it as the write's
-	 * destination when guarding the save.
+	 * destination when guarding the save. `soundDirectory` is the contained
+	 * `#PATH_WAV` folder captured from the chart SNAPSHOT at save start (''
+	 * when there is none): a target must use it for the copies instead of
+	 * re-reading live editor state, which a concurrent chart switch would
+	 * already have moved.
 	 */
-	copyAddedSounds(chips: SoundChip[], fileName: string): Promise<Map<SoundChip, string>>;
+	copyAddedSounds(
+		chips: SoundChip[],
+		fileName: string,
+		soundDirectory: string
+	): Promise<Map<SoundChip, string>>;
 	/** Replaces the open chart's file with `text`, written atomically.
 	 * `fileName` is the open level's ChartLevel.fileName. */
 	writeChart(fileName: string, text: string): Promise<void>;
@@ -126,6 +135,10 @@ interface SaveRequest {
 	// attempt's finally — slightly before the attempt promise itself
 	// settles. It marks the attempt's settlement, success or failure.
 	settled?: Promise<void>;
+	// Set when the attempt failed: a remount's deferred re-apply needs the
+	// OUTCOME, not just the settlement, to decide between the draft (failed
+	// save — the working copy must stay) and the stored copy.
+	failed?: boolean;
 }
 
 const state = writable<EditorSessionState>({
@@ -163,16 +176,22 @@ let committedChart = false;
 // plain flag could not express. Loading and resetting start clean.
 let editCount = 0;
 let savedEditCount = 0;
-// One save runs at a time; a Save pressed during a save queues exactly one
-// follow-up run that picks up the latest edits. The queued attempt carries
-// its own target and chart, and each call settles with its own attempt's
-// outcome — an older failure is never hidden by a newer run.
+// One save runs at a time. Saves pressed while one runs queue follow-up
+// runs that pick up the latest edits; each queued attempt carries its own
+// target and chart, and each call settles with its own attempt's outcome —
+// an older failure is never hidden by a newer run. Requests for the SAME
+// chart identity AND target coalesce into the queued entry ahead of them
+// (a platform's repeated Ctrl+S stays one write); an incompatible request
+// chains as its own entry instead of attaching to a foreign save, so a save
+// asked for another chart is never lost behind a queued one.
 let saveRunning = false;
-let saveQueued: {
+let saveQueue: {
 	request: SaveRequest;
 	promise: Promise<void>;
 	handoff: (attempt: Promise<void>) => void;
-} | null = null;
+}[] = [];
+const sameSaveKey = (a: SaveRequest, b: SaveRequest): boolean =>
+	a.target === b.target && a.levelId === b.levelId && a.levels === b.levels;
 // The running attempt's request: a remount re-apply defers only for a
 // save bound to its own chart — the level id and level list it captured —
 // and waits on that request's settled promise, then on any same-chart
@@ -432,12 +451,14 @@ const reapplyCommittedChart = () => {
 	const seq = applySeq;
 	void (async () => {
 		let pending: SaveRequest | null = request;
+		let failed = false;
 		while (pending) {
 			try {
 				await pending.settled;
 			} catch {
-				// A failed save still leaves the stored copy to re-apply.
+				// settled never rejects; the outcome rides request.failed.
 			}
+			failed = pending.failed === true;
 			// A same-chart follow-up that started meanwhile is part of this
 			// chart's chain and is waited on too. The request just awaited is
 			// gone from saveRequest at this point — its handoff replaced it or
@@ -462,6 +483,22 @@ const reapplyCommittedChart = () => {
 			reservedImport !== null ||
 			!editorLoaded
 		) {
+			return;
+		}
+		// The waited-for save FAILED and this chart is still current: the
+		// working copy the user was editing is NOT what is on disk, so the
+		// stale stored copy must not replace it. Re-apply the draft — read
+		// now, so edits made during the wait are on it — and keep the unsaved
+		// counts (narrowing R16: a failed same-chart save no longer reads
+		// clean; the draft stays recoverable and unsaved).
+		if (failed) {
+			const draft = get(store.currentDtxFile);
+			if (!draft) return;
+			const counts = { editCount, savedEditCount };
+			applyLevel(level, draft, chart);
+			editCount = counts.editCount;
+			savedEditCount = counts.savedEditCount;
+			publish();
 			return;
 		}
 		// Read now, not at capture time: a save that settled during the
@@ -884,10 +921,20 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 	const snapshot = liveDtx.clone();
 	const notes = copyNotes(get(store.editorNotes));
 	const sounds = get(store.currentSoundChip).map(copyChip);
+	// Preflight the note serialization BEFORE any target call: the exact
+	// position check can refuse the chart, and refusing must leave the song
+	// folder untouched — no sound copied, no chart written. The final text is
+	// serialized again after the copy renames; notes cannot throw differently.
+	snapshot.toDtxText(notes, { sounds });
+	// The copies' destination comes from the SNAPSHOT (contained #PATH_WAV
+	// folder, '' when none) — captured before any await so a chart switched
+	// mid-save cannot move where the sounds land (I1).
+	const soundDirectory = containedPathWavDirectory(snapshot.pathWav) ?? '';
 	const renames: { savedChip: SoundChip; fileName: string }[] = [];
 	for (const [chip, fileName] of await target.copyAddedSounds(
 		sounds.filter((chip) => chip.file),
-		level.fileName
+		level.fileName,
+		soundDirectory
 	)) {
 		// The rename is keyed by occurrence identity: find the snapshot chip
 		// this target copied, not the first chip of its id.
@@ -958,6 +1005,7 @@ const runAttempt = (request: SaveRequest): Promise<void> => {
 	request.settled = settled;
 	saveRequest = request;
 	const attempt = (async () => {
+		request.failed = false;
 		try {
 			// The chart this request captured must still be the active
 			// working instance when the attempt starts — otherwise nothing is
@@ -966,12 +1014,14 @@ const runAttempt = (request: SaveRequest): Promise<void> => {
 				throw new Error('The chart changed before the save could run');
 			}
 			await runSave(request.target);
+		} catch (error) {
+			request.failed = true;
+			throw error;
 		} finally {
 			// saveRunning stays true across the handoff, so no third save can
 			// start between this attempt settling and the follow-up beginning.
-			if (saveQueued) {
-				const next = saveQueued;
-				saveQueued = null;
+			if (saveQueue.length > 0) {
+				const next = saveQueue.shift()!;
 				next.handoff(runAttempt(next.request));
 			} else {
 				saveRunning = false;
@@ -996,18 +1046,21 @@ const save = (target: ChartSaveTarget): Promise<void> => {
 		levels
 	};
 	if (saveRunning) {
-		// Only one follow-up is ever queued: later presses while one waits
-		// share it, and it snapshots at its own start, so it still writes the
-		// newest edits.
-		if (!saveQueued) {
-			let handoff!: (attempt: Promise<void>) => void;
-			const gate = new Promise<Promise<void>>((resolveGate) => (handoff = resolveGate));
-			// Promise flattening settles this with the queued attempt's own
-			// outcome, not the outcome of the attempt now running.
-			const promise = gate.then((attempt) => attempt);
-			saveQueued = { request, promise, handoff };
-		}
-		return saveQueued.promise;
+		// Requests for the same chart identity AND target coalesce into the
+		// queued entry ahead of them — later presses share it, and it
+		// snapshots at its own start, so it still writes the newest edits.
+		// An incompatible request (another chart, another target) chains as
+		// its own entry behind the queued ones instead of attaching to a
+		// foreign save and being lost with it.
+		const existing = saveQueue.find((entry) => sameSaveKey(entry.request, request));
+		if (existing) return existing.promise;
+		let handoff!: (attempt: Promise<void>) => void;
+		const gate = new Promise<Promise<void>>((resolveGate) => (handoff = resolveGate));
+		// Promise flattening settles this with the queued attempt's own
+		// outcome, not the outcome of the attempt now running.
+		const promise = gate.then((attempt) => attempt);
+		saveQueue.push({ request, promise, handoff });
+		return promise;
 	}
 	saveRunning = true;
 	return runAttempt(request);

@@ -2266,6 +2266,39 @@ describe('editorSession', () => {
 			expect(vi.mocked(target.writeChart)).not.toHaveBeenCalled();
 		});
 
+		// I2: the exact-position check must run before any target write — an
+		// impossible note plus an added sound copies nothing.
+		it('refuses a save whose notes fit no pattern before copying sounds', async () => {
+			await openChart('bas', ['#WAV01: kick.wav']);
+			store.editorNotes.set({
+				'11': [new LaneMeasureNote(1, '11', [{ noteID: '11', position: 1 / 1000 }])]
+			});
+			const chip = get(store.currentSoundChip)[0]!;
+			chip.file = new File(['x'], 'kick.wav');
+			editorSession.markUnsaved();
+
+			const target = makeTarget();
+
+			await expect(editorSession.save(target)).rejects.toThrow(/measure 1 lane 11/);
+			expect(vi.mocked(target.copyAddedSounds)).not.toHaveBeenCalled();
+			expect(vi.mocked(target.writeChart)).not.toHaveBeenCalled();
+		});
+
+		// I1: the sound directory comes from the chart SNAPSHOT the save
+		// started from, not from the live store the target could re-read.
+		it('passes the snapshot #PATH_WAV folder to copyAddedSounds', async () => {
+			const level = await openChart('bas', ['#PATH_WAV: samples']);
+			const target = makeTarget();
+
+			await editorSession.save(target);
+
+			expect(vi.mocked(target.copyAddedSounds)).toHaveBeenCalledWith(
+				expect.anything(),
+				level.fileName,
+				'samples'
+			);
+		});
+
 		it('save passes the open level fileName to copyAddedSounds', async () => {
 			// R29: the copy destination derives from the chart file's folder —
 			// the directory part of the level's fileName — so the target must
@@ -2641,13 +2674,50 @@ describe('editorSession', () => {
 			heldWrite.resolve();
 			await expect(saving).rejects.toThrow('disk full');
 
-			// The failed save does not block the re-apply: the previous stored
-			// copy is what the fresh editor gets, and it reads clean — the
-			// displayed chart is exactly what is on disk.
+			// The failed save does not block the re-apply, and the chart is
+			// still the one being edited: the DRAFT (Edited One) is what the
+			// fresh editor gets, still unsaved — the user's work is not
+			// silently replaced by the stale stored copy (narrows R16).
 			expect(reappliedDuringSave).toBe(false);
 			expect(get(store.currentDtxFile)).not.toBe(draft);
-			expect(get(store.currentDtxFile)?.title).toBe('One');
-			expect(state().hasUnsavedChanges).toBe(false);
+			expect(get(store.currentDtxFile)?.title).toBe('Edited One');
+			expect(state().hasUnsavedChanges).toBe(true);
+		});
+
+		it('a remount during a failed held save keeps edits made during the wait', async () => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			EventBus.emit(EventType.EDITOR_LOADED);
+			const { level } = await parsedLevel('one', chartText('One'), 'ONE');
+			await editorSession.open({ levels: [level] });
+			EventBus.emit(EventType.EDITOR_LOADED);
+			get(store.currentDtxFile)!.title = 'Edited One';
+			editorSession.markUnsaved();
+
+			const heldWrite = deferred();
+			const target = makeTarget({
+				writeChart: vi.fn(async () => {
+					await heldWrite.promise;
+					throw new Error('disk full');
+				})
+			});
+			const saving = editorSession.save(target);
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await saving.catch(() => {});
+			};
+
+			EventBus.emit(EventType.EDITOR_LOADED, {});
+
+			// A newer edit made while the re-apply waits stays on top.
+			get(store.currentDtxFile)!.title = 'Edited Twice';
+			editorSession.markUnsaved();
+
+			heldWrite.resolve();
+			await expect(saving).rejects.toThrow('disk full');
+
+			expect(get(store.currentDtxFile)?.title).toBe('Edited Twice');
+			expect(state().hasUnsavedChanges).toBe(true);
 		});
 
 		it('a remount of a different chart during a held save applies immediately and is not dropped', async () => {
@@ -3038,6 +3108,51 @@ describe('editorSession', () => {
 			expect(vi.mocked(targetTwo.writeChart)).toHaveBeenCalledTimes(1);
 		});
 
+		// I4: an incompatible request — another chart or another target — must
+		// not attach to the queued save; it chains behind it so it is honoured.
+		it('a save for another chart chains behind a queued save instead of attaching to it', async () => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			const { level: one } = await parsedLevel('one', chartText('One'), 'ONE');
+			const { level: two } = await parsedLevel('two', chartText('Two'), 'TWO');
+			EventBus.emit(EventType.EDITOR_LOADED);
+			await editorSession.open({ levels: [one, two] });
+			EventBus.emit(EventType.EDITOR_LOADED);
+			get(store.currentDtxFile)!.title = 'Edited One';
+			editorSession.markUnsaved();
+
+			const heldWrite = deferred();
+			const targetA = makeTarget({
+				writeChart: vi.fn(async () => {
+					await heldWrite.promise;
+				})
+			});
+			const savingA = editorSession.save(targetA);
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await savingA;
+			};
+			// A's follow-up queued while A runs.
+			const followUpA = editorSession.save(targetA);
+
+			// Switch to chart B and request its save while A still holds.
+			await editorSession.switchDifficulty('two');
+			EventBus.emit(EventType.EDITOR_LOADED);
+			get(store.currentDtxFile)!.title = 'Edited Two';
+			editorSession.markUnsaved();
+			const targetB = makeTarget();
+			const savingB = editorSession.save(targetB);
+
+			heldWrite.resolve();
+			// A's follow-up was captured for chart one, which stopped being
+			// active: it rejects, but B must still run and write chart two.
+			await expect(followUpA).rejects.toThrow();
+			await savingB;
+			expect(vi.mocked(targetB.writeChart)).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(targetB.writeChart).mock.calls[0][1]).toContain('Edited Two');
+			expect(vi.mocked(targetA.writeChart)).toHaveBeenCalledTimes(1);
+		});
+
 		it('a queued save runs with its own target and chart', async () => {
 			disconnect = editorSession.connect();
 			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
@@ -3134,11 +3249,12 @@ describe('editorSession', () => {
 					throw new Error('first save failed');
 				})
 			});
-			const secondTarget = makeTarget();
-			const thirdTarget = makeTarget();
+			// Presses two and three go through the same destination, like a
+			// platform's repeated Ctrl+S: they coalesce into one follow-up.
+			const platformTarget = makeTarget();
 			const firstSave = editorSession.save(firstTarget);
-			const secondSave = editorSession.save(secondTarget);
-			const thirdSave = editorSession.save(thirdTarget);
+			const secondSave = editorSession.save(platformTarget);
+			const thirdSave = editorSession.save(platformTarget);
 			// Registered before any assertion: a mid-body failure must still
 			// release the held copy and drain the save chain (the first save
 			// rejects in the green path, so the re-await is guarded).
@@ -3158,8 +3274,7 @@ describe('editorSession', () => {
 			await secondSave;
 			await thirdSave;
 			expect(vi.mocked(firstTarget.writeChart)).not.toHaveBeenCalled();
-			expect(vi.mocked(secondTarget.writeChart)).toHaveBeenCalledTimes(1);
-			expect(vi.mocked(thirdTarget.writeChart)).not.toHaveBeenCalled();
+			expect(vi.mocked(platformTarget.writeChart)).toHaveBeenCalledTimes(1);
 			expect(state().hasUnsavedChanges).toBe(false);
 		});
 
@@ -3170,16 +3285,17 @@ describe('editorSession', () => {
 
 			const heldCopy = deferred();
 			const firstTarget = makeTarget();
-			const secondTarget = makeTarget({
+			// Presses two and three go through the same destination, like a
+			// platform's repeated Ctrl+S: they coalesce into one follow-up.
+			const platformTarget = makeTarget({
 				copyAddedSounds: vi.fn(async () => {
 					await heldCopy.promise;
 					throw new Error('follow-up failed');
 				})
 			});
-			const thirdTarget = makeTarget();
 			const firstSave = editorSession.save(firstTarget);
-			const secondSave = editorSession.save(secondTarget);
-			const thirdSave = editorSession.save(thirdTarget);
+			const secondSave = editorSession.save(platformTarget);
+			const thirdSave = editorSession.save(platformTarget);
 			// Registered before any assertion: a mid-body failure must still
 			// release the held copy and drain the save chain (the follow-up
 			// rejects in the green path, so the re-awaits are guarded).
@@ -3198,8 +3314,7 @@ describe('editorSession', () => {
 			await expect(secondSave).rejects.toThrow('follow-up failed');
 			await expect(thirdSave).rejects.toThrow('follow-up failed');
 			expect(vi.mocked(firstTarget.writeChart)).toHaveBeenCalledTimes(1);
-			expect(vi.mocked(secondTarget.writeChart)).not.toHaveBeenCalled();
-			expect(vi.mocked(thirdTarget.writeChart)).not.toHaveBeenCalled();
+			expect(vi.mocked(platformTarget.writeChart)).not.toHaveBeenCalled();
 		});
 
 		it('a queued save for a chart that stops being active rejects and writes nothing', async () => {

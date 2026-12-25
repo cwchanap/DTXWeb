@@ -4,9 +4,8 @@
  * Uses the desktop host to load files from the user's filesystem.
  */
 
-import { get } from 'svelte/store';
 import type { ChartSaveTarget, IFileProvider, SoundChip } from '@dtx/common';
-import { containedPathWavDirectory, encodeChartText, store } from '@dtx/common';
+import { encodeChartText } from '@dtx/common';
 import { desktopHost } from './desktopHost';
 import { isWindowsPath } from '../utils/fileUtils';
 
@@ -124,11 +123,17 @@ export class DesktopFileProvider implements IFileProvider {
 	 * provider's cached chart copy is dropped after a write so the next read
 	 * sees the saved file.
 	 */
+	private saveTargetInstance: ChartSaveTarget | null = null;
+
+	/** One stable target per provider: the session coalesces queued saves by
+	 * target identity, so every Save press must hand over the same object. */
 	get saveTarget(): ChartSaveTarget {
-		return {
-			copyAddedSounds: (chips, fileName) => this.copyAddedSounds(chips, fileName),
+		this.saveTargetInstance ??= {
+			copyAddedSounds: (chips, fileName, soundDirectory) =>
+				this.copyAddedSounds(chips, fileName, soundDirectory),
 			writeChart: (fileName, text) => this.writeChart(fileName, text)
 		};
+		return this.saveTargetInstance;
 	}
 
 	private async writeChart(fileName: string, text: string): Promise<void> {
@@ -152,7 +157,8 @@ export class DesktopFileProvider implements IFileProvider {
 
 	private async copyAddedSounds(
 		chips: SoundChip[],
-		fileName: string
+		fileName: string,
+		soundDirectory: string
 	): Promise<Map<SoundChip, string>> {
 		await this.requireChartFolder(fileName);
 		// The saved chart resolves its sound lines under its own contained
@@ -162,13 +168,10 @@ export class DesktopFileProvider implements IFileProvider {
 		// folder (the same base the guard checks above and the app resolves
 		// lookups from), so a contained `#PATH_WAV` is joined onto it — never
 		// onto the provider root. A non-contained value means next to the
-		// chart.
-		const directory = [
-			this.directoryOf(fileName),
-			containedPathWavDirectory(get(store.currentDtxFile)?.pathWav) ?? ''
-		]
-			.filter(Boolean)
-			.join('/');
+		// chart. I1: the `#PATH_WAV` folder arrives from the session's chart
+		// SNAPSHOT — reading the live store here, after the folder check's
+		// await, would follow a chart switched mid-save.
+		const directory = [this.directoryOf(fileName), soundDirectory].filter(Boolean).join('/');
 		// Keyed by the chip object: duplicate definitions of one id are separate
 		// chips and rename separately.
 		const renames = new Map<SoundChip, string>();

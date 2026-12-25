@@ -4,19 +4,13 @@ import { fileURLToPath } from 'node:url';
 
 import type { Options } from '@wdio/types';
 
+import { appBinaryPath } from './support/app-binary';
 import { SENTINEL_PREFERENCES } from './support/sentinel-preferences';
 import { allocateWdioDataDirectory, cleanupWdioDataDirectory } from './support/wdio-data-dir';
 import { getOrCreatePreseededWorkspaceFixture } from './support/workspace-fixture';
 
 const packageRoot = dirname(fileURLToPath(import.meta.url));
-const executableName = process.platform === 'win32' ? 'dtx-desktop.exe' : 'dtx-desktop';
 const e2eDrumeryUserId = 'dtx-e2e-user';
-// e2e builds use a dedicated cargo target dir (`target-e2e`, set via
-// CARGO_TARGET_DIR in the `e2e:build` script) so they don't clobber or
-// invalidate `tauri dev` artifacts in `target/debug`.
-const appBinaryPath =
-	process.env.DTX_DESKTOP_BINARY ??
-	resolve(packageRoot, '../dtx-desktop/src-tauri/target-e2e/debug', executableName);
 
 // Isolate native preferences without redirecting HOME or platform data dirs.
 // `DTX_E2E_DATA_DIR` is consumed directly by the Rust preferences layer (gated

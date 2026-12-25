@@ -2,6 +2,7 @@ import { test, expect, type Page, type Route } from '@playwright/test';
 import { readFileSync } from 'fs';
 import { PAGES } from './constants';
 import { CHART_B_ID, CHART_D_ID, DTX_API_LOCAL_PORT } from './test-config';
+import { DTXFile } from '@dtx/common';
 
 const API_URL = `http://localhost:${DTX_API_LOCAL_PORT}`;
 // Mirror playwright.config.ts's web-server env: the editor fetches SET.def and
@@ -319,6 +320,13 @@ test.describe('Editor page', () => {
 
 			await importChart(page, 'fixtures/shift-jis.dtx', 'ロストワード');
 			await waitForDrawnChart(page);
+
+			// The bar-length line is a real channel-02 directive (I9): the
+			// reader's parsed map must carry it before any byte comparison,
+			// so the round trip cannot pass vacuously.
+			const fixtureDtx = new DTXFile(readFileSync('fixtures/shift-jis.dtx', 'utf-8'));
+			fixtureDtx.parseFromText(readFileSync('fixtures/shift-jis.dtx', 'utf-8'));
+			expect([...fixtureDtx.parseMeasureLengths()]).toEqual([[2, 2]]);
 
 			const exported = await exportChart(page);
 			const original = readFileSync('fixtures/shift-jis.dtx');

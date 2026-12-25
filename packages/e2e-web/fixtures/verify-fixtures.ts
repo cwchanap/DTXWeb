@@ -1,5 +1,6 @@
 // Verify the generated MIDI fixtures are valid
 import { readFileSync } from 'fs';
+import { DTXFile } from '@dtx/common';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -188,6 +189,26 @@ function verifyDtxFile(
 		};
 	}
 }
+
+// I9: the bar-length line must be a real channel-02 directive (#NNN02), not
+// the malformed `#002` it replaced — assert the READER's parsed map so the
+// round-trip checks cannot pass against a fixture without bar lengths.
+const verifyMeasureLengths = (filepath: string, expected: [number, number][]): void => {
+	const bytes = new Uint8Array(readFileSync(filepath));
+	const text = new TextDecoder('shift-jis').decode(bytes);
+	const dtx = new DTXFile(text);
+	dtx.parseFromText(text);
+	const parsed = [...dtx.parseMeasureLengths().entries()].sort((a, b) => a[0] - b[0]);
+	const want = expected.sort((a, b) => a[0] - b[0]);
+	if (JSON.stringify(parsed) !== JSON.stringify(want)) {
+		throw new Error(
+			`${path.basename(filepath)}: measure lengths ${JSON.stringify(parsed)} != ${JSON.stringify(want)}`
+		);
+	}
+	console.log(`   ✅ Measure lengths parsed: ${JSON.stringify(parsed)}`);
+};
+
+verifyMeasureLengths(path.join(__dirname, 'shift-jis.dtx'), [[2, 2]]);
 
 const dtxFixtures: DtxFileInfo[] = [
 	verifyDtxFile(path.join(__dirname, 'shift-jis.dtx'), {

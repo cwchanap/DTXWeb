@@ -349,6 +349,15 @@ async fn write_file_path(
             if !allow_replace {
                 return Ok(WriteFileResult::AlreadyExists);
             }
+            // Only charts may replace an existing entry: sounds are copied
+            // with exclusive creates (the caller's content comparison decides
+            // reuse vs a free name), so a sound write must never overwrite an
+            // existing sample in place.
+            if is_sound {
+                return Err(DesktopError::Message(
+                    "Replacing an existing sound file is not allowed".to_string(),
+                ));
+            }
             // write_bytes_atomic renames over the path, replacing the entry
             // itself; it does not follow a symlink swapped in after the
             // check above.

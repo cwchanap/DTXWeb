@@ -1019,6 +1019,44 @@ describe('Desktop lossless chart save', () => {
 		);
 	});
 
+	// C3: a field that still has focus must behave as if it had blurred —
+	// the typed value is what saves, and the unsaved chart is what prompts.
+	it('saves a title typed into the focused field with Ctrl+S, with no blur', async () => {
+		await openLosslessEditor();
+		// Deliberately NOT editTitle: no Tab, the field keeps focus, so the
+		// browser fires only `input`, never `change`.
+		const title = await $('#title-input');
+		await title.click();
+		await title.setValue('タイプ中保存');
+		await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
+
+		await browser.keys(['Control', 's']);
+		await expect($('[data-testid="unsaved-dot"]')).not.toBeDisplayed();
+		await waitForChart(
+			fixture.losslessChartPath,
+			(saved) => decodeShiftJis(saved).includes('#TITLE:タイプ中保存'),
+			'Expected the typed title on disk without any blur'
+		);
+	});
+
+	it('prompts on a close request while a title edit is still focused', async () => {
+		await openLosslessEditor();
+		const title = await $('#title-input');
+		await title.click();
+		await title.setValue('閉じテスト');
+		await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
+
+		// No blur happened: the close request must still see the unsaved
+		// chart behind the focused field.
+		await browser.tauri.execute(({ core }) => core.invoke('trigger_quit_menu_item'));
+		await promptFor('EXT');
+		await $('[data-testid="save-prompt-cancel"]').click();
+		await expect($('[data-testid="save-prompt"]')).not.toBeDisplayed();
+		await assertAppResponsive();
+		await waitForUiDisplayed('#title-input');
+		await expect($('#title-input')).toHaveValue('閉じテスト');
+	});
+
 	it('prompts on window close and Cancel keeps the app open', async () => {
 		await openLosslessEditor();
 		await editTitle('閉じ保存');

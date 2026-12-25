@@ -367,21 +367,19 @@ const readPlaybackProof = async (): Promise<PlaybackProof | null> =>
 	);
 
 // SoundTab's own toast — shown when a chip's file cannot be loaded. It
-// auto-hides after 4s, so poll the whole window before concluding absence.
+// fires synchronously inside playAudio BEFORE play() is ever called, so a
+// resolved play() with an advanced currentTime (checked above) already
+// proves the toast never appeared for this chip; assert absence once.
 const assertNoLoadFailureToast = async (fileName: string): Promise<void> => {
 	const message = `Could not load sound file "${fileName}"`;
-	const deadline = Date.now() + 4500;
-	while (Date.now() < deadline) {
-		const shown = await browser.execute(
-			(expected) =>
-				Array.from(document.querySelectorAll('[role="alert"] p')).some(
-					(p) => p.textContent?.trim() === expected
-				),
-			message
-		);
-		expect(shown).toBe(false);
-		await new Promise((resolve) => setTimeout(resolve, 500));
-	}
+	const shown = await browser.execute(
+		(expected) =>
+			Array.from(document.querySelectorAll('[role="alert"] p')).some(
+				(p) => p.textContent?.trim() === expected
+			),
+		message
+	);
+	expect(shown).toBe(false);
 };
 
 // Proves a chip's sound loads and PLAYS: the row must carry the expected

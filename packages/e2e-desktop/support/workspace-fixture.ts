@@ -4,6 +4,47 @@ import { join } from 'node:path';
 import { encodeChartText } from '@dtx/common/encoding';
 
 export const fixtureFolderName = 'FixtureSong';
+/** Written into every folder the fixture seeds; a recursive delete refuses
+ * any folder that does not carry this independently verifiable marker, so an
+ * externally supplied workspace root with a colliding folder name is never
+ * destroyed by cleanup. */
+const fixtureMarkerFile = '.dtx-e2e-owned';
+const writeFixtureMarker = (folder: string): void => {
+	writeFileSync(join(folder, fixtureMarkerFile), 'owned by this dtx e2e run\n');
+};
+
+/** The only recursive delete the fixture and specs may use: the folder must
+ * carry the run-owned marker (or have been tracked as created by this run). */
+export const removeRunOwnedFolder = (folder: string): void => {
+	if (!existsSync(join(folder, fixtureMarkerFile))) {
+		throw new Error(`Refusing to delete unowned folder: ${folder}`);
+	}
+	rmSync(folder, { recursive: true, force: true });
+};
+
+/** Tracks the song folders a test observed the app CREATE in this run; only
+ * tracked folders are removed, so a failed test never deletes a pre-existing
+ * folder that merely collides with the name it was going to use. */
+export const createTrackedSongCleanup = (workspaceRoot: string) => {
+	const tracked = new Set<string>();
+	return {
+		track(folderPath: string): void {
+			if (!folderPath.startsWith(workspaceRoot + '/')) {
+				throw new Error(`Refusing to track a folder outside the workspace: ${folderPath}`);
+			}
+			if (!existsSync(folderPath)) {
+				throw new Error(`Refusing to track a folder that does not exist: ${folderPath}`);
+			}
+			tracked.add(folderPath);
+		},
+		removeAll(): void {
+			for (const folder of tracked) {
+				rmSync(folder, { recursive: true, force: true });
+			}
+			tracked.clear();
+		}
+	};
+};
 export const fixtureSongTitle = 'Critical Workspace Song';
 export const losslessFolderName = 'LosslessSong';
 export const losslessSongTitle = 'ロストソング';
@@ -91,7 +132,7 @@ const losslessChartLines = [
 	'#PATH_WAV: #PATH_WAV',
 	'#WAV01: kick.wav ; Kick Drum',
 	'#PAN01: -50',
-	'#002: 2',
+	'#00202: 2',
 	'#BPMAA: 150',
 	'#00008: 00AA',
 	'#00012: 0001',
@@ -134,14 +175,15 @@ const writeLosslessSong = (songFolder: string): void => {
 	for (const [relativePath, bytes] of Object.entries(buildLosslessSongFiles())) {
 		writeFileSync(join(songFolder, relativePath), bytes);
 	}
+	writeFixtureMarker(songFolder);
 };
 
 /** Rebuilds the lossless fixture song pristine: the folder is DELETED first
  * so files added by earlier tests (added.wav, kick_2.wav, renamed sounds)
  * cannot leak into later byte comparisons or directory listings, and a
- * deleted folder comes back. */
+ * deleted folder comes back. Only a run-owned folder is ever deleted. */
 export const resetLosslessSong = (fixture: WorkspaceFixture): void => {
-	rmSync(fixture.losslessSongFolder, { recursive: true, force: true });
+	removeRunOwnedFolder(fixture.losslessSongFolder);
 	writeLosslessSong(fixture.losslessSongFolder);
 };
 
@@ -195,6 +237,7 @@ export const createWorkspaceFixture = ({
 		])
 	);
 	writeFileSync(join(songFolder, 'preview.wav'), new Uint8Array([0, 1, 2, 127, 255]));
+	writeFixtureMarker(songFolder);
 
 	writeLosslessSong(losslessSongFolder);
 

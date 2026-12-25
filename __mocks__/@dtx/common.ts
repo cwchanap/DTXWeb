@@ -29,7 +29,6 @@ export class DTXFile {
 	difficulty = 'BASIC';
 	title = 'Mock Title';
 	comment = 'Mock Comment';
-	detectedEncoding?: string;
 
 	parse = vi.fn().mockResolvedValue(undefined);
 	parseNotes = vi.fn().mockReturnValue([]);

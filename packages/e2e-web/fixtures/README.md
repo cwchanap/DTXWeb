@@ -16,7 +16,7 @@ This directory contains TypeScript-generated MIDI test fixtures for the Playwrig
 - **`shift-jis.dtx`** - Shift-JIS-encoded chart with a Japanese title (ロストワード),
   comments, DTXC_* settings, images, bar length, BPM change and a labelled/panned
   sound — the import/export fixture for the editor suite
-- **`utf8-japanese.dtx`** - The same Japanese title as strict UTF-8
+- **`utf8-japanese.dtx`** - A deliberately DIFFERENT Japanese title (もうひとつの譜面) as strict UTF-8
 - **`preview-capitals.dtx`** - Chart whose sound name uses capital letters
   (`KickDrum.WAV`) for the preview page's lowercase lookup check
 

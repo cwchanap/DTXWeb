@@ -423,8 +423,15 @@ export class DTXFile {
 		// Written through the shared encoder: Shift-JIS bytes, or UTF-8 with a
 		// byte order mark when a character does not fit (the BOM string is
 		// UTF-8-encoded by the Blob).
-		const encoded = encodeChartText(fileContent) as BlobPart;
-		const blob = new Blob([encoded], { type: 'text/plain;charset=utf-8' });
+		const encoded = encodeChartText(fileContent);
+		// The charset declares what the bytes ARE: Shift-JIS bytes, or the
+		// UTF-8-with-BOM fallback (a string) — never utf-8 for both.
+		const blob = new Blob([encoded as BlobPart], {
+			type:
+				typeof encoded === 'string'
+					? 'text/plain;charset=utf-8'
+					: 'text/plain;charset=shift-jis'
+		});
 
 		const url = URL.createObjectURL(blob);
 		const a = document.createElement('a');

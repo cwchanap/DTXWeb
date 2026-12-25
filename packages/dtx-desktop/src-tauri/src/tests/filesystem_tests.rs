@@ -946,6 +946,34 @@ async fn write_file_reports_an_existing_sound_and_leaves_it_alone() {
     assert_eq!(fs::read(&file).await.expect("bytes"), original);
 }
 
+// M7: the native boundary refuses replacement for sound extensions — the
+// renderer's copy flow uses exclusive creates, and a sound write that
+// replaced an existing sample in place would defeat that.
+#[tokio::test]
+async fn write_file_refuses_to_replace_an_existing_sound_even_when_allowed() {
+    let root = tempdir().expect("tempdir");
+    let file = root.path().join("kick.wav");
+    let original = [0x52, 0x49, 0x46, 0x46, 0x01, 0x02];
+    fs::write(&file, &original).await.expect("seed");
+    let state = managed_workspace_state(root.path());
+
+    let result = write_file_with_workspace_state(
+        &state,
+        file.to_string_lossy().into_owned(),
+        b"different".to_vec(),
+        true,
+    )
+    .await;
+
+    let error = result.expect_err("replacement must refuse");
+    assert!(
+        error.to_string().to_lowercase().contains("replac"),
+        "unexpected error: {error}"
+    );
+    // The existing sound is untouched.
+    assert_eq!(fs::read(&file).await.expect("bytes"), original);
+}
+
 /// Lowers RLIMIT_FSIZE to `limit` bytes for the duration of `body`, with
 /// SIGXFSZ ignored so an over-limit write fails with EFBIG instead of
 /// killing the test process. The process-wide limit and disposition are

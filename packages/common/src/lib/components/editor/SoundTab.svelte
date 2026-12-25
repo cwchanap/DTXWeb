@@ -45,7 +45,9 @@
 
 	let soundChips: SoundChip[] = $state([]);
 	let simfile: SimFile | null = null;
-	let expandedChip = $state<number | null>(null);
+	// The expanded row, tracked by chip OBJECT: duplicate definitions of one
+	// id (#WAV01 twice) are separate chips with separate rows.
+	let expandedChip = $state<SoundChip | null>(null);
 	let activeNote: string = $state('01');
 	let keyBindings: Record<string, string> = $state({}); // noteId -> key mapping
 	let showToast = $state(false);
@@ -171,7 +173,7 @@
 				? chip.path.slice(0, chip.path.length - nameLength) + updated.fileName.toLowerCase()
 				: chip.path;
 		}
-		store.currentSoundChip.set(soundChips.map((c) => (c.id === chip.id ? updated : c)));
+		replaceChip(chip, updated);
 		editorSession.markUnsaved();
 	}
 
@@ -179,11 +181,7 @@
 		// The writer emits an empty #WAV value so the chip's number and label
 		// survive; the authored file name and its lookup path go with the
 		// removed file.
-		store.currentSoundChip.set(
-			soundChips.map((c) =>
-				c.id === chip.id ? new SoundChip(chip.label, chip.id, chip.volume, chip.pan, '') : c
-			)
-		);
+		replaceChip(chip, new SoundChip(chip.label, chip.id, chip.volume, chip.pan, ''));
 		editorSession.markUnsaved();
 	}
 
@@ -202,13 +200,21 @@
 			showToastMessage('All sound numbers from 01 to ZZ are already in use', 'warning');
 			return;
 		}
-		store.currentSoundChip.set([...soundChips, new SoundChip('', nextId, 100, 0, '')]);
-		editorSession.markUnsaved();
-		if (compact) expandedChip = nextId;
+		const chip = new SoundChip('', nextId, 100, 0, '');
+		store.currentSoundChip.set([...soundChips, chip]);
+		// An untouched placeholder stays transient (the writer drops it, and
+		// no edit has been made to mark); its first real edit marks unsaved.
+		if (compact) expandedChip = chip;
 	};
 
 	// Explicit edit handlers: the tab changed label, volume and pan in place
 	// without telling the store, so the session never heard the edit.
+	const replaceChip = (chip: SoundChip, updated: SoundChip): void => {
+		// By OBJECT identity: duplicate definitions of one id are separate
+		// chips, so replacing by id would collapse or overwrite the other.
+		store.currentSoundChip.set(soundChips.map((c) => (c === chip ? updated : c)));
+		if (expandedChip === chip) expandedChip = updated;
+	};
 	const editChip = (chip: SoundChip, edit: (updated: SoundChip) => void): void => {
 		const updated = new SoundChip(
 			chip.label,
@@ -220,14 +226,16 @@
 		);
 		updated.path = chip.path;
 		edit(updated);
-		store.currentSoundChip.set(soundChips.map((c) => (c.id === chip.id ? updated : c)));
+		replaceChip(chip, updated);
 		editorSession.markUnsaved();
 	};
 
-	// A change event that re-reports the loaded value (the browser can fire
-	// one on blur after a programmatic value update during load) is no edit;
-	// compare before marking so the session starts clean.
-	const handleLabelChange = (chip: SoundChip, event: Event): void => {
+	// Label edits commit on `input` like every other field — a save pressed
+	// while the field still has focus must write the typed label. A change
+	// event that re-reports the loaded value (the browser can fire one on
+	// blur after a programmatic value update during load) is no edit; compare
+	// before marking so the session starts clean.
+	const handleLabelInput = (chip: SoundChip, event: Event): void => {
 		const value = (event.currentTarget as HTMLInputElement).value;
 		if (chip.label === value) return;
 		editChip(chip, (updated) => (updated.label = value));
@@ -327,10 +335,10 @@
 
 	{#if compact}
 		<ul class="sound-list">
-			{#each soundChips as chip (chip.id)}
+			{#each soundChips as chip (chip)}
 				{@const id = chip.id.toString(36).toUpperCase().padStart(2, '0')}
 				{@const name = chip.file?.name || chip.fileName}
-				{@const expanded = expandedChip === chip.id}
+				{@const expanded = expandedChip === chip}
 				<li>
 					<div class="sound-row">
 						<button
@@ -355,7 +363,7 @@
 							class="sound-settings"
 							aria-expanded={expanded}
 							aria-label={`Sound ${id} settings`}
-							onclick={() => (expandedChip = expanded ? null : chip.id)}
+							onclick={() => (expandedChip = expanded ? null : chip)}
 						>
 							<ChevronDown size={16} class={expanded ? 'rotate-180' : ''} />
 						</button>
@@ -367,7 +375,7 @@
 									class="music-input"
 									type="text"
 									value={chip.label}
-									onchange={(event) => handleLabelChange(chip, event)}
+									oninput={(event) => handleLabelInput(chip, event)}
 								/>
 							</label>
 							<label>
@@ -453,7 +461,7 @@
 					</tr>
 				</thead>
 				<tbody>
-					{#each soundChips as chip (chip.id)}
+					{#each soundChips as chip (chip)}
 						{@const chipId = chip.id.toString(36).toUpperCase().padStart(2, '0')}
 						<tr
 							class="{classes.tableRow} {activeNote === chipId
@@ -477,7 +485,7 @@
 								<input
 									type="text"
 									value={chip.label}
-									onchange={(e) => handleLabelChange(chip, e)}
+									oninput={(e) => handleLabelInput(chip, e)}
 									class="w-full text-center {classes.input}"
 								/>
 							</td>

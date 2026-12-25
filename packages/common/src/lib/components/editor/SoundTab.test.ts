@@ -251,7 +251,44 @@ describe('SoundTab component', () => {
 		expect(mockStore.currentSoundChip.set).toHaveBeenCalledWith(
 			expect.arrayContaining([expect.objectContaining({ id: 1 })])
 		);
-		expect(editorSession.markUnsaved).toHaveBeenCalled();
+	});
+
+	// C5: a genuinely untouched placeholder stays transient — it must not be
+	// marked as an unsaved change until the user fills it in.
+	it('adding a placeholder slot does not mark the session until the slot is edited', async () => {
+		setWritableSoundChips([]);
+		render(SoundTab);
+		vi.mocked(editorSession.markUnsaved).mockClear();
+		await fireEvent.click(screen.getByText('New Sound'));
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+
+		// The slot's first real edit marks: typing a label into the new row.
+		const labelInput = document
+			.querySelectorAll('tbody tr')[0]
+			?.querySelector('input[type="text"]');
+		await fireEvent.input(labelInput!, { target: { value: 'Kick' } });
+		expect(editorSession.markUnsaved).toHaveBeenCalledTimes(1);
+	});
+
+	// C6: two #WAV01 definitions are two chips; editing one must not collapse
+	// or overwrite the other.
+	it('edits one of two duplicate-id chips without collapsing the other', async () => {
+		const first = new MockSoundChip('kick', 1, 100, 0, 'a.wav');
+		const second = new MockSoundChip('crash', 1, 100, 0, 'b.wav');
+		setWritableSoundChips([first, second]);
+		render(SoundTab);
+		const rows = document.querySelectorAll('tbody tr');
+		expect(rows).toHaveLength(2);
+		const labelInputs = Array.from(rows).map((row) => row.querySelector('input[type="text"]')!);
+
+		await fireEvent.input(labelInputs[0], { target: { value: 'First' } });
+
+		const stored = mockStore.currentSoundChip.set.mock.calls.at(-1)?.[0];
+		expect(stored).toHaveLength(2);
+		expect(stored[0].label).toBe('First');
+		expect(stored[0].fileName).toBe('a.wav');
+		expect(stored[1].label).toBe('crash');
+		expect(stored[1].fileName).toBe('b.wav');
 	});
 
 	it('a chart that already uses ZZ takes the first free number below it', async () => {
@@ -803,7 +840,7 @@ describe('SoundTab key binding', () => {
 		const labelInput = document.querySelector(
 			'input[type="text"]:not([placeholder])'
 		) as HTMLInputElement;
-		await fireEvent.change(labelInput, { target: { value: 'snare' } });
+		await fireEvent.input(labelInput, { target: { value: 'snare' } });
 		// The store receives the edited chip; the session hears the edit.
 		const updated = mockStore.currentSoundChip.set.mock.calls
 			.at(-1)?.[0]

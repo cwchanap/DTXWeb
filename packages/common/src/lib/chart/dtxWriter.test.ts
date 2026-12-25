@@ -379,6 +379,125 @@ describe('lossless writer (patching)', () => {
 		expect(dtx.toDtxText(undefined, { sounds })).toBe(source);
 	});
 
+	// C4: the writer compares the model value with the value the READER
+	// loaded (same parser + default semantics), so an unedited chart's odd
+	// numeric spellings stay byte-identical instead of being normalized.
+	it('keeps a zero BPM line of an unedited chart byte-for-byte', async () => {
+		const source = L('#TITLE: t') + L('#BPM: 0') + L('#WAV01: a.wav');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		// The editor pipeline fills the model default (applyLevel: bpm ||= 120).
+		dtx.bpm ||= 120;
+
+		expect(dtx.toDtxText(groupByLane(dtx), { sounds: dtx.parseSoundChips() })).toBe(source);
+	});
+
+	it('keeps an empty BPM line of an unedited chart byte-for-byte', async () => {
+		const source = L('#TITLE: t') + L('#BPM:') + L('#WAV01: a.wav');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		dtx.bpm ||= 120;
+
+		expect(dtx.toDtxText(groupByLane(dtx), { sounds: dtx.parseSoundChips() })).toBe(source);
+	});
+
+	it('keeps an empty DLEVEL line of an unedited chart byte-for-byte', async () => {
+		const source = L('#TITLE: t') + L('#DLEVEL:') + L('#WAV01: a.wav');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+
+		expect(dtx.toDtxText(groupByLane(dtx), { sounds: dtx.parseSoundChips() })).toBe(source);
+	});
+
+	it('keeps a decimal DLEVEL line of an unedited chart byte-for-byte', async () => {
+		const source = L('#TITLE: t') + L('#DLEVEL: 7.50') + L('#WAV01: a.wav');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+
+		expect(dtx.toDtxText(groupByLane(dtx), { sounds: dtx.parseSoundChips() })).toBe(source);
+	});
+
+	it('keeps an empty VOLUME line of an unedited chart byte-for-byte', async () => {
+		const source = L('#TITLE: t') + L('#WAV01: a.wav') + L('#VOLUME01:');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+
+		expect(dtx.toDtxText(groupByLane(dtx), { sounds: dtx.parseSoundChips() })).toBe(source);
+	});
+
+	it('keeps repeated and mixed volume/pan lines of an unedited chart byte-for-byte', async () => {
+		const source =
+			L('#TITLE: t') +
+			L('#WAV01: a.wav') +
+			L('#VOLUME01: 80') +
+			L('#VOLUME01: 90') +
+			L('#WAVVOL01: 70') +
+			L('#PAN01: -10') +
+			L('#WAVPAN01: 20');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+
+		expect(dtx.toDtxText(groupByLane(dtx), { sounds: dtx.parseSoundChips() })).toBe(source);
+	});
+
+	it('rewrites only the line carrying the loaded value when a mixed volume pair is edited', async () => {
+		const source =
+			L('#TITLE: t') + L('#WAV01: a.wav') + L('#VOLUME01: 80') + L('#WAVVOL01: 90');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		// The reader loads 80 (first parseable #VOLUME); the edit targets the id.
+		sounds[0].volume = 95;
+
+		expect(dtx.toDtxText(undefined, { sounds })).toBe(
+			L('#TITLE: t') + L('#WAV01: a.wav') + L('#VOLUME01: 95') + L('#WAVVOL01: 90')
+		);
+	});
+
+	// C5: a slot the user deliberately created or edited survives a save even
+	// with an empty file name — the empty #WAV value keeps number and label.
+	it('persists a deliberately created slot with an empty file name and its label', async () => {
+		const source = L('#TITLE: t');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		sounds.push(new SoundChip('Kick', 1, 100, 0, ''));
+
+		const output = dtx.toDtxText(groupByLane(dtx), { sounds });
+		expect(output).toContain('#WAV01: ; Kick');
+
+		// Reopening keeps the slot: number and label survive.
+		const reopened = new DTXFile(output);
+		await reopened.parse();
+		const chips = reopened.parseSoundChips();
+		expect(chips).toHaveLength(1);
+		expect(chips[0].label).toBe('Kick');
+		expect(chips[0].fileName).toBe('');
+	});
+
+	it('writes volume and pan of an empty-name slot into their own lines', async () => {
+		const source = L('#TITLE: t');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		sounds.push(new SoundChip('', 1, 90, -20, ''));
+
+		const output = dtx.toDtxText(groupByLane(dtx), { sounds });
+		expect(output).toContain('#WAV01:');
+		expect(output).toContain('#VOLUME01: 90');
+		expect(output).toContain('#PAN01: -20');
+	});
+
+	it('drops a genuinely untouched placeholder slot', async () => {
+		const source = L('#TITLE: t');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		sounds.push(new SoundChip('', 1, 100, 0, ''));
+
+		expect(dtx.toDtxText(groupByLane(dtx), { sounds })).toBe(source);
+	});
+
 	it('rewrites a sound line when its label is edited', async () => {
 		const output = await richWithEdits((dtx, sounds) => {
 			sounds[0].label = 'Kicked';

@@ -91,6 +91,9 @@ const withComments = (line: string, comments: string[]): string => {
 
 const byPosition = (a: NoteShape, b: NoteShape): number => a.position - b.position;
 
+/** The reader's base-BPM semantics: a positive finite decimal, else 0. */
+const positiveFinite = (value: number): number => (Number.isFinite(value) && value > 0 ? value : 0);
+
 const sameNotes = (a: NoteShape[], b: NoteShape[]): boolean => {
 	if (a.length !== b.length) return false;
 	const left = [...a].sort(byPosition);
@@ -102,9 +105,10 @@ const sameNotes = (a: NoteShape[], b: NoteShape[]): boolean => {
 };
 
 export interface PatchDtxOptions {
-	/** Current notes per lane, as the editor store holds them. A lane key
-	 * present here is authoritative: bars without an entry lost their notes.
-	 * Lanes missing from the map are left untouched. */
+	/** Current notes per lane, as the editor store holds them. When supplied,
+	 * the map is authoritative for the lanes the editor shows: a bar+lane with
+	 * no entry lost its notes and its lines must go. Omit it to leave every
+	 * note line untouched. */
 	notes?: Record<string, LaneMeasureNote[]>;
 	/** Current sounds (the editor store's chips, not the parsed ones). */
 	sounds: SoundChip[];
@@ -143,26 +147,41 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 	};
 
 	// --- Headers: rewritten only when the value differs; defaults never add. ---
+	// The comparison uses the value the READER loads from the source (same
+	// parser + default semantics), not the raw line: the editor fills model
+	// defaults (BPM 120, level 0), so `#BPM: 0`, an empty `#BPM:` or an empty
+	// `#DLEVEL:` of an unedited chart stay byte-identical instead of being
+	// normalized to the default.
 	let lastHeaderLine = -1;
 	const headerInserts: string[] = [];
 	for (const [command, key, fallback] of HEADER_VALUES) {
-		// The editor fills defaults into the model (BPM 120, level 0); they do
-		// not count as edits.
-		const desired =
-			command === 'BPM' || command === 'DLEVEL'
-				? `${Number(dtx[key]) || Number(fallback)}`
-				: `${dtx[key] ?? ''}`;
 		const idx = directives.findIndex(
 			(directive) => directive.command.toUpperCase() === command
 		);
+		if (command === 'BPM' || command === 'DLEVEL') {
+			const desired = `${Number(dtx[key]) || Number(fallback)}`;
+			if (idx !== -1) {
+				lastHeaderLine = Math.max(lastHeaderLine, idx);
+				const raw = directives[idx].value;
+				const loaded =
+					command === 'BPM'
+						? positiveFinite(parseFloat(raw)) || Number(fallback)
+						: parseInt(raw, 10) || 0;
+				if (loaded !== Number(desired)) {
+					edits.set(idx, rewriteValue(lines[idx].text, desired));
+				}
+				continue;
+			}
+			if (desired === '' || desired === fallback) continue;
+			headerInserts.push(`#${command}: ${desired}`);
+			continue;
+		}
+		const desired = `${dtx[key] ?? ''}`;
 		if (idx !== -1) {
 			lastHeaderLine = Math.max(lastHeaderLine, idx);
-			const current = directives[idx].value;
-			const differs =
-				command === 'DLEVEL' || command === 'BPM'
-					? parseFloat(current) !== parseFloat(desired)
-					: current !== desired;
-			if (differs) edits.set(idx, rewriteValue(lines[idx].text, desired));
+			if (directives[idx].value !== desired) {
+				edits.set(idx, rewriteValue(lines[idx].text, desired));
+			}
 			continue;
 		}
 		if (desired === '' || desired === fallback) continue;
@@ -183,8 +202,14 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		if (chips) chips.push(chip);
 		else chipsById.set(chip.id, [chip]);
 	}
-	const hasVolumeLine = new Set<number>();
-	const hasPanLine = new Set<number>();
+	// Volume/pan are one value per id; the reader loads it from the first
+	// parseable line of the modern spelling, else the first of the legacy
+	// spelling, else the default. Only the line CARRYING that loaded value is
+	// rewritten, and only when the model actually differs from it — repeated
+	// or legacy lines of an unedited chart stay byte-identical instead of
+	// being normalized to the first chip's value.
+	const volumeLinesById = new Map<number, number[]>();
+	const panLinesById = new Map<number, number[]>();
 	const wavLineIndexes = new Map<number, number[]>();
 	let lastSoundLine = -1;
 	lines.forEach((line, idx) => {
@@ -192,8 +217,6 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		if (!match) return;
 		lastSoundLine = Math.max(lastSoundLine, idx);
 		const id = parseInt(match[2], 36);
-		const chips = chipsById.get(id);
-		if (!chips) return;
 		const kind = match[1];
 		if (kind === 'WAV') {
 			const idxs = wavLineIndexes.get(id);
@@ -201,16 +224,63 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 			else wavLineIndexes.set(id, [idx]);
 			return;
 		}
-		// Volume and pan are one value per id; the store keeps every chip of
-		// an id in sync, so the last chip speaks for all of them.
-		const chip = chips[chips.length - 1];
+		if (!chipsById.has(id)) return;
 		const isVolume = kind === 'VOLUME' || kind === 'WAVVOL';
-		(isVolume ? hasVolumeLine : hasPanLine).add(id);
-		const desired = isVolume ? chip.volume : chip.pan;
-		if (parseInt(directives[idx].value, 10) !== desired) {
-			edits.set(idx, rewriteValue(line.text, `${desired}`));
-		}
+		const map = isVolume ? volumeLinesById : panLinesById;
+		const idxs = map.get(id);
+		if (idxs) idxs.push(idx);
+		else map.set(id, [idx]);
 	});
+
+	/** The reader's loaded value for one id+kind and the line that carries it:
+		first parseable modern-spelling line, else first parseable legacy line,
+		else the default with no parseable carrier. */
+	const loadedSoundValue = (
+		idxs: number[],
+		modern: (command: string) => boolean,
+		fallback: number
+	): { value: number; carrier: number | null } => {
+		const parseable = (idx: number): number | null => {
+			const parsed = parseInt(directives[idx].value, 10);
+			return Number.isNaN(parsed) ? null : parsed;
+		};
+		const modernLines = idxs.filter((idx) => modern(directives[idx].command.toUpperCase()));
+		for (const idx of modernLines) {
+			const parsed = parseable(idx);
+			if (parsed !== null) return { value: parsed, carrier: idx };
+		}
+		for (const idx of idxs) {
+			if (modernLines.includes(idx)) continue;
+			const parsed = parseable(idx);
+			if (parsed !== null) return { value: parsed, carrier: idx };
+		}
+		// No parseable line: the reader used the default; the rewrite target is
+		// the first modern line when one exists, else the first legacy line.
+		return { value: fallback, carrier: modernLines[0] ?? idxs[0] ?? null };
+	};
+	const patchSoundValue = (
+		idxs: number[],
+		modern: (command: string) => boolean,
+		model: number,
+		fallback: number
+	): void => {
+		if (idxs.length === 0) return;
+		const { value, carrier } = loadedSoundValue(idxs, modern, fallback);
+		if (value === model || carrier === null) return;
+		edits.set(carrier, rewriteValue(lines[carrier].text, `${model}`));
+	};
+	for (const [id, chips] of chipsById) {
+		// The store keeps every chip of an id in sync, so the last chip speaks
+		// for all of them.
+		const chip = chips[chips.length - 1];
+		patchSoundValue(
+			volumeLinesById.get(id) ?? [],
+			(command) => command === 'VOLUME',
+			chip.volume,
+			100
+		);
+		patchSoundValue(panLinesById.get(id) ?? [], (command) => command === 'PAN', chip.pan, 0);
+	}
 
 	// Each #WAV line pairs with the chips of its id in order, so duplicate
 	// source definitions survive untouched unless their own chip was edited.
@@ -231,17 +301,23 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		});
 	}
 
-	// New lines go next to lines of the same kind. Defaults (100 / 0) and
-	// nameless chips without a source line add nothing.
+	// New lines go next to lines of the same kind. Defaults (100 / 0) add
+	// nothing. A new slot the user deliberately created or edited persists
+	// even with an empty file name — the empty #WAV value keeps its number
+	// and label — while a genuinely untouched placeholder stays transient.
 	const chipLine = (chip: SoundChip, command: string, value: string | number): string =>
 		`#${command}${chip.id.toString(36).toUpperCase().padStart(2, '0')}: ${value}`;
 	for (const [id, chips] of [...chipsById].sort((a, b) => a[0] - b[0])) {
 		const chip = chips[chips.length - 1];
 		const wavIdx = wavLineIndexes.get(id)?.[0];
 		if (wavIdx === undefined) {
-			if (chip.fileName === '') continue;
+			const placeholder =
+				chip.fileName === '' && chip.label === '' && chip.volume === 100 && chip.pan === 0;
+			if (placeholder) continue;
+			const soundId = chip.id.toString(36).toUpperCase().padStart(2, '0');
 			const added = [
-				chipLine(chip, 'WAV', chip.fileName) + (chip.label ? ` ; ${chip.label}` : '')
+				`#WAV${soundId}: ${chip.fileName}`.trimEnd() +
+					(chip.label ? ` ; ${chip.label}` : '')
 			];
 			if (chip.volume !== 100) added.push(chipLine(chip, 'VOLUME', chip.volume));
 			if (chip.pan !== 0) added.push(chipLine(chip, 'PAN', chip.pan));
@@ -251,10 +327,10 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 			continue;
 		}
 		const added: string[] = [];
-		if (chip.volume !== 100 && !hasVolumeLine.has(id)) {
+		if (chip.volume !== 100 && !(volumeLinesById.get(id)?.length ?? 0)) {
 			added.push(chipLine(chip, 'VOLUME', chip.volume));
 		}
-		if (chip.pan !== 0 && !hasPanLine.has(id)) {
+		if (chip.pan !== 0 && !(panLinesById.get(id)?.length ?? 0)) {
 			added.push(chipLine(chip, 'PAN', chip.pan));
 		}
 		appendInserts(wavIdx, added);

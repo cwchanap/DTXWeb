@@ -40,13 +40,15 @@ export interface ChartSaveTarget {
 	 * never replaces a different file — a taken name is avoided with a free
 	 * name such as `kick_2.wav`.
 	 *
-	 * Returns only the renames: chip id -> the fileName the copy was written
-	 * under, for every sound that had to be renamed. `fileName` is the open
+	 * Returns only the renames, keyed by the CHIP OBJECT (occurrence identity):
+	 * chip -> the fileName the copy was written under, for every sound that
+	 * had to be renamed. Duplicate definitions of one id are separate chips,
+	 * so an id-keyed map could not carry both renames. `fileName` is the open
 	 * level's ChartLevel.fileName: the sounds land in that folder or its
 	 * contained `#PATH_WAV`, so a target must treat it as the write's
 	 * destination when guarding the save.
 	 */
-	copyAddedSounds(chips: SoundChip[], fileName: string): Promise<Map<number, string>>;
+	copyAddedSounds(chips: SoundChip[], fileName: string): Promise<Map<SoundChip, string>>;
 	/** Replaces the open chart's file with `text`, written atomically.
 	 * `fileName` is the open level's ChartLevel.fileName. */
 	writeChart(fileName: string, text: string): Promise<void>;
@@ -851,6 +853,31 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 			'This chart has unreadable bytes and cannot be saved without losing data. Nothing was written.'
 		);
 	}
+	// Values ride DTX lines, where a `;` starts a comment: a title, comment
+	// or sound file name containing one would come back truncated (and grow
+	// or misreference on every later save). Refuse before anything is copied
+	// or written. Source-loaded values cannot contain `;` (the reader splits
+	// it off), so only an authored edit can trip this.
+	for (const [field, value] of [
+		['title', liveDtx.title],
+		['artist', liveDtx.artist],
+		['comment', liveDtx.comment],
+		['preview path', liveDtx.preview],
+		['sound preview path', liveDtx.soundPreview]
+	] as [string, string][]) {
+		if (value.includes(';')) {
+			throw new Error(
+				`The chart's ${field} contains ";" which the DTX format cannot store. Nothing was written.`
+			);
+		}
+	}
+	for (const chip of get(store.currentSoundChip)) {
+		if (chip.fileName.includes(';')) {
+			throw new Error(
+				`The sound file name "${chip.fileName}" contains ";" which the DTX format cannot store. Nothing was written.`
+			);
+		}
+	}
 	// The save works on a copy of the fields, notes and sounds taken when it
 	// starts; edits made meanwhile stay live and stay unsaved.
 	const editCountAtStart = editCount;
@@ -858,16 +885,18 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 	const notes = copyNotes(get(store.editorNotes));
 	const sounds = get(store.currentSoundChip).map(copyChip);
 	const renames: { savedChip: SoundChip; fileName: string }[] = [];
-	for (const [id, fileName] of await target.copyAddedSounds(
+	for (const [chip, fileName] of await target.copyAddedSounds(
 		sounds.filter((chip) => chip.file),
 		level.fileName
 	)) {
-		const chip = sounds.find((candidate) => candidate.id === id);
-		if (!chip || chip.fileName === fileName) continue;
-		const oldName = chip.fileName;
-		chip.fileName = fileName;
-		rebaseChipPath(chip, oldName);
-		renames.push({ savedChip: chip, fileName });
+		// The rename is keyed by occurrence identity: find the snapshot chip
+		// this target copied, not the first chip of its id.
+		const savedChip = sounds.find((candidate) => candidate === chip);
+		if (!savedChip || savedChip.fileName === fileName) continue;
+		const oldName = savedChip.fileName;
+		savedChip.fileName = fileName;
+		rebaseChipPath(savedChip, oldName);
+		renames.push({ savedChip, fileName });
 	}
 	const text = snapshot.toDtxText(notes, { sounds });
 	await target.writeChart(level.fileName, text);
@@ -888,18 +917,23 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 		liveDtx.lines = [...saved.lines];
 		let liveRenamed = false;
 		for (const { savedChip, fileName } of renames) {
-			const liveChip = get(store.currentSoundChip).find(
-				(candidate) => candidate.id === savedChip.id
-			);
-			// A rename is applied to the live store only if that sound still
-			// carries the file this save copied.
-			if (!liveChip || liveChip.file !== savedChip.file || liveChip.fileName === fileName) {
-				continue;
+			// A rename is applied to every live chip this save copied — the id
+			// AND the same file: duplicate definitions of one id with different
+			// files rename separately, identical twins rename together, and a
+			// chip whose file this save never saw is left alone.
+			for (const liveChip of get(store.currentSoundChip)) {
+				if (
+					liveChip.id !== savedChip.id ||
+					liveChip.file !== savedChip.file ||
+					liveChip.fileName === fileName
+				) {
+					continue;
+				}
+				const oldName = liveChip.fileName;
+				liveChip.fileName = fileName;
+				rebaseChipPath(liveChip, oldName);
+				liveRenamed = true;
 			}
-			const oldName = liveChip.fileName;
-			liveChip.fileName = fileName;
-			rebaseChipPath(liveChip, oldName);
-			liveRenamed = true;
 		}
 		if (liveRenamed) store.currentSoundChip.set([...get(store.currentSoundChip)]);
 		// An edit made during the save bumped the count past editCountAtStart

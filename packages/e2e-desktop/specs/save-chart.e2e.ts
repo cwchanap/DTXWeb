@@ -7,8 +7,10 @@ import { assertAppResponsive, openWorkspace, waitForUiDisplayed } from '../suppo
 import { openLosslessEditor } from '../support/lossless-editor';
 import { pathExists, readFile } from '../support/native';
 import {
+	createTrackedSongCleanup,
 	getPreseededWorkspaceFixture,
 	makeWavBytes,
+	removeRunOwnedFolder,
 	resetLosslessSong,
 	type WorkspaceFixture
 } from '../support/workspace-fixture';
@@ -760,6 +762,7 @@ describe('Desktop lossless chart save', () => {
 		this.timeout(300_000);
 		const songName = 'ニューソングE2E';
 		const songFolder = join(fixture.workspaceRoot, songName);
+		const cleanup = createTrackedSongCleanup(fixture.workspaceRoot);
 		try {
 			await openWorkspace();
 			await $('button[aria-label="Create new song"]').click();
@@ -769,6 +772,8 @@ describe('Desktop lossless chart save', () => {
 			await createSong.waitForEnabled();
 			await createSong.click();
 			await waitForUiDisplayed('h2', { text: 'Library' });
+			// I10: only a folder THIS run created is ever deleted.
+			cleanup.track(songFolder);
 
 			// The library shows the created song's OWN card. The native
 			// workspace rescan after a New Song can take over 30s on a
@@ -856,7 +861,7 @@ describe('Desktop lossless chart save', () => {
 		} finally {
 			// This spec must not leave test-created songs in the shared
 			// workspace (native-filesystem asserts the fixture tree).
-			rmSync(songFolder, { recursive: true, force: true });
+			cleanup.removeAll();
 		}
 	});
 
@@ -1046,7 +1051,7 @@ describe('Desktop lossless chart save', () => {
 			await openLosslessEditor();
 			await editTitle('フォルダ消失');
 
-			rmSync(fixture.losslessSongFolder, { recursive: true, force: true });
+			removeRunOwnedFolder(fixture.losslessSongFolder);
 			await $('[data-testid="save-button"]').click();
 			await waitForToast('Could not save the chart: Song folder is missing');
 			expect(await pathExists(fixture.losslessSongFolder)).toEqual({

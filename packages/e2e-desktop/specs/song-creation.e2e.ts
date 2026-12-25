@@ -1,20 +1,25 @@
 import { join } from 'node:path';
 import { mkdir } from 'node:fs/promises';
-import { rmSync } from 'node:fs';
 
 import { expect, $ } from '@wdio/globals';
 
 import { openWorkspace, waitForUiDisplayed } from '../support/app';
 import { pathExists, readFile } from '../support/native';
-import { getPreseededWorkspaceFixture, type WorkspaceFixture } from '../support/workspace-fixture';
+import {
+	createTrackedSongCleanup,
+	getPreseededWorkspaceFixture,
+	type WorkspaceFixture
+} from '../support/workspace-fixture';
 
 const createdSongName = 'E2E Created Song';
 
 describe('Desktop song creation', () => {
 	let fixture: WorkspaceFixture;
+	let cleanup: ReturnType<typeof createTrackedSongCleanup>;
 
 	before(() => {
 		fixture = getPreseededWorkspaceFixture();
+		cleanup = createTrackedSongCleanup(fixture.workspaceRoot);
 	});
 
 	beforeEach(async () => {
@@ -38,6 +43,8 @@ describe('Desktop song creation', () => {
 				exists: true,
 				error: null
 			});
+			// I10: track only after the app reported creating the folder.
+			cleanup.track(join(fixture.workspaceRoot, createdSongName));
 
 			const setDef = await readFile(join(fixture.workspaceRoot, createdSongName, 'SET.def'));
 			expect(setDef.kind).toBe('text');
@@ -55,11 +62,9 @@ describe('Desktop song creation', () => {
 			expect(basDtxText).toContain('#DLEVEL: 10');
 		} finally {
 			// This spec must not leave test-created songs in the shared
-			// workspace (native-filesystem asserts the fixture entries).
-			rmSync(join(fixture.workspaceRoot, createdSongName), {
-				recursive: true,
-				force: true
-			});
+			// workspace (native-filesystem asserts the fixture entries). Only
+			// folders this run created are removed (I10).
+			cleanup.removeAll();
 		}
 	});
 
@@ -68,6 +73,8 @@ describe('Desktop song creation', () => {
 		// this case passes whether run in isolation or after the creation test.
 		const createdFolder = join(fixture.workspaceRoot, createdSongName);
 		await mkdir(createdFolder, { recursive: true });
+		// I10: this run created the folder; only it may be removed.
+		cleanup.track(createdFolder);
 		try {
 			await $('button[aria-label="Create new song"]').click();
 			await $('#songName').setValue(createdSongName);
@@ -80,7 +87,7 @@ describe('Desktop song creation', () => {
 		} finally {
 			// This spec must not leave test-created folders in the shared
 			// workspace (native-filesystem asserts the fixture tree).
-			rmSync(createdFolder, { recursive: true, force: true });
+			cleanup.removeAll();
 		}
 	});
 });

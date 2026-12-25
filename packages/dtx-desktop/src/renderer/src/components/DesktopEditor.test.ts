@@ -107,6 +107,7 @@ const mockDesktopHost = vi.hoisted(() => ({
 	readFile: vi.fn(),
 	listFiles: vi.fn(),
 	writeFile: vi.fn(),
+	pathExists: vi.fn(),
 	onWindowCloseRequested: vi.fn(),
 	destroyWindow: vi.fn()
 }));
@@ -206,6 +207,10 @@ describe('DesktopEditor', () => {
 		mockDesktopHost.listFiles.mockResolvedValue({ files: [], error: null });
 		mockDesktopHost.writeFile.mockReset();
 		mockDesktopHost.writeFile.mockResolvedValue({ kind: 'written' });
+		mockDesktopHost.pathExists.mockReset();
+		// The save guard checks the song folder first; default to present so
+		// save-path tests reach their intended assertions.
+		mockDesktopHost.pathExists.mockResolvedValue({ exists: true, error: null });
 		mockDesktopHost.onWindowCloseRequested.mockReset();
 		mockDesktopHost.onWindowCloseRequested.mockResolvedValue(() => {});
 		mockDesktopHost.destroyWindow.mockReset();
@@ -1822,6 +1827,31 @@ describe('DesktopEditor', () => {
 			expect(screen.getByTestId('save-prompt')).toBeInTheDocument();
 			expect(get(editorSession.state).hasUnsavedChanges).toBe(true);
 			// The route is unchanged too.
+			expect(window.location.hash).toBe('#editor/ext');
+			unsubscribe();
+		});
+
+		it('refuses the save with one notification when the song folder is missing on disk', async () => {
+			await mountUnsavedChart();
+			window.location.hash = '#editor/ext';
+			await triggers.back();
+			mockDesktopHost.pathExists.mockResolvedValue({ exists: false, error: 'not-found' });
+			const errors: string[] = [];
+			const unsubscribe = toastStore.subscribe((toasts) => {
+				errors.length = 0;
+				errors.push(
+					...toasts.filter((toast) => toast.kind === 'error').map((t) => t.message)
+				);
+			});
+
+			await fireEvent.click(await screen.findByTestId('save-prompt-save'));
+
+			await waitFor(() => expect(errors).toHaveLength(1));
+			expect(errors[0]).toContain('Song folder is missing');
+			expect(mockDesktopHost.writeFile).not.toHaveBeenCalled();
+			// The guard keeps the prompt open and the route unchanged.
+			await waitFor(() => expect(screen.getByTestId('save-prompt-save')).toBeEnabled());
+			expect(screen.getByTestId('save-prompt')).toBeInTheDocument();
 			expect(window.location.hash).toBe('#editor/ext');
 			unsubscribe();
 		});

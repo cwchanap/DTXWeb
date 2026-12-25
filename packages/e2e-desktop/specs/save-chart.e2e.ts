@@ -317,16 +317,30 @@ const blobUrlCount = async (): Promise<number> =>
 // the play click, wrap the media prototype's play() (Audio inherits it from
 // HTMLMediaElement; a build that defines it on Audio's own prototype is
 // wrapped there instead — never both, or one call would count twice) so
-// every returned promise's outcome is recorded on window, and sample the
-// element's currentTime until it ends: a resolved play() plus an advanced
-// currentTime is real playback.
-type PlaybackProof = { resolved: number; rejected: number; maxCurrentTime: number };
+// EVERY call is recorded as its own entry: the element's src, the returned
+// promise's outcome, and a currentTime sample taken after a short delay.
+// The spec snapshots the entries BEFORE a click and judges only the entries
+// THAT click added, so a resolved play from a different element can never
+// stand in for the clicked sound.
+type PlaybackEntry = {
+	src: string;
+	outcome: 'pending' | 'resolved' | 'rejected';
+	currentTime: number;
+};
+
+type PlaybackHookWindow = typeof window & {
+	__e2ePlayback?: PlaybackEntry[] | null;
+	__e2ePlaybackOriginal?: (() => Promise<void>) | null;
+	__e2ePlaybackTarget?: { play?: () => Promise<void> } | null;
+};
 
 const armPlaybackRecorder = async (): Promise<void> => {
 	await browser.execute(() => {
-		const win = window as typeof window & { __e2ePlayback?: PlaybackProof };
-		win.__e2ePlayback = { resolved: 0, rejected: 0, maxCurrentTime: 0 };
-		const state = win.__e2ePlayback as PlaybackProof;
+		const win = window as PlaybackHookWindow;
+		win.__e2ePlayback = [];
+		// Already wrapped (a previous assert failed mid-way): one layer max,
+		// so a play call is never recorded twice through nested wrappers.
+		if (win.__e2ePlaybackOriginal !== undefined) return;
 		const mediaProto = HTMLMediaElement.prototype as unknown as {
 			play?: () => Promise<void>;
 		};
@@ -340,31 +354,49 @@ const armPlaybackRecorder = async (): Promise<void> => {
 				: mediaProto;
 		const original = target.play;
 		if (!original) throw new Error('no play method found on the media prototype');
+		win.__e2ePlaybackOriginal = original;
+		win.__e2ePlaybackTarget = target;
 		target.play = function (this: HTMLMediaElement) {
+			const hooked = window as PlaybackHookWindow;
+			const entry: PlaybackEntry = { src: this.src, outcome: 'pending', currentTime: 0 };
+			hooked.__e2ePlayback?.push(entry);
 			const result = original.call(this);
 			result.then(
 				() => {
-					state.resolved += 1;
+					entry.outcome = 'resolved';
 				},
 				() => {
-					state.rejected += 1;
+					entry.outcome = 'rejected';
 				}
 			);
 			const started = Date.now();
 			// The arrow captures this (the element) from the wrapper.
 			const timer = setInterval(() => {
-				state.maxCurrentTime = Math.max(state.maxCurrentTime, this.currentTime);
+				entry.currentTime = Math.max(entry.currentTime, this.currentTime);
 				if (this.ended || Date.now() - started > 4000) clearInterval(timer);
-			}, 25);
+			}, 250);
 			return result;
 		};
 	});
 };
 
-const readPlaybackProof = async (): Promise<PlaybackProof | null> =>
-	await browser.execute(
-		() => (window as typeof window & { __e2ePlayback?: PlaybackProof }).__e2ePlayback ?? null
-	);
+// Explicit cleanup: the prototype wrapper never outlives the assertion it
+// armed — the restored prototype behaves exactly as before the spec ran.
+const restorePlaybackRecorder = async (): Promise<void> => {
+	await browser.execute(() => {
+		const win = window as PlaybackHookWindow;
+		const target = win.__e2ePlaybackTarget;
+		const original = win.__e2ePlaybackOriginal;
+		if (target && original) target.play = original;
+		delete win.__e2ePlaybackOriginal;
+		delete win.__e2ePlaybackTarget;
+		// Stale entries must never serve a later assertion.
+		win.__e2ePlayback = null;
+	});
+};
+
+const playbackEntries = async (): Promise<PlaybackEntry[]> =>
+	await browser.execute(() => (window as PlaybackHookWindow).__e2ePlayback ?? []);
 
 // SoundTab's own toast — shown when a chip's file cannot be loaded. It
 // fires synchronously inside playAudio BEFORE play() is ever called, so a
@@ -382,10 +414,11 @@ const assertNoLoadFailureToast = async (fileName: string): Promise<void> => {
 	expect(shown).toBe(false);
 };
 
-// Proves a chip's sound loads and PLAYS: the row must carry the expected
-// file name, be playable, produce a provider-backed blob URL, record a
-// RESOLVED play() with currentTime advanced, and never raise the
-// load-failure toast.
+// Proves the CLICKED chip's sound loads and PLAYS: the row must carry the
+// expected file name, be playable, produce a provider-backed blob URL, and
+// of the play() entries THIS click added, exactly one must RESOLVE with its
+// OWN element's currentTime advanced — aggregated evidence from any other
+// media element cannot satisfy it.
 const assertSoundLoads = async (chipIndex: number, expectedName: string): Promise<void> => {
 	await armBlobUrlCounter();
 	await armPlaybackRecorder();
@@ -393,27 +426,34 @@ const assertSoundLoads = async (chipIndex: number, expectedName: string): Promis
 	await play.waitForDisplayed();
 	await expect(play).toBeEnabled();
 	expect(await play.getText()).toContain(expectedName);
-	const before = await blobUrlCount();
-	await play.click();
-	await browser.waitUntil(
-		async () => {
-			const proof = await readPlaybackProof();
-			return (
-				(await blobUrlCount()) > before &&
-				proof !== null &&
-				proof.resolved > 0 &&
-				proof.maxCurrentTime > 0
-			);
-		},
-		{
-			timeout: 10_000,
-			interval: 200,
-			timeoutMsg: `Expected "${expectedName}" to load through the provider and actually play (a resolved play() and currentTime advanced)`
-		}
-	);
-	const proof = await readPlaybackProof();
-	expect(proof?.resolved).toBeGreaterThan(0);
-	expect(proof?.maxCurrentTime).toBeGreaterThan(0);
+	try {
+		const blobUrlsBefore = await blobUrlCount();
+		const entriesBefore = (await playbackEntries()).length;
+		await play.click();
+		await browser.waitUntil(
+			async () => {
+				const added = (await playbackEntries()).slice(entriesBefore);
+				return (
+					(await blobUrlCount()) > blobUrlsBefore &&
+					added.some((entry) => entry.outcome === 'resolved' && entry.currentTime > 0)
+				);
+			},
+			{
+				timeout: 10_000,
+				interval: 200,
+				timeoutMsg: `Expected "${expectedName}" to load through the provider and actually play (its own play() resolved and its element's currentTime advanced)`
+			}
+		);
+		const added = (await playbackEntries()).slice(entriesBefore);
+		const played = added.filter(
+			(entry) => entry.outcome === 'resolved' && entry.currentTime > 0
+		);
+		expect(played).toHaveLength(1);
+		// The resolved play ran on a provider-backed blob element.
+		expect(played[0].src).toContain('blob:');
+	} finally {
+		await restorePlaybackRecorder();
+	}
 	await assertNoLoadFailureToast(expectedName);
 };
 

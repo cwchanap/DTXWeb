@@ -2140,6 +2140,30 @@ describe('editorSession', () => {
 			expect(live.path).toBe('kick_2.wav');
 		});
 
+		it('save passes the open level fileName to copyAddedSounds', async () => {
+			// R29: the copy destination derives from the chart file's folder —
+			// the directory part of the level's fileName — so the target must
+			// receive the OPEN LEVEL's fileName, subfolder included, not just a
+			// basename.
+			const level = await openChart('subfolder/ext');
+			const addedFile = new File(['kick-bytes'], 'kick.wav');
+			const chip = new SoundChip('Kick', 1, 100, 0, 'kick.wav', addedFile);
+			chip.path = 'kick.wav';
+			store.currentSoundChip.set([chip]);
+			editorSession.markUnsaved();
+			const target = makeTarget();
+
+			await editorSession.save(target);
+
+			expect(target.copyAddedSounds).toHaveBeenCalledTimes(1);
+			const [added, fileName] = vi.mocked(target.copyAddedSounds).mock.calls[0];
+			expect(fileName).toBe(level.fileName);
+			expect(fileName).toBe('subfolder/ext.dtx');
+			expect(added).toHaveLength(1);
+			expect(added[0].file).toBe(addedFile);
+			expect(target.writeChart).toHaveBeenCalledWith(level.fileName, expect.any(String));
+		});
+
 		it('a rename is not applied when the live sound no longer has the copied file', async () => {
 			await openChart('bas');
 			const copiedFile = new File(['copied'], 'kick.wav');

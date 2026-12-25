@@ -158,8 +158,17 @@ export class DesktopFileProvider implements IFileProvider {
 		// The saved chart resolves its sound lines under its own contained
 		// `#PATH_WAV` folder, so every copy belongs there — the chip lookup
 		// path cannot tell: a chip added or re-picked in the editor has an
-		// empty one. A non-contained value means next to the chart.
-		const directory = containedPathWavDirectory(get(store.currentDtxFile)?.pathWav) ?? '';
+		// empty one. R29: the destination derives from the CHART FILE's
+		// folder (the same base the guard checks above and the app resolves
+		// lookups from), so a contained `#PATH_WAV` is joined onto it — never
+		// onto the provider root. A non-contained value means next to the
+		// chart.
+		const directory = [
+			this.directoryOf(fileName),
+			containedPathWavDirectory(get(store.currentDtxFile)?.pathWav) ?? ''
+		]
+			.filter(Boolean)
+			.join('/');
 		const renames = new Map<number, string>();
 		for (const chip of chips) {
 			if (!chip.file) continue;

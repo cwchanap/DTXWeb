@@ -643,7 +643,7 @@ describe('DesktopFileProvider', () => {
 			const rootless = new DesktopFileProvider();
 
 			await expect(rootless.saveTarget.writeChart('ext.dtx', 'x')).rejects.toThrow();
-			await expect(rootless.saveTarget.copyAddedSounds([])).rejects.toThrow();
+			await expect(rootless.saveTarget.copyAddedSounds([], 'ext.dtx')).rejects.toThrow();
 			expect(host.writeFile).not.toHaveBeenCalled();
 		});
 
@@ -688,7 +688,10 @@ describe('DesktopFileProvider', () => {
 
 		it('writes a subfolder chart when its folder exists', async () => {
 			// The positive direction of the chart-folder guard: the write's
-			// receiving folder present means both steps proceed untouched.
+			// receiving folder present means both steps proceed untouched. R29:
+			// the sound copy shares the chart file's folder as its base, so the
+			// contained #PATH_WAV is `subfolder/samples` — not a root-level
+			// `samples` folder the saved chart cannot resolve.
 			await openChart('#TITLE: Sky\n#PATH_WAV: samples');
 			host.pathExists.mockResolvedValue({ exists: true, error: null });
 			host.writeFile.mockResolvedValue({ kind: 'written' });
@@ -700,7 +703,7 @@ describe('DesktopFileProvider', () => {
 			await provider.saveTarget.writeChart('subfolder/ext.dtx', '#TITLE: Sky');
 
 			expect(host.writeFile).toHaveBeenCalledWith(
-				'/workspace/samples/kick.wav',
+				'/workspace/subfolder/samples/kick.wav',
 				[1, 2, 3],
 				false
 			);

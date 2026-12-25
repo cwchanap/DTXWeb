@@ -109,7 +109,10 @@ export const config: Options.Testrunner = {
 	framework: 'mocha',
 	mochaOpts: {
 		ui: 'bdd',
-		timeout: 60_000
+		// 90s: a full save flow (open + edit + save + reopen + play) runs
+		// past 60s late in a suite on a software-rendered host; all waits
+		// inside the tests keep their own explicit budgets.
+		timeout: 90_000
 	},
 	// Cleanup is best-effort: a browser/runtime process may still briefly hold
 	// or recreate files while shutting down. Optional temp cleanup must never

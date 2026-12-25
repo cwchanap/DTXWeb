@@ -1099,6 +1099,7 @@ dependencies = [
  "dirs",
  "encoding_rs",
  "keyring",
+ "libc",
  "png",
  "reqwest 0.12.15",
  "rusqlite",

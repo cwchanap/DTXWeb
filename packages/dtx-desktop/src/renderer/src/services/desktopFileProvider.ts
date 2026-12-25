@@ -153,7 +153,7 @@ export class DesktopFileProvider implements IFileProvider {
 	private async copyAddedSounds(
 		chips: SoundChip[],
 		fileName: string
-	): Promise<Map<number, string>> {
+	): Promise<Map<SoundChip, string>> {
 		await this.requireChartFolder(fileName);
 		// The saved chart resolves its sound lines under its own contained
 		// `#PATH_WAV` folder, so every copy belongs there — the chip lookup
@@ -169,12 +169,14 @@ export class DesktopFileProvider implements IFileProvider {
 		]
 			.filter(Boolean)
 			.join('/');
-		const renames = new Map<number, string>();
+		// Keyed by the chip object: duplicate definitions of one id are separate
+		// chips and rename separately.
+		const renames = new Map<SoundChip, string>();
 		for (const chip of chips) {
 			if (!chip.file) continue;
 			const bytes = new Uint8Array(await chip.file.arrayBuffer());
 			const finalName = await this.writeSoundCopy(directory, chip.fileName, bytes);
-			if (finalName !== chip.fileName) renames.set(chip.id, finalName);
+			if (finalName !== chip.fileName) renames.set(chip, finalName);
 		}
 		return renames;
 	}

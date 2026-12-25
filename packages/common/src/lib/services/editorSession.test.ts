@@ -1987,7 +1987,7 @@ describe('editorSession', () => {
 		};
 
 		const makeTarget = (overrides: Partial<ChartSaveTarget> = {}): ChartSaveTarget => ({
-			copyAddedSounds: vi.fn(async () => new Map<number, string>()),
+			copyAddedSounds: vi.fn(async () => new Map()),
 			writeChart: vi.fn(async () => {}),
 			...overrides
 		});
@@ -2192,7 +2192,7 @@ describe('editorSession', () => {
 					order.push('copy');
 					expect(added).toHaveLength(1);
 					expect(added[0].file).toBe(addedFile);
-					return new Map([[1, 'kick_2.wav']]);
+					return new Map([[added[0], 'kick_2.wav']]);
 				}),
 				writeChart: vi.fn(async () => {
 					order.push('write');
@@ -2206,6 +2206,64 @@ describe('editorSession', () => {
 			const live = get(store.currentSoundChip).find((c) => c.id === 1)!;
 			expect(live.fileName).toBe('kick_2.wav');
 			expect(live.path).toBe('kick_2.wav');
+		});
+
+		// C6: duplicate #WAV definitions are separate chips; each occurrence's
+		// copy rename lands on its own line, keyed by the chip object.
+		it('renames duplicate definitions of one id independently', async () => {
+			await openChart('bas', ['#WAV01: a.wav', '#WAV01: b.wav']);
+			const chips = get(store.currentSoundChip);
+			expect(chips).toHaveLength(2);
+			chips[0].file = new File(['aaa'], 'a.wav');
+			chips[1].file = new File(['bbb'], 'b.wav');
+			editorSession.markUnsaved();
+
+			const target = makeTarget({
+				copyAddedSounds: vi.fn(
+					async (added: SoundChip[]) =>
+						new Map([
+							[added[0], 'a_2.wav'],
+							[added[1], 'b_2.wav']
+						])
+				)
+			});
+
+			await editorSession.save(target);
+
+			const text = vi.mocked(target.writeChart).mock.calls[0][1];
+			expect(text).toContain('#WAV01: a_2.wav');
+			expect(text).toContain('#WAV01: b_2.wav');
+			const live = get(store.currentSoundChip);
+			expect(live[0].fileName).toBe('a_2.wav');
+			expect(live[1].fileName).toBe('b_2.wav');
+		});
+
+		// I7: a `;` starts a comment on a DTX line, so an authored value
+		// carrying one would come back truncated and drift on every save.
+		it('refuses a save whose title contains ";" and writes nothing', async () => {
+			await openChart('bas');
+			get(store.currentDtxFile)!.title = 'Steins;Gate';
+			editorSession.markUnsaved();
+
+			const target = makeTarget();
+
+			await expect(editorSession.save(target)).rejects.toThrow(/;/);
+			expect(vi.mocked(target.copyAddedSounds)).not.toHaveBeenCalled();
+			expect(vi.mocked(target.writeChart)).not.toHaveBeenCalled();
+		});
+
+		it('refuses a save whose picked sound file name contains ";"', async () => {
+			await openChart('bas', ['#WAV01: kick.wav']);
+			const chip = get(store.currentSoundChip)[0]!;
+			chip.file = new File(['x'], 'kick;alt.wav');
+			chip.fileName = 'kick;alt.wav';
+			editorSession.markUnsaved();
+
+			const target = makeTarget();
+
+			await expect(editorSession.save(target)).rejects.toThrow(/;/);
+			expect(vi.mocked(target.copyAddedSounds)).not.toHaveBeenCalled();
+			expect(vi.mocked(target.writeChart)).not.toHaveBeenCalled();
 		});
 
 		it('save passes the open level fileName to copyAddedSounds', async () => {
@@ -2244,7 +2302,7 @@ describe('editorSession', () => {
 			let releaseCopy: () => void = () => {};
 			const copyGate = new Promise<void>((resolve) => (releaseCopy = resolve));
 			const target = makeTarget({
-				copyAddedSounds: vi.fn(async () => {
+				copyAddedSounds: vi.fn(async (added: SoundChip[]) => {
 					// The user swaps the sound's file while the copy is in flight.
 					const live = get(store.currentSoundChip)[0];
 					const swapped = new SoundChip(
@@ -2259,7 +2317,9 @@ describe('editorSession', () => {
 					store.currentSoundChip.set([swapped]);
 					releaseCopy();
 					await copyGate;
-					return new Map([[1, 'kick_2.wav']]);
+					// A real target keys the rename by the chip it copied — the
+					// snapshot's original file — never by the swapped live chip.
+					return new Map([[added[0], 'kick_2.wav']]);
 				})
 			});
 
@@ -2321,7 +2381,7 @@ describe('editorSession', () => {
 					// The real edit path reports itself, like any note edit.
 					editorSession.markUnsaved();
 					await heldCopy.promise;
-					return new Map<number, string>();
+					return new Map();
 				})
 			});
 			const saving = editorSession.save(target);
@@ -2872,7 +2932,7 @@ describe('editorSession', () => {
 					// A remount arriving synchronously from inside the target
 					// must already see the running request and wait for it.
 					EventBus.emit(EventType.EDITOR_LOADED, {});
-					return new Map<number, string>();
+					return new Map();
 				}),
 				writeChart: vi.fn(async (_fileName: string, text: string) => {
 					await heldWrite.promise;
@@ -3377,7 +3437,7 @@ describe('editorSession open sequence with the editor tabs mounted', () => {
 
 		const writes: string[] = [];
 		await editorSession.save({
-			copyAddedSounds: async () => new Map<number, string>(),
+			copyAddedSounds: async () => new Map(),
 			writeChart: async (_fileName: string, text: string) => {
 				writes.push(text);
 			}
@@ -3410,7 +3470,7 @@ describe('editorSession open sequence with the editor tabs mounted', () => {
 		expect(get(store.currentSoundChip)[0]!.volume).not.toBeNaN();
 		const writes: string[] = [];
 		await editorSession.save({
-			copyAddedSounds: async () => new Map<number, string>(),
+			copyAddedSounds: async () => new Map(),
 			writeChart: async (_fileName: string, text: string) => {
 				writes.push(text);
 			}
@@ -3433,11 +3493,12 @@ describe('editorSession open sequence with the editor tabs mounted', () => {
 		const loadedLabel = get(store.currentSoundChip)[0]!.label;
 		const labelInput = host.querySelector<HTMLInputElement>('.sound-options label input')!;
 		labelInput.value = loadedLabel;
+		labelInput.dispatchEvent(new Event('input', { bubbles: true }));
 		labelInput.dispatchEvent(new Event('change', { bubbles: true }));
 		expect(state().hasUnsavedChanges).toBe(false);
 
 		labelInput.value = `${loadedLabel} Renamed`;
-		labelInput.dispatchEvent(new Event('change', { bubbles: true }));
+		labelInput.dispatchEvent(new Event('input', { bubbles: true }));
 		expect(state().hasUnsavedChanges).toBe(true);
 	});
 });

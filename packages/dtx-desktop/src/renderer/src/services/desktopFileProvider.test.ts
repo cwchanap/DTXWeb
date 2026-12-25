@@ -825,7 +825,33 @@ describe('DesktopFileProvider', () => {
 				[1, 2, 3],
 				false
 			);
-			expect(renames.get(chip.id)).toBe('kick_2.wav');
+			expect(renames.get(chip)).toBe('kick_2.wav');
+		});
+
+		// C6: renames are keyed by the chip object so duplicate definitions of
+		// one id (both chips carry id 1 here) rename separately instead of
+		// overwriting each other in an id-keyed map.
+		it('keys renames by the chip so duplicate ids rename separately', async () => {
+			await openChart('#TITLE: Sky');
+			host.writeFile.mockImplementation(async (path: string) => {
+				const name = path.slice('/workspace/'.length);
+				if (name === 'kick.wav' || name === 'snare.wav') return { kind: 'alreadyExists' };
+				return { kind: 'written' };
+			});
+			host.readFile.mockResolvedValue({
+				kind: 'binary',
+				error: null,
+				content: new Uint8Array([9, 9])
+			});
+			const first = makeChip('kick.wav', [1, 2, 3]);
+			const second = makeChip('snare.wav', [4, 5, 6], 'snare.wav');
+
+			const renames = await provider.saveTarget.copyAddedSounds([first, second], 'ext.dtx');
+
+			expect(host.writeFile).toHaveBeenCalledWith('/workspace/kick_2.wav', [1, 2, 3], false);
+			expect(host.writeFile).toHaveBeenCalledWith('/workspace/snare_2.wav', [4, 5, 6], false);
+			expect(renames.get(first)).toBe('kick_2.wav');
+			expect(renames.get(second)).toBe('snare_2.wav');
 		});
 
 		it('reuses the identical copy on a retry after a failed save', async () => {
@@ -853,14 +879,14 @@ describe('DesktopFileProvider', () => {
 			const chip = makeChip('kick.wav', [1, 2, 3]);
 
 			const firstRenames = await provider.saveTarget.copyAddedSounds([chip], 'ext.dtx');
-			expect(firstRenames.get(chip.id)).toBe('kick_2.wav');
+			expect(firstRenames.get(chip)).toBe('kick_2.wav');
 			await expect(provider.saveTarget.writeChart('ext.dtx', 'x')).rejects.toThrow(
 				'disk full'
 			);
 
 			const retryRenames = await provider.saveTarget.copyAddedSounds([chip], 'ext.dtx');
 
-			expect(retryRenames.get(chip.id)).toBe('kick_2.wav');
+			expect(retryRenames.get(chip)).toBe('kick_2.wav');
 			// The retry's kick_2.wav create was rejected as taken and the bytes
 			// there matched: the file was created exactly once, never rewritten.
 			expect(created).toEqual(new Set(['kick_2.wav']));

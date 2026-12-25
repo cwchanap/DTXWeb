@@ -1065,6 +1065,17 @@ describe('DTXFile', () => {
 			expect(text).toContain('#00002: 0.75');
 		});
 
+		it('should write sound labels on the full write for charts without a source', () => {
+			// R6 completion: the full write carries labels the same way the patch
+			// writer does — #WAVxx: name ; label.
+			const file = new DTXFile();
+			const text = file.toDtxText(undefined, {
+				sounds: [new SoundChip('Kick Drum', 1, 100, 0, 'kick.wav')]
+			});
+
+			expect(text).toContain('#WAV01: kick.wav ; Kick Drum');
+		});
+
 		it('should keep parsed channel-02 lines on a notes-free export', () => {
 			// A parsed chart exported without notes still owns its bar-length
 			// lines — dropping them would silently flatten the meter.

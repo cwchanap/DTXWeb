@@ -1081,6 +1081,15 @@ describe('Editor Page – functions via EditorNavigation props', () => {
 	});
 
 	it('onExportFile routes export warnings to the toast sink', () => {
+		// The save gate (C1) refuses exports while the chart is loading; this
+		// test exercises a loaded chart.
+		sessionStateStore.set({
+			levels: [],
+			current: null,
+			loading: false,
+			ready: true,
+			hasUnsavedChanges: false
+		});
 		const exportMock = vi.fn().mockResolvedValue(undefined);
 		render(EditorPage, { props: { data: defaultData } });
 		const navProps = getLastMockProps<Record<string, () => void>>(
@@ -1106,6 +1115,15 @@ describe('Editor Page – functions via EditorNavigation props', () => {
 	});
 
 	it('onExportFile reports a rejected export through the toast store', async () => {
+		// The save gate (C1) refuses exports while the chart is loading; this
+		// test exercises a loaded chart.
+		sessionStateStore.set({
+			levels: [],
+			current: null,
+			loading: false,
+			ready: true,
+			hasUnsavedChanges: false
+		});
 		const exportMock = vi.fn().mockRejectedValue(new Error('Cannot write measure 1 lane 11'));
 		render(EditorPage, { props: { data: defaultData } });
 		const navProps = getLastMockProps<Record<string, () => void>>(

@@ -145,13 +145,13 @@ export class DesktopFileProvider implements IFileProvider {
 		// move a later batch into the newly opened chart's folder.
 		const directory = containedPathWavDirectory(get(store.currentDtxFile)?.pathWav) ?? '';
 		return {
-			copyAddedSounds: (chips) => this.copyAddedSounds(chips, directory),
+			copyAddedSounds: (chips, fileName) => this.copyAddedSounds(chips, fileName, directory),
 			writeChart: (fileName, text) => this.writeChart(fileName, text)
 		};
 	}
 
 	private async writeChart(fileName: string, text: string): Promise<void> {
-		await this.requireSongFolder();
+		await this.requireChartFolder(fileName);
 		// Shift-JIS bytes, or UTF-8 with a BOM when the text does not fit.
 		const encoded = encodeChartText(text);
 		const bytes = typeof encoded === 'string' ? new TextEncoder().encode(encoded) : encoded;
@@ -171,9 +171,10 @@ export class DesktopFileProvider implements IFileProvider {
 
 	private async copyAddedSounds(
 		chips: SoundChip[],
+		fileName: string,
 		directory: string
 	): Promise<Map<number, string>> {
-		await this.requireSongFolder();
+		await this.requireChartFolder(fileName);
 		const renames = new Map<number, string>();
 		for (const chip of chips) {
 			if (!chip.file) continue;
@@ -208,16 +209,29 @@ export class DesktopFileProvider implements IFileProvider {
 		}
 	}
 
-	/** R20′: the renderer owns song-folder semantics. Both save target
-	 * steps refuse a missing song folder up front, so nothing is written and
-	 * the chart stays unsaved — the native write can never resurrect a
-	 * folder the user deleted. */
-	private async requireSongFolder(): Promise<void> {
+	/** R27: the guard checks the directory that will RECEIVE THE WRITE — the
+	 * chart file's parent (root joined with the directory part of the level's
+	 * fileName) — for BOTH save steps: sounds land in that folder or its
+	 * contained `#PATH_WAV`. A missing folder refuses the write before
+	 * anything is created, so a deleted song folder is never resurrected.
+	 * shortcut: a folder deleted between this check and the write can still be
+	 * recreated (same-user race); descriptor-relative opens are out of scope. */
+	private async requireChartFolder(fileName: string): Promise<void> {
 		this.requireWorkspaceRoot();
-		const result = await desktopHost.pathExists(this._workspaceRoot);
+		const directory = this.directoryOf(fileName);
+		const folder = directory ? this.joinAbsolutePath(directory) : this._workspaceRoot!;
+		const result = await desktopHost.pathExists(folder);
 		if (!result.exists) {
 			throw new Error('Song folder is missing');
 		}
+	}
+
+	/** The chart fileName's directory part. On POSIX a '\' is a filename
+	 * character, not a separator, so only '/' splits; on Windows both do. */
+	private directoryOf(fileName: string): string {
+		const segments = this.isWindowsRoot() ? fileName.split(/[\\/]/) : fileName.split('/');
+		segments.pop();
+		return segments.join(this.isWindowsRoot() ? '\\' : '/');
 	}
 
 	/**

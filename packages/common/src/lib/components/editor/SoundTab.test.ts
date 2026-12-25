@@ -813,17 +813,38 @@ describe('SoundTab key binding', () => {
 		expect(editorSession.markUnsaved).toHaveBeenCalled();
 	});
 
-	it('updates chip volume via input change', async () => {
+	it('commits a volume edit on input, before the field ever blurs', async () => {
 		const chip = new MockSoundChip('kick', 1, 80, 0, 'kick.wav');
 		setCurrentSoundChips([chip]);
 		render(SoundTab);
 		const inputs = document.querySelectorAll('input[type="number"]');
-		await fireEvent.change(inputs[0], { target: { value: '90' } });
+		await fireEvent.input(inputs[0], { target: { value: '90' } });
 		const updated = mockStore.currentSoundChip.set.mock.calls
 			.at(-1)?.[0]
 			.find((c: MockSoundChipInstance) => c.id === 1);
 		expect(updated.volume).toBe(90);
-		expect(editorSession.markUnsaved).toHaveBeenCalled();
+		expect(editorSession.markUnsaved).toHaveBeenCalledTimes(1);
+	});
+
+	it('a cleared volume never stores NaN and restores the committed value on blur', async () => {
+		const chip = new MockSoundChip('kick', 1, 80, 0, 'kick.wav');
+		setCurrentSoundChips([chip]);
+		render(SoundTab);
+		const inputs = document.querySelectorAll('input[type="number"]');
+
+		// Clearing the field fires input with '': transiently invalid, so the
+		// chip keeps its committed volume and the session hears no edit.
+		await fireEvent.input(inputs[0], { target: { value: '' } });
+		const stored = mockStore.currentSoundChip.set.mock.calls
+			.at(-1)?.[0]
+			.find((c: MockSoundChipInstance) => c.id === 1);
+		expect(stored?.volume ?? chip.volume).not.toBeNaN();
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+
+		// Leaving the field with the empty value restores the committed volume.
+		await fireEvent.change(inputs[0], { target: { value: '' } });
+		expect((inputs[0] as HTMLInputElement).value).toBe('80');
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
 	});
 
 	it('updates chip pan via input change', async () => {
@@ -831,7 +852,7 @@ describe('SoundTab key binding', () => {
 		setCurrentSoundChips([chip]);
 		render(SoundTab);
 		const inputs = document.querySelectorAll('input[type="number"]');
-		await fireEvent.change(inputs[1], { target: { value: '50' } });
+		await fireEvent.input(inputs[1], { target: { value: '50' } });
 		const updated = mockStore.currentSoundChip.set.mock.calls
 			.at(-1)?.[0]
 			.find((c: MockSoundChipInstance) => c.id === 1);
@@ -839,7 +860,7 @@ describe('SoundTab key binding', () => {
 		expect(editorSession.markUnsaved).toHaveBeenCalled();
 	});
 
-	it('clamps pan edits to -100..100 and bounds both pan inputs', async () => {
+	it('rejects out-of-range typed values by restoring the chip value on blur', async () => {
 		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav');
 		setCurrentSoundChips([chip]);
 		render(SoundTab);
@@ -847,17 +868,20 @@ describe('SoundTab key binding', () => {
 		expect(inputs[1]).toHaveAttribute('min', '-100');
 		expect(inputs[1]).toHaveAttribute('max', '100');
 
-		await fireEvent.change(inputs[1], { target: { value: '150' } });
-		let updated = mockStore.currentSoundChip.set.mock.calls
-			.at(-1)?.[0]
-			.find((c: MockSoundChipInstance) => c.id === 1);
-		expect(updated.pan).toBe(100);
+		// Typing 150 fires input transiently: the chip never holds it.
+		await fireEvent.input(inputs[1], { target: { value: '150' } });
+		expect(mockStore.currentSoundChip.set).not.toHaveBeenCalled();
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
 
-		await fireEvent.change(inputs[1], { target: { value: '-150' } });
-		updated = mockStore.currentSoundChip.set.mock.calls
+		// Leaving the field restores the chip's pan instead of substituting a
+		// clamped value.
+		await fireEvent.change(inputs[1], { target: { value: '150' } });
+		expect((inputs[1] as HTMLInputElement).value).toBe('0');
+		const stored = mockStore.currentSoundChip.set.mock.calls
 			.at(-1)?.[0]
 			.find((c: MockSoundChipInstance) => c.id === 1);
-		expect(updated.pan).toBe(-100);
+		expect(stored?.pan ?? chip.pan).toBe(0);
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
 	});
 
 	it('plays a remote chip file held in memory without a provider lookup', async () => {

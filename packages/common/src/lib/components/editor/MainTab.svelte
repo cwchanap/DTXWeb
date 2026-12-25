@@ -44,11 +44,11 @@
 	const MAX_MEASURE_INDEX = MAX_MEASURE_COUNT - 1;
 
 	// Explicit edit handlers: writing every field back to the store on each
-	// load would look like an edit, so only a committed field change reports
-	// itself to the session. The committed value comes from the change event,
-	// and the handler compares it against the loaded value before marking:
-	// the browser can fire `change` on blur after a programmatic value update
-	// during load, and an event that re-reports the loaded value is no edit.
+	// load would look like an edit, so only a real field change reports itself
+	// to the session. Edits commit on `input` — a save pressed while the field
+	// still has focus must write the typed value, not the loaded one — and the
+	// handler compares against the loaded value before marking: an event that
+	// re-reports the loaded value is no edit.
 	const applySavedField =
 		(apply: (dtx: DTXFile, value: string) => boolean) =>
 		(event: Event): void => {
@@ -59,35 +59,56 @@
 			editorSession.markUnsaved();
 		};
 
-	const handleTitleChange = applySavedField((dtx, value) => {
+	const handleTitleInput = applySavedField((dtx, value) => {
 		if (dtx.title === value) return false;
 		dtx.title = value;
 		return true;
 	});
-	const handleArtistChange = applySavedField((dtx, value) => {
+	const handleArtistInput = applySavedField((dtx, value) => {
 		if (dtx.artist === value) return false;
 		dtx.artist = value;
 		return true;
 	});
-	const handleCommentChange = applySavedField((dtx, value) => {
+	const handleCommentInput = applySavedField((dtx, value) => {
 		if (dtx.comment === value) return false;
 		dtx.comment = value;
 		return true;
 	});
-	// An empty or non-numeric commit is not a value; the store keeps the last
-	// committed one.
-	const handleBpmChange = applySavedField((dtx, value) => {
+	// Numeric domains: BPM is a positive finite decimal, level an integer
+	// 0–999. While typing, a transient invalid value is ignored — the model
+	// keeps its committed value and nothing is marked. On change (blur or
+	// Enter) an invalid value is restored to the committed one instead of
+	// storing NaN or silently substituting a default.
+	const restoreBpmField = () => {
+		bpm = dtxFile?.bpm ?? 0;
+	};
+	const handleBpmInput = applySavedField((dtx, value) => {
 		const parsed = parseFloat(value);
-		if (!Number.isFinite(parsed) || dtx.bpm === parsed) return false;
+		if (!Number.isFinite(parsed) || parsed <= 0) return false;
+		if (dtx.bpm === parsed) return false;
 		dtx.bpm = parsed;
 		return true;
 	});
-	const handleLevelChange = applySavedField((dtx, value) => {
-		const parsed = parseInt(value);
-		if (!Number.isInteger(parsed) || dtx.level === parsed) return false;
+	const handleBpmChange = (event: Event): void => {
+		const parsed = parseFloat((event.currentTarget as HTMLInputElement).value);
+		if (Number.isFinite(parsed) && parsed > 0) return;
+		restoreBpmField();
+	};
+	const restoreLevelField = () => {
+		level = dtxFile?.level ?? 0;
+	};
+	const handleLevelInput = applySavedField((dtx, value) => {
+		const parsed = parseInt(value, 10);
+		if (!Number.isInteger(parsed) || parsed < 0 || parsed > 999) return false;
+		if (dtx.level === parsed) return false;
 		dtx.level = parsed;
 		return true;
 	});
+	const handleLevelChange = (event: Event): void => {
+		const parsed = parseInt((event.currentTarget as HTMLInputElement).value, 10);
+		if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 999) return;
+		restoreLevelField();
+	};
 
 	function handleMeasureChange() {
 		// Same contract as cell height: only an in-range integer may reach the
@@ -171,7 +192,7 @@
 			class="music-input w-[85%] 2xl:w-2/3"
 			type="text"
 			bind:value={title}
-			onchange={handleTitleChange}
+			oninput={handleTitleInput}
 		/>
 	</div>
 	<div class="flex items-center space-x-2">
@@ -183,7 +204,7 @@
 			class="music-input w-[85%] 2xl:w-2/3"
 			type="text"
 			bind:value={artist}
-			onchange={handleArtistChange}
+			oninput={handleArtistInput}
 		/>
 	</div>
 	<div class="flex items-center space-x-2">
@@ -195,7 +216,7 @@
 			class="music-input w-[85%] 2xl:w-2/3"
 			type="text"
 			bind:value={comment}
-			onchange={handleCommentChange}
+			oninput={handleCommentInput}
 		/>
 	</div>
 
@@ -209,6 +230,7 @@
 			class="music-input w-24"
 			type="number"
 			bind:value={bpm}
+			oninput={handleBpmInput}
 			onchange={handleBpmChange}
 			disabled={isPreviewing}
 		/>
@@ -224,6 +246,7 @@
 			min="0"
 			max="999"
 			bind:value={level}
+			oninput={handleLevelInput}
 			onchange={handleLevelChange}
 		/>
 	</div>

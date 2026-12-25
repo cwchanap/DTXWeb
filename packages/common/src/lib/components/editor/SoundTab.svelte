@@ -233,18 +233,38 @@
 		editChip(chip, (updated) => (updated.label = value));
 	};
 
+	// Edits commit on `input` — a save pressed while the field still has focus
+	// must write the typed value — and only an in-domain value may reach the
+	// chip: a transient invalid one (mid-typing) is ignored without marking.
+	// On change (blur or Enter) an out-of-domain value restores the committed
+	// chip value instead of storing NaN or silently clamping.
+	const volumeDomain = (value: number): boolean =>
+		Number.isInteger(value) && value >= 0 && value <= 100;
+	const panDomain = (value: number): boolean =>
+		Number.isInteger(value) && value >= -100 && value <= 100;
+
+	const handleVolumeInput = (chip: SoundChip, event: Event): void => {
+		const parsed = parseInt((event.currentTarget as HTMLInputElement).value, 10);
+		if (!volumeDomain(parsed) || chip.volume === parsed) return;
+		editChip(chip, (updated) => (updated.volume = parsed));
+	};
+
 	const handleVolumeChange = (chip: SoundChip, event: Event): void => {
-		const value = parseInt((event.currentTarget as HTMLInputElement).value);
-		if (chip.volume === value) return;
-		editChip(chip, (updated) => (updated.volume = value));
+		const parsed = parseInt((event.currentTarget as HTMLInputElement).value, 10);
+		if (volumeDomain(parsed)) return;
+		(event.currentTarget as HTMLInputElement).value = String(chip.volume);
+	};
+
+	const handlePanInput = (chip: SoundChip, event: Event): void => {
+		const parsed = parseInt((event.currentTarget as HTMLInputElement).value, 10);
+		if (!panDomain(parsed) || chip.pan === parsed) return;
+		editChip(chip, (updated) => (updated.pan = parsed));
 	};
 
 	const handlePanChange = (chip: SoundChip, event: Event): void => {
-		// Pan clamps to -100..100 here; the writer never clamps.
-		const parsed = parseInt((event.currentTarget as HTMLInputElement).value);
-		const clamped = Number.isNaN(parsed) ? 0 : Math.max(-100, Math.min(100, parsed));
-		if (chip.pan === clamped) return;
-		editChip(chip, (updated) => (updated.pan = clamped));
+		const parsed = parseInt((event.currentTarget as HTMLInputElement).value, 10);
+		if (panDomain(parsed)) return;
+		(event.currentTarget as HTMLInputElement).value = String(chip.pan);
 	};
 
 	function selectActiveNote(noteId: string) {
@@ -357,6 +377,7 @@
 									min="0"
 									max="100"
 									value={chip.volume}
+									oninput={(event) => handleVolumeInput(chip, event)}
 									onchange={(event) => handleVolumeChange(chip, event)}
 								/>
 							</label>
@@ -367,6 +388,7 @@
 									min="-100"
 									max="100"
 									value={chip.pan}
+									oninput={(event) => handlePanInput(chip, event)}
 									onchange={(event) => handlePanChange(chip, event)}
 								/>
 							</label>
@@ -466,6 +488,7 @@
 								<input
 									type="number"
 									value={chip.volume}
+									oninput={(e) => handleVolumeInput(chip, e)}
 									onchange={(e) => handleVolumeChange(chip, e)}
 									min="0"
 									max="100"
@@ -476,6 +499,7 @@
 								<input
 									type="number"
 									value={chip.pan}
+									oninput={(e) => handlePanInput(chip, e)}
 									onchange={(e) => handlePanChange(chip, e)}
 									min="-100"
 									max="100"

@@ -8,7 +8,8 @@
 		"e2e:build": "cross-env VITE_WDIO=true CARGO_TARGET_DIR=target-e2e bun run --filter=dtx-desktop tauri build --debug --features e2e --config src-tauri/tauri.e2e.conf.json -- --no-default-features",
 		"e2e:run": "wdio run wdio.conf.ts && bun run e2e:relaunch",
 		"e2e:relaunch": "bun run scripts/relaunch-smoke.ts",
-		"check": "tsc --noEmit"
+		"check": "tsc --noEmit",
+		"test": "bun test support/"
 	},
 	"devDependencies": {
 		"@types/mocha": "^10.0.10",

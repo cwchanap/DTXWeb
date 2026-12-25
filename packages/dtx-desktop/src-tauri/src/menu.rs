@@ -58,7 +58,7 @@ pub(crate) fn install_default_menu_with_close_request_quit(app: &AppHandle) -> t
         ..Default::default()
     };
 
-    let quit = MenuItem::with_id(app, "quit-close-window", "Quit", true, Some("CmdOrCtrl+Q"))?;
+    let quit = MenuItem::with_id(app, QUIT_CLOSE_WINDOW_ID, "Quit", true, Some("CmdOrCtrl+Q"))?;
 
     let app_submenu = SubmenuBuilder::new(app, pkg_info.name.clone())
         .about(Some(about_metadata))

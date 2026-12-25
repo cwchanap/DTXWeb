@@ -53,7 +53,10 @@ const webServers = [
 		cwd: packageRoot,
 		url: 'http://localhost:5173',
 		reuseExistingServer: false,
-		timeout: 180_000,
+		// 420s: prepare-stack (D1 reset+migrate+seed) alone ran 3m45s wall on
+		// a 4-core host under load average ~30 (shared VM); CI stays well
+		// within 180s but the local run needs the larger budget.
+		timeout: 420_000,
 		env: {
 			...processEnv,
 			VITE_E2E: 'true',
@@ -81,7 +84,8 @@ const webServers = [
 		cwd: packageRoot,
 		url: `${apiURL}/graphql?query=%7B__typename%7D`,
 		reuseExistingServer: false,
-		timeout: 180_000,
+		// Same 420s budget as the web leg above (shared host load).
+		timeout: 420_000,
 		env: { ...processEnv }
 	}
 ];

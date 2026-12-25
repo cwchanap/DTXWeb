@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
-import { basename, dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { browser, $ } from '@wdio/globals';
+
+import { appBinaryPath, escapeForPgrep, imageNameOf, matchesImage } from './app-binary';
 
 export const waitForUiDisplayed = async (
 	selector: string,
@@ -60,49 +60,52 @@ export const openWorkspace = async (): Promise<void> => {
 
 // Resolves only once the app PROCESS is gone. The spec runs in Node on the
 // same machine as the app, so it polls the process table for the Tauri
-// binary (the same path the WDIO config launches, including the
-// DTX_DESKTOP_BINARY override): WebDriver errors alone never prove an exit,
+// binary. The match targets the binary WDIO ACTUALLY launched: prefer the
+// launched capability the tauri service resolved ('tauri:options'
+// .application — the key @wdio/tauri-service sets from the shared constant)
+// and fall back to that same exported constant. requestedCapabilities is a
+// local property of the session object, so reading it after the app died
+// issues no WebDriver command. WebDriver errors alone never prove an exit,
 // because a wedged embedded endpoint also rejects commands while the app is
 // still running. Used by the window-close exit specs, which must not issue
 // a browser command afterwards.
 const execFileAsync = promisify(execFile);
 
-const appBinaryPath = (): string =>
-	process.env.DTX_DESKTOP_BINARY ??
-	resolve(
-		dirname(fileURLToPath(import.meta.url)),
-		'../../dtx-desktop/src-tauri/target-e2e/debug',
-		process.platform === 'win32' ? 'dtx-desktop.exe' : 'dtx-desktop'
-	);
-
-// pgrep -f matches the pattern as an extended regular expression; the
-// binary path's dots would otherwise match any character. Escape every
-// metacharacter so the pattern matches the launched path literally.
-const escapePgrepPattern = (path: string): string => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const launchedBinaryPath = (): string => {
+	const tauriOptions = (
+		browser.requestedCapabilities as { 'tauri:options'?: { application?: unknown } } | undefined
+	)?.['tauri:options'];
+	const application = tauriOptions?.application;
+	return typeof application === 'string' && application.length > 0 ? application : appBinaryPath;
+};
 
 export const waitForSessionGone = async (timeout = 30_000): Promise<void> => {
-	const binaryPath = appBinaryPath();
+	const binaryPath = launchedBinaryPath();
 	const deadline = Date.now() + timeout;
 	while (Date.now() < deadline) {
 		if (process.platform === 'win32') {
 			// No pgrep on Windows: tasklist with an image-name filter lists
 			// nothing but a header once the process is gone. The filter uses
-			// the CONFIGURED binary's file name — the same binary the suite
-			// launches, override included — never a hard-coded one. A failing
-			// tasklist (including a missing executable) proves nothing, so its
+			// the launched binary's file name, and rows compare against it
+			// case-insensitively (Windows image names are). A failing tasklist
+			// (including a missing executable) proves nothing, so its
 			// rejection propagates and fails the test instead of being
 			// mistaken for an exit.
-			const imageName = basename(binaryPath);
+			const imageName = imageNameOf(binaryPath);
 			const { stdout } = await execFileAsync('tasklist', [
 				'/FI',
 				`IMAGENAME eq ${imageName}`,
 				'/FO',
 				'CSV'
 			]);
-			if (!stdout.includes(imageName)) return;
+			const stillRunning = stdout.split(/\r?\n/).some((row) => {
+				const listed = /^"([^"]*)"/.exec(row)?.[1];
+				return listed !== undefined && matchesImage(imageName, listed);
+			});
+			if (!stillRunning) return;
 		} else {
 			try {
-				await execFileAsync('pgrep', ['-f', escapePgrepPattern(binaryPath)]);
+				await execFileAsync('pgrep', ['-f', escapeForPgrep(binaryPath)]);
 			} catch (error) {
 				// Only pgrep's "no processes matched" (exit status 1) proves the
 				// app exited. Any other failure — missing executable, invalid

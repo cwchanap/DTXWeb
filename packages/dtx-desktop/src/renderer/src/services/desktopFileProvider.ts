@@ -140,12 +140,13 @@ export class DesktopFileProvider implements IFileProvider {
 	 * sees the saved file.
 	 */
 	get saveTarget(): ChartSaveTarget {
-		// Capture the chart's sound directory with the target: duplicate chip
+		// Capture the chart's #PATH_WAV folder with the target: duplicate chip
 		// ids split one save into awaited batches, and a chart switch must not
 		// move a later batch into the newly opened chart's folder.
-		const directory = containedPathWavDirectory(get(store.currentDtxFile)?.pathWav) ?? '';
+		const pathWavDirectory = containedPathWavDirectory(get(store.currentDtxFile)?.pathWav) ?? '';
 		return {
-			copyAddedSounds: (chips, fileName) => this.copyAddedSounds(chips, fileName, directory),
+			copyAddedSounds: (chips, fileName) =>
+				this.copyAddedSounds(chips, fileName, pathWavDirectory),
 			writeChart: (fileName, text) => this.writeChart(fileName, text)
 		};
 	}
@@ -172,9 +173,20 @@ export class DesktopFileProvider implements IFileProvider {
 	private async copyAddedSounds(
 		chips: SoundChip[],
 		fileName: string,
-		directory: string
+		pathWavDirectory: string
 	): Promise<Map<number, string>> {
 		await this.requireChartFolder(fileName);
+		// The saved chart resolves its sound lines under its own contained
+		// `#PATH_WAV` folder, so every copy belongs there — the chip lookup
+		// path cannot tell: a chip added or re-picked in the editor has an
+		// empty one. R29: the destination derives from the CHART FILE's
+		// folder (the same base the guard checks above and the app resolves
+		// lookups from), so a contained `#PATH_WAV` is joined onto it — never
+		// onto the provider root. A non-contained value means next to the
+		// chart.
+		const directory = [this.directoryOf(fileName), pathWavDirectory]
+			.filter(Boolean)
+			.join('/');
 		const renames = new Map<number, string>();
 		for (const chip of chips) {
 			if (!chip.file) continue;

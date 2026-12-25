@@ -289,29 +289,61 @@ const saveAndAwait = async (): Promise<void> => {
 	await expect($('[data-testid="unsaved-dot"]')).not.toBeDisplayed();
 };
 
-// Blob-URL counter for the loading proof: SoundTab's play control resolves a
+// Blob recorder for the loading proof: SoundTab's play control resolves a
 // chip's file through the provider and only then creates the blob URL that
-// feeds the audio element. The webview exposes no other loaded-sound signal.
+// feeds the audio element. Every URL created while armed is recorded with
+// its blob's size and type, so a played element can be tied to the EXACT
+// bytes of the clicked sound — not just to any provider-backed blob URL.
+type BlobInfo = { size: number; type: string };
+
+type BlobHookWindow = typeof window & {
+	__e2eBlobUrls?: string[] | null;
+	__e2eBlobInfo?: Record<string, BlobInfo> | null;
+	__e2eBlobOriginal?: ((object: Blob) => string) | null;
+};
+
 const armBlobUrlCounter = async (): Promise<void> => {
 	await browser.execute(() => {
-		const win = window as typeof window & { __e2eBlobUrls?: string[] };
-		if (!win.__e2eBlobUrls) {
+		const win = window as BlobHookWindow;
+		// Already wrapped (a previous assert failed mid-way): one layer max,
+		// so a URL is never recorded twice through nested wrappers.
+		if (win.__e2eBlobOriginal !== undefined) {
 			win.__e2eBlobUrls = [];
-			const original = URL.createObjectURL.bind(URL);
-			URL.createObjectURL = (object: Blob) => {
-				const url = original(object);
-				win.__e2eBlobUrls?.push(url);
-				return url;
-			};
+			win.__e2eBlobInfo = {};
+			return;
 		}
-		win.__e2eBlobUrls.length = 0;
+		const original = URL.createObjectURL.bind(URL);
+		win.__e2eBlobOriginal = original;
+		win.__e2eBlobUrls = [];
+		win.__e2eBlobInfo = {};
+		URL.createObjectURL = (object: Blob) => {
+			const url = original(object);
+			const hooked = window as BlobHookWindow;
+			hooked.__e2eBlobUrls?.push(url);
+			if (hooked.__e2eBlobInfo) {
+				hooked.__e2eBlobInfo[url] = { size: object.size, type: object.type };
+			}
+			return url;
+		};
+	});
+};
+
+// Explicit cleanup, symmetric with the playback wrapper: the URL wrapper
+// never outlives the assertion that armed it.
+const restoreBlobUrlCounter = async (): Promise<void> => {
+	await browser.execute(() => {
+		const win = window as BlobHookWindow;
+		const original = win.__e2eBlobOriginal;
+		if (original) URL.createObjectURL = original;
+		delete win.__e2eBlobOriginal;
+		// Stale records must never serve a later assertion.
+		win.__e2eBlobUrls = null;
+		win.__e2eBlobInfo = null;
 	});
 };
 
 const blobUrlCount = async (): Promise<number> =>
-	await browser.execute(
-		() => (window as typeof window & { __e2eBlobUrls?: string[] }).__e2eBlobUrls?.length ?? 0
-	);
+	await browser.execute(() => (window as BlobHookWindow).__e2eBlobUrls?.length ?? 0);
 
 // Playback recorder: a created blob URL is not proof a sound played. Before
 // the play click, wrap the media prototype's play() (Audio inherits it from
@@ -417,16 +449,24 @@ const assertNoLoadFailureToast = async (fileName: string): Promise<void> => {
 // Proves the CLICKED chip's sound loads and PLAYS: the row must carry the
 // expected file name, be playable, produce a provider-backed blob URL, and
 // of the play() entries THIS click added, exactly one must RESOLVE with its
-// OWN element's currentTime advanced — aggregated evidence from any other
-// media element cannot satisfy it.
-const assertSoundLoads = async (chipIndex: number, expectedName: string): Promise<void> => {
-	await armBlobUrlCounter();
-	await armPlaybackRecorder();
-	const play = (await $$('.sound-row .sound-file'))[chipIndex];
-	await play.waitForDisplayed();
-	await expect(play).toBeEnabled();
-	expect(await play.getText()).toContain(expectedName);
+// OWN element's currentTime advanced AND that element's blob must hold
+// exactly the clicked sound's byte length — read through the native
+// provider — so the played media is linked to this chip's file, not to any
+// other sound's. Both prototype wrappers are armed INSIDE the try and the
+// finally restores them on EVERY path, including lookup/assertion failures.
+const assertSoundLoads = async (
+	chipIndex: number,
+	expectedName: string,
+	soundPath: string
+): Promise<void> => {
+	const soundBytes = await readChartBytes(soundPath);
 	try {
+		await armBlobUrlCounter();
+		await armPlaybackRecorder();
+		const play = (await $$('.sound-row .sound-file'))[chipIndex];
+		await play.waitForDisplayed();
+		await expect(play).toBeEnabled();
+		expect(await play.getText()).toContain(expectedName);
 		const blobUrlsBefore = await blobUrlCount();
 		const entriesBefore = (await playbackEntries()).length;
 		await play.click();
@@ -451,8 +491,18 @@ const assertSoundLoads = async (chipIndex: number, expectedName: string): Promis
 		expect(played).toHaveLength(1);
 		// The resolved play ran on a provider-backed blob element.
 		expect(played[0].src).toContain('blob:');
+		// Size link: the played element's blob must carry exactly the clicked
+		// sound's bytes — another sound's file of a different length cannot
+		// satisfy the proof.
+		const blobInfo = await browser.execute(
+			(url) => (window as BlobHookWindow).__e2eBlobInfo?.[url] ?? null,
+			played[0].src
+		);
+		expect(blobInfo).not.toBeNull();
+		expect(blobInfo?.size).toBe(soundBytes.byteLength);
 	} finally {
 		await restorePlaybackRecorder();
+		await restoreBlobUrlCounter();
 	}
 	await assertNoLoadFailureToast(expectedName);
 };
@@ -615,9 +665,10 @@ describe('Desktop lossless chart save', () => {
 		expect(await options[2].getValue()).toBe('-50');
 
 		// A listed row is not a playing sound: play it and require the
-		// provider-backed blob URL, a resolved play() and an advanced
-		// currentTime, with no failure toast.
-		await assertSoundLoads(0, 'kick.wav');
+		// provider-backed blob URL, a resolved play(), an advanced currentTime
+		// AND the played blob's size equal to the fixture sound's own bytes,
+		// with no failure toast.
+		await assertSoundLoads(0, 'kick.wav', fixture.losslessKickPath);
 
 		await saveAndAwait();
 		// The save itself must not change the file: label and pan survive.
@@ -635,12 +686,15 @@ describe('Desktop lossless chart save', () => {
 		const reopenedOptions = await $$('.sound-options input.music-input');
 		expect(await reopenedOptions[0].getValue()).toBe('Kick Drum');
 		expect(await reopenedOptions[2].getValue()).toBe('-50');
-		await assertSoundLoads(0, 'kick.wav');
+		await assertSoundLoads(0, 'kick.wav', fixture.losslessKickPath);
 	});
 
 	it('adds a sound, saves it into the #PATH_WAV folder and reloads the song', async () => {
 		const addedPath = join(fixture.exportRoot, 'added.wav');
-		const addedBytes = makeWavBytes(700);
+		// Distinct in size from the fixture's labelled sound (a full second of
+		// samples): the playback proof's size link must be able to tell the
+		// two sounds apart.
+		const addedBytes = makeWavBytes(700, 22050);
 		writeFileSync(addedPath, addedBytes);
 		try {
 			await openLosslessEditor();
@@ -659,7 +713,7 @@ describe('Desktop lossless chart save', () => {
 			const addedRow = $('[aria-label="Select sound 02"]');
 			await addedRow.waitForDisplayed();
 			await expect(addedRow).toBeDisplayed();
-			await assertSoundLoads(1, 'added.wav');
+			await assertSoundLoads(1, 'added.wav', addedPath);
 		} finally {
 			rmSync(addedPath, { force: true });
 		}
@@ -668,7 +722,9 @@ describe('Desktop lossless chart save', () => {
 	it('moves an added sound to a free name when its name is taken by different content', async () => {
 		// A different sound that wants the taken name `kick.wav`.
 		const takenPath = join(fixture.exportRoot, 'kick.wav');
-		const takenBytes = makeWavBytes(800);
+		// Distinct in size from the fixture's labelled kick.wav so the played
+		// blob's size pins WHICH sound played.
+		const takenBytes = makeWavBytes(800, 22050);
 		writeFileSync(takenPath, takenBytes);
 		const originalKick = await readChartBytes(fixture.losslessKickPath);
 
@@ -690,7 +746,11 @@ describe('Desktop lossless chart save', () => {
 			// through the provider.
 			await openLosslessEditor();
 			await $('[aria-label="Select sound 02"]').waitForDisplayed();
-			await assertSoundLoads(1, 'kick_2.wav');
+			await assertSoundLoads(
+				1,
+				'kick_2.wav',
+				join(fixture.losslessSongFolder, '#PATH_WAV', 'kick_2.wav')
+			);
 		} finally {
 			rmSync(takenPath, { force: true });
 		}

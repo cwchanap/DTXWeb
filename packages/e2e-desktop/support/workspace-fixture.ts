@@ -49,10 +49,11 @@ const encodeUtf16Le = (value: string): Uint8Array => {
 };
 
 /** A minimal but real 16-bit PCM WAV: 44-byte header plus one second of
- * mono samples at 44.1 kHz, so audio decoding treats it as a playable file
- * and a played clip's currentTime stays observable between samples. */
-export const makeWavBytes = (sampleValue = 0): Uint8Array => {
-	const sampleCount = 44100;
+ * mono samples at 44.1 kHz by default (sampleCount shortens the clip, so
+ * fixture sounds can be distinct in size), so audio decoding treats it as a
+ * playable file and a played clip's currentTime stays observable between
+ * samples. */
+export const makeWavBytes = (sampleValue = 0, sampleCount = 44100): Uint8Array => {
 	const dataSize = sampleCount * 2;
 	const bytes = new Uint8Array(44 + dataSize);
 	const view = new DataView(bytes.buffer);

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -67,15 +67,18 @@ export const openWorkspace = async (): Promise<void> => {
 // a browser command afterwards.
 const execFileAsync = promisify(execFile);
 
-const binaryName = process.platform === 'win32' ? 'dtx-desktop.exe' : 'dtx-desktop';
-
 const appBinaryPath = (): string =>
 	process.env.DTX_DESKTOP_BINARY ??
 	resolve(
 		dirname(fileURLToPath(import.meta.url)),
 		'../../dtx-desktop/src-tauri/target-e2e/debug',
-		binaryName
+		process.platform === 'win32' ? 'dtx-desktop.exe' : 'dtx-desktop'
 	);
+
+// pgrep -f matches the pattern as an extended regular expression; the
+// binary path's dots would otherwise match any character. Escape every
+// metacharacter so the pattern matches the launched path literally.
+const escapePgrepPattern = (path: string): string => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export const waitForSessionGone = async (timeout = 30_000): Promise<void> => {
 	const binaryPath = appBinaryPath();
@@ -83,27 +86,34 @@ export const waitForSessionGone = async (timeout = 30_000): Promise<void> => {
 	while (Date.now() < deadline) {
 		if (process.platform === 'win32') {
 			// No pgrep on Windows: tasklist with an image-name filter lists
-			// nothing but a header once the process is gone. A failing
-			// tasklist proves nothing, so its rejection propagates and fails
-			// the test instead of being mistaken for an exit.
+			// nothing but a header once the process is gone. The filter uses
+			// the CONFIGURED binary's file name — the same binary the suite
+			// launches, override included — never a hard-coded one. A failing
+			// tasklist (including a missing executable) proves nothing, so its
+			// rejection propagates and fails the test instead of being
+			// mistaken for an exit.
+			const imageName = basename(binaryPath);
 			const { stdout } = await execFileAsync('tasklist', [
 				'/FI',
-				`IMAGENAME eq ${binaryName}`,
+				`IMAGENAME eq ${imageName}`,
 				'/FO',
 				'CSV'
 			]);
-			if (!stdout.includes(binaryName)) return;
+			if (!stdout.includes(imageName)) return;
 		} else {
 			try {
-				await execFileAsync('pgrep', ['-f', binaryPath]);
+				await execFileAsync('pgrep', ['-f', escapePgrepPattern(binaryPath)]);
 			} catch (error) {
 				// Only pgrep's "no processes matched" (exit status 1) proves the
 				// app exited. Any other failure — missing executable, invalid
 				// pattern, permissions — is not evidence of an exit and fails
 				// the test with the real cause instead of ending the poll.
-				if ((error as { code?: number | string }).code === 1) return;
+				const code = (error as { code?: number | string }).code;
+				if (code === 1) return;
 				throw new Error(
-					`Could not verify the app process exited (pgrep failed with code ${(error as { code?: number | string }).code})`,
+					code === 'ENOENT'
+						? 'Could not verify the app process exited: pgrep is not available on this machine'
+						: `Could not verify the app process exited (pgrep failed with code ${code})`,
 					{ cause: error }
 				);
 			}

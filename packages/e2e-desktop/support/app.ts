@@ -81,23 +81,32 @@ export const waitForSessionGone = async (timeout = 30_000): Promise<void> => {
 	const binaryPath = appBinaryPath();
 	const deadline = Date.now() + timeout;
 	while (Date.now() < deadline) {
-		try {
-			if (process.platform === 'win32') {
-				// No pgrep on Windows: tasklist with an image-name filter lists
-				// nothing but a header once the process is gone.
-				const { stdout } = await execFileAsync('tasklist', [
-					'/FI',
-					`IMAGENAME eq ${binaryName}`,
-					'/FO',
-					'CSV'
-				]);
-				if (!stdout.includes(binaryName)) return;
-			} else {
-				// pgrep exits non-zero (and rejects) when nothing matches: gone.
+		if (process.platform === 'win32') {
+			// No pgrep on Windows: tasklist with an image-name filter lists
+			// nothing but a header once the process is gone. A failing
+			// tasklist proves nothing, so its rejection propagates and fails
+			// the test instead of being mistaken for an exit.
+			const { stdout } = await execFileAsync('tasklist', [
+				'/FI',
+				`IMAGENAME eq ${binaryName}`,
+				'/FO',
+				'CSV'
+			]);
+			if (!stdout.includes(binaryName)) return;
+		} else {
+			try {
 				await execFileAsync('pgrep', ['-f', binaryPath]);
+			} catch (error) {
+				// Only pgrep's "no processes matched" (exit status 1) proves the
+				// app exited. Any other failure — missing executable, invalid
+				// pattern, permissions — is not evidence of an exit and fails
+				// the test with the real cause instead of ending the poll.
+				if ((error as { code?: number | string }).code === 1) return;
+				throw new Error(
+					`Could not verify the app process exited (pgrep failed with code ${(error as { code?: number | string }).code})`,
+					{ cause: error }
+				);
 			}
-		} catch {
-			return;
 		}
 		await new Promise((resolveSleep) => setTimeout(resolveSleep, 500));
 	}

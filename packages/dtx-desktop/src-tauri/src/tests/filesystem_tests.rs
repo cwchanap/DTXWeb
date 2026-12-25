@@ -981,6 +981,9 @@ async fn write_file_refuses_to_replace_an_existing_sound_even_when_allowed() {
 /// while the limit is lowered (every other filesystem test writes well under
 /// the lowered size).
 #[cfg(unix)]
+// The guard is INTENTIONALLY held across `body.await`: it keeps concurrent
+// tests from writing while the process-wide RLIMIT_FSIZE is lowered.
+#[allow(clippy::await_holding_lock)]
 async fn with_file_size_limit<T>(limit: u64, body: impl std::future::Future<Output = T>) -> T {
     use std::sync::OnceLock;
     static RLIMIT_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();

@@ -83,6 +83,7 @@ describe('Desktop native filesystem boundary', () => {
 		const result = await listFiles(fixture.songFolder);
 		expect(result.error).toBeNull();
 		expect(result.files.map((file) => file.fileName).sort()).toEqual([
+			'.dtx-e2e-owned',
 			'SET.def',
 			'basic.dtx',
 			'ext.dtx',

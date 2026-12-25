@@ -56,6 +56,9 @@ export const resetApp = async (storage: Record<string, string> = {}): Promise<vo
 export const openWorkspace = async (): Promise<void> => {
 	await resetApp();
 	await waitForUiDisplayed('input[placeholder="Search songs and folders..."]', {
+		// The native workspace rescan after many saves can exceed 30s on a
+		// software-rendered host (the same budget the New Song specs use).
+		timeout: 60_000,
 		timeoutMsg: 'Expected the restored workspace library to become ready'
 	});
 };

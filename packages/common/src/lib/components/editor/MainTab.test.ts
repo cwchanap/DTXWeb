@@ -300,6 +300,70 @@ describe('MainTab', () => {
 		expect(editorSession.markUnsaved).toHaveBeenCalled();
 	});
 
+	it('commits a title edit on input, before the field ever blurs', async () => {
+		renderWithDtxFile();
+
+		const titleInput = screen.getByLabelText('Title:');
+		mockStore.currentDtxFile.set.mockClear();
+		await fireEvent.input(titleInput, { target: { value: 'Typed While Focused' } });
+
+		const written = mockStore.currentDtxFile.set.mock.calls.at(-1)?.[0] as MockDtxFile;
+		expect(written.title).toBe('Typed While Focused');
+		expect(editorSession.markUnsaved).toHaveBeenCalledTimes(1);
+	});
+
+	it('a change that re-reports the loaded title is no edit', async () => {
+		renderWithDtxFile();
+
+		await fireEvent.change(screen.getByLabelText('Title:'));
+
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+		expect(mockStore.currentDtxFile.set).not.toHaveBeenCalled();
+	});
+
+	it('a transient BPM of 0 never marks or stores, and restores the committed value on blur', async () => {
+		renderWithDtxFile();
+
+		const bpmInput = screen.getByLabelText('BPM:');
+		mockStore.currentDtxFile.set.mockClear();
+		await fireEvent.input(bpmInput, { target: { value: '0' } });
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+		expect(mockStore.currentDtxFile.set).not.toHaveBeenCalled();
+
+		// Leaving the field with the invalid value restores the committed BPM
+		// instead of storing 0.
+		await fireEvent.change(bpmInput, { target: { value: '0' } });
+		await waitFor(() => expect(bpmInput).toHaveValue(120));
+		const written = mockStore.currentDtxFile.set.mock.calls.at(-1)?.[0] as
+			MockDtxFile | undefined;
+		expect(written?.bpm).not.toBe(0);
+	});
+
+	it('a BPM typed as a valid value commits on input', async () => {
+		renderWithDtxFile();
+
+		const bpmInput = screen.getByLabelText('BPM:');
+		mockStore.currentDtxFile.set.mockClear();
+		await fireEvent.input(bpmInput, { target: { value: '160' } });
+
+		const written = mockStore.currentDtxFile.set.mock.calls.at(-1)?.[0] as MockDtxFile;
+		expect(written.bpm).toBe(160);
+		expect(editorSession.markUnsaved).toHaveBeenCalledTimes(1);
+	});
+
+	it('a level outside 0–999 is ignored while typing and restored on blur', async () => {
+		renderWithDtxFile({ level: 50 });
+
+		const levelInput = screen.getByLabelText('Level:');
+		mockStore.currentDtxFile.set.mockClear();
+		await fireEvent.input(levelInput, { target: { value: '1000' } });
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+		expect(mockStore.currentDtxFile.set).not.toHaveBeenCalled();
+
+		await fireEvent.change(levelInput, { target: { value: '1000' } });
+		await waitFor(() => expect(levelInput).toHaveValue(50));
+	});
+
 	it('loading a chart writes nothing back and does not mark the session unsaved', () => {
 		renderWithDtxFile({ title: 'Loaded', artist: 'Loaded Artist' });
 

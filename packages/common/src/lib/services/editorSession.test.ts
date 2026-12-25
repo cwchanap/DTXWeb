@@ -3289,16 +3289,22 @@ describe('editorSession open sequence with the editor tabs mounted', () => {
 		apps.push(mount(SoundTab, { target: host, props: { compact: true } }));
 	};
 
-	const fireTitleChange = (value: string): void => {
+	const fireTitleInput = (value: string): void => {
 		const input = host.querySelector<HTMLInputElement>('#title-input');
 		input!.value = value;
-		input!.dispatchEvent(new Event('change', { bubbles: true }));
+		// Edits commit on `input` — the event typing fires, before any blur.
+		input!.dispatchEvent(new Event('input', { bubbles: true }));
 	};
 
 	const openAndDeliver = async (level: ChartLevel) => {
 		await editorSession.open({ levels: [level] });
-		// The scene's late handshake delivers the queued import.
-		EventBus.emit(EventType.EDITOR_LOADED, {});
+		// The scene's late handshake dispatches the queued import, and its
+		// second signal acknowledges the import — the chart is ready to save.
+		// The same scene instance signals twice: the first handshake dispatches
+		// the queued import, the second acknowledges it — ready to save.
+		const scene = {};
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
+		EventBus.emit(EventType.EDITOR_LOADED, scene);
 		await tick();
 	};
 
@@ -3311,7 +3317,7 @@ describe('editorSession open sequence with the editor tabs mounted', () => {
 
 		// The browser fires `change` with the LOADED value (blur after the
 		// load's programmatic update) — no user edit happened.
-		fireTitleChange(get(store.currentDtxFile)?.title ?? '');
+		fireTitleInput(get(store.currentDtxFile)?.title ?? '');
 
 		expect(state().hasUnsavedChanges).toBe(false);
 	});
@@ -3323,7 +3329,7 @@ describe('editorSession open sequence with the editor tabs mounted', () => {
 		host.querySelector<HTMLInputElement>('#title-input')!.focus();
 		await editorSession.open({ levels: [level] });
 
-		fireTitleChange(get(store.currentDtxFile)?.title ?? '');
+		fireTitleInput(get(store.currentDtxFile)?.title ?? '');
 
 		// Only now does the scene finish booting and receive the import.
 		EventBus.emit(EventType.EDITOR_LOADED, {});
@@ -3339,7 +3345,7 @@ describe('editorSession open sequence with the editor tabs mounted', () => {
 		mountTabs();
 		await tick();
 
-		fireTitleChange(get(store.currentDtxFile)?.title ?? '');
+		fireTitleInput(get(store.currentDtxFile)?.title ?? '');
 
 		expect(state().hasUnsavedChanges).toBe(false);
 	});
@@ -3350,9 +3356,67 @@ describe('editorSession open sequence with the editor tabs mounted', () => {
 		mountTabs();
 		await openAndDeliver(level);
 
-		fireTitleChange('A Real Edit');
+		fireTitleInput('A Real Edit');
 
 		expect(state().hasUnsavedChanges).toBe(true);
+	});
+
+	it('saves a title typed into the focused field without any blur (Ctrl+S while typing)', async () => {
+		disconnect = editorSession.connect();
+		const { level } = await parsedLevel('bas');
+		mountTabs();
+		await openAndDeliver(level);
+
+		// The user types a new title and presses Ctrl+S without ever leaving
+		// the field: the browser fires only `input`, never `change`.
+		const input = host.querySelector<HTMLInputElement>('#title-input')!;
+		input.focus();
+		input.value = 'Typed While Focused';
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		expect(state().hasUnsavedChanges).toBe(true);
+
+		const writes: string[] = [];
+		await editorSession.save({
+			copyAddedSounds: async () => new Map<number, string>(),
+			writeChart: async (_fileName: string, text: string) => {
+				writes.push(text);
+			}
+		});
+
+		expect(writes[0]).toContain('#TITLE: Typed While Focused');
+	});
+
+	it('saving after clearing the volume field writes the committed volume, never NaN', async () => {
+		disconnect = editorSession.connect();
+		const { level } = await parsedLevel('bas', chartText('Session Song', ['#WAV01: kick.wav']));
+		mountTabs();
+		await openAndDeliver(level);
+
+		// Expand chip 01's settings and clear the volume field, then leave it
+		// (blur fires change with the empty value).
+		host.querySelector<HTMLButtonElement>('button[aria-label="Sound 01 settings"]')!.click();
+		await tick();
+		const volumeInput = host.querySelector<HTMLInputElement>(
+			'.sound-options input[type="number"]'
+		)!;
+		volumeInput.focus();
+		volumeInput.value = '';
+		volumeInput.dispatchEvent(new Event('input', { bubbles: true }));
+		volumeInput.dispatchEvent(new Event('change', { bubbles: true }));
+		await tick();
+
+		// The transient clear never stored NaN, and leaving the field restored
+		// the committed value — the save must not write a NaN volume line.
+		expect(get(store.currentSoundChip)[0]!.volume).not.toBeNaN();
+		const writes: string[] = [];
+		await editorSession.save({
+			copyAddedSounds: async () => new Map<number, string>(),
+			writeChart: async (_fileName: string, text: string) => {
+				writes.push(text);
+			}
+		});
+
+		expect(writes[0]).not.toContain('NaN');
 	});
 
 	it('keeps a chip label change that re-reports the loaded label and marks a real one', async () => {

@@ -53,4 +53,24 @@ describe('isUserTyping', () => {
 		expect(isUserTyping(keyEvent(null))).toBe(false);
 		expect(isUserTyping(undefined)).toBe(false);
 	});
+
+	// One shared check, two consumers: with an open modal (the shared save
+	// prompt among them) the editor's keys belong to the modal — the canvas,
+	// the body and even targetless Phaser events read as typing so no
+	// destructive editor shortcut reaches the notes behind the dialog.
+	it('is true for every event while a modal owns interaction', () => {
+		const dialog = document.createElement('div');
+		dialog.setAttribute('role', 'dialog');
+		dialog.setAttribute('aria-modal', 'true');
+		document.body.appendChild(dialog);
+
+		const canvas = document.createElement('canvas');
+		expect(isUserTyping(keyEvent(canvas))).toBe(true);
+		expect(isUserTyping(keyEvent(document.body))).toBe(true);
+		expect(isUserTyping(keyEvent(null))).toBe(true);
+		expect(isUserTyping(undefined)).toBe(true);
+
+		dialog.remove();
+		expect(isUserTyping(keyEvent(canvas))).toBe(false);
+	});
 });

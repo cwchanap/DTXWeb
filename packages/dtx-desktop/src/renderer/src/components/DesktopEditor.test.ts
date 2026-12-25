@@ -1625,6 +1625,51 @@ describe('DesktopEditor', () => {
 			expect(selector).toHaveValue('ext.dtx');
 		});
 
+		// I6: history-driven departures arrive as hash changes through the
+		// shell; the editor's guard turns one into the shared prompt.
+		it('a hash-driven departure raises the prompt; Cancel keeps everything', async () => {
+			const { requestEditorHashNavigation } = await import('../services/editorLeaveGuard');
+			window.location.hash = '#editor/ext';
+			await mountUnsavedChart();
+
+			expect(requestEditorHashNavigation('#editor/adv')).toBe(false);
+
+			const prompt = await screen.findByTestId('save-prompt');
+			expect(screen.getByText('Save changes to EXT?')).toBeInTheDocument();
+			expect(window.location.hash).toBe('#editor/ext');
+
+			await fireEvent.click(screen.getByTestId('save-prompt-cancel'));
+			await waitFor(() => expect(screen.queryByTestId('save-prompt')).toBeNull());
+			expect(mockDesktopHost.writeFile).not.toHaveBeenCalled();
+			expect(window.location.hash).toBe('#editor/ext');
+			expect(get(editorSession.state).current).toBe('ext.dtx');
+			expect(get(editorSession.state).hasUnsavedChanges).toBe(true);
+		});
+
+		it('a clean editor lets a hash-driven departure through', async () => {
+			const { requestEditorHashNavigation } = await import('../services/editorLeaveGuard');
+			await mountUnsavedChart();
+			// Save the chart through the button: the session reads clean.
+			await fireEvent.click(screen.getByTestId('save-button'));
+			await waitFor(() => expect(get(editorSession.state).hasUnsavedChanges).toBe(false));
+
+			expect(requestEditorHashNavigation('')).toBe(true);
+			expect(screen.queryByTestId('save-prompt')).toBeNull();
+		});
+
+		it('after the prompt saves, the hash-driven destination takes over', async () => {
+			const { requestEditorHashNavigation } = await import('../services/editorLeaveGuard');
+			window.location.hash = '#editor/ext';
+			await mountUnsavedChart();
+
+			expect(requestEditorHashNavigation('#editor/adv')).toBe(false);
+			await screen.findByTestId('save-prompt');
+
+			await fireEvent.click(screen.getByTestId('save-prompt-save'));
+			await waitFor(() => expect(mockDesktopHost.writeFile).toHaveBeenCalled());
+			await waitFor(() => expect(window.location.hash).toBe('#editor/adv'));
+		});
+
 		it('closes the prompt and restores the picker on Escape', async () => {
 			const selector = await mountUnsavedChart();
 			await triggers.difficulty(selector);

@@ -149,6 +149,37 @@ describe('Modal', () => {
 
 			expect(screen.getByRole('dialog')).toBeInTheDocument();
 		});
+
+		// I5: Tab is contained in the dialog — focus wraps between its first
+		// and last focusable control instead of escaping to the editor behind.
+		it('keeps Tab focus inside the dialog', async () => {
+			const twoButtons = createRawSnippet(() => ({
+				render: () =>
+					'<div><button type="button">One</button><button type="button">Two</button></div>'
+			}));
+			render(Modal, {
+				props: {
+					open: true,
+					title: 'Test Modal',
+					children: noopSnippet,
+					footer: twoButtons
+				}
+			});
+
+			const dialog = screen.getByRole('dialog');
+			const buttons = dialog.querySelectorAll('button');
+			expect(buttons.length).toBe(3); // close button + two footer buttons
+			const first = buttons[0]!;
+			const last = buttons[buttons.length - 1]!;
+
+			last.focus();
+			await fireEvent.keyDown(dialog, { key: 'Tab' });
+			expect(first).toHaveFocus();
+
+			first.focus();
+			await fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+			expect(last).toHaveFocus();
+		});
 	});
 
 	describe('backdrop click', () => {

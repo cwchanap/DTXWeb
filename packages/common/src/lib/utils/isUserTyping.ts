@@ -7,6 +7,13 @@
  * (Phaser's mock handlers pass none) reads as not typing.
  */
 export const isUserTyping = (event?: KeyboardEvent): boolean => {
+	// An open modal owns keyboard interaction: the editor behind it — its
+	// Phaser canvas handlers and the capture-phase clipboard listener read
+	// this same check — must do nothing, not even for events the dialog
+	// itself never sees (the canvas, the body, a missing target).
+	if (typeof document !== 'undefined' && document.querySelector('[aria-modal="true"]') !== null) {
+		return true;
+	}
 	const target = event?.target;
 	if (!(target instanceof HTMLElement)) return false;
 	const editableAttribute = target.getAttribute('contenteditable');

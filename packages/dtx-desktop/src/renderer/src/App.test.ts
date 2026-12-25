@@ -95,6 +95,37 @@ describe('App lifecycle', () => {
 		cleanup();
 	});
 
+	// I6: a hash-driven departure (history navigation among them) must not
+	// unmount the editor behind unsaved edits: the editor's guard refuses,
+	// the shell shows no new route and restores the hash.
+	it('keeps the editor route and restores the hash when the editor guard refuses', async () => {
+		const { setEditorLeaveGuard } = await import('./services/editorLeaveGuard');
+		// A non-null native root so hydration loads the workspace tree.
+		mockDesktopHost.getWorkspaceRoot.mockResolvedValue('/native/workspace');
+		const { unmount } = render(App);
+
+		await waitFor(() => {
+			expect(mockWorkspaceService.loadSubWorkspaces).toHaveBeenCalledOnce();
+		});
+		window.location.hash = '#editor/song-1';
+		await waitFor(() => expect(mockDesktopEditor).toHaveBeenCalled());
+		// The initial workspace route rendered the shell once.
+		const shellMounts = mockAppShell.mock.calls.length;
+
+		setEditorLeaveGuard(() => false);
+		try {
+			window.location.hash = '#workspace';
+			await waitFor(() => expect(window.location.hash).toBe('#editor/song-1'));
+
+			// The refused navigation never takes the route away from the
+			// editor, and the URL shows where the editor still is.
+			expect(mockAppShell.mock.calls.length).toBe(shellMounts);
+		} finally {
+			setEditorLeaveGuard(null);
+		}
+		unmount();
+	});
+
 	it('restores the session after workspace hydration without legacy auth listeners', async () => {
 		const { unmount } = render(App);
 

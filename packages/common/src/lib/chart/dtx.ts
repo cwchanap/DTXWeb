@@ -385,7 +385,8 @@ export class DTXFile {
 		if (this.soundPreview) content.push(`#PREVIEW: ${this.soundPreview}`);
 		if (this.comment) content.push(`#COMMENT: ${this.comment}`);
 
-		// Add sound chips
+		// Add sound chips; the label rides the line's `;` comment like the
+		// patch writer emits it, so reopening restores it (R6).
 		if (sounds.length > 0) {
 			sounds.forEach((chip) => {
 				const id = chip.id.toString(36).toUpperCase().padStart(2, '0');

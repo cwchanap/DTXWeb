@@ -248,16 +248,20 @@ const rollbackCanceledImport = (imp: PendingImport | null) => {
 	}
 };
 
+// Whether the editor scene currently holds THIS chart: the loaded handshake
+// exists and no import is queued, reserved or still awaiting acknowledgement.
+// Until that, store.editorNotes still holds whatever was open before (often
+// nothing) — a save would write it over the file and erase the chart's notes
+// on disk, so save and the platforms' Save controls read this.
+const isChartReady = (): boolean =>
+	editorLoaded && pendingImport === null && reservedImport === null && inFlightImport === null;
+
 const publish = () => {
 	state.set({
 		levels,
 		current,
 		loading,
-		ready:
-			editorLoaded &&
-			pendingImport === null &&
-			reservedImport === null &&
-			inFlightImport === null,
+		ready: isChartReady(),
 		hasUnsavedChanges: editCount !== savedEditCount
 	});
 };
@@ -298,7 +302,6 @@ const stopPreview = () => {
 	EventBus.emit(EventType.STOP_PREVIEW);
 	store.isPreviewing.set(false);
 };
-
 // Drains queued imports to the Editor. Dispatch requires the loaded
 // handshake, no emitted import still awaiting acknowledgement, and at least
 // one NOTE_IMPORT listener — Editor.restart() removes its listeners
@@ -831,6 +834,15 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 	const level = levels.find((candidate) => candidate.id === current);
 	if (!liveDtx || !level) {
 		throw new Error('No chart is open');
+	}
+	// The refusal must precede every target call: before the import lands the
+	// store's notes are not this chart's, and writing them would erase the
+	// notes on disk. Every attempt — first or queued follow-up — goes through
+	// here, so every caller is covered.
+	if (!isChartReady()) {
+		throw new Error(
+			'The chart is still loading; nothing was written. Try again once it has finished opening.'
+		);
 	}
 	// Writing back would destroy the bytes the reader could not decode, and
 	// the refusal must leave the song folder untouched.

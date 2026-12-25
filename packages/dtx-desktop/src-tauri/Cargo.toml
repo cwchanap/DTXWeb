@@ -84,6 +84,7 @@ keyring = { version = "=3.6.3", default-features = false, features = ["sync-secr
 windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+libc = "0.2"
 png = "0.18"
 tempfile = "=3.27.0"
 tauri = { version = "2", features = ["test"] }

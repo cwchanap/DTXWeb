@@ -2110,6 +2110,74 @@ describe('editorSession', () => {
 			expect(state().hasUnsavedChanges).toBe(true);
 		});
 
+		it('save refuses while the chart import has not reached the editor, and keeps its notes once it does', async () => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			// No EDITOR_LOADED yet: the initial import stays queued, the stores
+			// hold no notes, and a save now would write that empty map over the
+			// file — erasing the chart's notes on disk.
+			const { level } = await parsedLevel('bas', chartText('Base', ['#00011: 01000000']));
+			await editorSession.open({ levels: [level] });
+			expect(state().ready).toBe(false);
+
+			const target = makeTarget();
+			await expect(editorSession.save(target)).rejects.toThrow(/loading|still/i);
+			expect(target.copyAddedSounds).not.toHaveBeenCalled();
+			expect(target.writeChart).not.toHaveBeenCalled();
+
+			// The import lands and is acknowledged: the same chart saves normally
+			// and the delivered note is what reaches the file.
+			EventBus.emit(EventType.EDITOR_LOADED);
+			EventBus.emit(EventType.EDITOR_LOADED);
+			expect(state().ready).toBe(true);
+			await editorSession.save(target);
+			expect(vi.mocked(target.writeChart)).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(target.writeChart).mock.calls[0][1]).toContain('#00011: 01000000');
+			expect(state().hasUnsavedChanges).toBe(false);
+		});
+
+		it('a legitimately empty chart saves once its import is ready', async () => {
+			const level = await openChart('bas');
+			const target = makeTarget();
+
+			await editorSession.save(target);
+
+			expect(vi.mocked(target.writeChart)).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(target.writeChart).mock.calls[0][0]).toBe(level.fileName);
+		});
+
+		it('save refuses while a difficulty-switch import is still in flight', async () => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			const { level: one } = await parsedLevel(
+				'one',
+				chartText('One', ['#00011: 01000000']),
+				'ONE'
+			);
+			const { level: two } = await parsedLevel(
+				'two',
+				chartText('Two', ['#00021: 0200']),
+				'TWO'
+			);
+			EventBus.emit(EventType.EDITOR_LOADED);
+			await editorSession.open({ levels: [one, two] });
+			EventBus.emit(EventType.EDITOR_LOADED);
+			expect(state().ready).toBe(true);
+
+			// The switch's import goes out but is never acknowledged: until the
+			// scene accepts it, the save must not trust the store's notes.
+			await editorSession.switchDifficulty('two');
+			expect(state().ready).toBe(false);
+
+			const target = makeTarget();
+			await expect(editorSession.save(target)).rejects.toThrow(/loading|still/i);
+			expect(target.writeChart).not.toHaveBeenCalled();
+
+			EventBus.emit(EventType.EDITOR_LOADED);
+			await editorSession.save(target);
+			expect(vi.mocked(target.writeChart).mock.calls[0][1]).toContain('#00021: 0200');
+		});
+
 		it('save copies added sounds first, writes renamed names and renames the live chip', async () => {
 			await openChart('bas');
 			const addedFile = new File(['kick-bytes'], 'kick.wav');
@@ -2327,7 +2395,9 @@ describe('editorSession', () => {
 			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
 			const { level: one } = await parsedLevel('one', chartText('One'), 'ONE');
 			const { level: two } = await parsedLevel('two', chartText('Two'), 'TWO');
+			EventBus.emit(EventType.EDITOR_LOADED);
 			await editorSession.open({ levels: [one, two] });
+			EventBus.emit(EventType.EDITOR_LOADED);
 			get(store.currentDtxFile)!.title = 'Edited One';
 			editorSession.markUnsaved();
 
@@ -2525,6 +2595,7 @@ describe('editorSession', () => {
 			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
 			const { level: one } = await parsedLevel('one', chartText('One'), 'ONE');
 			const { level: two } = await parsedLevel('two', chartText('Two'), 'TWO');
+			EventBus.emit(EventType.EDITOR_LOADED);
 			await editorSession.open({ levels: [one, two] });
 			EventBus.emit(EventType.EDITOR_LOADED);
 			get(store.currentDtxFile)!.title = 'Edited One';
@@ -2615,6 +2686,7 @@ describe('editorSession', () => {
 			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
 			const { level: one } = await parsedLevel('one', chartText('One'), 'ONE');
 			const { level: two } = await parsedLevel('two', chartText('Two'), 'TWO');
+			EventBus.emit(EventType.EDITOR_LOADED);
 			await editorSession.open({ levels: [one, two] });
 			EventBus.emit(EventType.EDITOR_LOADED);
 			get(store.currentDtxFile)!.title = 'Edited One';
@@ -2653,6 +2725,7 @@ describe('editorSession', () => {
 			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
 			// Two DIFFERENT charts (separate level lists) whose level id repeats.
 			const { level: levelA } = await parsedLevel('shared', chartText('A Title'), 'A');
+			EventBus.emit(EventType.EDITOR_LOADED);
 			await editorSession.open({ levels: [levelA] });
 			EventBus.emit(EventType.EDITOR_LOADED);
 			get(store.currentDtxFile)!.title = 'Edited A';
@@ -2834,6 +2907,7 @@ describe('editorSession', () => {
 			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
 			const { level: one } = await parsedLevel('one', chartText('One'), 'ONE');
 			const { level: two } = await parsedLevel('two', chartText('Two'), 'TWO');
+			EventBus.emit(EventType.EDITOR_LOADED);
 			await editorSession.open({ levels: [one, two] });
 			EventBus.emit(EventType.EDITOR_LOADED);
 			get(store.currentDtxFile)!.title = 'Edited One';
@@ -2909,7 +2983,9 @@ describe('editorSession', () => {
 			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
 			const { level: one } = await parsedLevel('one', chartText('One'), 'ONE');
 			const { level: two } = await parsedLevel('two', chartText('Two'), 'TWO');
+			EventBus.emit(EventType.EDITOR_LOADED);
 			await editorSession.open({ levels: [one, two] });
+			EventBus.emit(EventType.EDITOR_LOADED);
 			get(store.currentDtxFile)!.title = 'Edited One';
 			editorSession.markUnsaved();
 
@@ -2932,7 +3008,10 @@ describe('editorSession', () => {
 
 			// The chart switches while the first write is held; the second Save
 			// is pressed for the now-active chart through its own destination.
+			// The switch's import is acknowledged like the real scene does, so
+			// the queued follow-up finds the chart ready when it starts.
 			await editorSession.switchDifficulty('two');
+			EventBus.emit(EventType.EDITOR_LOADED);
 			get(store.currentDtxFile)!.title = 'Edited Two';
 			editorSession.markUnsaved();
 			secondSave = editorSession.save(secondTarget);
@@ -3068,7 +3147,9 @@ describe('editorSession', () => {
 			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
 			const { level: one } = await parsedLevel('one', chartText('One'), 'ONE');
 			const { level: two } = await parsedLevel('two', chartText('Two'), 'TWO');
+			EventBus.emit(EventType.EDITOR_LOADED);
 			await editorSession.open({ levels: [one, two] });
+			EventBus.emit(EventType.EDITOR_LOADED);
 			get(store.currentDtxFile)!.title = 'Edited One';
 			editorSession.markUnsaved();
 
@@ -3149,7 +3230,9 @@ describe('editorSession', () => {
 			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
 			const { level: one } = await parsedLevel('one', chartText('Original'), 'ONE');
 			const { level: two } = await parsedLevel('two', chartText('Two'), 'TWO');
+			EventBus.emit(EventType.EDITOR_LOADED);
 			await editorSession.open({ levels: [one, two] });
+			EventBus.emit(EventType.EDITOR_LOADED);
 
 			get(store.currentDtxFile)!.title = 'Saved Title';
 			editorSession.markUnsaved();

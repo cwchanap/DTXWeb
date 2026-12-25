@@ -946,6 +946,64 @@ async fn write_file_reports_an_existing_sound_and_leaves_it_alone() {
     assert_eq!(fs::read(&file).await.expect("bytes"), original);
 }
 
+/// Lowers RLIMIT_FSIZE to `limit` bytes for the duration of `body`, with
+/// SIGXFSZ ignored so an over-limit write fails with EFBIG instead of
+/// killing the test process. The process-wide limit and disposition are
+/// restored afterwards; the static lock keeps a concurrent test from writing
+/// while the limit is lowered (every other filesystem test writes well under
+/// the lowered size).
+#[cfg(unix)]
+async fn with_file_size_limit<T>(limit: u64, body: impl std::future::Future<Output = T>) -> T {
+    use std::sync::OnceLock;
+    static RLIMIT_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+    let _guard = crate::native_persistence::lock_unpoisoned(&RLIMIT_LOCK);
+    let previous_handler = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+    let mut original = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut original) },
+        0
+    );
+    let lowered = libc::rlimit {
+        rlim_cur: limit,
+        rlim_max: original.rlim_max,
+    };
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &lowered) }, 0);
+    let result = body.await;
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &original) }, 0);
+    unsafe { libc::signal(libc::SIGXFSZ, previous_handler) };
+    result
+}
+
+/// A failure in the FINAL write (the file is open, validation passed, the
+/// first chunk landed) must not be reported as `Written` and must not leave
+/// the partial file behind.
+#[cfg(unix)]
+#[tokio::test]
+async fn write_file_reports_a_final_write_failure_and_leaves_no_partial_file() {
+    let root = tempdir().expect("tempdir");
+    let file = root.path().join("song.dtx");
+    let state = managed_workspace_state(root.path());
+    // 8 KiB of chart content against a 1 KiB process limit: the first write
+    // chunk lands, the next one fails — the failure is in the final write
+    // path, not in validation or open.
+    let content = vec![b'#'; 8 * 1024];
+
+    let result = with_file_size_limit(1024, async {
+        write_file_with_workspace_state(&state, file.to_string_lossy().into_owned(), content, true)
+            .await
+    })
+    .await;
+
+    assert!(result.is_err());
+    assert!(
+        !file.exists(),
+        "the partial file must not survive a failed write"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn write_file_refuses_a_dangling_symlink_at_the_target_and_creates_nothing_outside() {

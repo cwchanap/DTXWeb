@@ -151,6 +151,7 @@ import { editorMappingStore } from '../stores/editorMappingStore';
 import { workspaceStore } from '../stores/workspaceStore';
 import Phaser from 'phaser';
 import { DTXFile, SimFile, editorSession, getFileProvider } from '@dtx/common';
+import type { LaneMeasureNote } from '@dtx/common';
 import { get } from 'svelte/store';
 import { toastStore } from '../stores/toastStore';
 import { EventBus as sessionEventBus } from '../../../../../common/src/lib/game/EventBus';
@@ -174,6 +175,26 @@ const createDeferred = <T>() => {
 };
 
 const openCharts = () => vi.mocked(editorSession.open).mock.calls.map((call) => call[0]);
+
+// Stand-in for the real Editor scene's import handling: syncs the delivered
+// notes into the store the way Editor.handleNoteImport does, then runs the
+// session's loaded handshake so the queued import dispatches and lands. This
+// is the only state in which Save may write — while it is pending, saving
+// would write the previous chart's note map over the file. The listener is
+// removed after delivery so later queued imports (difficulty switches) stay
+// undelivered unless a test delivers them explicitly.
+const deliverSceneImport = async (): Promise<void> => {
+	const handler = (notes: LaneMeasureNote[]): void => {
+		const grouped: Record<string, LaneMeasureNote[]> = {};
+		for (const note of notes) (grouped[note.laneID] ??= []).push(note);
+		sessionStore.editorNotes.set(grouped);
+	};
+	sessionEventBus.on(SessionEventType.NOTE_IMPORT, handler);
+	sessionEventBus.emit(SessionEventType.EDITOR_LOADED);
+	sessionEventBus.emit(SessionEventType.EDITOR_LOADED);
+	sessionEventBus.off(SessionEventType.NOTE_IMPORT, handler);
+	await waitFor(() => expect(get(editorSession.state).ready).toBe(true));
+};
 
 const dtxText = '#BPM:120\n#00011:01';
 
@@ -1330,16 +1351,15 @@ describe('DesktopEditor', () => {
 			mockDesktopHost.writeFile.mockResolvedValue({ kind: 'written' });
 			render(DesktopEditor);
 			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+			// The chart's import reaches the scene (its notes land in the
+			// store) before any save-path test runs.
+			await deliverSceneImport();
 		};
 
 		it('saves with Ctrl+S through the save target and clears the unsaved state', async () => {
 			await mountOpenChart();
-			// The mocked scene never syncs notes; seed the lane the chart declares
-			// so the save writes that lane too.
-			const { LaneMeasureNote } = await import('@dtx/common');
-			sessionStore.editorNotes.set({
-				'11': [new LaneMeasureNote(0, '11', [{ noteID: '01', position: 0 }])]
-			});
+			// The delivered import synced the lane the chart declares.
+			expect(get(sessionStore.editorNotes)['11']).toHaveLength(1);
 			editorSession.markUnsaved();
 			expect(get(editorSession.state).hasUnsavedChanges).toBe(true);
 
@@ -1394,6 +1414,43 @@ describe('DesktopEditor', () => {
 			await new Promise((resolve) => setTimeout(resolve, 0));
 			expect(mockDesktopHost.writeFile).not.toHaveBeenCalled();
 		});
+
+		it('Save stays disabled and Ctrl+S writes nothing while the import is pending, then saves once ready', async () => {
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+			render(DesktopEditor);
+			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+			expect(get(editorSession.state).ready).toBe(false);
+
+			editorSession.markUnsaved();
+			const saveButton = screen.getByTestId('save-button');
+			expect(saveButton).toBeDisabled();
+
+			// Every Save entry point is a no-op in this window: nothing reaches
+			// the write command, so the file cannot lose its notes.
+			await fireEvent.click(saveButton);
+			await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(mockDesktopHost.writeFile).not.toHaveBeenCalled();
+
+			// The import lands: the same chart saves through the button.
+			await deliverSceneImport();
+			expect(saveButton).not.toBeDisabled();
+			await fireEvent.click(saveButton);
+			await waitFor(() => expect(mockDesktopHost.writeFile).toHaveBeenCalled());
+			const written = String.fromCharCode(
+				...(mockDesktopHost.writeFile.mock.calls[0][1] as number[])
+			);
+			expect(written).toContain('#00011:01');
+		});
 	});
 
 	describe('save prompt', () => {
@@ -1420,6 +1477,7 @@ describe('DesktopEditor', () => {
 			render(DesktopEditor);
 			const selector = await screen.findByRole('combobox');
 			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+			await deliverSceneImport();
 			editorSession.markUnsaved();
 			return selector;
 		};

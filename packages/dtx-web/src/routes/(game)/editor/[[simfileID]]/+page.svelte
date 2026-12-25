@@ -100,6 +100,16 @@
 	);
 
 	function exportFile() {
+		// Same readiness state as Save: before the import reaches the scene,
+		// the store's notes are not this chart's, and an export would write
+		// them over the file.
+		if (!$sessionState.ready || $sessionState.loading) {
+			toastStore.warning({
+				title: 'Chart still loading',
+				description: 'Wait for the chart to finish loading before exporting.'
+			});
+			return;
+		}
 		const dtxFile = get(store.currentDtxFile);
 		const notes = get(store.editorNotes);
 		// The store's chips are authoritative: sounds added in the Sound tab

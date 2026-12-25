@@ -226,9 +226,12 @@
 	// unsaved and is reported once through the app's notification path. The
 	// returned promise is the raw newest save (R18′): it keeps rejecting so
 	// the prompt's leave decision reads the attempt's outcome — the catch
-	// here only reports and marks the rejection handled.
+	// here only reports and marks the rejection handled. While the session is
+	// not ready (the import has not reached the scene) saving is a no-op: the
+	// editor's note map is not this chart's yet, and the controls are
+	// disabled — a queued Ctrl/Cmd+S or prompt press lands here too.
 	const saveThroughTarget = (): Promise<void> => {
-		if (!fileProvider) return Promise.resolve();
+		if (!fileProvider || !isEditorReady) return Promise.resolve();
 		newestSave = editorSession.save(fileProvider.saveTarget);
 		newestSave.catch((error) => {
 			toastStore.error(
@@ -652,6 +655,7 @@
 		onBack={handleBackToWorkspace}
 		onSwitchDifficulty={switchChartDifficulty}
 		hasUnsavedChanges={$sessionState.hasUnsavedChanges}
+		saveDisabled={!isEditorReady}
 		onSave={() => void handleSave()}
 	/>
 	<div class="relative flex min-h-0 flex-1">

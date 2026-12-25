@@ -315,7 +315,22 @@ async fn write_file_path(
         .await
     {
         Ok(mut new_file) => {
-            new_file.write_all(content).await?;
+            // The result must mean the bytes are on the device: flush pushes
+            // the write buffer out, sync_all waits for the fsync, matching
+            // write_bytes_atomic. Any failure removes the partial file — a
+            // chart that reports success while the final write failed (or a
+            // truncated file left on disk) would look saved while it is not.
+            let written = async {
+                new_file.write_all(content).await?;
+                new_file.flush().await?;
+                new_file.sync_all().await?;
+                Ok::<(), DesktopError>(())
+            }
+            .await;
+            if let Err(error) = written {
+                let _ = fs::remove_file(&target).await;
+                return Err(error);
+            }
             Ok(WriteFileResult::Written)
         }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {

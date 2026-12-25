@@ -143,7 +143,8 @@ export class DesktopFileProvider implements IFileProvider {
 		// Capture the chart's #PATH_WAV folder with the target: duplicate chip
 		// ids split one save into awaited batches, and a chart switch must not
 		// move a later batch into the newly opened chart's folder.
-		const pathWavDirectory = containedPathWavDirectory(get(store.currentDtxFile)?.pathWav) ?? '';
+		const pathWavDirectory =
+			containedPathWavDirectory(get(store.currentDtxFile)?.pathWav) ?? '';
 		return {
 			copyAddedSounds: (chips, fileName) =>
 				this.copyAddedSounds(chips, fileName, pathWavDirectory),
@@ -184,9 +185,7 @@ export class DesktopFileProvider implements IFileProvider {
 		// lookups from), so a contained `#PATH_WAV` is joined onto it — never
 		// onto the provider root. A non-contained value means next to the
 		// chart.
-		const directory = [this.directoryOf(fileName), pathWavDirectory]
-			.filter(Boolean)
-			.join('/');
+		const directory = [this.directoryOf(fileName), pathWavDirectory].filter(Boolean).join('/');
 		const renames = new Map<number, string>();
 		for (const chip of chips) {
 			if (!chip.file) continue;

@@ -698,7 +698,8 @@ describe('DesktopFileProvider', () => {
 
 			await provider.saveTarget.copyAddedSounds(
 				[makeChip('', [1, 2, 3])],
-				'subfolder/ext.dtx'
+				'subfolder/ext.dtx',
+				'samples'
 			);
 			await provider.saveTarget.writeChart('subfolder/ext.dtx', '#TITLE: Sky');
 
@@ -741,7 +742,11 @@ describe('DesktopFileProvider', () => {
 			await openChart('#TITLE: Sky\n#PATH_WAV: samples');
 			host.writeFile.mockResolvedValue({ kind: 'written' });
 
-			await provider.saveTarget.copyAddedSounds([makeChip('', [1, 2, 3])], 'ext.dtx');
+			await provider.saveTarget.copyAddedSounds(
+				[makeChip('', [1, 2, 3])],
+				'ext.dtx',
+				'samples'
+			);
 
 			expect(host.writeFile).toHaveBeenCalledWith(
 				'/workspace/samples/kick.wav',
@@ -758,7 +763,8 @@ describe('DesktopFileProvider', () => {
 
 			await provider.saveTarget.copyAddedSounds(
 				[makeChip('', [1, 2, 3], 'snare.wav')],
-				'ext.dtx'
+				'ext.dtx',
+				'samples'
 			);
 
 			expect(host.writeFile).toHaveBeenCalledWith(
@@ -776,7 +782,8 @@ describe('DesktopFileProvider', () => {
 
 			await provider.saveTarget.copyAddedSounds(
 				[makeChip('samples/kick.wav', [1, 2, 3])],
-				'ext.dtx'
+				'ext.dtx',
+				'samples'
 			);
 
 			expect(host.writeFile).toHaveBeenCalledWith(
@@ -791,7 +798,11 @@ describe('DesktopFileProvider', () => {
 			host.writeFile.mockResolvedValue({ kind: 'written' });
 			const windowsProvider = new DesktopFileProvider('C:\\workspace');
 
-			await windowsProvider.saveTarget.copyAddedSounds([makeChip('', [1])], 'ext.dtx');
+			await windowsProvider.saveTarget.copyAddedSounds(
+				[makeChip('', [1])],
+				'ext.dtx',
+				'sounds'
+			);
 
 			expect(host.writeFile).toHaveBeenCalledWith(
 				'C:\\workspace\\sounds\\kick.wav',
@@ -831,6 +842,39 @@ describe('DesktopFileProvider', () => {
 		// C6: renames are keyed by the chip object so duplicate definitions of
 		// one id (both chips carry id 1 here) rename separately instead of
 		// overwriting each other in an id-keyed map.
+		// I1: the sound directory is captured from the chart snapshot at save
+		// start and passed in — the live store changing mid-save must not move
+		// the destination.
+		it('copies into the sound directory captured at save start, not the live store', async () => {
+			await openChart('#TITLE: Sky\n#PATH_WAV: samples');
+			host.writeFile.mockResolvedValue({ kind: 'written' });
+			let releaseGuard: () => void = () => {};
+			const guard = new Promise<void>((resolve) => (releaseGuard = resolve));
+			host.pathExists.mockImplementation(async () => {
+				await guard;
+				return { exists: true, error: null };
+			});
+
+			const copying = provider.saveTarget.copyAddedSounds(
+				[makeChip('', [1, 2, 3])],
+				'ext.dtx',
+				'samples'
+			);
+			// While the folder check holds, the live chart switches to another
+			// chart whose #PATH_WAV folder is 'elsewhere'.
+			const other = new DTXFile();
+			await other.parseFromText('#TITLE: Other\n#PATH_WAV: elsewhere');
+			store.currentDtxFile.set(other);
+			releaseGuard();
+			await copying;
+
+			expect(host.writeFile).toHaveBeenCalledWith(
+				'/workspace/samples/kick.wav',
+				[1, 2, 3],
+				false
+			);
+		});
+
 		it('keys renames by the chip so duplicate ids rename separately', async () => {
 			await openChart('#TITLE: Sky');
 			host.writeFile.mockImplementation(async (path: string) => {

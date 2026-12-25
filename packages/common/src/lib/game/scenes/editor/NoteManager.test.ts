@@ -1689,6 +1689,34 @@ describe('NoteManager', () => {
 			expect(cutSelectedNotesSpy).toHaveBeenCalledTimes(1);
 		});
 
+		// The shared save prompt owns the keys while it is open: a Delete or
+		// Ctrl+X must never reach the selected notes behind the dialog.
+		it('ignores clipboard shortcuts while a modal owns interaction', () => {
+			const dialog = document.createElement('div');
+			dialog.setAttribute('role', 'dialog');
+			dialog.setAttribute('aria-modal', 'true');
+			document.body.appendChild(dialog);
+
+			const cut = new KeyboardEvent('keydown', {
+				key: 'x',
+				ctrlKey: true,
+				bubbles: true,
+				cancelable: true
+			});
+			document.dispatchEvent(cut);
+			const copy = new KeyboardEvent('keydown', {
+				key: 'c',
+				ctrlKey: true,
+				bubbles: true,
+				cancelable: true
+			});
+			document.dispatchEvent(copy);
+			expect(cutSelectedNotesSpy).not.toHaveBeenCalled();
+			expect(copySelectedNotesSpy).not.toHaveBeenCalled();
+
+			dialog.remove();
+		});
+
 		it('should call pasteNotes when Ctrl+V is pressed', () => {
 			const event = new KeyboardEvent('keydown', {
 				key: 'v',

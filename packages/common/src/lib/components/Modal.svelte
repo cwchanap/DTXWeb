@@ -42,6 +42,11 @@
 		testId?: string;
 	}
 
+	let dialogElement: HTMLElement | undefined = $state();
+
+	const FOCUSABLE_SELECTOR =
+		'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 	let {
 		open = $bindable(false),
 		title,
@@ -73,6 +78,23 @@
 	function handleKeydown(event: KeyboardEvent) {
 		if (event.key === 'Escape') {
 			closeModal();
+			return;
+		}
+		// Tab is contained in the dialog: focus wraps between its first and
+		// last focusable control instead of escaping to the editor behind.
+		if (event.key === 'Tab' && dialogElement) {
+			const focusables = dialogElement.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
+			if (focusables.length === 0) return;
+			const first = focusables[0]!;
+			const last = focusables[focusables.length - 1]!;
+			const active = document.activeElement;
+			if (event.shiftKey && (active === first || active === dialogElement)) {
+				event.preventDefault();
+				last.focus();
+			} else if (!event.shiftKey && active === last) {
+				event.preventDefault();
+				first.focus();
+			}
 		}
 	}
 
@@ -112,6 +134,7 @@
 {#if open}
 	<div
 		{@attach portal}
+		bind:this={dialogElement}
 		class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
 		onclick={handleBackdropClick}
 		onkeydown={handleKeydown}

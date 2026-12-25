@@ -13,6 +13,7 @@
 	import { workspaceService } from './services/workspaceService';
 	import { desktopHost } from './services/desktopHost';
 	import { onMount, onDestroy } from 'svelte';
+	import { requestEditorHashNavigation } from './services/editorLeaveGuard';
 	import { _ } from 'svelte-i18n';
 
 	// Routing state
@@ -20,10 +21,30 @@
 	let routeParams = $state<{ simFileId?: string }>({});
 	let workspaceHydrationSettled = $state(false);
 	let destroyed = false;
+	// The hash of the last ACCEPTED route: a refused navigation restores it.
+	let acceptedHash = '';
+
+	const restoreAcceptedHash = () => {
+		// replaceState fires no hashchange (no loop) and adds no history entry:
+		// the refused navigation is erased, the editor stays exactly as it was.
+		history.replaceState(
+			null,
+			'',
+			acceptedHash || `${window.location.pathname}${window.location.search}`
+		);
+	};
 
 	// Function to handle route changes
 	function handleRouteChange() {
 		const hash = window.location.hash.slice(1); // Remove the # character
+		// I6: a hash-driven departure (history navigation among them) must not
+		// unmount the editor behind unsaved edits — the editor's guard raises
+		// the shared prompt and the hash is restored.
+		if (!requestEditorHashNavigation(hash)) {
+			restoreAcceptedHash();
+			return;
+		}
+		acceptedHash = window.location.hash;
 		if (!hash) {
 			currentRoute = 'workspace';
 			routeParams = {};

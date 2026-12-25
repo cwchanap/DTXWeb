@@ -41,9 +41,12 @@ export interface ChartSaveTarget {
 	 * name such as `kick_2.wav`.
 	 *
 	 * Returns only the renames: chip id -> the fileName the copy was written
-	 * under, for every sound that had to be renamed.
+	 * under, for every sound that had to be renamed. `fileName` is the open
+	 * level's ChartLevel.fileName: the sounds land in that folder or its
+	 * contained `#PATH_WAV`, so a target must treat it as the write's
+	 * destination when guarding the save.
 	 */
-	copyAddedSounds(chips: SoundChip[]): Promise<Map<number, string>>;
+	copyAddedSounds(chips: SoundChip[], fileName: string): Promise<Map<number, string>>;
 	/** Replaces the open chart's file with `text`, written atomically.
 	 * `fileName` is the open level's ChartLevel.fileName. */
 	writeChart(fileName: string, text: string): Promise<void>;
@@ -843,7 +846,10 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 	const notes = copyNotes(get(store.editorNotes));
 	const sounds = get(store.currentSoundChip).map(copyChip);
 	const renames: { savedChip: SoundChip; fileName: string }[] = [];
-	for (const [id, fileName] of await target.copyAddedSounds(sounds.filter((chip) => chip.file))) {
+	for (const [id, fileName] of await target.copyAddedSounds(
+		sounds.filter((chip) => chip.file),
+		level.fileName
+	)) {
 		const chip = sounds.find((candidate) => candidate.id === id);
 		if (!chip || chip.fileName === fileName) continue;
 		const oldName = chip.fileName;

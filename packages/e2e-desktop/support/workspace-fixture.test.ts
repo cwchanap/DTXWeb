@@ -48,6 +48,19 @@ describe('run-owned fixture cleanup', () => {
 		assert.ok(existsSync(join(fixture.losslessSongFolder, 'precious.txt')));
 	});
 
+	it('removeRunOwnedFolder ignores a folder that does not exist', () => {
+		const parent = mkdtempSync(join(tmpdir(), 'dtx-e2e-fixture-'));
+		tempRoots.push(parent);
+		const fixture = createWorkspaceFixture({ parentPath: parent });
+
+		// The song-folder-gone scenario deletes the folder first; the rebuild
+		// must treat a missing folder as nothing to delete.
+		rmSync(fixture.losslessSongFolder, { recursive: true, force: true });
+		assert.doesNotThrow(() => removeRunOwnedFolder(fixture.losslessSongFolder));
+		resetLosslessSong(fixture);
+		assert.ok(readFileSync(fixture.losslessChartPath));
+	});
+
 	it('removeRunOwnedFolder deletes the marked folder and refuses an unmarked one', () => {
 		const parent = mkdtempSync(join(tmpdir(), 'dtx-e2e-fixture-'));
 		tempRoots.push(parent);

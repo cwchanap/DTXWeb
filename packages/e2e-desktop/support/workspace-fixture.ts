@@ -13,9 +13,11 @@ const writeFixtureMarker = (folder: string): void => {
 	writeFileSync(join(folder, fixtureMarkerFile), 'owned by this dtx e2e run\n');
 };
 
-/** The only recursive delete the fixture and specs may use: the folder must
- * carry the run-owned marker (or have been tracked as created by this run). */
+/** The only recursive delete the fixture and specs may use: a folder that
+ * does not exist has nothing to delete; an existing folder must carry the
+ * run-owned marker, so an unowned folder with a colliding name refuses. */
 export const removeRunOwnedFolder = (folder: string): void => {
+	if (!existsSync(folder)) return;
 	if (!existsSync(join(folder, fixtureMarkerFile))) {
 		throw new Error(`Refusing to delete unowned folder: ${folder}`);
 	}

@@ -979,7 +979,8 @@ async fn write_file_refuses_to_replace_an_existing_sound_even_when_allowed() {
 /// killing the test process. The process-wide limit and disposition are
 /// restored afterwards; the static lock keeps a concurrent test from writing
 /// while the limit is lowered (every other filesystem test writes well under
-/// the lowered size).
+/// the lowered size). Only ever runs inside the dedicated child test process
+/// spawned by `write_file_reports_a_final_write_failure_and_leaves_no_partial_file`.
 #[cfg(unix)]
 // The guard is INTENTIONALLY held across `body.await`: it keeps concurrent
 // tests from writing while the process-wide RLIMIT_FSIZE is lowered.
@@ -1008,18 +1009,19 @@ async fn with_file_size_limit<T>(limit: u64, body: impl std::future::Future<Outp
     result
 }
 
-/// A failure in the FINAL write (the file is open, validation passed, the
-/// first chunk landed) must not be reported as `Written` and must not leave
-/// the partial file behind.
+/// Marker that routes the spawned child test process into the forced-failure
+/// body instead of the spawn.
 #[cfg(unix)]
-#[tokio::test]
-async fn write_file_reports_a_final_write_failure_and_leaves_no_partial_file() {
+const FINAL_WRITE_FAILURE_CHILD: &str = "HPA744_FINAL_WRITE_FAILURE_CHILD";
+
+/// The forced-failure body: 8 KiB of chart content against a 1 KiB process
+/// limit — the first write chunk lands, the next one fails, so the failure is
+/// in the final write path, not in validation or open.
+#[cfg(unix)]
+async fn run_final_write_failure_body() {
     let root = tempdir().expect("tempdir");
     let file = root.path().join("song.dtx");
     let state = managed_workspace_state(root.path());
-    // 8 KiB of chart content against a 1 KiB process limit: the first write
-    // chunk lands, the next one fails — the failure is in the final write
-    // path, not in validation or open.
     let content = vec![b'#'; 8 * 1024];
 
     let result = with_file_size_limit(1024, async {
@@ -1032,6 +1034,39 @@ async fn write_file_reports_a_final_write_failure_and_leaves_no_partial_file() {
     assert!(
         !file.exists(),
         "the partial file must not survive a failed write"
+    );
+}
+
+/// A failure in the FINAL write (the file is open, validation passed, the
+/// first chunk landed) must not be reported as `Written` and must not leave
+/// the partial file behind.
+///
+/// N4: the RLIMIT_FSIZE lowering and the SIGXFSZ disposition are process-wide,
+/// and a panic inside the body used to skip their restoration — leaving the
+/// whole test binary unable to write full-size charts while other tests ran
+/// in parallel. The forced failure therefore runs in a short-lived child test
+/// process (the suite's own binary, re-invoked for this one test); the parent
+/// only checks the child's outcome.
+#[cfg(unix)]
+#[tokio::test]
+async fn write_file_reports_a_final_write_failure_and_leaves_no_partial_file() {
+    if std::env::var(FINAL_WRITE_FAILURE_CHILD).is_ok() {
+        run_final_write_failure_body().await;
+        return;
+    }
+
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .env(FINAL_WRITE_FAILURE_CHILD, "1")
+        .arg("filesystem::tests::write_file_reports_a_final_write_failure_and_leaves_no_partial_file")
+        .arg("--exact")
+        .arg("--nocapture")
+        .output()
+        .expect("spawn the isolated child test process");
+    assert!(
+        output.status.success(),
+        "child test process failed:\n--- stdout ---\n{}\n--- stderr ---\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 

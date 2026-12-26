@@ -176,22 +176,29 @@ let committedChart = false;
 // plain flag could not express. Loading and resetting start clean.
 let editCount = 0;
 let savedEditCount = 0;
-// One save runs at a time. Saves pressed while one runs queue follow-up
-// runs that pick up the latest edits; each queued attempt carries its own
-// target and chart, and each call settles with its own attempt's outcome —
-// an older failure is never hidden by a newer run. Requests for the SAME
-// chart identity AND target coalesce into the queued entry ahead of them
-// (a platform's repeated Ctrl+S stays one write); an incompatible request
-// chains as its own entry instead of attaching to a foreign save, so a save
-// asked for another chart is never lost behind a queued one.
+// One save runs at a time. Saves pressed while one runs queue ONE follow-up
+// that picks up the latest edits; the queued attempt carries its own target
+// and chart, and each call settles with its attempt's outcome — an older
+// failure is never hidden by a newer run. Requests for the SAME chart
+// identity, target AND working instance coalesce into the queued entry (a
+// platform's repeated Ctrl+S stays one write); an incompatible request —
+// another chart, another target, a new working instance after a
+// switch-and-return — REPLACES the queued one, so the newest save intent is
+// what runs and the queue never accumulates entries.
 let saveRunning = false;
-let saveQueue: {
+let queuedSave: {
 	request: SaveRequest;
 	promise: Promise<void>;
 	handoff: (attempt: Promise<void>) => void;
-}[] = [];
+} | null = null;
 const sameSaveKey = (a: SaveRequest, b: SaveRequest): boolean =>
-	a.target === b.target && a.levelId === b.levelId && a.levels === b.levels;
+	a.target === b.target &&
+	a.levelId === b.levelId &&
+	a.levels === b.levels &&
+	// The working instance is part of the identity: a stale follow-up for a
+	// superseded instance (switch away and back clones the chart) must never
+	// swallow a save pressed for the fresh one.
+	a.dtx === b.dtx;
 // The running attempt's request: a remount re-apply defers only for a
 // save bound to its own chart — the level id and level list it captured —
 // and waits on that request's settled promise, then on any same-chart
@@ -1037,8 +1044,9 @@ const runAttempt = (request: SaveRequest): Promise<void> => {
 		} finally {
 			// saveRunning stays true across the handoff, so no third save can
 			// start between this attempt settling and the follow-up beginning.
-			if (saveQueue.length > 0) {
-				const next = saveQueue.shift()!;
+			if (queuedSave) {
+				const next = queuedSave;
+				queuedSave = null;
 				next.handoff(runAttempt(next.request));
 			} else {
 				saveRunning = false;
@@ -1063,20 +1071,23 @@ const save = (target: ChartSaveTarget): Promise<void> => {
 		levels
 	};
 	if (saveRunning) {
-		// Requests for the same chart identity AND target coalesce into the
-		// queued entry ahead of them — later presses share it, and it
+		// The ONE follow-up slot: same chart, target and working instance
+		// coalesce into the queued entry — later presses share it, and it
 		// snapshots at its own start, so it still writes the newest edits.
-		// An incompatible request (another chart, another target) chains as
-		// its own entry behind the queued ones instead of attaching to a
-		// foreign save and being lost with it.
-		const existing = saveQueue.find((entry) => sameSaveKey(entry.request, request));
-		if (existing) return existing.promise;
+		// An incompatible request replaces the queued one (the newest save
+		// intent is what runs; a stale follow-up for a superseded working
+		// instance is not kept).
+		if (queuedSave) {
+			if (sameSaveKey(queuedSave.request, request)) return queuedSave.promise;
+			queuedSave.request = request;
+			return queuedSave.promise;
+		}
 		let handoff!: (attempt: Promise<void>) => void;
 		const gate = new Promise<Promise<void>>((resolveGate) => (handoff = resolveGate));
 		// Promise flattening settles this with the queued attempt's own
 		// outcome, not the outcome of the attempt now running.
 		const promise = gate.then((attempt) => attempt);
-		saveQueue.push({ request, promise, handoff });
+		queuedSave = { request, promise, handoff };
 		return promise;
 	}
 	saveRunning = true;

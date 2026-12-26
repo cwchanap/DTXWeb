@@ -563,6 +563,29 @@ describe('lossless writer (patching)', () => {
 		expect(dtx.toDtxText(groupByLane(dtx), { sounds })).toBe(source);
 	});
 
+	// C5: picking and then removing a file is an edit even though every value
+	// is back at its default — the slot the user deliberately created must
+	// survive the save with its (empty) name and label.
+	it('persists a slot whose file was picked and then removed', async () => {
+		const source = L('#TITLE: t');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		// The chip exactly as add → pick → remove leaves it: empty name and
+		// label, default volume and pan, but the user touched its file.
+		const slot = new SoundChip('', 1, 100, 0, '');
+		slot.fileTouched = true;
+		sounds.push(slot);
+
+		const output = dtx.toDtxText(groupByLane(dtx), { sounds });
+		expect(output).toContain('#WAV01:');
+
+		// Reopening keeps the slot.
+		const reopened = new DTXFile(output);
+		reopened.parseFromText(output);
+		expect(reopened.parseSoundChips().map((chip) => chip.id)).toEqual([1]);
+	});
+
 	it('rewrites a sound line when its label is edited', async () => {
 		const output = await richWithEdits((dtx, sounds) => {
 			sounds[0].label = 'Kicked';

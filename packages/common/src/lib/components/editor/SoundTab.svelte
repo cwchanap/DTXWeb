@@ -163,6 +163,8 @@
 		// The occurrence key rides the replacement, so the keyed row — and the
 		// picker the user just used — stays mounted.
 		updated.uid = chip.uid;
+		// Picking a file is an edit: the slot must survive a later remove.
+		updated.fileTouched = true;
 		// chip.path is the lookup path (lowercase name, with any directory
 		// prefix); rebase its prefix onto the picked name's lowercase form so
 		// provider lookups stay chart-relative after a pick-then-remove cycle.
@@ -186,6 +188,8 @@
 		// removed file.
 		const updated = new SoundChip(chip.label, chip.id, chip.volume, chip.pan, '');
 		updated.uid = chip.uid;
+		// Removing the picked file is an edit too — the slot survives the save.
+		updated.fileTouched = true;
 		replaceChip(chip, updated);
 		editorSession.markUnsaved();
 	}

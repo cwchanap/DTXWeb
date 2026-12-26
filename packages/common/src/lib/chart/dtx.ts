@@ -46,6 +46,10 @@ export class SoundChip {
 	 * the contained `#PATH_WAV` folder plus authored name with localPaths
 	 * (desktop). Every file lookup uses this, never fileName. */
 	path = '';
+	/** The user picked or removed this slot's file (add → pick → remove is an
+	 * edit even with every value back at its default), so the writer persists
+	 * the otherwise-placeholder slot. Source-loaded chips are never touched. */
+	fileTouched = false;
 	file?: File;
 
 	constructor(
@@ -126,6 +130,7 @@ export class DTXFile {
 				);
 				chipCopy.path = chip.path;
 				chipCopy.uid = chip.uid;
+				chipCopy.fileTouched = chip.fileTouched;
 				return chipCopy;
 			});
 		}

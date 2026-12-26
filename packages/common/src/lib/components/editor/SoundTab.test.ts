@@ -362,6 +362,28 @@ describe('SoundTab component', () => {
 		expect(stored[1].label).toBe('crash');
 	});
 
+	// C5: add → pick → remove is an edit even though every value is back at
+	// its default — the slot carries the touched marker the writer requires
+	// to persist it.
+	it('marks a slot as edited once a file was picked and then removed', async () => {
+		setWritableSoundChips([]);
+		render(SoundTab);
+		await fireEvent.click(screen.getByText('New Sound'));
+
+		const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
+		await fireEvent.change(picker, {
+			target: { files: [new File(['picked'], 'kick.wav', { type: 'audio/wav' })] }
+		});
+		let stored = mockStore.currentSoundChip.set.mock.calls.at(-1)?.[0];
+		expect(stored[0].fileName).toBe('kick.wav');
+
+		await fireEvent.click(screen.getByTitle('Remove file'));
+		stored = mockStore.currentSoundChip.set.mock.calls.at(-1)?.[0];
+		expect(stored[0].fileName).toBe('');
+		expect(stored[0].fileTouched).toBe(true);
+		expect(editorSession.markUnsaved).toHaveBeenCalled();
+	});
+
 	// C6: two #WAV01 definitions are two chips; editing one must not collapse
 	// or overwrite the other.
 	it('edits one of two duplicate-id chips without collapsing the other', async () => {

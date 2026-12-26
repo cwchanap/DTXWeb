@@ -846,6 +846,7 @@ const copyChip = (chip: SoundChip): SoundChip => {
 	);
 	copy.path = chip.path;
 	copy.uid = chip.uid;
+	copy.fileTouched = chip.fileTouched;
 	return copy;
 };
 

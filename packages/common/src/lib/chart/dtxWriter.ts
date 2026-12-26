@@ -310,8 +310,14 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		const chip = chips[chips.length - 1];
 		const wavIdx = wavLineIndexes.get(id)?.[0];
 		if (wavIdx === undefined) {
+			// Picking and removing a file counts as an edit (fileTouched) even
+			// though every value is back at its default.
 			const placeholder =
-				chip.fileName === '' && chip.label === '' && chip.volume === 100 && chip.pan === 0;
+				!chip.fileTouched &&
+				chip.fileName === '' &&
+				chip.label === '' &&
+				chip.volume === 100 &&
+				chip.pan === 0;
 			if (placeholder) continue;
 			const soundId = chip.id.toString(36).toUpperCase().padStart(2, '0');
 			const added = [

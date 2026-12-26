@@ -1040,18 +1040,28 @@ describe('Desktop lossless chart save', () => {
 	});
 
 	// C3: a focused NUMBER field saves the typed value without any blur.
+	// Real-user replacement with trusted keys instead of setValue: WebKitGTK's
+	// Element Clear fires input('') which Svelte's number bind answers by
+	// restoring the committed value, so the clear does not stick and the typed
+	// digits append ('7025' — out of domain, correctly ignored by the editor).
+	// End + Backspace×2 + type is the same keystroke path a real user takes,
+	// all input events, no change, no blur.
 	it('saves a level typed into the focused number field with Ctrl+S, with no blur', async () => {
 		await openLosslessEditor();
 		const level = await $('#level-input');
 		await level.click();
-		await level.setValue('25');
+		await browser.keys(['End']);
+		await browser.keys(['Backspace']);
+		await browser.keys(['Backspace']);
+		await browser.keys('25');
 		await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
 
 		await browser.keys(['Control', 's']);
 		await expect($('[data-testid="unsaved-dot"]')).not.toBeDisplayed();
 		await waitForChart(
 			fixture.losslessChartPath,
-			(saved) => decodeShiftJis(saved).includes('#DLEVEL: 25'),
+			// The writer round-trips the fixture's own no-space form (#DLEVEL:70).
+			(saved) => decodeShiftJis(saved).includes('#DLEVEL:25'),
 			'Expected the typed level on disk without any blur'
 		);
 	});

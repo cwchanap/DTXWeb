@@ -8,6 +8,9 @@ import {
 } from './dtxReferences';
 import { patchChartText } from './dtxWriter';
 
+/** One-up source of SoundChip occurrence uids. */
+let nextChipUid = 0;
+
 /**
  * Optional controls for {@link DTXFile.toDtxText}. Editor save omits the
  * chart-derived ones so values are recovered from the source lines; MIDI
@@ -33,6 +36,12 @@ export class SoundChip {
 	pan: number;
 	/** The authored name with its original spelling — what the writer emits. */
 	fileName: string;
+	/** Stable per-occurrence key: duplicate #WAV lines of one id are separate
+	 * occurrences, and a replacement that edits one occurrence carries its uid
+	 * over so keyed rows (and their focused inputs) survive in the UI.
+	 * Non-enumerable: occurrence identity is not part of a chip's VALUE, so
+	 * deep comparisons of separately parsed charts stay equal. */
+	uid: number;
 	/** Lookup path set by parseSoundChips: the lowercase key on the web, or
 	 * the contained `#PATH_WAV` folder plus authored name with localPaths
 	 * (desktop). Every file lookup uses this, never fileName. */
@@ -52,6 +61,12 @@ export class SoundChip {
 		this.volume = volume;
 		this.pan = pan;
 		this.fileName = fileName;
+		Object.defineProperty(this, 'uid', {
+			value: nextChipUid++,
+			writable: true,
+			enumerable: false,
+			configurable: true
+		});
 
 		if (file) {
 			this.file = file;
@@ -110,6 +125,7 @@ export class DTXFile {
 					chip.file
 				);
 				chipCopy.path = chip.path;
+				chipCopy.uid = chip.uid;
 				return chipCopy;
 			});
 		}

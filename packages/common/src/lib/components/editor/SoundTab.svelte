@@ -160,6 +160,9 @@
 			nextFileName,
 			file
 		);
+		// The occurrence key rides the replacement, so the keyed row — and the
+		// picker the user just used — stays mounted.
+		updated.uid = chip.uid;
 		// chip.path is the lookup path (lowercase name, with any directory
 		// prefix); rebase its prefix onto the picked name's lowercase form so
 		// provider lookups stay chart-relative after a pick-then-remove cycle.
@@ -181,7 +184,9 @@
 		// The writer emits an empty #WAV value so the chip's number and label
 		// survive; the authored file name and its lookup path go with the
 		// removed file.
-		replaceChip(chip, new SoundChip(chip.label, chip.id, chip.volume, chip.pan, ''));
+		const updated = new SoundChip(chip.label, chip.id, chip.volume, chip.pan, '');
+		updated.uid = chip.uid;
+		replaceChip(chip, updated);
 		editorSession.markUnsaved();
 	}
 
@@ -225,6 +230,9 @@
 			chip.file
 		);
 		updated.path = chip.path;
+		// Same occurrence, new value: keep the key so the focused row input is
+		// never destroyed mid-typing.
+		updated.uid = chip.uid;
 		edit(updated);
 		replaceChip(chip, updated);
 		editorSession.markUnsaved();
@@ -335,7 +343,7 @@
 
 	{#if compact}
 		<ul class="sound-list">
-			{#each soundChips as chip (chip)}
+			{#each soundChips as chip (chip.uid)}
 				{@const id = chip.id.toString(36).toUpperCase().padStart(2, '0')}
 				{@const name = chip.file?.name || chip.fileName}
 				{@const expanded = expandedChip === chip}
@@ -461,7 +469,7 @@
 					</tr>
 				</thead>
 				<tbody>
-					{#each soundChips as chip (chip)}
+					{#each soundChips as chip (chip.uid)}
 						{@const chipId = chip.id.toString(36).toUpperCase().padStart(2, '0')}
 						<tr
 							class="{classes.tableRow} {activeNote === chipId

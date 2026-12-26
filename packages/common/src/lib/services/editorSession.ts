@@ -495,7 +495,14 @@ const reapplyCommittedChart = () => {
 			const draft = get(store.currentDtxFile);
 			if (!draft) return;
 			const counts = { editCount, savedEditCount };
-			applyLevel(level, draft, chart);
+			// The DRAFT plus the store-only edits read at apply time: the live
+			// note map becomes the fresh scene's import and the live chips stay
+			// in the store — re-parsing the draft's source lines would lose the
+			// note and sound work (I3).
+			applyLevel(level, draft, chart, false, {
+				notes: get(store.editorNotes),
+				chips: get(store.currentSoundChip)
+			});
 			editCount = counts.editCount;
 			savedEditCount = counts.savedEditCount;
 			publish();
@@ -594,7 +601,12 @@ const applyLevel = (
 	level: ChartLevel,
 	dtx: DTXFile,
 	chart: SessionChart,
-	waitForImport = false
+	waitForImport = false,
+	/** The working draft's store-only state (I3): when supplied, the import
+	 * carries THESE notes and the store gets THESE chips instead of what
+	 * re-parsing `dtx`'s source lines would find — edits that never reached
+	 * the source survive a re-apply. */
+	working?: { notes: Record<string, LaneMeasureNote[]>; chips: SoundChip[] }
 ): ImportOutcome | undefined => {
 	// All parse work runs before any session or store write: a parse failure
 	// must reject with the previous chart still selected. The cached
@@ -603,19 +615,22 @@ const applyLevel = (
 	// remount restore committed metadata rather than the abandoned draft.
 	const editableDtx = dtx.clone();
 	editableDtx.bpm ||= 120;
-	const notes = editableDtx.parseNotes();
+	// The import speaks flat notes; the store holds them lane-grouped.
+	const notes = working ? Object.values(working.notes).flat() : editableDtx.parseNotes();
 	const bpmNotes = editableDtx.parseBPMChanges();
-	const chips = editableDtx.parseSoundChips({
-		localPaths: chart.localSamplePaths
-	});
-	if (level.sampleDir) {
-		for (const chip of chips) {
-			// parseSoundChips set the lookup path (bare lowercase name on the
-			// web, contained #PATH_WAV folder with localPaths); the chart's
-			// sub-folder goes in front of it — never rebuilt from fileName.
-			if (chip.path) chip.path = `${level.sampleDir}/${chip.path}`;
+	const chips = (() => {
+		if (working) return working.chips;
+		const parsed = editableDtx.parseSoundChips({ localPaths: chart.localSamplePaths });
+		if (level.sampleDir) {
+			for (const chip of parsed) {
+				// parseSoundChips set the lookup path (bare lowercase name on the
+				// web, contained #PATH_WAV folder with localPaths); the chart's
+				// sub-folder goes in front of it — never rebuilt from fileName.
+				if (chip.path) chip.path = `${level.sampleDir}/${chip.path}`;
+			}
 		}
-	}
+		return parsed;
+	})();
 	// A queued import has not reached the scene, so its optimistic stores are
 	// not a consistent rollback target. Anchor to the chart that queued import
 	// itself would have rolled back to — the last chart actually delivered.

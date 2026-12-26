@@ -82,22 +82,48 @@ describe('run-owned fixture cleanup', () => {
 		const fixture = createWorkspaceFixture({ parentPath: parent });
 		const cleanup = createTrackedSongCleanup(fixture.workspaceRoot);
 
-		const colliding = join(fixture.workspaceRoot, 'E2E Created Song');
-		mkdirSync(colliding, { recursive: true });
-		writeFileSync(join(colliding, 'user-data.txt'), 'pre-existing');
-
-		// Nothing tracked yet: the pre-existing folder must survive cleanup.
+		// I10: the specs create with a non-recursive mkdir — it fails on a
+		// pre-existing folder (EEXIST), and only a successful create may be
+		// tracked — so a folder that merely collides with the target name
+		// survives cleanup with its data intact.
+		const preExisting = join(fixture.workspaceRoot, 'E2E Created Song');
+		mkdirSync(preExisting);
+		writeFileSync(join(preExisting, 'user-data.txt'), 'pre-existing');
+		assert.throws(() => mkdirSync(preExisting), /EEXIST/);
 		cleanup.removeAll();
-		assert.ok(existsSync(join(colliding, 'user-data.txt')));
+		assert.ok(existsSync(join(preExisting, 'user-data.txt')));
 
-		// Track only after existence is proven, like the specs do.
-		cleanup.track(colliding);
+		// A folder this run created is tracked only after existence is proven
+		// and is removed by cleanup.
+		const created = join(fixture.workspaceRoot, 'E2E Created Song 2');
+		mkdirSync(created);
+		cleanup.track(created);
 		cleanup.removeAll();
-		assert.equal(existsSync(colliding), false);
+		assert.equal(existsSync(created), false);
 
 		// Outside the workspace root is refused even when it exists.
 		const outside = join(fixture.outsideRoot, 'song');
 		mkdirSync(outside, { recursive: true });
 		assert.throws(() => cleanup.track(outside), /workspace/);
+	});
+
+	// N5: callers build paths with node:path.join, so the ownership check
+	// must not depend on a hard-coded '/' separator. A join-built child of
+	// the workspace root is owned on this platform; a sibling folder whose
+	// NAME extends the root's name is not a child.
+	it('tracks a join-built child of the workspace root but not a same-prefix sibling', () => {
+		const parent = mkdtempSync(join(tmpdir(), 'dtx-e2e-fixture-'));
+		tempRoots.push(parent);
+		const fixture = createWorkspaceFixture({ parentPath: parent });
+		const cleanup = createTrackedSongCleanup(fixture.workspaceRoot);
+
+		const created = join(fixture.workspaceRoot, 'E2E Created Song');
+		mkdirSync(created);
+		assert.doesNotThrow(() => cleanup.track(created));
+
+		const siblingRoot = `${fixture.workspaceRoot}-suffix`;
+		const sibling = join(siblingRoot, 'E2E Created Song');
+		mkdirSync(sibling, { recursive: true });
+		assert.throws(() => cleanup.track(sibling), /workspace/);
 	});
 });

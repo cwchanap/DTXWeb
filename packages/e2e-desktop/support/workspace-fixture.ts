@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 
 import { encodeChartText } from '@dtx/common/encoding';
 
@@ -24,6 +24,15 @@ export const removeRunOwnedFolder = (folder: string): void => {
 	rmSync(folder, { recursive: true, force: true });
 };
 
+/** Platform-aware containment: `target` is a child of `root` when the
+ * relative path is neither empty, nor an escape (`..`), nor absolute.
+ * Callers build paths with node:path.join, so a hard-coded '/' prefix check
+ * would reject legitimate children on Windows. */
+const isContained = (root: string, target: string): boolean => {
+	const rel = relative(root, target);
+	return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+};
+
 /** Tracks the song folders a test observed the app CREATE in this run; only
  * tracked folders are removed, so a failed test never deletes a pre-existing
  * folder that merely collides with the name it was going to use. */
@@ -31,7 +40,7 @@ export const createTrackedSongCleanup = (workspaceRoot: string) => {
 	const tracked = new Set<string>();
 	return {
 		track(folderPath: string): void {
-			if (!folderPath.startsWith(workspaceRoot + '/')) {
+			if (!isContained(workspaceRoot, folderPath)) {
 				throw new Error(`Refusing to track a folder outside the workspace: ${folderPath}`);
 			}
 			if (!existsSync(folderPath)) {

@@ -2639,7 +2639,7 @@ describe('editorSession', () => {
 			expect(state().hasUnsavedChanges).toBe(false);
 		});
 
-		it('a remount during a failed held save waits for it, then still re-applies the stored copy', async () => {
+		it('a remount during a failed held save waits for it, then re-applies the edited draft unsaved', async () => {
 			disconnect = editorSession.connect();
 			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
 			EventBus.emit(EventType.EDITOR_LOADED);
@@ -2681,6 +2681,55 @@ describe('editorSession', () => {
 			expect(reappliedDuringSave).toBe(false);
 			expect(get(store.currentDtxFile)).not.toBe(draft);
 			expect(get(store.currentDtxFile)?.title).toBe('Edited One');
+			expect(state().hasUnsavedChanges).toBe(true);
+		});
+
+		// I3: store-only edits — the live note map and the live chips — must
+		// survive a failed held save's draft re-apply; re-parsing the draft's
+		// source lines would throw the note and sound work away.
+		it('a remount during a failed held save keeps the note and sound edits made in the stores', async () => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			EventBus.emit(EventType.EDITOR_LOADED);
+			const { level } = await parsedLevel('one', chartText('One'), 'ONE');
+			await editorSession.open({ levels: [level] });
+			EventBus.emit(EventType.EDITOR_LOADED);
+
+			const heldWrite = deferred();
+			const target = makeTarget({
+				writeChart: vi.fn(async () => {
+					await heldWrite.promise;
+					throw new Error('disk full');
+				})
+			});
+			const saving = editorSession.save(target);
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await saving.catch(() => {});
+			};
+
+			// The remount's re-apply waits behind the failing save.
+			EventBus.emit(EventType.EDITOR_LOADED, {});
+
+			// Store-only edits made while the wait runs: a note the draft's
+			// source lines never saw, and a sound added in the Sound tab.
+			const noteEdit = new LaneMeasureNote(0, '11', [{ noteID: '01', position: 0 }], 1);
+			store.editorNotes.set({ ...get(store.editorNotes), '11': [noteEdit] });
+			editorSession.markUnsaved();
+			const addedChip = new SoundChip('Added', 2, 100, 0, 'added.wav');
+			store.currentSoundChip.set([...get(store.currentSoundChip), addedChip]);
+			editorSession.markUnsaved();
+
+			heldWrite.resolve();
+			await expect(saving).rejects.toThrow('disk full');
+
+			// The draft re-apply carried the store-only edits along: the fresh
+			// import delivered the live note map, the live chips are still in
+			// the store, and the chart reads unsaved.
+			expect(get(store.editorNotes)['11']).toHaveLength(1);
+			expect(get(store.currentSoundChip).some((chip) => chip.fileName === 'added.wav')).toBe(
+				true
+			);
 			expect(state().hasUnsavedChanges).toBe(true);
 		});
 

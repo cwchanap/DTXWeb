@@ -156,6 +156,9 @@ import { get } from 'svelte/store';
 import { toastStore } from '../stores/toastStore';
 import { EventBus as sessionEventBus } from '../../../../../common/src/lib/game/EventBus';
 import SessionEventType from '../../../../../common/src/lib/game/EventType';
+// The REAL clipboard manager, imported by source path so the game barrel
+// (whose Editor extends the real Phaser.Scene) stays mocked out.
+import { NoteManager } from '../../../../../common/src/lib/game/scenes/editor/NoteManager';
 // The session reads the store module directly, not through the mocked barrel.
 import sessionStore from '../../../../../common/src/lib/store';
 
@@ -1455,6 +1458,92 @@ describe('DesktopEditor', () => {
 
 	describe('save prompt', () => {
 		let closeHandler: (() => Promise<boolean>) | null;
+
+		// C1: the prompt's Save entry point is refused while the initial import
+		// is still held — like the button and Ctrl+S — and nothing is written.
+		it('the prompt Save refuses while the initial import is held, then saves once it lands', async () => {
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+			mockDesktopHost.writeFile.mockResolvedValue({ kind: 'written' });
+			render(DesktopEditor);
+			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+			expect(get(editorSession.state).ready).toBe(false);
+			editorSession.markUnsaved();
+
+			window.location.hash = '#editor/ext';
+			await fireEvent.click(screen.getByRole('button', { name: 'Back to library' }));
+			await screen.findByTestId('save-prompt');
+
+			await fireEvent.click(screen.getByTestId('save-prompt-save'));
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			// Nothing reached the write command and the prompt stays up: the
+			// chart was not saved, so the leave cannot happen either.
+			expect(mockDesktopHost.writeFile).not.toHaveBeenCalled();
+			expect(screen.getByTestId('save-prompt')).toBeInTheDocument();
+			expect(window.location.hash).toBe('#editor/ext');
+
+			// The import lands: the same prompt's Save now writes and leaves.
+			await deliverSceneImport();
+			await fireEvent.click(screen.getByTestId('save-prompt-save'));
+			await waitFor(() => expect(mockDesktopHost.writeFile).toHaveBeenCalled());
+			await waitFor(() => expect(screen.queryByTestId('save-prompt')).toBeNull());
+		});
+
+		// I5: with the REAL prompt open, the editor's destructive keyboard
+		// paths — the Delete path's mutation target and the NoteManager's
+		// capture-phase clipboard handler — do nothing, and focus never
+		// leaves the dialog.
+		it('Delete and Ctrl+X with notes selected mutate nothing while the real prompt is open', async () => {
+			const selector = await mountUnsavedChart();
+			window.location.hash = '#editor/ext';
+			await triggers.back();
+
+			// The real clipboard handler, registered on the document exactly
+			// like the Editor scene does at boot, with a selected note.
+			const noteManager = new NoteManager({
+				add: {
+					rectangle: vi.fn(() => ({
+						destroy: vi.fn(),
+						setStrokeStyle: vi.fn(),
+						setVisible: vi.fn()
+					}))
+				},
+				game: { canvas: null }
+			} as never);
+			noteManager.initialize();
+			const cutSpy = vi.spyOn(noteManager, 'cutSelectedNotes');
+			const deleteSpy = vi.spyOn(noteManager, 'deleteSelectedNotes');
+			noteManager.selectedNotes.add('0:11:0');
+
+			try {
+				const prompt = await screen.findByTestId('save-prompt');
+				const focusInPrompt = () =>
+					prompt.contains(document.activeElement) || document.activeElement === prompt;
+				expect(focusInPrompt()).toBe(true);
+
+				await fireEvent.keyDown(document, { key: 'Delete' });
+				await fireEvent.keyDown(document, { key: 'x', ctrlKey: true });
+
+				expect(cutSpy).not.toHaveBeenCalled();
+				expect(deleteSpy).not.toHaveBeenCalled();
+				expect(noteManager.selectedNotes.has('0:11:0')).toBe(true);
+
+				// Tab stays inside the dialog — the editor behind it never gets
+				// keyboard reach while the prompt owns interaction.
+				await fireEvent.keyDown(document.activeElement!, { key: 'Tab' });
+				expect(focusInPrompt()).toBe(true);
+			} finally {
+				noteManager.destroy();
+			}
+		});
 
 		const mountUnsavedChart = async () => {
 			workspaceStore.setPath('/songs');

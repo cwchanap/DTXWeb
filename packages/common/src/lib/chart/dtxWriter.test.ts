@@ -454,6 +454,71 @@ describe('lossless writer (patching)', () => {
 		);
 	});
 
+	// N3: the carrier selection must mirror the reader — the first parseable
+	// modern-spelling line wins, else the first legacy line — not the first
+	// parseable line of any spelling.
+	it('keeps a legacy volume line that precedes the modern carrier byte-for-byte', async () => {
+		const source =
+			L('#TITLE: t') + L('#WAV01: a.wav') + L('#WAVVOL01: 70') + L('#VOLUME01: 80');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+
+		expect(dtx.toDtxText(undefined, { sounds: dtx.parseSoundChips() })).toBe(source);
+	});
+
+	it('keeps a modern pan line that precedes the legacy line byte-for-byte', async () => {
+		const source = L('#TITLE: t') + L('#WAV01: a.wav') + L('#PAN01: -10') + L('#WAVPAN01: 20');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+
+		expect(dtx.toDtxText(undefined, { sounds: dtx.parseSoundChips() })).toBe(source);
+	});
+
+	it('keeps a legacy pan line that precedes the modern carrier byte-for-byte', async () => {
+		const source = L('#TITLE: t') + L('#WAV01: a.wav') + L('#WAVPAN01: 20') + L('#PAN01: -10');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+
+		expect(dtx.toDtxText(undefined, { sounds: dtx.parseSoundChips() })).toBe(source);
+	});
+
+	it('rewrites the carrier the reader uses when a legacy volume line precedes the modern one', async () => {
+		const source =
+			L('#TITLE: t') + L('#WAV01: a.wav') + L('#WAVVOL01: 70') + L('#VOLUME01: 80');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		sounds[0].volume = 95;
+
+		expect(dtx.toDtxText(undefined, { sounds })).toBe(
+			L('#TITLE: t') + L('#WAV01: a.wav') + L('#WAVVOL01: 70') + L('#VOLUME01: 95')
+		);
+	});
+
+	it('rewrites the carrier the reader uses when a legacy pan line precedes the modern one', async () => {
+		const source = L('#TITLE: t') + L('#WAV01: a.wav') + L('#WAVPAN01: 20') + L('#PAN01: -10');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		sounds[0].pan = 40;
+
+		expect(dtx.toDtxText(undefined, { sounds })).toBe(
+			L('#TITLE: t') + L('#WAV01: a.wav') + L('#WAVPAN01: 20') + L('#PAN01: 40')
+		);
+	});
+
+	it('rewrites the modern carrier when it precedes the legacy line', async () => {
+		const source = L('#TITLE: t') + L('#WAV01: a.wav') + L('#PAN01: -10') + L('#WAVPAN01: 20');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		sounds[0].pan = 40;
+
+		expect(dtx.toDtxText(undefined, { sounds })).toBe(
+			L('#TITLE: t') + L('#WAV01: a.wav') + L('#PAN01: 40') + L('#WAVPAN01: 20')
+		);
+	});
+
 	// C5: a slot the user deliberately created or edited survives a save even
 	// with an empty file name — the empty #WAV value keeps number and label.
 	it('persists a deliberately created slot with an empty file name and its label', async () => {

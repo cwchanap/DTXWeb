@@ -234,17 +234,21 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 
 	/** The reader's loaded value for one id+kind and the line that carries it:
 		first parseable modern-spelling line, else first parseable legacy line,
-		else the default with no parseable carrier. */
+		else the default with no parseable carrier. The spelling check is the
+		command FAMILY via SOUND_COMMAND (directives carry the full command,
+		e.g. VOLUME01), mirroring dtx.ts's parseSoundChips rule. */
 	const loadedSoundValue = (
 		idxs: number[],
-		modern: (command: string) => boolean,
+		family: string,
 		fallback: number
 	): { value: number; carrier: number | null } => {
 		const parseable = (idx: number): number | null => {
 			const parsed = parseInt(directives[idx].value, 10);
 			return Number.isNaN(parsed) ? null : parsed;
 		};
-		const modernLines = idxs.filter((idx) => modern(directives[idx].command.toUpperCase()));
+		const familyOf = (idx: number): string =>
+			SOUND_COMMAND.exec(directives[idx].command.toUpperCase())?.[1] ?? '';
+		const modernLines = idxs.filter((idx) => familyOf(idx) === family);
 		for (const idx of modernLines) {
 			const parsed = parseable(idx);
 			if (parsed !== null) return { value: parsed, carrier: idx };
@@ -260,12 +264,12 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 	};
 	const patchSoundValue = (
 		idxs: number[],
-		modern: (command: string) => boolean,
+		family: string,
 		model: number,
 		fallback: number
 	): void => {
 		if (idxs.length === 0) return;
-		const { value, carrier } = loadedSoundValue(idxs, modern, fallback);
+		const { value, carrier } = loadedSoundValue(idxs, family, fallback);
 		if (value === model || carrier === null) return;
 		edits.set(carrier, rewriteValue(lines[carrier].text, `${model}`));
 	};
@@ -273,13 +277,8 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		// The store keeps every chip of an id in sync, so the last chip speaks
 		// for all of them.
 		const chip = chips[chips.length - 1];
-		patchSoundValue(
-			volumeLinesById.get(id) ?? [],
-			(command) => command === 'VOLUME',
-			chip.volume,
-			100
-		);
-		patchSoundValue(panLinesById.get(id) ?? [], (command) => command === 'PAN', chip.pan, 0);
+		patchSoundValue(volumeLinesById.get(id) ?? [], 'VOLUME', chip.volume, 100);
+		patchSoundValue(panLinesById.get(id) ?? [], 'PAN', chip.pan, 0);
 	}
 
 	// Each #WAV line pairs with the chips of its id in order, so duplicate

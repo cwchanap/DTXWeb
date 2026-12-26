@@ -71,10 +71,16 @@ describe('Desktop song creation', () => {
 	it('blocks creation when the target folder already exists', async () => {
 		// Ensure the target folder exists independently of the previous test, so
 		// this case passes whether run in isolation or after the creation test.
+		// I10: the non-recursive mkdir fails on a pre-existing folder (EEXIST) —
+		// only a folder this run actually created is tracked for removal, so a
+		// pre-existing folder of the same name is never deleted.
 		const createdFolder = join(fixture.workspaceRoot, createdSongName);
-		await mkdir(createdFolder, { recursive: true });
-		// I10: this run created the folder; only it may be removed.
-		cleanup.track(createdFolder);
+		try {
+			await mkdir(createdFolder);
+			cleanup.track(createdFolder);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+		}
 		try {
 			await $('button[aria-label="Create new song"]').click();
 			await $('#songName').setValue(createdSongName);

@@ -638,6 +638,57 @@ describe('lossless writer (patching)', () => {
 		expect(reopened.parseSoundChips()[0].volume).toBe(90);
 	});
 
+	// R-B (round 4): a colon-less carrier line cannot take a value by
+	// concatenation (#VOLUME0190 does not parse) — the rewrite must emit a
+	// valid COMMAND: value line.
+	it('rewrites a bare colon-less volume carrier into a valid COMMAND: value line', async () => {
+		const source = L('#TITLE: t') + L('#WAV01: a.wav') + L('#VOLUME01') + L('#VOLUME01: 80');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		sounds[0].volume = 90;
+
+		const output = dtx.toDtxText(undefined, { sounds });
+		expect(output).toBe(
+			L('#TITLE: t') + L('#WAV01: a.wav') + L('#VOLUME01: 90') + L('#VOLUME01: 80')
+		);
+
+		// Reopening reads 90 from the rewritten line, not 80 from the later one.
+		const reopened = new DTXFile(output);
+		await reopened.parse();
+		expect(reopened.parseSoundChips()[0].volume).toBe(90);
+	});
+
+	it('rewrites a bare colon-less pan carrier into a valid COMMAND: value line', async () => {
+		const source = L('#TITLE: t') + L('#WAV01: a.wav') + L('#PAN01') + L('#PAN01: 80');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		sounds[0].pan = 40;
+
+		const output = dtx.toDtxText(undefined, { sounds });
+		expect(output).toBe(
+			L('#TITLE: t') + L('#WAV01: a.wav') + L('#PAN01: 40') + L('#PAN01: 80')
+		);
+
+		const reopened = new DTXFile(output);
+		await reopened.parse();
+		expect(reopened.parseSoundChips()[0].pan).toBe(40);
+	});
+
+	it('keeps the trailing comment when rewriting a colon-less carrier', async () => {
+		const source =
+			L('#TITLE: t') + L('#WAV01: a.wav') + L('#VOLUME01 ; old note') + L('#VOLUME01: 80');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		sounds[0].volume = 90;
+
+		expect(dtx.toDtxText(undefined, { sounds })).toBe(
+			L('#TITLE: t') + L('#WAV01: a.wav') + L('#VOLUME01: 90 ; old note') + L('#VOLUME01: 80')
+		);
+	});
+
 	// C5: a slot the user deliberately created or edited survives a save even
 	// with an empty file name — the empty #WAV value keeps number and label.
 	it('persists a deliberately created slot with an empty file name and its label', async () => {

@@ -55,10 +55,17 @@ const splitLines = (text: string): SourceLine[] => {
 	return lines;
 };
 
-/** The line with `value` in place of the old one; prefix and `;` comment kept. */
+/** The line with `value` in place of the old one; prefix and `;` comment kept.
+ * A carrier without a colon (`#VOLUME01`) cannot take a value by
+ * concatenation — the rewrite emits the canonical `COMMAND: value` form and
+ * keeps any trailing comment. */
 const rewriteValue = (line: string, value: string): string => {
 	const match = VALUE_PREFIX.exec(line);
 	const prefix = match ? match[0] : '';
+	if (!prefix.endsWith(':')) {
+		const semi = line.indexOf(';');
+		return `${prefix.trimEnd()}: ${value}${semi === -1 ? '' : ` ${line.slice(semi)}`}`;
+	}
 	const rest = line.slice(prefix.length);
 	const semi = rest.indexOf(';');
 	if (semi === -1) {

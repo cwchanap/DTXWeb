@@ -225,7 +225,10 @@
 		store.currentSoundChip.set(soundChips.map((c) => (c === chip ? updated : c)));
 		if (expandedChip === chip) expandedChip = updated;
 	};
-	const editChip = (chip: SoundChip, edit: (updated: SoundChip) => void): void => {
+	// Every replacement path preserves every field: dropping fileTouched here
+	// turned an add → pick → remove slot back into an untouched placeholder
+	// the writer drops on save.
+	const withEdits = (chip: SoundChip, edit: (updated: SoundChip) => void): SoundChip => {
 		const updated = new SoundChip(
 			chip.label,
 			chip.id,
@@ -238,8 +241,14 @@
 		// Same occurrence, new value: keep the key so the focused row input is
 		// never destroyed mid-typing.
 		updated.uid = chip.uid;
+		updated.fileTouched = chip.fileTouched;
 		edit(updated);
-		replaceChip(chip, updated);
+		return updated;
+	};
+	const editChip = (chip: SoundChip, edit: (updated: SoundChip) => void): void => {
+		// By OBJECT identity: duplicate definitions of one id are separate
+		// chips, so replacing by id would collapse or overwrite the other.
+		replaceChip(chip, withEdits(chip, edit));
 		editorSession.markUnsaved();
 	};
 
@@ -260,14 +269,7 @@
 	// label stay per occurrence (editChip).
 	const editChipControl = (chip: SoundChip, edit: (updated: SoundChip) => void): void => {
 		const previous = soundChips;
-		const next = previous.map((c) => {
-			if (c.id !== chip.id) return c;
-			const updated = new SoundChip(c.label, c.id, c.volume, c.pan, c.fileName, c.file);
-			updated.path = c.path;
-			updated.uid = c.uid;
-			edit(updated);
-			return updated;
-		});
+		const next = previous.map((c) => (c.id !== chip.id ? c : withEdits(c, edit)));
 		store.currentSoundChip.set(next);
 		if (expandedChip !== null) {
 			const at = previous.indexOf(expandedChip);

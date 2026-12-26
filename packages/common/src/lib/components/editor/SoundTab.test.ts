@@ -14,6 +14,9 @@ const { mockStore, MockSoundChip, mockXAaudioContext } = vi.hoisted(() => {
 		pan: number;
 		fileName: string;
 		path: string;
+		// The real SoundChip carries the pick/remove marker the writer requires
+		// to persist an otherwise-placeholder slot.
+		fileTouched: boolean;
 		file?: File;
 		// The real SoundChip assigns a stable per-occurrence uid at birth; the
 		// component carries it over replacements so keyed rows survive.
@@ -35,6 +38,7 @@ const { mockStore, MockSoundChip, mockXAaudioContext } = vi.hoisted(() => {
 			this.fileName = fileName || '';
 			// The web lookup path is lowercase (parseSoundChips sets it).
 			this.path = (fileName || '').toLowerCase();
+			this.fileTouched = false;
 			this.file = file;
 		}
 	}
@@ -121,6 +125,8 @@ vi.mock('../../browser/audioDecoder', () => ({
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import { editorSession } from '@dtx/common';
 import { setFileProvider, type IFileProvider } from '../../services/fileProvider';
+import { DTXFile } from '../../chart/dtx';
+import { patchChartText } from '../../chart/dtxWriter';
 import SoundTab from './SoundTab.svelte';
 
 // Real fileProvider module (not mocked) so the component's getFileProvider()
@@ -382,6 +388,61 @@ describe('SoundTab component', () => {
 		expect(stored[0].fileName).toBe('');
 		expect(stored[0].fileTouched).toBe(true);
 		expect(editorSession.markUnsaved).toHaveBeenCalled();
+	});
+
+	// C5 (round 3): every replacement path must preserve every field — the
+	// label and volume/pan replacements used to drop fileTouched, so a later
+	// edit turned the touched slot back into an untouched placeholder that
+	// the writer drops on save.
+	it('add → pick → remove → type and clear a label → save keeps the empty slot', async () => {
+		setWritableSoundChips([]);
+		render(SoundTab);
+		await fireEvent.click(screen.getByText('New Sound'));
+		const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
+		await fireEvent.change(picker, {
+			target: { files: [new File(['picked'], 'kick.wav', { type: 'audio/wav' })] }
+		});
+		await fireEvent.click(screen.getByTitle('Remove file'));
+		const label = document.querySelector('tbody tr input[type="text"]') as HTMLInputElement;
+		await fireEvent.input(label, { target: { value: 'Kick' } });
+		await fireEvent.input(label, { target: { value: '' } });
+
+		const chips = mockStore.currentSoundChip.set.mock.calls.at(-1)?.[0];
+		const dtx = new DTXFile('#TITLE: t\r\n');
+		await dtx.parse();
+		const written = patchChartText(dtx, { sounds: chips });
+
+		expect(written).toContain('#WAV01:');
+		const reopened = new DTXFile(written);
+		await reopened.parse();
+		const reopenedChips = reopened.parseSoundChips();
+		expect(reopenedChips).toHaveLength(1);
+		expect(reopenedChips[0].id).toBe(1);
+	});
+
+	it('add → pick → remove → change and restore the volume → save keeps the empty slot', async () => {
+		setWritableSoundChips([]);
+		render(SoundTab);
+		await fireEvent.click(screen.getByText('New Sound'));
+		const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
+		await fireEvent.change(picker, {
+			target: { files: [new File(['picked'], 'kick.wav', { type: 'audio/wav' })] }
+		});
+		await fireEvent.click(screen.getByTitle('Remove file'));
+		let volume = document.querySelector('tbody tr input[type="number"]') as HTMLInputElement;
+		await fireEvent.input(volume, { target: { value: '70' } });
+		volume = document.querySelector('tbody tr input[type="number"]') as HTMLInputElement;
+		await fireEvent.input(volume, { target: { value: '100' } });
+
+		const chips = mockStore.currentSoundChip.set.mock.calls.at(-1)?.[0];
+		const dtx = new DTXFile('#TITLE: t\r\n');
+		await dtx.parse();
+		const written = patchChartText(dtx, { sounds: chips });
+
+		expect(written).toContain('#WAV01:');
+		const reopened = new DTXFile(written);
+		await reopened.parse();
+		expect(reopened.parseSoundChips()).toHaveLength(1);
 	});
 
 	// I8: volume and pan take integer literals — parseInt('7.5') === 7 and

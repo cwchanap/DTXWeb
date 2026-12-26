@@ -338,6 +338,30 @@ describe('SoundTab component', () => {
 		expect(stored[0].volume).toBe(50);
 	});
 
+	// N2: volume and pan are ONE control set per id — an edit reaches every
+	// occurrence of that id (the writer serializes them ID-level), while file
+	// name and label stay per occurrence.
+	it('applies a volume edit to every occurrence of the id, keeping file names per occurrence', async () => {
+		const first = new MockSoundChip('kick', 1, 100, 0, 'a.wav');
+		const second = new MockSoundChip('crash', 1, 100, 0, 'b.wav');
+		setWritableSoundChips([first, second]);
+		render(SoundTab);
+		const rows = document.querySelectorAll('tbody tr');
+		expect(rows).toHaveLength(2);
+		const volume = rows[0].querySelector('input[type="number"]') as HTMLInputElement;
+
+		await fireEvent.input(volume, { target: { value: '70' } });
+
+		const stored = mockStore.currentSoundChip.set.mock.calls.at(-1)?.[0];
+		expect(stored).toHaveLength(2);
+		expect(stored[0].volume).toBe(70);
+		expect(stored[1].volume).toBe(70);
+		expect(stored[0].fileName).toBe('a.wav');
+		expect(stored[1].fileName).toBe('b.wav');
+		expect(stored[0].label).toBe('kick');
+		expect(stored[1].label).toBe('crash');
+	});
+
 	// C6: two #WAV01 definitions are two chips; editing one must not collapse
 	// or overwrite the other.
 	it('edits one of two duplicate-id chips without collapsing the other', async () => {

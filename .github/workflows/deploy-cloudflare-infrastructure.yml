@@ -74,13 +74,13 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_INFRA_API_TOKEN }}
 
+      # A reconcile run has just copied live settings into state. The check cannot pass then
+      # if the program changed with them, because only `up` updates the recorded inputs.
       - name: Detect pre-production drift
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reconcile_state) }}
         run: pulumi refresh --preview-only --expect-no-changes --suppress-outputs --stack cwchanap/dtxweb-infrastructure/pre-prod
         working-directory: packages/infrastructure
         env:
-          # Compare live with recorded state only. The newer diff also compares with the
-          # recorded program inputs, which only `up` can update, so it never clears.
-          PULUMI_ENABLE_LEGACY_REFRESH_DIFF: 'true'
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_INFRA_API_TOKEN }}
 
       - name: Source preview gate (pre-production)
@@ -156,13 +156,13 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_INFRA_API_TOKEN }}
 
+      # A reconcile run has just copied live settings into state. The check cannot pass then
+      # if the program changed with them, because only `up` updates the recorded inputs.
       - name: Detect production drift
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reconcile_state) }}
         run: pulumi refresh --preview-only --expect-no-changes --suppress-outputs --stack cwchanap/dtxweb-infrastructure/production
         working-directory: packages/infrastructure
         env:
-          # Compare live with recorded state only. The newer diff also compares with the
-          # recorded program inputs, which only `up` can update, so it never clears.
-          PULUMI_ENABLE_LEGACY_REFRESH_DIFF: 'true'
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_INFRA_API_TOKEN }}
 
       - name: Source preview gate (production)

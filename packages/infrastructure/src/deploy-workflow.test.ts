@@ -14,6 +14,8 @@ const pulumiAction = 'uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d
 const mainRefGuard = "if: github.ref == 'refs/heads/main'";
 const reconcileGuard =
 	"if: ${{ github.event_name == 'workflow_dispatch' && inputs.reconcile_state }}";
+const skipOnReconcileGuard =
+	"if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.reconcile_state) }}";
 const suppressOutputs = 'suppress-outputs: true';
 
 describe('committed Pulumi stack settings', () => {
@@ -139,18 +141,17 @@ describe('automatic Cloudflare infrastructure deployment workflow', () => {
 			expect(countOccurrences(job, reconcile)).toBe(1);
 			expect(countOccurrences(job, driftCheck)).toBe(1);
 			expect(countOccurrences(job, sourceGate)).toBe(1);
-			// Without this, a live change that the program already matches blocks every run.
-			expect(job.slice(driftCheckIndex, sourceGateIndex)).toContain(
-				"PULUMI_ENABLE_LEGACY_REFRESH_DIFF: 'true'"
-			);
+			// A reconcile run must skip the gate, or a live change that the program already
+			// matches blocks every run.
+			expect(job).toContain(`${skipOnReconcileGuard}\n        ${driftCheck}`);
 			expect(job).toContain(`${reconcileGuard}\n        ${reconcile}`);
 			expect(reconcileIndex).toBeGreaterThan(-1);
 			expect(driftCheckIndex).toBeGreaterThan(-1);
 			expect(sourceGateIndex).toBeGreaterThan(-1);
-			// Optional manual reconciliation -> drift gate (live vs recorded state) ->
-			// source preview gate (rejects D1/R2 stateful ops from the checked-in
-			// program) -> up -> verify. Normal pushes skip reconciliation and remain
-			// fail-closed on unexpected live drift.
+			// Manual reconciliation or drift gate (live vs recorded state) -> source
+			// preview gate (rejects D1/R2 stateful ops from the checked-in program) ->
+			// up -> verify. Normal pushes skip reconciliation and remain fail-closed
+			// on unexpected live drift.
 			expect(reconcileIndex).toBeLessThan(driftCheckIndex);
 			expect(driftCheckIndex).toBeLessThan(sourceGateIndex);
 			expect(sourceGateIndex).toBeLessThan(updateIndex);

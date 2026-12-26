@@ -1039,6 +1039,45 @@ describe('Desktop lossless chart save', () => {
 		);
 	});
 
+	// C3: a focused NUMBER field saves the typed value without any blur.
+	it('saves a level typed into the focused number field with Ctrl+S, with no blur', async () => {
+		await openLosslessEditor();
+		const level = await $('#level-input');
+		await level.click();
+		await level.setValue('25');
+		await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
+
+		await browser.keys(['Control', 's']);
+		await expect($('[data-testid="unsaved-dot"]')).not.toBeDisplayed();
+		await waitForChart(
+			fixture.losslessChartPath,
+			(saved) => decodeShiftJis(saved).includes('#DLEVEL: 25'),
+			'Expected the typed level on disk without any blur'
+		);
+	});
+
+	// C3: a focused sound LABEL typed as several characters saves the whole
+	// label — every keystroke replaces the chip (N1), so the keyed row must
+	// keep the focused input alive across all of them.
+	it('saves a sound label typed into the focused dock field with Ctrl+S, with no blur', async () => {
+		await openLosslessEditor();
+		await $('[aria-label="Sound 01 settings"]').click();
+		const label = await $('.sound-options input.music-input');
+		await label.click();
+		// setValue clears and then types character by character: each
+		// keystroke fires `input` and replaces the chip object.
+		await label.setValue('Snare');
+		await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
+
+		await browser.keys(['Control', 's']);
+		await expect($('[data-testid="unsaved-dot"]')).not.toBeDisplayed();
+		await waitForChart(
+			fixture.losslessChartPath,
+			(saved) => decodeShiftJis(saved).includes('#WAV01: kick.wav ; Snare'),
+			'Expected the whole typed label on disk without any blur'
+		);
+	});
+
 	it('prompts on a close request while a title edit is still focused', async () => {
 		await openLosslessEditor();
 		const title = await $('#title-input');

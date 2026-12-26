@@ -3157,9 +3157,11 @@ describe('editorSession', () => {
 			expect(vi.mocked(targetTwo.writeChart)).toHaveBeenCalledTimes(1);
 		});
 
-		// I4: an incompatible request — another chart or another target — must
-		// not attach to the queued save; it chains behind it so it is honoured.
-		it('a save for another chart chains behind a queued save instead of attaching to it', async () => {
+		// I4: the queue holds ONE follow-up — an incompatible request (another
+		// chart or another target) REPLACES the queued entry, so the newest
+		// save intent is what runs and nothing accumulates behind a foreign
+		// save.
+		it('a save for another chart replaces the queued follow-up instead of attaching to it', async () => {
 			disconnect = editorSession.connect();
 			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
 			const { level: one } = await parsedLevel('one', chartText('One'), 'ONE');
@@ -3170,6 +3172,7 @@ describe('editorSession', () => {
 			get(store.currentDtxFile)!.title = 'Edited One';
 			editorSession.markUnsaved();
 
+			const saves: Promise<void>[] = [];
 			const heldWrite = deferred();
 			const targetA = makeTarget({
 				writeChart: vi.fn(async () => {
@@ -3177,29 +3180,124 @@ describe('editorSession', () => {
 				})
 			});
 			const savingA = editorSession.save(targetA);
+			saves.push(savingA);
 			releaseHeldWrite = async () => {
 				heldWrite.resolve();
 				await savingA;
+				await Promise.allSettled(saves);
 			};
 			// A's follow-up queued while A runs.
 			const followUpA = editorSession.save(targetA);
+			saves.push(followUpA);
 
-			// Switch to chart B and request its save while A still holds.
+			// Switch to chart B and request its save while A still holds: B
+			// replaces A's stale follow-up in the one slot and both calls settle
+			// with B's attempt.
 			await editorSession.switchDifficulty('two');
 			EventBus.emit(EventType.EDITOR_LOADED);
 			get(store.currentDtxFile)!.title = 'Edited Two';
 			editorSession.markUnsaved();
 			const targetB = makeTarget();
 			const savingB = editorSession.save(targetB);
+			saves.push(savingB);
 
 			heldWrite.resolve();
-			// A's follow-up was captured for chart one, which stopped being
-			// active: it rejects, but B must still run and write chart two.
-			await expect(followUpA).rejects.toThrow();
+			await savingA;
+			await followUpA;
 			await savingB;
 			expect(vi.mocked(targetB.writeChart)).toHaveBeenCalledTimes(1);
 			expect(vi.mocked(targetB.writeChart).mock.calls[0][1]).toContain('Edited Two');
+			// The running attempt saved chart one; its replaced follow-up never
+			// wrote again.
 			expect(vi.mocked(targetA.writeChart)).toHaveBeenCalledTimes(1);
+		});
+
+		// I4: A → B → A gives the chart a NEW working instance (the switch
+		// clones); the stale queued follow-up captured the old instance and is
+		// replaced, so the save pressed after the return runs and writes.
+		it('a save pressed after a switch away and back replaces the stale queued follow-up and runs on the new working instance', async () => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			const { level: one } = await parsedLevel('one', chartText('One'), 'ONE');
+			const { level: two } = await parsedLevel('two', chartText('Two'), 'TWO');
+			EventBus.emit(EventType.EDITOR_LOADED);
+			await editorSession.open({ levels: [one, two] });
+			EventBus.emit(EventType.EDITOR_LOADED);
+
+			const saves: Promise<void>[] = [];
+			const heldWrite = deferred();
+			const target = makeTarget({
+				writeChart: vi.fn(async () => {
+					await heldWrite.promise;
+				})
+			});
+			const firstSave = editorSession.save(target);
+			saves.push(firstSave);
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await firstSave;
+				await Promise.allSettled(saves);
+			};
+			// A's follow-up queued while A runs, against the CURRENT instance.
+			const staleSave = editorSession.save(target);
+			saves.push(staleSave);
+
+			await editorSession.switchDifficulty('two');
+			EventBus.emit(EventType.EDITOR_LOADED);
+			await editorSession.switchDifficulty('one');
+			EventBus.emit(EventType.EDITOR_LOADED);
+			get(store.currentDtxFile)!.title = 'Edited Again';
+			editorSession.markUnsaved();
+			const returnedSave = editorSession.save(target);
+			saves.push(returnedSave);
+
+			heldWrite.resolve();
+			await firstSave;
+			await staleSave;
+			await returnedSave;
+			// The running attempt + the replaced follow-up on the NEW instance;
+			// the stale follow-up never ran against the old one.
+			expect(vi.mocked(target.writeChart)).toHaveBeenCalledTimes(2);
+			expect(vi.mocked(target.writeChart).mock.calls[1][1]).toContain('#TITLE: Edited Again');
+		});
+
+		// I4: two different targets for one chart share the one follow-up
+		// slot — the newest replaces the queued one instead of accumulating.
+		it('two different targets for one chart do not accumulate two follow-ups', async () => {
+			await openChart('bas');
+			get(store.currentDtxFile)!.title = 'Edited';
+			editorSession.markUnsaved();
+
+			const saves: Promise<void>[] = [];
+			const heldCopy = deferred();
+			const running = makeTarget({
+				copyAddedSounds: vi.fn(async () => {
+					await heldCopy.promise;
+					return new Map();
+				})
+			});
+			const firstSave = editorSession.save(running);
+			saves.push(firstSave);
+			releaseHeldWrite = async () => {
+				heldCopy.resolve();
+				await firstSave;
+				await Promise.allSettled(saves);
+			};
+			const targetB = makeTarget();
+			const targetC = makeTarget();
+			const queuedB = editorSession.save(targetB);
+			saves.push(queuedB);
+			const queuedC = editorSession.save(targetC);
+			saves.push(queuedC);
+
+			heldCopy.resolve();
+			await firstSave;
+			await Promise.allSettled(saves);
+
+			// Only the newest follow-up ran; the replaced one wrote nothing.
+			expect(vi.mocked(targetC.writeChart)).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(targetB.writeChart)).not.toHaveBeenCalled();
+			expect(vi.mocked(running.writeChart)).toHaveBeenCalledTimes(1);
 		});
 
 		it('a queued save runs with its own target and chart', async () => {

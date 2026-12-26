@@ -926,9 +926,10 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 	const sounds = get(store.currentSoundChip).map(copyChip);
 	// Preflight the note serialization BEFORE any target call: the exact
 	// position check can refuse the chart, and refusing must leave the song
-	// folder untouched — no sound copied, no chart written. The final text is
-	// serialized again after the copy renames; notes cannot throw differently.
-	snapshot.toDtxText(notes, { sounds });
+	// folder untouched — no sound copied, no chart written. The same text is
+	// reused unless a copy rename changed a file name, in which case the
+	// final serialization runs once more with the renamed chips.
+	const preflightText = snapshot.toDtxText(notes, { sounds });
 	// The copies' destination comes from the SNAPSHOT (contained #PATH_WAV
 	// folder, '' when none) — captured before any await so a chart switched
 	// mid-save cannot move where the sounds land (I1).
@@ -948,7 +949,7 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 		rebaseChipPath(savedChip, oldName);
 		renames.push({ savedChip, fileName });
 	}
-	const text = snapshot.toDtxText(notes, { sounds });
+	const text = renames.length > 0 ? snapshot.toDtxText(notes, { sounds }) : preflightText;
 	await target.writeChart(level.fileName, text);
 	// Step 3 uses exactly the text that was written: the stored copy of the
 	// chart that was saved is now exactly that text — whether or not the

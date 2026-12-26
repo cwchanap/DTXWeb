@@ -40,8 +40,9 @@ export class SoundChip {
 	 * occurrences, and a replacement that edits one occurrence carries its uid
 	 * over so keyed rows (and their focused inputs) survive in the UI.
 	 * Non-enumerable: occurrence identity is not part of a chip's VALUE, so
-	 * deep comparisons of separately parsed charts stay equal. */
-	uid: number;
+	 * deep comparisons of separately parsed charts stay equal. Assigned in
+	 * the constructor via defineProperty. */
+	uid!: number;
 	/** Lookup path set by parseSoundChips: the lowercase key on the web, or
 	 * the contained `#PATH_WAV` folder plus authored name with localPaths
 	 * (desktop). Every file lookup uses this, never fileName. */

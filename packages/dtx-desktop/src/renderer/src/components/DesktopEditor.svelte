@@ -31,6 +31,7 @@
 		SimFile,
 		editorSession,
 		getFileProvider,
+		isSupersededSaveError,
 		setFileProvider,
 		store,
 		type ChartLevel
@@ -254,7 +255,11 @@
 	const saveThroughTarget = (): Promise<void> => {
 		if (!fileProvider || !isEditorReady) return Promise.resolve();
 		newestSave = editorSession.save(fileProvider.saveTarget);
+		// A superseded queued save rejects with its own supersession outcome
+		// (R13′) — expected queuing behavior, not a failure; the promise keeps
+		// rejecting for the prompt's leave decision, but it is not an error.
 		newestSave.catch((error) => {
+			if (isSupersededSaveError(error)) return;
 			toastStore.error(
 				`Could not save the chart: ${error instanceof Error ? error.message : String(error)}`
 			);

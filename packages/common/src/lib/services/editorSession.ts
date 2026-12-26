@@ -1045,6 +1045,17 @@ const runAttempt = (request: SaveRequest): Promise<void> => {
 	return attempt;
 };
 
+// The message a displaced queued request settles with (R13′); declared here
+// so the raising site and the notification-path classifier cannot diverge.
+const SUPERSEDED_SAVE_MESSAGE = 'Superseded by a newer save';
+
+/** Whether a save rejection is the session's OWN supersession outcome: a
+ * queued request displaced by a newer one settles with this rejection (R13′)
+ * — expected queuing behavior, not a write failure, so the notification path
+ * filters it out while the promise keeps rejecting. */
+export const isSupersededSaveError = (error: unknown): boolean =>
+	error instanceof Error && error.message === SUPERSEDED_SAVE_MESSAGE;
+
 const save = (target: ChartSaveTarget): Promise<void> => {
 	// The request binds to the chart open right now, so a queued follow-up
 	// can never write a different chart through this target.
@@ -1066,7 +1077,7 @@ const save = (target: ChartSaveTarget): Promise<void> => {
 			// R13′: the displaced request's caller settles with its OWN
 			// rejection before the slot is reused — it must never receive the
 			// replacement's outcome. The replacement gets its own promise.
-			queuedSave.reject(new Error('Superseded by a newer save'));
+			queuedSave.reject(new Error(SUPERSEDED_SAVE_MESSAGE));
 		}
 		let handoff!: (attempt: Promise<void>) => void;
 		let resolveQueued!: () => void;

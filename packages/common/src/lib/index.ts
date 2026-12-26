@@ -47,6 +47,7 @@ export { setFileProvider, getFileProvider } from './services/fileProvider';
 // stays safe in this SSR-clean barrel.
 export {
 	editorSession,
+	isSupersededSaveError,
 	type ChartLevel,
 	type ChartSaveTarget,
 	type EditorChart,

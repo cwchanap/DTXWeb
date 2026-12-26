@@ -1408,6 +1408,48 @@ describe('DesktopEditor', () => {
 			unsubscribe();
 		});
 
+		// R-D (round 4): a queued save displaced by a newer one rejects with
+		// 'Superseded by a newer save' (R13′) — expected queuing behavior, not
+		// a write failure — so the notification path must stay silent.
+		it('shows no error notification when a queued save is displaced by a newer one', async () => {
+			await mountOpenChart();
+			editorSession.markUnsaved();
+			// Attempt 1 hangs mid-write, so the second press queues behind it.
+			const firstWrite = createDeferred<{ kind: 'written'; error: null }>();
+			mockDesktopHost.writeFile.mockImplementationOnce(() => firstWrite.promise);
+			const errors: string[] = [];
+			const unsubscribe = toastStore.subscribe((toasts) => {
+				errors.length = 0;
+				errors.push(
+					...toasts.filter((toast) => toast.kind === 'error').map((t) => t.message)
+				);
+			});
+
+			await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+			await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+			// A save through a different target is incompatible with the queued
+			// one and displaces it: the editor's queued save rejects with the
+			// supersession error (the promise still rejects).
+			const foreign = editorSession.save({
+				copyAddedSounds: async () => new Map(),
+				writeChart: async () => undefined
+			});
+			// The supersession rejection reaches the notification path's catch
+			// on the microtasks after the displacement — the window an error
+			// toast would fire in.
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			// The displaced save wrote nothing; attempt 1 then finishes and the
+			// displacing save runs through its own target.
+			expect(mockDesktopHost.writeFile).toHaveBeenCalledTimes(1);
+			firstWrite.resolve({ kind: 'written', error: null });
+			await expect(foreign).resolves.toBeUndefined();
+			expect(mockDesktopHost.writeFile).toHaveBeenCalledTimes(1);
+			expect(errors).toHaveLength(0);
+			unsubscribe();
+		});
+
 		it('does not save on a plain S key', async () => {
 			await mountOpenChart();
 			editorSession.markUnsaved();

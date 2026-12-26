@@ -914,31 +914,10 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 			'This chart has unreadable bytes and cannot be saved without losing data. Nothing was written.'
 		);
 	}
-	// Values ride DTX lines, where a `;` starts a comment: a title, comment
-	// or sound file name containing one would come back truncated (and grow
-	// or misreference on every later save). Refuse before anything is copied
-	// or written. Source-loaded values cannot contain `;` (the reader splits
-	// it off), so only an authored edit can trip this.
-	for (const [field, value] of [
-		['title', liveDtx.title],
-		['artist', liveDtx.artist],
-		['comment', liveDtx.comment],
-		['preview path', liveDtx.preview],
-		['sound preview path', liveDtx.soundPreview]
-	] as [string, string][]) {
-		if (value.includes(';')) {
-			throw new Error(
-				`The chart's ${field} contains ";" which the DTX format cannot store. Nothing was written.`
-			);
-		}
-	}
-	for (const chip of get(store.currentSoundChip)) {
-		if (chip.fileName.includes(';')) {
-			throw new Error(
-				`The sound file name "${chip.fileName}" contains ";" which the DTX format cannot store. Nothing was written.`
-			);
-		}
-	}
+	// Values ride DTX lines, where a `;` starts a comment: unrepresentable
+	// authored values are refused by the shared serialization path (I7) — the
+	// preflight below throws before any target call, so nothing is copied or
+	// written.
 	// The save works on a copy of the fields, notes and sounds taken when it
 	// starts; edits made meanwhile stay live and stay unsaved.
 	const editCountAtStart = editCount;

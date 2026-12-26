@@ -345,14 +345,40 @@ export class DTXFile {
 	 * dtxWriter.ts); a chart without a source keeps the full write.
 	 */
 	toDtxText(notes?: Record<string, LaneMeasureNote[]>, controls?: DtxExportControls): string {
+		// Values ride DTX lines, where a `;` starts a comment: an authored value
+		// containing one would come back truncated (and grow or misreference on
+		// every later save). Source-loaded values cannot contain `;` — the
+		// reader splits it off as a comment — so only an authored edit can trip
+		// this. Every serialization path (desktop Save's preflight, web Export
+		// File, MIDI to DTX) refuses here, before anything is produced.
+		for (const [field, value] of [
+			['title', this.title],
+			['artist', this.artist],
+			['comment', this.comment],
+			['preview path', this.preview],
+			['sound preview path', this.soundPreview]
+		] as [string, string][]) {
+			if ((value ?? '').includes(';')) {
+				throw new Error(
+					`The chart's ${field} contains ";" which the DTX format cannot store. Nothing was written.`
+				);
+			}
+		}
+		const sounds = controls?.sounds ?? this.soundChips ?? [];
+		for (const chip of sounds) {
+			if (chip.fileName.includes(';')) {
+				throw new Error(
+					`The sound file name "${chip.fileName}" contains ";" which the DTX format cannot store. Nothing was written.`
+				);
+			}
+		}
+
 		if (this.sourceText) {
 			return patchChartText(this, {
 				notes,
-				sounds: controls?.sounds ?? this.soundChips ?? []
+				sounds
 			});
 		}
-
-		const sounds = controls?.sounds ?? this.soundChips ?? [];
 		const content: string[] = [];
 
 		// Add header information

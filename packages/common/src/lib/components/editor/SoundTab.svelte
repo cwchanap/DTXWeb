@@ -249,6 +249,28 @@
 		editChip(chip, (updated) => (updated.label = value));
 	};
 
+	// Volume and pan are one control set per id in DTX: the reader loads a
+	// single value for all occurrences and the writer serializes them
+	// ID-level, so an edit updates every occurrence of that id. File name and
+	// label stay per occurrence (editChip).
+	const editChipControl = (chip: SoundChip, edit: (updated: SoundChip) => void): void => {
+		const previous = soundChips;
+		const next = previous.map((c) => {
+			if (c.id !== chip.id) return c;
+			const updated = new SoundChip(c.label, c.id, c.volume, c.pan, c.fileName, c.file);
+			updated.path = c.path;
+			updated.uid = c.uid;
+			edit(updated);
+			return updated;
+		});
+		store.currentSoundChip.set(next);
+		if (expandedChip !== null) {
+			const at = previous.indexOf(expandedChip);
+			if (at !== -1 && previous[at].id === chip.id) expandedChip = next[at];
+		}
+		editorSession.markUnsaved();
+	};
+
 	// Edits commit on `input` — a save pressed while the field still has focus
 	// must write the typed value — and only an in-domain value may reach the
 	// chip: a transient invalid one (mid-typing) is ignored without marking.
@@ -262,7 +284,7 @@
 	const handleVolumeInput = (chip: SoundChip, event: Event): void => {
 		const parsed = parseInt((event.currentTarget as HTMLInputElement).value, 10);
 		if (!volumeDomain(parsed) || chip.volume === parsed) return;
-		editChip(chip, (updated) => (updated.volume = parsed));
+		editChipControl(chip, (updated) => (updated.volume = parsed));
 	};
 
 	const handleVolumeChange = (chip: SoundChip, event: Event): void => {
@@ -274,7 +296,7 @@
 	const handlePanInput = (chip: SoundChip, event: Event): void => {
 		const parsed = parseInt((event.currentTarget as HTMLInputElement).value, 10);
 		if (!panDomain(parsed) || chip.pan === parsed) return;
-		editChip(chip, (updated) => (updated.pan = parsed));
+		editChipControl(chip, (updated) => (updated.pan = parsed));
 	};
 
 	const handlePanChange = (chip: SoundChip, event: Event): void => {

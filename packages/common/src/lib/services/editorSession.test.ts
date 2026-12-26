@@ -3616,4 +3616,42 @@ describe('editorSession open sequence with the editor tabs mounted', () => {
 		labelInput.dispatchEvent(new Event('input', { bubbles: true }));
 		expect(state().hasUnsavedChanges).toBe(true);
 	});
+
+	// C6 + N2: two #WAV01 definitions are two rows; a volume edit in the
+	// mounted tab is ID-level, so the written control line carries the edit
+	// and no definition disagrees after a reopen.
+	it('an ID-level volume edit in the mounted tab lands on disk for both duplicate definitions', async () => {
+		disconnect = editorSession.connect();
+		const source = ['#TITLE: t', '#WAV01: a.wav', '#WAV01: b.wav'].join('\r\n');
+		const { level } = await parsedLevel('dup', source, 'DUP');
+		mountTabs();
+		await openAndDeliver(level);
+
+		// The duplicated id is two rows; expand the first and type a volume.
+		const rows = host.querySelectorAll('li');
+		expect(rows).toHaveLength(2);
+		rows[0].querySelector<HTMLButtonElement>('button[aria-label="Sound 01 settings"]')!.click();
+		await tick();
+		const volumeInput = rows[0].querySelector<HTMLInputElement>(
+			'.sound-options input[type="number"]'
+		)!;
+		volumeInput.focus();
+		volumeInput.value = '70';
+		volumeInput.dispatchEvent(new Event('input', { bubbles: true }));
+		await tick();
+
+		const writes: string[] = [];
+		await editorSession.save({
+			copyAddedSounds: async () => new Map(),
+			writeChart: async (_fileName: string, text: string) => {
+				writes.push(text);
+			}
+		});
+
+		expect(writes[0]).toContain('#VOLUME01: 70');
+		// Reopen: every definition of the id carries the edit.
+		const reopened = new DTXFile(writes[0]);
+		reopened.parseFromText(writes[0]);
+		expect(reopened.parseSoundChips().map((chip) => chip.volume)).toEqual([70, 70]);
+	});
 });

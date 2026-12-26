@@ -2,7 +2,7 @@ import { test, expect, type Page, type Route } from '@playwright/test';
 import { readFileSync } from 'fs';
 import { PAGES } from './constants';
 import { CHART_B_ID, CHART_D_ID, DTX_API_LOCAL_PORT } from './test-config';
-import { DTXFile } from '@dtx/common';
+import { DTXFile, readChartText } from '@dtx/common';
 
 const API_URL = `http://localhost:${DTX_API_LOCAL_PORT}`;
 // Mirror playwright.config.ts's web-server env: the editor fetches SET.def and
@@ -323,9 +323,18 @@ test.describe('Editor page', () => {
 
 			// The bar-length line is a real channel-02 directive (I9): the
 			// reader's parsed map must carry it before any byte comparison,
-			// so the round trip cannot pass vacuously.
-			const fixtureDtx = new DTXFile(readFileSync('fixtures/shift-jis.dtx', 'utf-8'));
-			fixtureDtx.parseFromText(readFileSync('fixtures/shift-jis.dtx', 'utf-8'));
+			// so the round trip cannot pass vacuously. The fixture is decoded
+			// with the REAL chart reader, not Node's utf-8 — the file is
+			// Shift-JIS and its title would garble otherwise.
+			const fixtureBytes = readFileSync('fixtures/shift-jis.dtx');
+			const { text: fixtureText } = readChartText(
+				fixtureBytes.buffer.slice(
+					fixtureBytes.byteOffset,
+					fixtureBytes.byteOffset + fixtureBytes.byteLength
+				)
+			);
+			const fixtureDtx = new DTXFile(fixtureText);
+			fixtureDtx.parseFromText(fixtureText);
 			expect([...fixtureDtx.parseMeasureLengths()]).toEqual([[2, 2]]);
 
 			const exported = await exportChart(page);

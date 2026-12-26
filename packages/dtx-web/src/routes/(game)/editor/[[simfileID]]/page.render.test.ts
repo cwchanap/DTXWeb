@@ -1070,14 +1070,27 @@ describe('Editor Page – functions via EditorNavigation props', () => {
 		expect(() => navProps!.onShowSoundLibraryModal()).not.toThrow();
 	});
 
-	it('exportFile does not throw via onExportFile (store returns null dtxFile)', () => {
+	it('exportFile takes the not-ready path when the chart is still loading (null dtxFile never reached)', () => {
+		// The C1 export gate: an export pressed while the chart is still
+		// loading shows the warning and returns before reading the store —
+		// get(store.currentDtxFile) would return null here, so a silent no-op
+		// pass could never tell the gate from an accidental one.
+		sessionStateStore.set({
+			levels: [],
+			current: null,
+			loading: false,
+			ready: false,
+			hasUnsavedChanges: false
+		});
 		render(EditorPage, { props: { data: defaultData } });
 		const navProps = getLastMockProps<Record<string, () => void>>(
 			vi.mocked(EditorNavigationModule)
 		);
 		expect(navProps?.onExportFile).toBeDefined();
-		// get(store.currentDtxFile) returns null from mock → dtxFile?.export is a no-op
 		expect(() => navProps!.onExportFile()).not.toThrow();
+		expect(vi.mocked(toastStore.warning)).toHaveBeenCalledWith(
+			expect.objectContaining({ title: 'Chart still loading' })
+		);
 	});
 
 	it('onExportFile routes export warnings to the toast sink', () => {

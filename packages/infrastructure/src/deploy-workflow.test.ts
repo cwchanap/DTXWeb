@@ -139,6 +139,10 @@ describe('automatic Cloudflare infrastructure deployment workflow', () => {
 			expect(countOccurrences(job, reconcile)).toBe(1);
 			expect(countOccurrences(job, driftCheck)).toBe(1);
 			expect(countOccurrences(job, sourceGate)).toBe(1);
+			// Without this, a live change that the program already matches blocks every run.
+			expect(job.slice(driftCheckIndex, sourceGateIndex)).toContain(
+				"PULUMI_ENABLE_LEGACY_REFRESH_DIFF: 'true'"
+			);
 			expect(job).toContain(`${reconcileGuard}\n        ${reconcile}`);
 			expect(reconcileIndex).toBeGreaterThan(-1);
 			expect(driftCheckIndex).toBeGreaterThan(-1);

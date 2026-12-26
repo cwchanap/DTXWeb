@@ -519,6 +519,125 @@ describe('lossless writer (patching)', () => {
 		);
 	});
 
+	// N3 (round 3): the reader examines only the FIRST occurrence of each
+	// spelling — the modern spelling wins by lookup order, the legacy spelling
+	// is the fallback when that first modern occurrence does not parse — so
+	// the writer must patch the carrier THAT lookup returns, never the first
+	// parseable line of any spelling.
+	it('keeps a legacy value behind an empty first modern line byte-for-byte', async () => {
+		const source =
+			L('#TITLE: t') +
+			L('#WAV01: a.wav') +
+			L('#WAVVOL01: 70') +
+			L('#VOLUME01:') +
+			L('#VOLUME01: 80');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		expect(sounds[0].volume).toBe(70);
+
+		expect(dtx.toDtxText(undefined, { sounds })).toBe(source);
+	});
+
+	it('rewrites the carrier the reader uses when the first modern line is empty', async () => {
+		const source =
+			L('#TITLE: t') +
+			L('#WAV01: a.wav') +
+			L('#WAVVOL01: 70') +
+			L('#VOLUME01:') +
+			L('#VOLUME01: 80');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		sounds[0].volume = 80;
+
+		const output = dtx.toDtxText(undefined, { sounds });
+		expect(output).toBe(
+			L('#TITLE: t') +
+				L('#WAV01: a.wav') +
+				L('#WAVVOL01: 80') +
+				L('#VOLUME01:') +
+				L('#VOLUME01: 80')
+		);
+
+		// The edit lands on the line the reader loads: reopening reads 80.
+		const reopened = new DTXFile(output);
+		await reopened.parse();
+		expect(reopened.parseSoundChips()[0].volume).toBe(80);
+	});
+
+	it('keeps a legacy pan value behind an empty first modern line byte-for-byte', async () => {
+		const source =
+			L('#TITLE: t') +
+			L('#WAV01: a.wav') +
+			L('#WAVPAN01: -30') +
+			L('#PAN01:') +
+			L('#PAN01: 40');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		expect(sounds[0].pan).toBe(-30);
+
+		expect(dtx.toDtxText(undefined, { sounds })).toBe(source);
+	});
+
+	it('rewrites the pan carrier the reader uses when the first modern line is empty', async () => {
+		const source =
+			L('#TITLE: t') +
+			L('#WAV01: a.wav') +
+			L('#WAVPAN01: -30') +
+			L('#PAN01:') +
+			L('#PAN01: 40');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		sounds[0].pan = 10;
+
+		const output = dtx.toDtxText(undefined, { sounds });
+		expect(output).toBe(
+			L('#TITLE: t') +
+				L('#WAV01: a.wav') +
+				L('#WAVPAN01: 10') +
+				L('#PAN01:') +
+				L('#PAN01: 40')
+		);
+
+		const reopened = new DTXFile(output);
+		await reopened.parse();
+		expect(reopened.parseSoundChips()[0].pan).toBe(10);
+	});
+
+	it('keeps an unparseable modern line followed by a valid modern line byte-for-byte', async () => {
+		const source = L('#TITLE: t') + L('#WAV01: a.wav') + L('#VOLUME01:') + L('#VOLUME01: 80');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		// No legacy line and no parseable modern one: the reader loads the default.
+		expect(sounds[0].volume).toBe(100);
+
+		expect(dtx.toDtxText(undefined, { sounds })).toBe(source);
+	});
+
+	it('rewrites the first modern line when no line parses and the value is edited off the default', async () => {
+		const source = L('#TITLE: t') + L('#WAV01: a.wav') + L('#VOLUME01:') + L('#VOLUME01: 80');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		sounds[0].volume = 90;
+
+		// The first modern line is the only one the reader ever examines: the
+		// rewrite must land there, not on the later parseable occurrence. The
+		// line's own no-space prefix style is kept.
+		const output = dtx.toDtxText(undefined, { sounds });
+		expect(output).toBe(
+			L('#TITLE: t') + L('#WAV01: a.wav') + L('#VOLUME01:90') + L('#VOLUME01: 80')
+		);
+
+		const reopened = new DTXFile(output);
+		await reopened.parse();
+		expect(reopened.parseSoundChips()[0].volume).toBe(90);
+	});
+
 	// C5: a slot the user deliberately created or edited survives a save even
 	// with an empty file name — the empty #WAV value keeps number and label.
 	it('persists a deliberately created slot with an empty file name and its label', async () => {

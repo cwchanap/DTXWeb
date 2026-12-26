@@ -1,4 +1,4 @@
-import { parseDtxDirective, parseNoteLineHeader } from './dtxReferences';
+import { effectiveSoundControl, parseDtxDirective, parseNoteLineHeader } from './dtxReferences';
 import { LaneMeasureNote } from './note';
 import { isSameCellOffset } from '../utils/position';
 import { EDITOR_LANE_IDS } from '../game/interface';
@@ -202,12 +202,10 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		if (chips) chips.push(chip);
 		else chipsById.set(chip.id, [chip]);
 	}
-	// Volume/pan are one value per id; the reader loads it from the first
-	// parseable line of the modern spelling, else the first of the legacy
-	// spelling, else the default. Only the line CARRYING that loaded value is
-	// rewritten, and only when the model actually differs from it — repeated
-	// or legacy lines of an unedited chart stay byte-identical instead of
-	// being normalized to the first chip's value.
+	// Volume/pan are one value per id; these indexes only feed the add
+	// decision below (does the source have ANY line of the family for the
+	// id) — the value/carrier lookup itself is the reader's shared
+	// effectiveSoundControl, see patchSoundValue.
 	const volumeLinesById = new Map<number, number[]>();
 	const panLinesById = new Map<number, number[]>();
 	const wavLineIndexes = new Map<number, number[]>();
@@ -232,44 +230,25 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		else map.set(id, [idx]);
 	});
 
-	/** The reader's loaded value for one id+kind and the line that carries it:
-		first parseable modern-spelling line, else first parseable legacy line,
-		else the default with no parseable carrier. The spelling check is the
-		command FAMILY via SOUND_COMMAND (directives carry the full command,
-		e.g. VOLUME01), mirroring dtx.ts's parseSoundChips rule. */
-	const loadedSoundValue = (
-		idxs: number[],
-		family: string,
-		fallback: number
-	): { value: number; carrier: number | null } => {
-		const parseable = (idx: number): number | null => {
-			const parsed = parseInt(directives[idx].value, 10);
-			return Number.isNaN(parsed) ? null : parsed;
-		};
-		const familyOf = (idx: number): string =>
-			SOUND_COMMAND.exec(directives[idx].command.toUpperCase())?.[1] ?? '';
-		const modernLines = idxs.filter((idx) => familyOf(idx) === family);
-		for (const idx of modernLines) {
-			const parsed = parseable(idx);
-			if (parsed !== null) return { value: parsed, carrier: idx };
-		}
-		for (const idx of idxs) {
-			if (modernLines.includes(idx)) continue;
-			const parsed = parseable(idx);
-			if (parsed !== null) return { value: parsed, carrier: idx };
-		}
-		// No parseable line: the reader used the default; the rewrite target is
-		// the first modern line when one exists, else the first legacy line.
-		return { value: fallback, carrier: modernLines[0] ?? idxs[0] ?? null };
-	};
+	const rawLines = lines.map((line) => line.text);
+	/** The carrier and loaded value come from the SAME lookup the reader loads
+	 * by (effectiveSoundControl), so writer and reader cannot pick different
+	 * occurrences of one spelling; only the line CARRYING that value is
+	 * rewritten, and only when the model differs from it. */
 	const patchSoundValue = (
-		idxs: number[],
-		family: string,
+		idText: string,
+		family: 'VOLUME' | 'PAN',
+		legacy: 'WAVVOL' | 'WAVPAN',
 		model: number,
 		fallback: number
 	): void => {
-		if (idxs.length === 0) return;
-		const { value, carrier } = loadedSoundValue(idxs, family, fallback);
+		const { value, carrier } = effectiveSoundControl(
+			rawLines,
+			idText,
+			family,
+			legacy,
+			fallback
+		);
 		if (value === model || carrier === null) return;
 		edits.set(carrier, rewriteValue(lines[carrier].text, `${model}`));
 	};
@@ -277,8 +256,9 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		// The store keeps every chip of an id in sync, so the last chip speaks
 		// for all of them.
 		const chip = chips[chips.length - 1];
-		patchSoundValue(volumeLinesById.get(id) ?? [], 'VOLUME', chip.volume, 100);
-		patchSoundValue(panLinesById.get(id) ?? [], 'PAN', chip.pan, 0);
+		const idText = id.toString(36).toUpperCase().padStart(2, '0');
+		patchSoundValue(idText, 'VOLUME', 'WAVVOL', chip.volume, 100);
+		patchSoundValue(idText, 'PAN', 'WAVPAN', chip.pan, 0);
 	}
 
 	// Each #WAV line pairs with the chips of its id in order, so duplicate

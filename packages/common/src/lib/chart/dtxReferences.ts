@@ -40,6 +40,44 @@ export const parseNoteLineHeader = (
 	return { measure: parseInt(header.slice(1, 4)), laneID: header.slice(4, 6) };
 };
 
+/**
+ * The reader's effective volume/pan for one sound id, plus the line that
+ * carries it. The value is loaded from the FIRST line of the modern spelling
+ * (`#VOLUME`/`#PAN`) when it parses, else the FIRST line of the legacy
+ * spelling (`#WAVVOL`/`#WAVPAN`) when it parses, else `fallback`. `carrier` is
+ * the line the value came from — the one line a save must rewrite so the
+ * reader loads a new value. When no line parses, `carrier` is the line a
+ * rewrite must target: the first modern line, else the first legacy line, or
+ * null when neither spelling appears. `id` is the two-character sound id
+ * (`01`, `A1`). Number parsing is the reader's own (`parseInt`, no radix), so
+ * reader and writer cannot diverge.
+ */
+export const effectiveSoundControl = (
+	lines: readonly string[],
+	id: string,
+	modern: 'VOLUME' | 'PAN',
+	legacy: 'WAVVOL' | 'WAVPAN',
+	fallback: number
+): { value: number; carrier: number | null } => {
+	const firstOf = (command: string): { index: number; value: number | undefined } | undefined => {
+		const index = lines.findIndex(
+			(line) => parseDtxDirective(line).command.toUpperCase() === command
+		);
+		if (index === -1) return undefined;
+		const value = parseInt(parseDtxDirective(lines[index]).value);
+		return { index, value: Number.isNaN(value) ? undefined : value };
+	};
+	const modernLine = firstOf(`${modern}${id}`);
+	const legacyLine = firstOf(`${legacy}${id}`);
+	if (modernLine && modernLine.value !== undefined) {
+		return { value: modernLine.value, carrier: modernLine.index };
+	}
+	if (legacyLine && legacyLine.value !== undefined) {
+		return { value: legacyLine.value, carrier: legacyLine.index };
+	}
+	return { value: fallback, carrier: modernLine?.index ?? legacyLine?.index ?? null };
+};
+
 /** Value of the first `#PATH_WAV` directive, trimmed, or undefined when absent. */
 export const parseDtxPathWav = (lines: readonly string[]): string | undefined => {
 	// The command must match exactly, so #PATH_WAV_EXTRA or #PATH_WAV2 cannot

@@ -2,6 +2,7 @@ import { LaneMeasureNote } from './note';
 import { readChartText, encodeChartText } from './encoding-utils';
 import {
 	containedPathWavDirectory,
+	effectiveSoundControl,
 	parseDtxDirective,
 	parseDtxPathWav,
 	parseNoteLineHeader
@@ -212,20 +213,11 @@ export class DTXFile {
 		// so bare file names next to the .dtx keep resolving.
 		const dir = localPaths ? containedPathWavDirectory(this.pathWav) : undefined;
 
-		// Numeric value of an exact sound-line command (e.g. VOLUME01), or
-		// undefined when the line is absent or its value does not parse.
-		const soundValue = (command: string): number | undefined => {
-			const line = this.lines.find(
-				(l) => parseDtxDirective(l).command.toUpperCase() === command
-			);
-			if (line === undefined) return undefined;
-			const value = parseInt(parseDtxDirective(line).value);
-			return Number.isNaN(value) ? undefined : value;
-		};
-
 		// Sound lines are matched by exact command, so the older volume/pan
 		// spellings (#WAVVOL/#WAVPAN) no longer turn up as sounds. #PAN and its
-		// older name #WAVPAN feed pan; #POSITION stays an unknown line.
+		// older name #WAVPAN feed pan; #POSITION stays an unknown line. Volume
+		// and pan come from the ONE shared effective-value lookup the writer
+		// patches by, so both sides of a save always agree on the carrier line.
 		this.soundChips = this.lines.flatMap((line) => {
 			// The command carries the ID (#WAV01, #WAVA1). The value is read the way
 			// DTXMania reads it: after a colon or a space, ending at a `;` comment;
@@ -234,8 +226,8 @@ export class DTXFile {
 			const name = command.toUpperCase();
 			if (!/^WAV[0-9A-Z]{2}$/.test(name)) return [];
 			const id = name.slice(3);
-			const volume = soundValue(`VOLUME${id}`) ?? soundValue(`WAVVOL${id}`) ?? 100;
-			const pan = soundValue(`PAN${id}`) ?? soundValue(`WAVPAN${id}`) ?? 0;
+			const volume = effectiveSoundControl(this.lines, id, 'VOLUME', 'WAVVOL', 100).value;
+			const pan = effectiveSoundControl(this.lines, id, 'PAN', 'WAVPAN', 0).value;
 			const chip = new SoundChip(comment, parseInt(id, 36), volume, pan, soundFile);
 			// fileName keeps the authored spelling; path is the one lookup key:
 			// lowercase on the web (uploads and workspace files are stored

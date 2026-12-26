@@ -106,9 +106,14 @@
 		return true;
 	});
 	const handleLevelChange = (event: Event): void => {
-		const parsed = parseIntegerField((event.currentTarget as HTMLInputElement).value);
+		const input = event.currentTarget as HTMLInputElement;
+		const parsed = parseIntegerField(input.value);
 		if (parsed !== null && parsed >= 0 && parsed <= 999) return;
 		restoreLevelField();
+		// Svelte skips rewriting an equal number (the bind reads 1e2 as the
+		// committed 100), so the committed digits go into the DOM directly —
+		// the same restore the sound handlers do.
+		input.value = String(dtxFile?.level ?? 0);
 	};
 
 	function handleMeasureChange() {

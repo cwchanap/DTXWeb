@@ -385,6 +385,22 @@ describe('MainTab', () => {
 		await waitFor(() => expect(levelInput).toHaveValue(50));
 	});
 
+	it('a rejected exponent that reads as the committed number still restores the digits in the input', async () => {
+		const mockDtxFile = renderWithDtxFile({ level: 100 });
+
+		const levelInput = screen.getByLabelText('Level:') as HTMLInputElement;
+		mockStore.currentDtxFile.set.mockClear();
+		await fireEvent.input(levelInput, { target: { value: '1e2' } });
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+		expect(mockStore.currentDtxFile.set).not.toHaveBeenCalled();
+
+		await fireEvent.change(levelInput, { target: { value: '1e2' } });
+		// Svelte skips rewriting an equal number (the bind reads 1e2 as the
+		// committed 100), so only a direct DOM write can clear the literal.
+		expect(levelInput.value).toBe('100');
+		expect(mockDtxFile.level).toBe(100);
+	});
+
 	it('loading a chart writes nothing back and does not mark the session unsaved', () => {
 		renderWithDtxFile({ title: 'Loaded', artist: 'Loaded Artist' });
 

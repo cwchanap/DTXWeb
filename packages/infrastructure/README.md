@@ -98,20 +98,21 @@ pending operator action; the full procedure is in the current infrastructure run
 Both entry points run the same serial path:
 
 ```text
-pre-production check/test/coverage/build -> Pulumi refresh --preview-only --expect-no-changes
-  -> Pulumi up (without --refresh) -> pre-production boundary verification
-  -> production check/test/coverage/build -> Pulumi refresh --preview-only --expect-no-changes
-  -> Pulumi up (without --refresh) -> production boundary verification
+pre-production check/test/coverage/build -> drift check OR manual reconciliation
+  -> source preview gate -> Pulumi up (without --refresh) -> pre-production boundary verification
+  -> production check/test/coverage/build -> drift check OR manual reconciliation
+  -> source preview gate -> Pulumi up (without --refresh) -> production boundary verification
 ```
 
-The preview-only refresh is a drift gate: any live drift fails the job before the update instead of
-being auto-remediated. A manual run with **Reconcile Pulumi state** ticked copies the live settings
-into state, skips this gate and applies the program. Use it after a change made outside Pulumi has
-been added to the code: only `up` updates the recorded inputs, so the gate would keep failing.
-The production job requires `deploy-pre-prod`, so a pre-production check,
-drift gate, update, or boundary failure prevents production from starting. Each job builds and
-verifies `dist/index.js` on its own runner, authenticates with OIDC, runs the preview-only refresh
-gate followed by one non-refreshing Pulumi update, suppresses stack outputs, and invokes the
+The drift check (`pulumi refresh --preview-only --expect-no-changes`) is a gate: any live drift
+fails the job before the update instead of being auto-remediated. A manual run with **Reconcile
+Pulumi state** ticked copies the live settings into state, skips this gate and applies the program.
+Use it after a change made outside Pulumi has been added to the code: only `up` updates the recorded
+inputs, so the gate would keep failing. The production job requires `deploy-pre-prod`, so a
+pre-production check, drift gate, update, or boundary failure prevents production from starting. Each
+job builds and verifies `dist/index.js` on its own runner, authenticates with OIDC, runs the drift
+check or the manual reconciliation, then the source preview gate (rejects D1 and R2 stateful
+operations) and one non-refreshing Pulumi update, suppresses stack outputs, and invokes the
 version-controlled boundary verifier. There is no pull-request deploy, automatic rollback, or
 automatic destroy. Workflow/ref concurrency uses `cancel-in-progress: false`, so a newer run waits
 for an active deployment instead of interrupting it.

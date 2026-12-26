@@ -105,7 +105,9 @@ pre-production check/test/coverage/build -> Pulumi refresh --preview-only --expe
 ```
 
 The preview-only refresh is a drift gate: any live drift fails the job before the update instead of
-being auto-remediated. The production job requires `deploy-pre-prod`, so a pre-production check,
+being auto-remediated. It sets `PULUMI_ENABLE_LEGACY_REFRESH_DIFF=true` so that it compares live
+settings with recorded state only. Otherwise a change made outside Pulumi and then added to the code
+keeps failing the gate, because only `up` can update the recorded inputs. The production job requires `deploy-pre-prod`, so a pre-production check,
 drift gate, update, or boundary failure prevents production from starting. Each job builds and
 verifies `dist/index.js` on its own runner, authenticates with OIDC, runs the preview-only refresh
 gate followed by one non-refreshing Pulumi update, suppresses stack outputs, and invokes the

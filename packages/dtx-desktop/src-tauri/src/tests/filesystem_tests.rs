@@ -1040,18 +1040,55 @@ async fn write_file_reports_a_final_write_failure_and_leaves_no_partial_file() {
         return;
     }
 
-    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+    let mut child = std::process::Command::new(std::env::current_exe().expect("test executable"))
         .env(FINAL_WRITE_FAILURE_CHILD, "1")
         .arg("filesystem::tests::write_file_reports_a_final_write_failure_and_leaves_no_partial_file")
         .arg("--exact")
         .arg("--nocapture")
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .expect("spawn the isolated child test process");
+    // A wedged child must not hang the suite forever: wait with a deadline
+    // and kill on expiry with a clear failure.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        if child
+            .try_wait()
+            .expect("poll the child test process")
+            .is_some()
+        {
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "child test process did not finish within 120s and was killed; a blocking child \
+                 must not hang the suite"
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let output = child
+        .wait_with_output()
+        .expect("collect the child test process output");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
-        "child test process failed:\n--- stdout ---\n{}\n--- stderr ---\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        "child test process failed:\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"
+    );
+    // The parent must not accept a successful child run that executed zero
+    // tests (e.g. a filter that matches nothing): the child ran exactly the
+    // one filtered test.
+    assert!(
+        stdout.contains("running 1 test"),
+        "child executed zero tests (missing `running 1 test`):\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"
+    );
+    assert!(
+        stdout.contains("1 passed; 0 failed"),
+        "child test summary is not `1 passed; 0 failed`:\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"
     );
 }
 

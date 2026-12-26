@@ -384,6 +384,55 @@ describe('SoundTab component', () => {
 		expect(editorSession.markUnsaved).toHaveBeenCalled();
 	});
 
+	// I8: volume and pan take integer literals — parseInt('7.5') === 7 and
+	// parseInt('1e2') === 1 would silently store truncated values.
+	it('fractional and exponent volume text is never truncated and restores on blur', async () => {
+		const chip = new MockSoundChip('kick', 1, 80, 0, 'kick.wav');
+		setWritableSoundChips([chip]);
+		render(SoundTab, { props: { compact: true } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Sound 01 settings' }));
+		const volume = document.querySelector(
+			'.sound-options input[type="number"]'
+		) as HTMLInputElement;
+
+		await fireEvent.input(volume, { target: { value: '7.5' } });
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+		let stored = mockStore.currentSoundChip.set.mock.calls.at(-1)?.[0];
+		expect(stored?.[0]?.volume).toBeUndefined();
+		await fireEvent.change(volume, { target: { value: '7.5' } });
+		expect(volume.value).toBe('80');
+
+		await fireEvent.input(volume, { target: { value: '1e2' } });
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+		stored = mockStore.currentSoundChip.set.mock.calls.at(-1)?.[0];
+		expect(stored?.[0]?.volume).toBeUndefined();
+		await fireEvent.change(volume, { target: { value: '1e2' } });
+		expect(volume.value).toBe('80');
+	});
+
+	it('fractional and exponent pan text is never truncated and restores on blur', async () => {
+		const chip = new MockSoundChip('kick', 1, 100, -30, 'kick.wav');
+		setWritableSoundChips([chip]);
+		render(SoundTab, { props: { compact: true } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Sound 01 settings' }));
+		const numberInputs = document.querySelectorAll('.sound-options input[type="number"]');
+		const pan = numberInputs[1] as HTMLInputElement;
+
+		await fireEvent.input(pan, { target: { value: '-2.5' } });
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+		let stored = mockStore.currentSoundChip.set.mock.calls.at(-1)?.[0];
+		expect(stored?.[0]?.pan).toBeUndefined();
+		await fireEvent.change(pan, { target: { value: '-2.5' } });
+		expect(pan.value).toBe('-30');
+
+		await fireEvent.input(pan, { target: { value: '1e2' } });
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+		stored = mockStore.currentSoundChip.set.mock.calls.at(-1)?.[0];
+		expect(stored?.[0]?.pan).toBeUndefined();
+		await fireEvent.change(pan, { target: { value: '1e2' } });
+		expect(pan.value).toBe('-30');
+	});
+
 	// C6: two #WAV01 definitions are two chips; editing one must not collapse
 	// or overwrite the other.
 	it('edits one of two duplicate-id chips without collapsing the other', async () => {

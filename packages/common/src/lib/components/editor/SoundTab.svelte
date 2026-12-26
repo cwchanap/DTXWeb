@@ -5,6 +5,7 @@
 	import { SoundChip, type SimFile } from '@dtx/common';
 	import { XAaudioContext } from '../../browser/audioDecoder';
 	import { getFileProvider } from '../../services/fileProvider';
+	import { parseIntegerField } from '../../utils/parseIntegerField';
 
 	interface Props {
 		simfileID?: string;
@@ -276,9 +277,10 @@
 	};
 
 	// Edits commit on `input` — a save pressed while the field still has focus
-	// must write the typed value — and only an in-domain value may reach the
-	// chip: a transient invalid one (mid-typing) is ignored without marking.
-	// On change (blur or Enter) an out-of-domain value restores the committed
+	// must write the typed value — and only an in-domain integer LITERAL may
+	// reach the chip (parseIntegerField, never parseInt's silent truncation):
+	// a transient invalid one (mid-typing) is ignored without marking. On
+	// change (blur or Enter) an out-of-domain value restores the committed
 	// chip value instead of storing NaN or silently clamping.
 	const volumeDomain = (value: number): boolean =>
 		Number.isInteger(value) && value >= 0 && value <= 100;
@@ -286,26 +288,26 @@
 		Number.isInteger(value) && value >= -100 && value <= 100;
 
 	const handleVolumeInput = (chip: SoundChip, event: Event): void => {
-		const parsed = parseInt((event.currentTarget as HTMLInputElement).value, 10);
-		if (!volumeDomain(parsed) || chip.volume === parsed) return;
+		const parsed = parseIntegerField((event.currentTarget as HTMLInputElement).value);
+		if (parsed === null || !volumeDomain(parsed) || chip.volume === parsed) return;
 		editChipControl(chip, (updated) => (updated.volume = parsed));
 	};
 
 	const handleVolumeChange = (chip: SoundChip, event: Event): void => {
-		const parsed = parseInt((event.currentTarget as HTMLInputElement).value, 10);
-		if (volumeDomain(parsed)) return;
+		const parsed = parseIntegerField((event.currentTarget as HTMLInputElement).value);
+		if (parsed !== null && volumeDomain(parsed)) return;
 		(event.currentTarget as HTMLInputElement).value = String(chip.volume);
 	};
 
 	const handlePanInput = (chip: SoundChip, event: Event): void => {
-		const parsed = parseInt((event.currentTarget as HTMLInputElement).value, 10);
-		if (!panDomain(parsed) || chip.pan === parsed) return;
+		const parsed = parseIntegerField((event.currentTarget as HTMLInputElement).value);
+		if (parsed === null || !panDomain(parsed) || chip.pan === parsed) return;
 		editChipControl(chip, (updated) => (updated.pan = parsed));
 	};
 
 	const handlePanChange = (chip: SoundChip, event: Event): void => {
-		const parsed = parseInt((event.currentTarget as HTMLInputElement).value, 10);
-		if (panDomain(parsed)) return;
+		const parsed = parseIntegerField((event.currentTarget as HTMLInputElement).value);
+		if (parsed !== null && panDomain(parsed)) return;
 		(event.currentTarget as HTMLInputElement).value = String(chip.pan);
 	};
 

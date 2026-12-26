@@ -41,16 +41,18 @@ export const parseNoteLineHeader = (
 };
 
 /**
- * The reader's effective volume/pan for one sound id, plus the line that
- * carries it. The value is loaded from the FIRST line of the modern spelling
- * (`#VOLUME`/`#PAN`) when it parses, else the FIRST line of the legacy
- * spelling (`#WAVVOL`/`#WAVPAN`) when it parses, else `fallback`. `carrier` is
- * the line the value came from — the one line a save must rewrite so the
- * reader loads a new value. When no line parses, `carrier` is the line a
- * rewrite must target: the first modern line, else the first legacy line, or
- * null when neither spelling appears. `id` is the two-character sound id
- * (`01`, `A1`). Number parsing is the reader's own (`parseInt`, no radix), so
- * reader and writer cannot diverge.
+ * The reader's effective volume/pan for one sound id, plus the line a save
+ * must rewrite. The VALUE is loaded from the FIRST line of the modern
+ * spelling (`#VOLUME`/`#PAN`) when it parses, else the FIRST line of the
+ * legacy spelling (`#WAVVOL`/`#WAVPAN`) when it parses, else `fallback`.
+ * R32: the rewrite CARRIER is the FIRST modern occurrence whenever one
+ * exists — whatever it currently holds (a valid value, an empty `#VOLUME01:`,
+ * a bare `#VOLUME01`) — so filling it makes the effective value unambiguous
+ * and leaves any legacy line untouched; the legacy spelling is the carrier
+ * only when no modern line appears. `carrier` is null when neither spelling
+ * appears. `id` is the two-character sound id (`01`, `A1`). Number parsing
+ * is the reader's own (`parseInt`, no radix), so reader and writer cannot
+ * diverge.
  */
 export const effectiveSoundControl = (
 	lines: readonly string[],
@@ -69,13 +71,12 @@ export const effectiveSoundControl = (
 	};
 	const modernLine = firstOf(`${modern}${id}`);
 	const legacyLine = firstOf(`${legacy}${id}`);
-	if (modernLine && modernLine.value !== undefined) {
-		return { value: modernLine.value, carrier: modernLine.index };
-	}
-	if (legacyLine && legacyLine.value !== undefined) {
-		return { value: legacyLine.value, carrier: legacyLine.index };
-	}
-	return { value: fallback, carrier: modernLine?.index ?? legacyLine?.index ?? null };
+	// R32: the rewrite target is the first modern line whenever one exists;
+	// the value still follows the reader's own rule (first modern when it
+	// parses, else first legacy, else the fallback).
+	const carrier = (modernLine ?? legacyLine)?.index ?? null;
+	const value = modernLine?.value ?? legacyLine?.value ?? fallback;
+	return { value, carrier };
 };
 
 /** Value of the first `#PATH_WAV` directive, trimmed, or undefined when absent. */

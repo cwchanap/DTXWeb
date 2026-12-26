@@ -521,9 +521,10 @@ describe('lossless writer (patching)', () => {
 
 	// N3 (round 3): the reader examines only the FIRST occurrence of each
 	// spelling — the modern spelling wins by lookup order, the legacy spelling
-	// is the fallback when that first modern occurrence does not parse — so
-	// the writer must patch the carrier THAT lookup returns, never the first
-	// parseable line of any spelling.
+	// is the fallback when that first modern occurrence does not parse. R32
+	// (round 4) pins the rewrite carrier: the FIRST modern occurrence is
+	// filled whatever it holds, so the legacy line is rewritten only when no
+	// modern line exists.
 	it('keeps a legacy value behind an empty first modern line byte-for-byte', async () => {
 		const source =
 			L('#TITLE: t') +
@@ -539,7 +540,7 @@ describe('lossless writer (patching)', () => {
 		expect(dtx.toDtxText(undefined, { sounds })).toBe(source);
 	});
 
-	it('rewrites the carrier the reader uses when the first modern line is empty', async () => {
+	it('rewrites the first modern line when it is empty and a legacy line carries the value', async () => {
 		const source =
 			L('#TITLE: t') +
 			L('#WAV01: a.wav') +
@@ -552,15 +553,17 @@ describe('lossless writer (patching)', () => {
 		sounds[0].volume = 80;
 
 		const output = dtx.toDtxText(undefined, { sounds });
+		// R32: the first modern line is filled; the legacy line keeps its
+		// authored 70 byte-for-byte.
 		expect(output).toBe(
 			L('#TITLE: t') +
 				L('#WAV01: a.wav') +
-				L('#WAVVOL01: 80') +
-				L('#VOLUME01:') +
+				L('#WAVVOL01: 70') +
+				L('#VOLUME01:80') +
 				L('#VOLUME01: 80')
 		);
 
-		// The edit lands on the line the reader loads: reopening reads 80.
+		// Reopening reads the edited value from the first modern line.
 		const reopened = new DTXFile(output);
 		await reopened.parse();
 		expect(reopened.parseSoundChips()[0].volume).toBe(80);
@@ -581,7 +584,7 @@ describe('lossless writer (patching)', () => {
 		expect(dtx.toDtxText(undefined, { sounds })).toBe(source);
 	});
 
-	it('rewrites the pan carrier the reader uses when the first modern line is empty', async () => {
+	it('rewrites the first modern pan line when it is empty and a legacy line carries the value', async () => {
 		const source =
 			L('#TITLE: t') +
 			L('#WAV01: a.wav') +
@@ -594,17 +597,94 @@ describe('lossless writer (patching)', () => {
 		sounds[0].pan = 10;
 
 		const output = dtx.toDtxText(undefined, { sounds });
+		// R32: the first modern line is filled; the legacy line keeps its
+		// authored -30 byte-for-byte.
 		expect(output).toBe(
 			L('#TITLE: t') +
 				L('#WAV01: a.wav') +
-				L('#WAVPAN01: 10') +
-				L('#PAN01:') +
+				L('#WAVPAN01: -30') +
+				L('#PAN01:10') +
 				L('#PAN01: 40')
 		);
 
 		const reopened = new DTXFile(output);
 		await reopened.parse();
 		expect(reopened.parseSoundChips()[0].pan).toBe(10);
+	});
+
+	// R32 (round 4) matrix: volume/pan × line order × the first modern line's
+	// content. Each case asserts (i) the unedited save is byte-identical and
+	// (ii) an edit rewrites exactly the first modern line — the legacy line
+	// only when no modern line exists — and reopening reads the edited value.
+	it.each(
+		(
+			[
+				{
+					family: 'VOLUME',
+					legacyLine: '#WAVVOL01: 70',
+					validModern: '#VOLUME01: 80',
+					edited: 95
+				},
+				{
+					family: 'PAN',
+					legacyLine: '#WAVPAN01: -30',
+					validModern: '#PAN01: -10',
+					edited: 40
+				}
+			] as const
+		).flatMap(({ family, legacyLine, validModern, edited }) =>
+			(
+				[
+					{
+						form: 'valid',
+						modernLine: validModern,
+						rewritten: `#${family}01: ${edited}`
+					},
+					{
+						form: 'empty with colon',
+						modernLine: `#${family}01:`,
+						rewritten: `#${family}01:${edited}`
+					},
+					{
+						form: 'bare without colon',
+						modernLine: `#${family}01`,
+						rewritten: `#${family}01: ${edited}`
+					}
+				] as const
+			).flatMap(({ form, modernLine, rewritten }) =>
+				([true, false] as const).map((legacyFirst) => ({
+					title: `${family}: ${legacyFirst ? 'legacy before modern' : 'modern before legacy'}, first modern ${form}`,
+					legacyLine,
+					modernLine,
+					rewritten,
+					legacyFirst,
+					edited,
+					field: family === 'VOLUME' ? ('volume' as const) : ('pan' as const)
+				}))
+			)
+		)
+	)('$title', async ({ legacyLine, modernLine, rewritten, legacyFirst, field, edited }) => {
+		const lines = legacyFirst ? [legacyLine, modernLine] : [modernLine, legacyLine];
+		const source = L('#TITLE: t') + L('#WAV01: a.wav') + lines.map((line) => L(line)).join('');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+
+		// (i) The unedited save is byte-identical.
+		expect(dtx.toDtxText(undefined, { sounds })).toBe(source);
+
+		// (ii) An edit rewrites exactly the first modern line; the legacy line
+		// and every other line stay byte-identical; reopening reads the value.
+		sounds[0][field] = edited;
+		const output = dtx.toDtxText(undefined, { sounds });
+		const expectedLines = lines.map((line) => (line === modernLine ? rewritten : line));
+		expect(output).toBe(
+			L('#TITLE: t') + L('#WAV01: a.wav') + expectedLines.map((line) => L(line)).join('')
+		);
+
+		const reopened = new DTXFile(output);
+		await reopened.parse();
+		expect(reopened.parseSoundChips()[0][field]).toBe(edited);
 	});
 
 	it('keeps an unparseable modern line followed by a valid modern line byte-for-byte', async () => {

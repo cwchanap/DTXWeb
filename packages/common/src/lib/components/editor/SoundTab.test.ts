@@ -5,6 +5,8 @@ vi.mock('@testing-library/svelte', async () => await vi.importActual('@testing-l
 vi.mock('@lucide/svelte');
 
 const { mockStore, MockSoundChip, mockXAaudioContext } = vi.hoisted(() => {
+	let nextMockChipUid = 0;
+
 	class MockSoundChip {
 		label: string;
 		id: number;
@@ -13,6 +15,9 @@ const { mockStore, MockSoundChip, mockXAaudioContext } = vi.hoisted(() => {
 		fileName: string;
 		path: string;
 		file?: File;
+		// The real SoundChip assigns a stable per-occurrence uid at birth; the
+		// component carries it over replacements so keyed rows survive.
+		uid: number;
 
 		constructor(
 			label: string,
@@ -22,6 +27,7 @@ const { mockStore, MockSoundChip, mockXAaudioContext } = vi.hoisted(() => {
 			fileName: string,
 			file?: File
 		) {
+			this.uid = nextMockChipUid++;
 			this.label = label;
 			this.id = id;
 			this.volume = volume;
@@ -268,6 +274,68 @@ describe('SoundTab component', () => {
 			?.querySelector('input[type="text"]');
 		await fireEvent.input(labelInput!, { target: { value: 'Kick' } });
 		expect(editorSession.markUnsaved).toHaveBeenCalledTimes(1);
+	});
+
+	// N1: keyed rows must survive a chip replacement — the focused input has
+	// to stay the SAME DOM element or the first keystroke throws the user out
+	// of the field they are typing in.
+	it('keeps the focused label input across keystrokes in the table', async () => {
+		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav');
+		setWritableSoundChips([chip]);
+		render(SoundTab);
+		const label = document.querySelector('tbody tr input[type="text"]') as HTMLInputElement;
+		label.focus();
+		await fireEvent.input(label, { target: { value: 'H' } });
+
+		// The chip object was replaced; the SAME input element must still be
+		// mounted, still focused, holding what was typed.
+		expect(document.querySelector('tbody tr input[type="text"]')).toBe(label);
+		expect(document.activeElement).toBe(label);
+		await fireEvent.input(label, { target: { value: 'Hello' } });
+		expect(document.querySelector('tbody tr input[type="text"]')).toBe(label);
+		expect(label.value).toBe('Hello');
+		expect(document.activeElement).toBe(label);
+		const stored = mockStore.currentSoundChip.set.mock.calls.at(-1)?.[0];
+		expect(stored[0].label).toBe('Hello');
+	});
+
+	it('keeps the focused label input across keystrokes in the sound dock', async () => {
+		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav');
+		setWritableSoundChips([chip]);
+		render(SoundTab, { props: { compact: true } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Sound 01 settings' }));
+		const label = document.querySelector(
+			'.sound-options input[type="text"]'
+		) as HTMLInputElement;
+		label.focus();
+		await fireEvent.input(label, { target: { value: 'S' } });
+
+		expect(document.querySelector('.sound-options input[type="text"]')).toBe(label);
+		expect(document.activeElement).toBe(label);
+		await fireEvent.input(label, { target: { value: 'Snare' } });
+		expect(document.querySelector('.sound-options input[type="text"]')).toBe(label);
+		expect(label.value).toBe('Snare');
+		expect(document.activeElement).toBe(label);
+	});
+
+	it('keeps a multi-digit volume edit on the focused dock input', async () => {
+		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav');
+		setWritableSoundChips([chip]);
+		render(SoundTab, { props: { compact: true } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Sound 01 settings' }));
+		const volume = document.querySelector(
+			'.sound-options input[type="number"]'
+		) as HTMLInputElement;
+		volume.focus();
+		await fireEvent.input(volume, { target: { value: '5' } });
+
+		expect(document.querySelector('.sound-options input[type="number"]')).toBe(volume);
+		expect(document.activeElement).toBe(volume);
+		await fireEvent.input(volume, { target: { value: '50' } });
+		expect(document.querySelector('.sound-options input[type="number"]')).toBe(volume);
+		expect(document.activeElement).toBe(volume);
+		const stored = mockStore.currentSoundChip.set.mock.calls.at(-1)?.[0];
+		expect(stored[0].volume).toBe(50);
 	});
 
 	// C6: two #WAV01 definitions are two chips; editing one must not collapse

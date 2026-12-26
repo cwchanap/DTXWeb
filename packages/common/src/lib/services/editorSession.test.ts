@@ -3191,8 +3191,7 @@ describe('editorSession', () => {
 			saves.push(followUpA);
 
 			// Switch to chart B and request its save while A still holds: B
-			// replaces A's stale follow-up in the one slot and both calls settle
-			// with B's attempt.
+			// replaces A's stale follow-up in the one slot.
 			await editorSession.switchDifficulty('two');
 			EventBus.emit(EventType.EDITOR_LOADED);
 			get(store.currentDtxFile)!.title = 'Edited Two';
@@ -3203,7 +3202,10 @@ describe('editorSession', () => {
 
 			heldWrite.resolve();
 			await savingA;
-			await followUpA;
+			// R13′: the displaced caller settles with its OWN rejection — it
+			// never receives the replacement's outcome.
+			await expect(followUpA).rejects.toThrow('Superseded by a newer save');
+			// The replacement's caller gets the replacement's real outcome.
 			await savingB;
 			expect(vi.mocked(targetB.writeChart)).toHaveBeenCalledTimes(1);
 			expect(vi.mocked(targetB.writeChart).mock.calls[0][1]).toContain('Edited Two');
@@ -3253,7 +3255,9 @@ describe('editorSession', () => {
 
 			heldWrite.resolve();
 			await firstSave;
-			await staleSave;
+			// R13′: the stale follow-up's caller gets its own rejection while the
+			// replacement still runs and writes the fresh instance.
+			await expect(staleSave).rejects.toThrow('Superseded by a newer save');
 			await returnedSave;
 			// The running attempt + the replaced follow-up on the NEW instance;
 			// the stale follow-up never ran against the old one.
@@ -3292,7 +3296,10 @@ describe('editorSession', () => {
 
 			heldCopy.resolve();
 			await firstSave;
-			await Promise.allSettled(saves);
+			// R13′: the displaced caller rejects with its own error; the
+			// replacement's caller gets the replacement's real outcome.
+			await expect(queuedB).rejects.toThrow('Superseded by a newer save');
+			await queuedC;
 
 			// Only the newest follow-up ran; the replaced one wrote nothing.
 			expect(vi.mocked(targetC.writeChart)).toHaveBeenCalledTimes(1);

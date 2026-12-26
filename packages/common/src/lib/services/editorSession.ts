@@ -190,6 +190,10 @@ let queuedSave: {
 	request: SaveRequest;
 	promise: Promise<void>;
 	handoff: (attempt: Promise<void>) => void;
+	/** Settles THIS entry's promise with its own rejection when a newer
+	 * request takes the slot (R13′: a caller never receives the outcome of an
+	 * attempt that began before its call). */
+	reject: (reason?: unknown) => void;
 } | null = null;
 const sameSaveKey = (a: SaveRequest, b: SaveRequest): boolean =>
 	a.target === b.target &&
@@ -1059,15 +1063,26 @@ const save = (target: ChartSaveTarget): Promise<void> => {
 		// instance is not kept).
 		if (queuedSave) {
 			if (sameSaveKey(queuedSave.request, request)) return queuedSave.promise;
-			queuedSave.request = request;
-			return queuedSave.promise;
+			// R13′: the displaced request's caller settles with its OWN
+			// rejection before the slot is reused — it must never receive the
+			// replacement's outcome. The replacement gets its own promise.
+			queuedSave.reject(new Error('Superseded by a newer save'));
 		}
 		let handoff!: (attempt: Promise<void>) => void;
+		let resolveQueued!: () => void;
+		let rejectQueued!: (reason?: unknown) => void;
 		const gate = new Promise<Promise<void>>((resolveGate) => (handoff = resolveGate));
-		// Promise flattening settles this with the queued attempt's own
-		// outcome, not the outcome of the attempt now running.
-		const promise = gate.then((attempt) => attempt);
-		queuedSave = { request, promise, handoff };
+		const promise = new Promise<void>((resolve, reject) => {
+			resolveQueued = resolve;
+			rejectQueued = reject;
+		});
+		// The gate ADOPTS the handed-off attempt promise (resolving a promise
+		// with a thenable adopts it), so settling the gate settles this
+		// promise with the queued attempt's own outcome — not the outcome of
+		// the attempt now running. A supersede rejection wins first; the late
+		// adoption settles the already rejected promise as a no-op.
+		gate.then(resolveQueued, rejectQueued);
+		queuedSave = { request, promise, handoff, reject: rejectQueued };
 		return promise;
 	}
 	saveRunning = true;

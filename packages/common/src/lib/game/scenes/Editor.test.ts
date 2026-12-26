@@ -575,6 +575,39 @@ describe('Editor Scene', () => {
 		deleteSelectedNotesSpy.mockRestore();
 	});
 
+	// I5: the guard behind the desktop save prompt — with a dialog open (the
+	// [aria-modal="true"] state isUserTyping reports) the REAL Delete handler
+	// registered here must not remove the selected notes.
+	it('should not call deleteSelectedNotes when DELETE is pressed while a dialog is open', () => {
+		editorScene.create();
+		editorScene['isEditing'] = false;
+
+		const dialog = document.createElement('div');
+		dialog.setAttribute('aria-modal', 'true');
+		document.body.appendChild(dialog);
+
+		try {
+			const keyboardOnMock = editorScene.input.keyboard?.on as MockedFn;
+			const deleteHandler = keyboardOnMock.mock.calls.find(
+				(call) => call[0] === 'keydown-DELETE'
+			)?.[1];
+
+			expect(deleteHandler).toBeDefined();
+
+			editorScene['noteManager'].selectedNotes.add('0:11:0');
+			const deleteSelectedNotesSpy = vi
+				.spyOn(editorScene['noteManager'], 'deleteSelectedNotes')
+				.mockImplementation(() => {});
+
+			deleteHandler?.();
+			expect(deleteSelectedNotesSpy).not.toHaveBeenCalled();
+
+			deleteSelectedNotesSpy.mockRestore();
+		} finally {
+			dialog.remove();
+		}
+	});
+
 	it('should call undoLastAction when Ctrl+Z is pressed and not editing', () => {
 		editorScene.create();
 		editorScene['isEditing'] = false;

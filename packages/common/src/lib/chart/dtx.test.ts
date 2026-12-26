@@ -824,6 +824,21 @@ describe('DTXFile', () => {
 			capturedBlobContent = '';
 		});
 
+		// I7: values ride DTX lines, where a `;` starts a comment — the shared
+		// serialization path refuses unrepresentable authored values for EVERY
+		// caller, including the web Export File path.
+		it('refuses to export a title containing ";"', async () => {
+			dtxFile.title = 'Steins;Gate';
+
+			await expect(dtxFile.export()).rejects.toThrow(/;/);
+		});
+
+		it('refuses to export a sound whose file name contains ";"', async () => {
+			dtxFile.soundChips = [new SoundChip('kick', 1, 100, 0, 'kick;alt.wav')];
+
+			await expect(dtxFile.export()).rejects.toThrow(/;/);
+		});
+
 		it('should export basic DTX file without notes', async () => {
 			dtxFile.soundChips = [
 				new SoundChip('kick', 1, 100, 0, 'kick.wav'),

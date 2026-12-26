@@ -196,8 +196,18 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 	// volume/pan rewrite in place; nothing is ever deleted. ---
 	// parseSoundChips emits one chip per #WAV line, so duplicate source
 	// definitions arrive as several chips of one id.
+	// An untouched placeholder (New Sound, nothing picked or typed) is
+	// excluded BEFORE any patching: it owns no source line, so patching its
+	// id's control lines with the defaults would overwrite authored values.
+	const isPlaceholder = (chip: SoundChip): boolean =>
+		!chip.fileTouched &&
+		chip.fileName === '' &&
+		chip.label === '' &&
+		chip.volume === 100 &&
+		chip.pan === 0;
 	const chipsById = new Map<number, SoundChip[]>();
 	for (const chip of options.sounds) {
+		if (isPlaceholder(chip)) continue;
 		const chips = chipsById.get(chip.id);
 		if (chips) chips.push(chip);
 		else chipsById.set(chip.id, [chip]);
@@ -290,15 +300,9 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		const chip = chips[chips.length - 1];
 		const wavIdx = wavLineIndexes.get(id)?.[0];
 		if (wavIdx === undefined) {
-			// Picking and removing a file counts as an edit (fileTouched) even
-			// though every value is back at its default.
-			const placeholder =
-				!chip.fileTouched &&
-				chip.fileName === '' &&
-				chip.label === '' &&
-				chip.volume === 100 &&
-				chip.pan === 0;
-			if (placeholder) continue;
+			// The placeholder filter kept only slots the user deliberately
+			// created or edited (fileTouched), so each one persists even with
+			// an empty file name.
 			const soundId = chip.id.toString(36).toUpperCase().padStart(2, '0');
 			const added = [
 				`#WAV${soundId}: ${chip.fileName}`.trimEnd() +

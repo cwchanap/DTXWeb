@@ -45,7 +45,12 @@ export const waitForUiDisplayed = async (
 export const resetApp = async (): Promise<void> => {
 	await browser.execute(() => {
 		localStorage.clear();
-		window.location.hash = '';
+		// I6: a hash-driven departure from an unsaved editor is exactly what the
+		// editor's leave guard exists to refuse (it restores the editor hash, so
+		// the reload below would boot back into the editor). replaceState drops
+		// the fragment without firing hashchange, so the reset is not a
+		// "departure" the guard could refuse.
+		history.replaceState(null, '', window.location.pathname + window.location.search);
 	});
 	await browser.refresh();
 	await $('#app').waitForDisplayed();

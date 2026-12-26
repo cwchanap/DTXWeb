@@ -536,6 +536,21 @@ describe('lossless writer (patching)', () => {
 		expect(output).toContain('#PAN01: -20');
 	});
 
+	// R-A (round 4): an untouched New Sound slot owns nothing in the source —
+	// it must be excluded from control patching BEFORE any patching, or its
+	// defaults overwrite authored lines before the placeholder check skips it.
+	it('keeps control lines of an id whose only chip is an untouched placeholder byte-for-byte', async () => {
+		const source = L('#TITLE: t') + L('#WAVVOL01: 70') + L('#VOLUME01:') + L('#VOLUME01: 100');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		// Pressing New Sound adds slot 01: empty name and label, default
+		// volume and pan, never touched.
+		const sounds = dtx.parseSoundChips();
+		sounds.push(new SoundChip('', 1, 100, 0, ''));
+
+		expect(dtx.toDtxText(undefined, { sounds })).toBe(source);
+	});
+
 	it('drops a genuinely untouched placeholder slot', async () => {
 		const source = L('#TITLE: t');
 		const dtx = new DTXFile(source);

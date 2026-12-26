@@ -6,6 +6,7 @@
 	import { onMount } from 'svelte';
 	import { store, editorSession } from '@dtx/common';
 	import { DTXFile } from '@dtx/common';
+	import { parseIntegerField } from '../../utils/parseIntegerField';
 
 	let { compact = false }: { compact?: boolean } = $props();
 
@@ -98,15 +99,15 @@
 		level = dtxFile?.level ?? 0;
 	};
 	const handleLevelInput = applySavedField((dtx, value) => {
-		const parsed = parseInt(value, 10);
-		if (!Number.isInteger(parsed) || parsed < 0 || parsed > 999) return false;
+		const parsed = parseIntegerField(value);
+		if (parsed === null || parsed < 0 || parsed > 999) return false;
 		if (dtx.level === parsed) return false;
 		dtx.level = parsed;
 		return true;
 	});
 	const handleLevelChange = (event: Event): void => {
-		const parsed = parseInt((event.currentTarget as HTMLInputElement).value, 10);
-		if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 999) return;
+		const parsed = parseIntegerField((event.currentTarget as HTMLInputElement).value);
+		if (parsed !== null && parsed >= 0 && parsed <= 999) return;
 		restoreLevelField();
 	};
 

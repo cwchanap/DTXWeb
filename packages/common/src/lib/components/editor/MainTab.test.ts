@@ -364,6 +364,27 @@ describe('MainTab', () => {
 		await waitFor(() => expect(levelInput).toHaveValue(50));
 	});
 
+	// I8: integer domains take integer LITERALS — parseInt('7.5') === 7 and
+	// parseInt('1e2') === 1 would silently store a truncated value the field
+	// never showed.
+	it('fractional and exponent level text is never truncated and restores on blur', async () => {
+		renderWithDtxFile({ level: 50 });
+
+		const levelInput = screen.getByLabelText('Level:');
+		mockStore.currentDtxFile.set.mockClear();
+		await fireEvent.input(levelInput, { target: { value: '7.5' } });
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+		expect(mockStore.currentDtxFile.set).not.toHaveBeenCalled();
+		await fireEvent.change(levelInput, { target: { value: '7.5' } });
+		await waitFor(() => expect(levelInput).toHaveValue(50));
+
+		await fireEvent.input(levelInput, { target: { value: '1e2' } });
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+		expect(mockStore.currentDtxFile.set).not.toHaveBeenCalled();
+		await fireEvent.change(levelInput, { target: { value: '1e2' } });
+		await waitFor(() => expect(levelInput).toHaveValue(50));
+	});
+
 	it('loading a chart writes nothing back and does not mark the session unsaved', () => {
 		renderWithDtxFile({ title: 'Loaded', artist: 'Loaded Artist' });
 

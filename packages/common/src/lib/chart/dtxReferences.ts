@@ -120,6 +120,11 @@ export const effectiveSoundControl = (
 ): { value: number; carrier: number | null } =>
 	indexSoundControls(lines).lookup(id, modern, legacy, fallback);
 
+/** The reader's DLEVEL rule: `parseInt` with no radix (so `0x1A` reads as
+ * 26, the way the chart reader loads it), else 0. Shared by the reader and
+ * the writer so an unedited line never gets normalized. */
+export const parseDtxLevel = (raw: string): number => parseInt(raw) || 0;
+
 /** Value of the first `#PATH_WAV` directive, trimmed, or undefined when absent. */
 export const parseDtxPathWav = (lines: readonly string[]): string | undefined => {
 	// The command must match exactly, so #PATH_WAV_EXTRA or #PATH_WAV2 cannot

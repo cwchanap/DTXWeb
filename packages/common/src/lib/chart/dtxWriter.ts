@@ -1,4 +1,9 @@
-import { indexSoundControls, parseDtxDirective, parseNoteLineHeader } from './dtxReferences';
+import {
+	indexSoundControls,
+	parseDtxDirective,
+	parseDtxLevel,
+	parseNoteLineHeader
+} from './dtxReferences';
 import { LaneMeasureNote } from './note';
 import { isSameCellOffset } from '../utils/position';
 import { EDITOR_LANE_IDS } from '../game/interface';
@@ -173,7 +178,7 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 				const loaded =
 					command === 'BPM'
 						? positiveFinite(parseFloat(raw)) || Number(fallback)
-						: parseInt(raw, 10) || 0;
+						: parseDtxLevel(raw);
 				if (loaded !== Number(desired)) {
 					edits.set(idx, rewriteValue(lines[idx].text, desired));
 				}

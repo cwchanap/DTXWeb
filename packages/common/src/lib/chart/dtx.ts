@@ -4,6 +4,7 @@ import {
 	containedPathWavDirectory,
 	indexSoundControls,
 	parseDtxDirective,
+	parseDtxLevel,
 	parseDtxPathWav,
 	parseNoteLineHeader
 } from './dtxReferences';
@@ -192,7 +193,7 @@ export class DTXFile {
 		this.title = directiveValue('TITLE');
 		this.comment = directiveValue('COMMENT');
 		this.artist = directiveValue('ARTIST');
-		this.level = parseInt(directiveValue('DLEVEL')) || 0;
+		this.level = parseDtxLevel(directiveValue('DLEVEL'));
 		// Base BPM must be the exact `#BPM` directive: an earlier `#BPMxx`
 		// definition (e.g. `#BPM01: 200`) must not shadow it. parseFloat keeps
 		// decimal BPMs alive; the positive/finite validation stops a malformed

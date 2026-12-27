@@ -48,6 +48,7 @@ export { setFileProvider, getFileProvider } from './services/fileProvider';
 export {
 	editorSession,
 	isSupersededSaveError,
+	SaveSupersededError,
 	type ChartLevel,
 	type ChartSaveTarget,
 	type EditorChart,

@@ -6,6 +6,7 @@ import { mount, unmount, tick } from 'svelte';
 vi.mock('@lucide/svelte');
 import {
 	editorSession,
+	isSupersededSaveError,
 	type ChartLevel,
 	type ChartSaveTarget,
 	type EditorSessionState
@@ -3305,6 +3306,53 @@ describe('editorSession', () => {
 			expect(vi.mocked(targetC.writeChart)).toHaveBeenCalledTimes(1);
 			expect(vi.mocked(targetB.writeChart)).not.toHaveBeenCalled();
 			expect(vi.mocked(running.writeChart)).toHaveBeenCalledTimes(1);
+		});
+
+		// Round 4b: supersession is classified by identity/type, not by its
+		// message text — a genuine write failure carrying the supersession
+		// text is a real failure, not the session's own supersession outcome.
+		it('classifies a displaced save by error identity, not by its message text', async () => {
+			await openChart('bas');
+			get(store.currentDtxFile)!.title = 'Edited';
+			editorSession.markUnsaved();
+
+			const saves: Promise<void>[] = [];
+			const heldCopy = deferred();
+			const running = makeTarget({
+				copyAddedSounds: vi.fn(async () => {
+					await heldCopy.promise;
+					return new Map();
+				})
+			});
+			const firstSave = editorSession.save(running);
+			saves.push(firstSave);
+			releaseHeldWrite = async () => {
+				heldCopy.resolve();
+				await firstSave;
+				await Promise.allSettled(saves);
+			};
+			const targetB = makeTarget();
+			const queuedB = editorSession.save(targetB);
+			saves.push(queuedB);
+			const targetC = makeTarget();
+			const queuedC = editorSession.save(targetC);
+			saves.push(queuedC);
+
+			heldCopy.resolve();
+			await firstSave;
+			// The displaced rejection IS the session's own supersession outcome;
+			// the promise still rejects with its message (R13′).
+			let displaced: unknown;
+			await queuedB.catch((error) => {
+				displaced = error;
+			});
+			expect(isSupersededSaveError(displaced)).toBe(true);
+			expect((displaced as Error).message).toBe('Superseded by a newer save');
+			// A genuine write failure with the SAME text is not one.
+			expect(isSupersededSaveError(new Error('Superseded by a newer save'))).toBe(false);
+			await queuedC;
+			expect(vi.mocked(targetC.writeChart)).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(targetB.writeChart)).not.toHaveBeenCalled();
 		});
 
 		it('a queued save runs with its own target and chart', async () => {

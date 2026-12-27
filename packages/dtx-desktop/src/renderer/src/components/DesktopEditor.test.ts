@@ -1450,6 +1450,29 @@ describe('DesktopEditor', () => {
 			unsubscribe();
 		});
 
+		// Round 4b: supersession is classified by identity, not message text —
+		// a genuine write failure carrying the supersession text is still a
+		// failure the user must see.
+		it('shows the error notification when a write failure carries the supersession text', async () => {
+			await mountOpenChart();
+			editorSession.markUnsaved();
+			mockDesktopHost.writeFile.mockRejectedValue(new Error('Superseded by a newer save'));
+			const errors: string[] = [];
+			const unsubscribe = toastStore.subscribe((toasts) => {
+				errors.length = 0;
+				errors.push(
+					...toasts.filter((toast) => toast.kind === 'error').map((t) => t.message)
+				);
+			});
+
+			await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+
+			await waitFor(() => expect(errors).toHaveLength(1));
+			expect(errors[0]).toContain('Superseded by a newer save');
+			expect(get(editorSession.state).hasUnsavedChanges).toBe(true);
+			unsubscribe();
+		});
+
 		it('does not save on a plain S key', async () => {
 			await mountOpenChart();
 			editorSession.markUnsaved();

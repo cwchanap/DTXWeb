@@ -828,6 +828,43 @@ describe('lossless writer (patching)', () => {
 		expect(dtx.toDtxText(groupByLane(dtx), { sounds })).toBe(source);
 	});
 
+	// Round 4b: an authored empty #WAV definition parses to a chip that is
+	// indistinguishable from a New Sound placeholder by content — but within
+	// its id group it sits below the source #WAV count, so it is source-backed
+	// and keeps its line, eligible for every edit whatever its content.
+	it('keeps an unedited chart with an empty definition and a duplicate id byte-identical', async () => {
+		const source = L('#TITLE: t') + L('#WAV01:') + L('#WAV01: b.wav');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+
+		expect(dtx.toDtxText(groupByLane(dtx), { sounds: dtx.parseSoundChips() })).toBe(source);
+	});
+
+	it('rewrites a source-backed empty definition when its label is cleared', async () => {
+		const source = L('#TITLE: t') + L('#WAV01: ; Kick');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		sounds[0].label = '';
+
+		const output = dtx.toDtxText(groupByLane(dtx), { sounds });
+		expect(output).toContain(L('#WAV01:'));
+		expect(output).not.toContain('Kick');
+	});
+
+	it('writes a source-backed empty definition when its volume is reset to the default', async () => {
+		const source = L('#TITLE: t') + L('#WAV01:') + L('#VOLUME01: 70');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		sounds[0].volume = 100;
+
+		const output = dtx.toDtxText(groupByLane(dtx), { sounds });
+		expect(output).toContain(L('#WAV01:'));
+		expect(output).toContain(L('#VOLUME01: 100'));
+		expect(output).not.toContain(L('#VOLUME01: 70'));
+	});
+
 	// C5: picking and then removing a file is an edit even though every value
 	// is back at its default — the slot the user deliberately created must
 	// survive the save with its (empty) name and label.

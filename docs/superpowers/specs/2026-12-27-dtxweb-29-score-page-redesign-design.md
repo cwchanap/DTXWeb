@@ -24,6 +24,8 @@ In scope:
 - The web page, the API and uploading the clear meter (DTXWEB-30).
 - Judgement counts, recent plays, history over time, guitar and bass.
 - Changes to chart-to-chart matching, upload batching or the upload API.
+- Linking to songs published by other users. The Score page links the player's own cloud songs only.
+- A language switch in the desktop app. It follows the system language, as today.
 - New art. The icons are finished.
 - Support for older `songs.db` schemas, and migration of saved links in the old format.
 - Table virtualization and a chart library. The list is a few hundred rows and the chart is 18 bars.
@@ -36,13 +38,13 @@ songs.db ──> Rust reader ──> scoreSource (desktop) ──> ScoreSong[] �
 cloud catalog + manual links ─────┘      └──> upload             onNavigate / header actions
 ```
 
-| Module                                         | Responsibility                                                   |
-| ---------------------------------------------- | ---------------------------------------------------------------- |
-| `packages/common/src/lib/score/` (new)         | Data shape, calculations, four pages, icons, EN and JP labels    |
-| `packages/dtx-desktop/src-tauri/src/scores.rs` | Read-only `songs.db` reader                                      |
-| Desktop `lib/scoreSource.ts` (new, pure)       | Merge copies, match to the cloud catalog, build the shared shape |
-| Desktop `services/scoreUpload.ts` (new)        | The existing upload code, moved out of the component             |
-| Desktop `components/Scores.svelte` (rewritten) | Load data, hold the current view, header actions, link dialog    |
+| Module                                         | Responsibility                                                       |
+| ---------------------------------------------- | -------------------------------------------------------------------- |
+| `packages/common/src/lib/score/` (new)         | Data shape, calculations, four pages, theme, icons, EN and JP labels |
+| `packages/dtx-desktop/src-tauri/src/scores.rs` | Read-only `songs.db` reader                                          |
+| Desktop `lib/scoreSource.ts` (new, pure)       | Merge copies, match to the cloud catalog, build the shared shape     |
+| Desktop `services/scoreUpload.ts` (new)        | The existing upload code, moved out of the component                 |
+| Desktop `components/Scores.svelte` (rewritten) | Load data, hold the current view, header actions, link dialog        |
 
 `@dtx/common` gets a `./score` export. It knows nothing about Tauri, the cloud or routes.
 
@@ -51,11 +53,15 @@ cloud catalog + manual links ─────┘      └──> upload          
 - **Song:** id, title, artist, optional cover URL, optional linked flag, charts.
 - **Chart:** id, label, level, plays, clears, full combo, max combo, best rate, best rank, high score, optional clear meter.
 
-`linked` is left out when the app does not know or does not care, which hides every cloud hint. This covers the web app and a signed-out desktop. Rank comes from the data and is never worked out again in the shared code.
+`linked` is left out when the app does not know or does not care, which hides every cloud hint. This covers the web app and a signed-out desktop. Rank comes from the data and is never worked out again in the shared code. It is a closed type: SS, S, A, B, C, D, E or none.
 
 The app owns the current view and passes it in with a navigation callback. The desktop keeps it in component state, and the web app can map it to addresses. App-only controls enter through a header snippet and a song-banner snippet.
 
-Labels are two small typed sets (`en`, `ja`) inside the shared module, chosen by a `locale` prop. This avoids adding an i18n library to `@dtx/common` and keeping the same text in two apps.
+Labels are two small typed sets inside the shared module, chosen by a `locale` prop of `'en' | 'ja'`. This avoids adding an i18n library to `@dtx/common` and keeping the same text in two apps. The desktop already uses `ja`. The web app calls its Japanese locale `jp` and maps it when it passes the prop.
+
+### Theme and fonts
+
+The desktop's Neon colours live in its own `base.css`, and the web app has a different palette and no bundled fonts. The shared pages therefore carry their own look: one stylesheet in the score module defines its colours as CSS variables on the page root, and the module imports the fonts it uses (Orbitron, Chakra Petch, Sora). The pages use none of the desktop's theme classes, so they look the same in both apps.
 
 ### Calculations
 
@@ -74,23 +80,40 @@ Levels go through the existing `normalizeLevel`. A chart without a level is left
 
 ### Native reader
 
-- Return normal-speed (1.00x) drum scores only. Today other speeds are mixed into the same chart, so this also corrects what gets uploaded.
-- Add the clear meter, the chart id and the absolute cover path. A malformed meter counts as missing.
-- Grade the rate after rounding it to two decimals, as DTXManiaCX does. Today 94.996% is S here and SS in the game.
+The column names and rules below were checked against a `songs.db` (schema version 2) created by DTXManiaCX's own code.
+
+| Need                  | Source                                                                                  |
+| --------------------- | --------------------------------------------------------------------------------------- |
+| Drums at normal speed | `SongScores.Instrument = 0` and `PlaySpeedPercent = 100`                                |
+| Clear meter           | `SongScores.ProgressBar`, 64 characters of 0 to 3. Empty or malformed counts as missing |
+| Cover                 | `SongCharts.PreviewImage`, relative to the folder of `SongCharts.FilePath`, or absolute |
+
+- Other speeds are separate rows. Today they are mixed into the same chart, so the filter also corrects what gets uploaded.
+- The inner join stays. DTXManiaCX creates a normal-speed drum row for every chart that has drums, including charts never played or played only at another speed, so unplayed charts are returned. An outer join would add guitar-only charts, which must stay blank.
+- The fallback query for databases without per-play history is deleted, along with its checks.
+- The chart id is added, and the rate is graded after rounding it to two decimals, as DTXManiaCX does. Today 94.996% is S here and SS in the game.
+- The score types are generated from Rust like the other native types, and the hand-written copies in `scoreTypes.ts` are deleted.
 
 ### Covers
 
-Covers use Tauri's [asset protocol](https://v2.tauri.app/security/asset-protocol/), so the webview loads them from disk only when they scroll into view. The configured scope is empty. While reading the database, Rust allows only the exact image files that it found. The content security policy gains the asset source for images.
+Covers use Tauri's [asset protocol](https://v2.tauri.app/security/asset-protocol/), so the webview loads them from disk only when they scroll into view. This needs the `protocol-asset` feature and the asset source in the image policy of both `tauri.conf.json` and `tauri.dev.conf.json`. The configured scope is empty. The command that reads the database then allows only the exact image files that it found, and the parser itself stays free of Tauri.
 
 Rejected: returning covers as base64 through a command. It needs its own loading queue and cache for hundreds of images.
 
 ### Copies of a song
 
-Songs with the same title and artist become one entry. For each difficulty label, the entry keeps one whole record: a cleared one before a failed one, then the higher rate. Plays are not added up across copies. Upload uses the same kept records, so the cloud gets what the page shows. Songs that were never played are not listed.
+Songs with the same title and artist become one entry. Titles and artists are compared after normalizing width, case and spaces, with the same helper that cloud matching uses.
+
+- Charts are merged across copies only, by difficulty label. A chart without a label is matched by its level instead. Two charts inside one copy always stay separate.
+- One whole record is kept: cleared before failed, failed before unplayed, then the higher rate. Plays are not added up.
+- The first copy that has a cover supplies it.
+- Songs that were never played are not listed.
+
+When a song has two charts in the same table column, the cell shows the better record and the song page shows both. Upload uses the same kept records, so the cloud gets what the page shows.
 
 ### Matching to the cloud
 
-One load of the user's own cloud songs (title, artist and charts, from the existing `fetch_user_simfiles`) replaces today's requests per song. Titles and artists are compared after normalizing width, case and spaces.
+The app already loads the player's own cloud songs, with their charts, into `simFileStore` after sign-in. The Score page reads that store, so it adds no request of its own and follows Clear Cache, sign-out and account changes. This replaces today's requests per song.
 
 1. A saved manual link always wins and claims its cloud song.
 2. Title and artist match, and only one song on each side fits.
@@ -99,16 +122,17 @@ One load of the user's own cloud songs (title, artist and charts, from the exist
 
 Automatic matches are worked out on each load and never saved, so a renamed or deleted song corrects itself. Only manual links are saved, keyed by title and artist. The old key used the database path and row id, which break when the library is rebuilt.
 
-The link dialog reuses `CloudSongAutocomplete` and keeps the current per-chart choice.
+The link dialog searches the loaded songs in memory and keeps the current per-chart choice. It does not use `CloudSongAutocomplete`, whose search also returns other users' published songs and returns no charts. That component stays for `SongDetails`.
 
 ### Signed out and offline
 
-The Score page no longer needs an account. Without a loaded cloud catalog, the linked count, unlinked icons, link button and Upload are hidden, and everything else works. A failed catalog load does not block the pages.
+The Score page no longer needs an account. Until the cloud songs are loaded, the linked count, unlinked icons, link button and Upload are hidden, and everything else works. A failed load does not block the pages.
 
 ## Trade-offs
 
 - **Shared pages before the web needs them.** This is the ticket's choice. The shape stays limited to what the four pages show.
 - **Title-only matches can be wrong** for two different songs with the same title. Requiring a single candidate on both sides keeps this rare, and a manual link fixes it.
+- **Own songs only.** Today a score can be linked to a song that another user published. Dropping that removes a second lookup path. It can return when there are other uploaders.
 - **Old manual links are dropped.** Automatic matching restores nearly all of them.
 
 ## Relation to open work

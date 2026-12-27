@@ -65,7 +65,7 @@ export type WorkspaceFixture = {
 	workspaceRoot: string;
 	outsideRoot: string;
 	songFolder: string;
-	exportRoot: string;
+	uploadsRoot: string;
 	losslessSongFolder: string;
 	losslessChartPath: string;
 	losslessBasicPath: string;
@@ -212,12 +212,12 @@ export const createWorkspaceFixture = ({
 	const canonicalWorkspaceRoot = canonicalExpectedPath(workspaceRoot);
 	const canonicalOutsideRoot = canonicalExpectedPath(outsideRoot);
 	const songFolder = join(canonicalWorkspaceRoot, fixtureFolderName);
-	const exportRoot = join(canonicalWorkspaceRoot, 'exports');
+	const uploadsRoot = join(canonicalWorkspaceRoot, 'uploads');
 	const losslessSongFolder = join(canonicalWorkspaceRoot, losslessFolderName);
 	const escapeLinkPath = join(canonicalWorkspaceRoot, fixtureEscapeLinkName);
 	let resolvedEscapeLinkPath: string | null = escapeLinkPath;
 	let escapeLinkUnavailableReason: string | undefined;
-	mkdirSync(exportRoot, { recursive: true });
+	mkdirSync(uploadsRoot, { recursive: true });
 
 	mkdirSync(songFolder);
 	writeFileSync(
@@ -272,7 +272,7 @@ export const createWorkspaceFixture = ({
 		workspaceRoot: canonicalWorkspaceRoot,
 		outsideRoot: canonicalOutsideRoot,
 		songFolder,
-		exportRoot,
+		uploadsRoot,
 		losslessSongFolder,
 		losslessChartPath: join(losslessSongFolder, 'ext.dtx'),
 		losslessBasicPath: join(losslessSongFolder, 'bas.dtx'),
@@ -310,7 +310,7 @@ export const getPreseededWorkspaceFixture = (): WorkspaceFixture => {
 		workspaceRoot: canonicalWorkspaceRoot,
 		outsideRoot: canonicalOutsideRoot,
 		songFolder: join(canonicalWorkspaceRoot, fixtureFolderName),
-		exportRoot: join(canonicalWorkspaceRoot, 'exports'),
+		uploadsRoot: join(canonicalWorkspaceRoot, 'uploads'),
 		losslessSongFolder: join(canonicalWorkspaceRoot, losslessFolderName),
 		losslessChartPath: join(canonicalWorkspaceRoot, losslessFolderName, 'ext.dtx'),
 		losslessBasicPath: join(canonicalWorkspaceRoot, losslessFolderName, 'bas.dtx'),

@@ -145,7 +145,7 @@ const createTauriRuntime = (): DesktopHostRuntime => ({
 		app: await getVersion().catch(() => null),
 		tauri: await getTauriVersion().catch(() => null)
 	}),
-	onWindowCloseRequested: async (shouldClose): Promise<HostUnlisten> => {
+	onWindowCloseRequested: async (shouldClose): Promise<() => void> => {
 		const unlisten = await getCurrentWindow().onCloseRequested(async (event) => {
 			if (!(await shouldClose())) {
 				event.preventDefault();

@@ -472,9 +472,8 @@ describe('lossless writer (patching)', () => {
 		);
 	});
 
-	// N3: the carrier selection must mirror the reader — the first parseable
-	// modern-spelling line wins, else the first legacy line — not the first
-	// parseable line of any spelling.
+	// N3/R32: the carrier is the first modern-spelling occurrence whatever it
+	// holds, else the first legacy line; the value follows the reader's rule.
 	it('keeps a legacy volume line that precedes the modern carrier byte-for-byte', async () => {
 		const source =
 			L('#TITLE: t') + L('#WAV01: a.wav') + L('#WAVVOL01: 70') + L('#VOLUME01: 80');

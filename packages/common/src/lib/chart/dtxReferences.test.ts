@@ -27,7 +27,6 @@ describe('parseDtxDirective', () => {
 });
 
 describe('indexSoundControls', () => {
-	const ID_CHARACTERS = [...'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
 	// Duplicates, legacy-before-modern, an empty modern line, a bare command,
 	// mixed case and ids with no control lines at all (unknown-id fallback).
 	const CHART_LINES = [
@@ -46,19 +45,26 @@ describe('indexSoundControls', () => {
 		'#wavvola1: 70'
 	];
 
-	it('resolves the same value and carrier as effectiveSoundControl for every id', () => {
-		const index = indexSoundControls(CHART_LINES);
-		const ids = ID_CHARACTERS.flatMap((first) =>
-			ID_CHARACTERS.map((second) => `${first}${second}`)
-		);
-		for (const id of ids) {
-			expect(index.lookup(id, 'VOLUME', 'WAVVOL', 100)).toEqual(
-				effectiveSoundControl(CHART_LINES, id, 'VOLUME', 'WAVVOL', 100)
-			);
-			expect(index.lookup(id, 'PAN', 'WAVPAN', 0)).toEqual(
-				effectiveSoundControl(CHART_LINES, id, 'PAN', 'WAVPAN', 0)
-			);
-		}
+	it('indexes the first occurrence per spelling, with the reader rule and the R32 carrier', () => {
+		const { lookup } = indexSoundControls(CHART_LINES);
+		const volume = (id: string) => lookup(id, 'VOLUME', 'WAVVOL', 100);
+		// The first modern line (any case) is the value and the carrier.
+		expect(volume('01')).toEqual({ value: 40, carrier: 3 });
+		expect(volume('02')).toEqual({ value: 50, carrier: 5 });
+		// An empty modern line stays the carrier; the value falls back to legacy.
+		expect(volume('03')).toEqual({ value: 60, carrier: 7 });
+		// A bare command or an unparseable value yields the fallback, carrier kept.
+		expect(volume('04')).toEqual({ value: 100, carrier: 9 });
+		expect(volume('05')).toEqual({ value: 100, carrier: 10 });
+		// No modern line: the legacy line is both value and carrier.
+		expect(lookup('A1', 'PAN', 'WAVPAN', 0)).toEqual({ value: -5, carrier: 11 });
+		expect(volume('A1')).toEqual({ value: 70, carrier: 12 });
+		expect(volume('ZZ')).toEqual({ value: 100, carrier: null });
+		// The one-shot wrapper reads the same index.
+		expect(effectiveSoundControl(CHART_LINES, '03', 'VOLUME', 'WAVVOL', 100)).toEqual({
+			value: 60,
+			carrier: 7
+		});
 	});
 });
 

@@ -966,6 +966,38 @@ describe('lossless writer (patching)', () => {
 		expect(chips[0].label).toBe('Kick Drum');
 	});
 
+	it('rewrites orphan control lines in place when a sound is added for their id, and still appends for an id with no source lines', async () => {
+		// `#VOLUME01: 70` / `#PAN01: -30` exist with no #WAV01: adding sound 01
+		// must rewrite those lines, not append second definitions of them.
+		const source =
+			L('#TITLE: t') + L('#VOLUME01: 70') + L('#PAN01: -30') + L('#WAV02: crash.wav');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const notes = groupByLane(dtx);
+		const sounds = dtx.parseSoundChips();
+		sounds.push(new SoundChip('Added', 1, 80, 20, 'added.wav'));
+		// Id 3 has no source lines at all: its non-defaults still append.
+		sounds.push(new SoundChip('New', 3, 70, 25, 'new.wav'));
+
+		const edited = dtx.toDtxText(notes, { sounds });
+
+		expect(edited.match(/#VOLUME01/g)).toEqual(['#VOLUME01']);
+		expect(edited.match(/#PAN01/g)).toEqual(['#PAN01']);
+		expect(edited).toContain(L('#VOLUME01: 80'));
+		expect(edited).toContain(L('#PAN01: 20'));
+		// The rewritten orphans stay in place, ahead of the untouched sound line.
+		const pan = edited.indexOf('#PAN01: 20');
+		expect(pan).toBeGreaterThan(edited.indexOf('#VOLUME01: 80'));
+		expect(pan).toBeLessThan(edited.indexOf('#WAV02: crash.wav'));
+		expect(edited).toContain(L('#VOLUME03: 70'));
+		expect(edited).toContain(L('#PAN03: 25'));
+		const reparsed = new DTXFile(edited);
+		await reparsed.parse();
+		const added = reparsed.parseSoundChips().find((chip) => chip.id === 1);
+		expect(added?.volume).toBe(80);
+		expect(added?.pan).toBe(20);
+	});
+
 	it('writes an added sound next to the sound lines, with its authored spelling', async () => {
 		const dtx = await parsedRich();
 		const notes = groupByLane(dtx);

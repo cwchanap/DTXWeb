@@ -321,8 +321,14 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 				`#WAV${soundId}: ${chip.fileName}`.trimEnd() +
 					(chip.label ? ` ; ${chip.label}` : '')
 			];
-			if (chip.volume !== 100) added.push(chipLine(chip, 'VOLUME', chip.volume));
-			if (chip.pan !== 0) added.push(chipLine(chip, 'PAN', chip.pan));
+			// Orphan control lines of the id already in the source were rewritten
+			// in place by patchSoundValue — appending here would define them twice.
+			if (chip.volume !== 100 && !(volumeLinesById.get(id)?.length ?? 0)) {
+				added.push(chipLine(chip, 'VOLUME', chip.volume));
+			}
+			if (chip.pan !== 0 && !(panLinesById.get(id)?.length ?? 0)) {
+				added.push(chipLine(chip, 'PAN', chip.pan));
+			}
 			if (lastSoundLine >= 0) appendInserts(lastSoundLine, added);
 			else if (lastHeaderLine >= 0) appendInserts(lastHeaderLine, added);
 			else prefixLines.push(...added.map((line) => line + '\r\n'));

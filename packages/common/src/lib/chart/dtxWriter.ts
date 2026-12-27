@@ -1,4 +1,4 @@
-import { effectiveSoundControl, parseDtxDirective, parseNoteLineHeader } from './dtxReferences';
+import { indexSoundControls, parseDtxDirective, parseNoteLineHeader } from './dtxReferences';
 import { LaneMeasureNote } from './note';
 import { isSameCellOffset } from '../utils/position';
 import { EDITOR_LANE_IDS } from '../game/interface';
@@ -257,6 +257,9 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 	}
 
 	const rawLines = lines.map((line) => line.text);
+	/** One pass over the source for every id's carrier/value lookup; see
+	 * patchSoundValue. */
+	const soundControls = indexSoundControls(rawLines);
 	/** The carrier and loaded value come from the SAME lookup the reader loads
 	 * by (effectiveSoundControl), so writer and reader cannot pick different
 	 * occurrences of one spelling; only the line CARRYING that value is
@@ -268,13 +271,7 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		model: number,
 		fallback: number
 	): void => {
-		const { value, carrier } = effectiveSoundControl(
-			rawLines,
-			idText,
-			family,
-			legacy,
-			fallback
-		);
+		const { value, carrier } = soundControls.lookup(idText, family, legacy, fallback);
 		if (value === model || carrier === null) return;
 		edits.set(carrier, rewriteValue(lines[carrier].text, `${model}`));
 	};

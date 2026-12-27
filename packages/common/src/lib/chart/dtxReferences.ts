@@ -54,30 +54,71 @@ export const parseNoteLineHeader = (
  * is the reader's own (`parseInt`, no radix), so reader and writer cannot
  * diverge.
  */
+
+/** A sound-control command carrying its two-character id: `#VOLUME01`, `#wavpanA1`. */
+const SOUND_CONTROL_COMMAND = /^(?:VOLUME|PAN|WAVVOL|WAVPAN)[0-9A-Z]{2}$/;
+
+export interface SoundControlLookup {
+	/** The reader's effective volume/pan for one sound id (see
+	 * {@link effectiveSoundControl}). */
+	lookup: (
+		id: string,
+		modern: 'VOLUME' | 'PAN',
+		legacy: 'WAVVOL' | 'WAVPAN',
+		fallback: number
+	) => { value: number; carrier: number | null };
+}
+
+/** Parses every line once and indexes, per exact uppercased sound-control
+ * command, the FIRST occurrence's line index and parsed value (`parseInt`,
+ * no radix; NaN → undefined). One pass replaces the O(lines) scan per
+ * `effectiveSoundControl` call when a caller needs several ids.
+ */
+export const indexSoundControls = (lines: readonly string[]): SoundControlLookup => {
+	const first = new Map<string, { index: number; value: number | undefined }>();
+	for (let index = 0; index < lines.length; index++) {
+		const { command, value } = parseDtxDirective(lines[index]);
+		const name = command.toUpperCase();
+		if (!SOUND_CONTROL_COMMAND.test(name) || first.has(name)) continue;
+		const parsed = parseInt(value);
+		first.set(name, { index, value: Number.isNaN(parsed) ? undefined : parsed });
+	}
+	return {
+		lookup: (id, modern, legacy, fallback) => {
+			const modernLine = first.get(`${modern}${id}`);
+			const legacyLine = first.get(`${legacy}${id}`);
+			// R32: the rewrite target is the first modern line whenever one exists;
+			// the value still follows the reader's own rule (first modern when it
+			// parses, else first legacy, else the fallback).
+			const carrier = (modernLine ?? legacyLine)?.index ?? null;
+			const value = modernLine?.value ?? legacyLine?.value ?? fallback;
+			return { value, carrier };
+		}
+	};
+};
+
+/**
+ * The reader's effective volume/pan for one sound id, plus the line a save
+ * must rewrite. The VALUE is loaded from the FIRST line of the modern
+ * spelling (`#VOLUME`/`#PAN`) when it parses, else the FIRST line of the
+ * legacy spelling (`#WAVVOL`/`#WAVPAN`) when it parses, else `fallback`.
+ * R32: the rewrite CARRIER is the FIRST modern occurrence whenever one
+ * exists — whatever it currently holds (a valid value, an empty `#VOLUME01:`,
+ * a bare `#VOLUME01`) — so filling it makes the effective value unambiguous
+ * and leaves any legacy line untouched; the legacy spelling is the carrier
+ * only when no modern line appears. `carrier` is null when neither spelling
+ * appears. `id` is the two-character sound id (`01`, `A1`). Number parsing
+ * is the reader's own (`parseInt`, no radix), so reader and writer cannot
+ * diverge.
+ */
 export const effectiveSoundControl = (
 	lines: readonly string[],
 	id: string,
 	modern: 'VOLUME' | 'PAN',
 	legacy: 'WAVVOL' | 'WAVPAN',
 	fallback: number
-): { value: number; carrier: number | null } => {
-	const firstOf = (command: string): { index: number; value: number | undefined } | undefined => {
-		const index = lines.findIndex(
-			(line) => parseDtxDirective(line).command.toUpperCase() === command
-		);
-		if (index === -1) return undefined;
-		const value = parseInt(parseDtxDirective(lines[index]).value);
-		return { index, value: Number.isNaN(value) ? undefined : value };
-	};
-	const modernLine = firstOf(`${modern}${id}`);
-	const legacyLine = firstOf(`${legacy}${id}`);
-	// R32: the rewrite target is the first modern line whenever one exists;
-	// the value still follows the reader's own rule (first modern when it
-	// parses, else first legacy, else the fallback).
-	const carrier = (modernLine ?? legacyLine)?.index ?? null;
-	const value = modernLine?.value ?? legacyLine?.value ?? fallback;
-	return { value, carrier };
-};
+): { value: number; carrier: number | null } =>
+	indexSoundControls(lines).lookup(id, modern, legacy, fallback);
 
 /** Value of the first `#PATH_WAV` directive, trimmed, or undefined when absent. */
 export const parseDtxPathWav = (lines: readonly string[]): string | undefined => {

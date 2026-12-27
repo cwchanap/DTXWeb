@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
 	containedPathWavDirectory,
+	effectiveSoundControl,
+	indexSoundControls,
 	parseDtxDirective,
 	parseDtxFileReferences,
 	parseDtxPathWav
@@ -21,6 +23,42 @@ describe('parseDtxDirective', () => {
 			value: 'Song',
 			comment: ''
 		});
+	});
+});
+
+describe('indexSoundControls', () => {
+	const ID_CHARACTERS = [...'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
+	// Duplicates, legacy-before-modern, an empty modern line, a bare command,
+	// mixed case and ids with no control lines at all (unknown-id fallback).
+	const CHART_LINES = [
+		'#TITLE: t',
+		'#WAV01: a.wav',
+		'#WAVVOL01: 30',
+		'#volume01: 40',
+		'#PAN01: -30',
+		'#VOLUME02: 50',
+		'#VOLUME02: 99',
+		'#VOLUME03:',
+		'#WAVVOL03: 60',
+		'#VOLUME04',
+		'#VOLUME05: abc',
+		'#WAVPANA1: -5',
+		'#wavvola1: 70'
+	];
+
+	it('resolves the same value and carrier as effectiveSoundControl for every id', () => {
+		const index = indexSoundControls(CHART_LINES);
+		const ids = ID_CHARACTERS.flatMap((first) =>
+			ID_CHARACTERS.map((second) => `${first}${second}`)
+		);
+		for (const id of ids) {
+			expect(index.lookup(id, 'VOLUME', 'WAVVOL', 100)).toEqual(
+				effectiveSoundControl(CHART_LINES, id, 'VOLUME', 'WAVVOL', 100)
+			);
+			expect(index.lookup(id, 'PAN', 'WAVPAN', 0)).toEqual(
+				effectiveSoundControl(CHART_LINES, id, 'PAN', 'WAVPAN', 0)
+			);
+		}
 	});
 });
 

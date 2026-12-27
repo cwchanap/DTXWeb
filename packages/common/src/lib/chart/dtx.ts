@@ -2,7 +2,7 @@ import { LaneMeasureNote } from './note';
 import { readChartText, encodeChartText } from './encoding-utils';
 import {
 	containedPathWavDirectory,
-	effectiveSoundControl,
+	indexSoundControls,
 	parseDtxDirective,
 	parseDtxPathWav,
 	parseNoteLineHeader
@@ -218,6 +218,7 @@ export class DTXFile {
 		// older name #WAVPAN feed pan; #POSITION stays an unknown line. Volume
 		// and pan come from the ONE shared effective-value lookup the writer
 		// patches by, so both sides of a save always agree on the carrier line.
+		const controls = indexSoundControls(this.lines);
 		this.soundChips = this.lines.flatMap((line) => {
 			// The command carries the ID (#WAV01, #WAVA1). The value is read the way
 			// DTXMania reads it: after a colon or a space, ending at a `;` comment;
@@ -226,8 +227,8 @@ export class DTXFile {
 			const name = command.toUpperCase();
 			if (!/^WAV[0-9A-Z]{2}$/.test(name)) return [];
 			const id = name.slice(3);
-			const volume = effectiveSoundControl(this.lines, id, 'VOLUME', 'WAVVOL', 100).value;
-			const pan = effectiveSoundControl(this.lines, id, 'PAN', 'WAVPAN', 0).value;
+			const volume = controls.lookup(id, 'VOLUME', 'WAVVOL', 100).value;
+			const pan = controls.lookup(id, 'PAN', 'WAVPAN', 0).value;
 			const chip = new SoundChip(comment, parseInt(id, 36), volume, pan, soundFile);
 			// fileName keeps the authored spelling; path is the one lookup key:
 			// lowercase on the web (uploads and workspace files are stored

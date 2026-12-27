@@ -486,6 +486,24 @@ describe('lossless writer (patching)', () => {
 		expect(dtx.toDtxText(groupByLane(dtx), { sounds: dtx.parseSoundChips() })).toBe(source);
 	});
 
+	it('keeps a hexadecimal DLEVEL line of an unedited chart byte-for-byte and writes an edited level in decimal', async () => {
+		const source = L('#TITLE: t') + L('#DLEVEL: 0x1A') + L('#BPM: 145.5') + L('#WAV01: a.wav');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		expect(dtx.level).toBe(26);
+
+		expect(dtx.toDtxText(groupByLane(dtx), { sounds: dtx.parseSoundChips() })).toBe(source);
+
+		dtx.level = 30;
+		const edited = dtx.toDtxText(groupByLane(dtx), { sounds: dtx.parseSoundChips() });
+		expect(edited).toContain('#DLEVEL: 30');
+		// BPM parsing is untouched.
+		expect(edited).toContain('#BPM: 145.5');
+		const reparsed = new DTXFile(edited);
+		await reparsed.parse();
+		expect(reparsed.level).toBe(30);
+	});
+
 	it('keeps an empty VOLUME line of an unedited chart byte-for-byte', async () => {
 		const source = L('#TITLE: t') + L('#WAV01: a.wav') + L('#VOLUME01:');
 		const dtx = new DTXFile(source);

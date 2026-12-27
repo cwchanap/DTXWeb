@@ -95,6 +95,6 @@ describe('Desktop window close exit (Save)', () => {
 	afterEach(() => {
 		// Leave the shared workspace fixture pristine for later spec groups.
 		resetLosslessSong(fixture);
-		rmSync(join(fixture.exportRoot, 'added.wav'), { force: true });
+		rmSync(join(fixture.uploadsRoot, 'added.wav'), { force: true });
 	});
 });

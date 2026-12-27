@@ -692,7 +692,7 @@ describe('Desktop lossless chart save', () => {
 	});
 
 	it('adds a sound, saves it into the #PATH_WAV folder and reloads the song', async () => {
-		const addedPath = join(fixture.exportRoot, 'added.wav');
+		const addedPath = join(fixture.uploadsRoot, 'added.wav');
 		// Distinct in size from the fixture's labelled sound (a full second of
 		// samples): the playback proof's size link must be able to tell the
 		// two sounds apart.
@@ -723,7 +723,7 @@ describe('Desktop lossless chart save', () => {
 
 	it('moves an added sound to a free name when its name is taken by different content', async () => {
 		// A different sound that wants the taken name `kick.wav`.
-		const takenPath = join(fixture.exportRoot, 'kick.wav');
+		const takenPath = join(fixture.uploadsRoot, 'kick.wav');
 		// Distinct in size from the fixture's labelled kick.wav so the played
 		// blob's size pins WHICH sound played.
 		const takenBytes = makeWavBytes(800, 22050);

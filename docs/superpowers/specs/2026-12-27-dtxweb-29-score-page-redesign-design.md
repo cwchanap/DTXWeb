@@ -76,7 +76,9 @@ One pure module, following the ticket:
 | Bar chart    | 18 ranges of 0.50 from 1.00 to 9.50. A song counts once per range. The last covers 9.50–9.99 |
 | Table column | BASIC, ADVANCED, EXTREME, MASTER by label, and every other label in FULL / REAL              |
 
-Levels go through the existing `normalizeLevel`. A chart without a level is left out of skill and the bar chart. A chart that was only failed shows the "not played" ring in the table and "Failed" on the song page, as in the mockup.
+The shared level is on the display scale, such as 8.13, or null when the chart has none. Each app decodes it once, where it builds the shared shape, with the existing `normalizeLevel` and, on the desktop, both raw level fields. The shared code never decodes again, because doing it twice turns 80 into 0.80 instead of 8.00. The desktop keeps the raw fields for chart matching.
+
+A chart without a level is left out of skill and the bar chart. A chart that was only failed shows the "not played" ring in the table and "Failed" on the song page, as in the mockup.
 
 ### Native reader
 
@@ -85,13 +87,15 @@ The column names and rules below were checked against a `songs.db` (schema versi
 | Need                  | Source                                                                                  |
 | --------------------- | --------------------------------------------------------------------------------------- |
 | Drums at normal speed | `SongScores.Instrument = 0` and `PlaySpeedPercent = 100`                                |
+| Charts with drums     | `SongCharts.HasDrumChart = 1`                                                           |
 | Clear meter           | `SongScores.ProgressBar`, 64 characters of 0 to 3. Empty or malformed counts as missing |
 | Cover                 | `SongCharts.PreviewImage`, relative to the folder of `SongCharts.FilePath`, or absolute |
 
 - Other speeds are separate rows. Today they are mixed into the same chart, so the filter also corrects what gets uploaded.
-- The inner join stays. DTXManiaCX creates a normal-speed drum row for every chart that has drums, including charts never played or played only at another speed, so unplayed charts are returned. An outer join would add guitar-only charts, which must stay blank.
+- The inner join stays. DTXManiaCX creates a normal-speed drum row for every chart that has drums, including charts never played or played only at another speed, so unplayed charts are returned. An outer join would add guitar-only charts, which must stay blank. The drum flag is still needed: when a chart is changed to guitar-only, the game updates the flag but keeps the old drum score.
 - The fallback query for databases without per-play history is deleted, along with its checks.
-- The chart id is added, and the rate is graded after rounding it to two decimals, as DTXManiaCX does. Today 94.996% is S here and SS in the game.
+- The chart id is added, and the rate is graded after rounding it to two decimals, as DTXManiaCX does. Today 94.996% is S here and SS in the game. Only the grade uses the rounded rate. Skill, excellent and upload keep the raw one, so 99.996% is not an excellent.
+- The API grades uploads itself, from the raw rate, and ignores the rank it is sent. Until DTXWEB-30 applies the same rounding there, the cloud stores S for 94.996%. That ticket now carries the requirement.
 - The score types are generated from Rust like the other native types, and the hand-written copies in `scoreTypes.ts` are deleted.
 
 ### Covers
@@ -113,16 +117,20 @@ When a song has two charts in the same table column, the cell shows the better r
 
 ### Matching to the cloud
 
-The app already loads the player's own cloud songs, with their charts, into `simFileStore` after sign-in. The Score page reads that store, so it adds no request of its own and follows Clear Cache, sign-out and account changes. This replaces today's requests per song.
+The app already loads the player's own cloud songs, with their charts, into `simFileStore` after sign-in. The Score page reads that store, so it adds no request of its own. This replaces today's requests per song. Matches are worked out again whenever the store changes: after sign-in, sign-out and the existing cloud refresh. Clear Cache does not reload the store, so matches stay as they are until the next refresh.
 
-1. A saved manual link always wins and claims its cloud song.
+1. A saved choice always wins. It is either a chosen cloud song, which that song then claims, or "Leave unlinked". When a chosen song is no longer in the loaded cloud songs, the automatic rules below apply.
 2. Title and artist match, and only one song on each side fits.
 3. The title alone matches, and only one song on each side fits.
 4. Anything else stays unlinked and can be linked from the song page.
 
-Automatic matches are worked out on each load and never saved, so a renamed or deleted song corrects itself. Only manual links are saved, keyed by title and artist. The old key used the database path and row id, which break when the library is rebuilt.
+Automatic matches are worked out on each load and never saved, so a renamed or deleted song corrects itself. Only the player's choices are saved.
 
-The link dialog searches the loaded songs in memory and keeps the current per-chart choice. It does not use `CloudSongAutocomplete`, whose search also returns other users' published songs and returns no charts. That component stays for `SongDetails`.
+"Leave unlinked" exists because a wrong automatic match has no better song to pick, and uploading to it would replace the scores already there. A song left unlinked stays out of Upload. "Use automatic matching" removes a saved choice.
+
+Choices stay in the existing saved map, keyed by account, title and artist, and saving one account's choices keeps the others'. The old key used the database path and row id, which break when the library is rebuilt.
+
+The link dialog searches the loaded songs in memory, offers those two actions, and keeps the current per-chart choice. It does not use `CloudSongAutocomplete`, whose search also returns other users' published songs and returns no charts. That component stays for `SongDetails`.
 
 ### Signed out and offline
 
@@ -131,7 +139,7 @@ The Score page no longer needs an account. Until the cloud songs are loaded, the
 ## Trade-offs
 
 - **Shared pages before the web needs them.** This is the ticket's choice. The shape stays limited to what the four pages show.
-- **Title-only matches can be wrong** for two different songs with the same title. Requiring a single candidate on both sides keeps this rare, and a manual link fixes it.
+- **Title-only matches can be wrong** for two different songs with the same title. Requiring a single candidate on both sides keeps this rare. The player can pick another song or leave it unlinked.
 - **Own songs only.** Today a score can be linked to a song that another user published. Dropping that removes a second lookup path. It can return when there are other uploaders.
 - **Old manual links are dropped.** Automatic matching restores nearly all of them.
 

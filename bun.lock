@@ -25,6 +25,9 @@
       "name": "@dtx/common",
       "version": "0.0.1",
       "dependencies": {
+        "@fontsource/chakra-petch": "^5.3.1",
+        "@fontsource/orbitron": "^5.3.1",
+        "@fontsource/sora": "^5.3.1",
         "eventemitter3": "^5.0.1",
         "jszip": "^3.10.2",
         "xa_decoder": "^0.1.2",
@@ -465,6 +468,8 @@
     "@fontsource/jetbrains-mono": ["@fontsource/jetbrains-mono@5.3.1", "", {}, "sha512-3OfoLKmS/+uhTMWUhJRlrzkw/1L0fFQ76nMa6KEa4XooF2vI1h8kFIf2G7LOt9GMiYnXWHBfFKwDjrpjqy/5bQ=="],
 
     "@fontsource/martian-mono": ["@fontsource/martian-mono@5.3.1", "", {}, "sha512-Ang8SfA2tg4BV4McDkanrCwCWVSuL1Grl02Vhbn8SleKeVdvmn3WE9+PemfUPWGM3jhqk0YldNUFpsaits8WgQ=="],
+
+    "@fontsource/orbitron": ["@fontsource/orbitron@5.3.1", "", {}, "sha512-0dsV3MHJq9rI6MECGxD1h8ls/3U9vVUTcl/u7EhbhGmSe3LxxM472Fpheau7WCrmSvtmKldUgZO7B1yDv5sSGQ=="],
 
     "@fontsource/sora": ["@fontsource/sora@5.3.1", "", {}, "sha512-F9ovih919a5AlkXtR/rLsXNkPXY7kCjhMX/B3XpiH2pzvZwxnvLI2ef+yfY4T1OVDbls3DP/HVm/p9+spzWtKA=="],
 

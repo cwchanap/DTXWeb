@@ -24,7 +24,8 @@
 		"./encoding": "./src/lib/encoding.ts",
 		"./services/fileManager": "./src/lib/services/fileManager.ts",
 		"./services/fileProvider": "./src/lib/services/fileProvider.ts",
-		"./utils/dedupedFetch": "./src/lib/utils/dedupedFetch.ts"
+		"./utils/dedupedFetch": "./src/lib/utils/dedupedFetch.ts",
+		"./score": "./src/lib/score.ts"
 	},
 	"peerDependencies": {
 		"@lucide/svelte": "^1.82.0",
@@ -54,6 +55,9 @@
 		"svelte"
 	],
 	"dependencies": {
+		"@fontsource/chakra-petch": "^5.3.1",
+		"@fontsource/orbitron": "^5.3.1",
+		"@fontsource/sora": "^5.3.1",
 		"eventemitter3": "^5.0.1",
 		"jszip": "^3.10.2",
 		"xa_decoder": "^0.1.2"

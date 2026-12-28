@@ -40,7 +40,7 @@ export default defineConfig({
 		},
 		server: {
 			deps: {
-				inline: [/^svelte/, /@dtx\/common/],
+				inline: [/^svelte/, /@lucide\/svelte/, /@dtx\/common/],
 				external: ['phaser3spectorjs', 'svelte/server']
 			}
 		}

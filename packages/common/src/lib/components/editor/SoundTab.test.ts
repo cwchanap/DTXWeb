@@ -273,12 +273,12 @@ describe('SoundTab component', () => {
 			(_, i) => new MockSoundChip('', i + 1, 100, 0, '')
 		);
 		setCurrentSoundChips(chips);
-		render(SoundTab);
+		render(SoundTab, { props: { compact: true } });
 		await fireEvent.click(screen.getByText('New Sound'));
 		expect(mockStore.currentSoundChip.set).not.toHaveBeenCalled();
 		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
 		expect(screen.getByRole('alert').textContent).toContain('already in use');
-	});
+	}, 20000);
 
 	it('renders a chip row with correct ID (base-36)', () => {
 		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav');

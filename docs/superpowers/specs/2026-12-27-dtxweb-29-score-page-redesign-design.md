@@ -108,7 +108,7 @@ Rejected: returning covers as base64 through a command. It needs its own loading
 
 Songs with the same title and artist become one entry. Titles and artists are compared after normalizing width, case and spaces, with the same helper that cloud matching uses.
 
-- Charts are merged across copies only, by difficulty label. A chart without a label is matched by its level instead. Charts with equal levels are paired first, so the order of the charts doesn't matter. Two charts inside one copy always stay separate.
+- Charts are merged across copies only, by difficulty label. A chart without a label is matched by its level instead. When a copy has a label more than once, the charts with the closest levels are paired first. Two charts inside one copy always stay separate.
 - One whole record is kept: cleared before failed, failed before unplayed, then the higher rate. Plays are not added up.
 - The first copy that has a cover supplies it.
 - Songs that were never played are not listed.

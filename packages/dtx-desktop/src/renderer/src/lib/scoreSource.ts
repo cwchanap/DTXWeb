@@ -38,20 +38,16 @@ const recordOf = ({ aggregate }: DtxmaniaChart) => ({
 	bestRate: aggregate.bestAchievementRate
 });
 
-type ChartTest = (a: DtxmaniaChart, b: DtxmaniaChart) => boolean;
+/** Less than any difference between two levels, which have two decimals. */
+const MISSING_LABEL_GAP = 0.001;
 
-const isSameLevel: ChartTest = (a, b) => levelOf(a) === levelOf(b);
-const isSameLabel: ChartTest = (a, b) =>
-	normalizeText(a.difficultyLabel) === normalizeText(b.difficultyLabel);
-const isLabelMissing: ChartTest = (a, b) =>
-	!normalizeText(a.difficultyLabel) || !normalizeText(b.difficultyLabel);
-
-/** What makes two charts the same difficulty, from the surest to the weakest sign. */
-const PAIRINGS: ChartTest[] = [
-	(a, b) => isSameLevel(a, b) && isSameLabel(a, b),
-	(a, b) => isSameLevel(a, b) && isLabelMissing(a, b),
-	(a, b) => isSameLabel(a, b) && !isLabelMissing(a, b)
-];
+/** How far apart two charts are, or Infinity when they are not the same difficulty. */
+const gapOf = (a: DtxmaniaChart, b: DtxmaniaChart): number => {
+	const [labelA, labelB] = [a, b].map((chart) => normalizeText(chart.difficultyLabel));
+	const gap = Math.abs(levelOf(a) - levelOf(b));
+	if (labelA && labelB) return labelA === labelB ? gap : Infinity;
+	return gap === 0 ? MISSING_LABEL_GAP : Infinity;
+};
 
 /** Pairs the charts of another copy with `charts` and keeps the better record of each pair. */
 const mergeCharts = (charts: DtxmaniaChart[], copy: DtxmaniaChart[]): DtxmaniaChart[] => {
@@ -59,22 +55,24 @@ const mergeCharts = (charts: DtxmaniaChart[], copy: DtxmaniaChart[]): DtxmaniaCh
 	// Charts of one copy are never joined, so each chart is paired once.
 	const freePlaces = new Set(charts.keys());
 	const unpaired = new Set(copy);
-	for (const isPair of PAIRINGS) {
-		for (const chart of unpaired) {
-			const place = [...freePlaces].find((candidate) => isPair(charts[candidate], chart));
-			if (place === undefined) continue;
-			freePlaces.delete(place);
-			unpaired.delete(chart);
-			const current = charts[place];
-			const [kept, other] =
-				compareRecords(recordOf(chart), recordOf(current)) < 0
-					? [chart, current]
-					: [current, chart];
-			merged[place] = {
-				...kept,
-				difficultyLabel: kept.difficultyLabel || other.difficultyLabel
-			};
-		}
+	const closestFirst = copy
+		.flatMap((chart) =>
+			charts.map((current, place) => ({ chart, current, place, gap: gapOf(current, chart) }))
+		)
+		.filter(({ gap }) => gap < Infinity)
+		.sort((a, b) => a.gap - b.gap);
+	for (const { chart, current, place } of closestFirst) {
+		if (!unpaired.has(chart) || !freePlaces.has(place)) continue;
+		unpaired.delete(chart);
+		freePlaces.delete(place);
+		const [kept, other] =
+			compareRecords(recordOf(chart), recordOf(current)) < 0
+				? [chart, current]
+				: [current, chart];
+		merged[place] = {
+			...kept,
+			difficultyLabel: kept.difficultyLabel || other.difficultyLabel
+		};
 	}
 	return [...merged, ...unpaired];
 };
@@ -210,10 +208,12 @@ export const matchSongCharts = (
 	song.charts.forEach(({ chartId }, index) => {
 		const pick = picks[chartId];
 		if (pick === undefined) return;
-		if (pick !== '' && !cloudCharts.some(({ id }) => id === pick)) return;
-		matches.forEach((match, other) => {
-			if (match === pick) matches[other] = null;
-		});
+		if (pick !== '') {
+			if (!cloudCharts.some(({ id }) => id === pick)) return;
+			matches.forEach((match, other) => {
+				if (match === pick) matches[other] = null;
+			});
+		}
 		matches[index] = pick;
 	});
 	return matches;

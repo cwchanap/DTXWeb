@@ -134,7 +134,8 @@
 		/* Fills the padding of the scrolling area. */
 		margin: -22px -26px 20px;
 		padding: 22px 26px;
-		overflow: hidden;
+		/* Not hidden, which would still let the enlarged backdrop scroll. */
+		overflow: clip;
 		border-bottom: 1px solid var(--score-line);
 	}
 

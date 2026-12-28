@@ -1,3 +1,11 @@
+@import '@fontsource/chakra-petch/600.css';
+@import '@fontsource/chakra-petch/700.css';
+@import '@fontsource/orbitron/800.css';
+@import '@fontsource/orbitron/900.css';
+@import '@fontsource/sora/400.css';
+@import '@fontsource/sora/500.css';
+@import '@fontsource/sora/600.css';
+
 /* The look of the score pages. It stands alone, so the pages match in every app. */
 .score-pages {
 	--score-bg: #090d1c;

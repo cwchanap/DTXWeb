@@ -315,6 +315,12 @@
 		.record b {
 			font-size: 18.5px;
 		}
+
+		.combo-mark {
+			left: 28px;
+			width: 26px;
+			height: 30px;
+		}
 	}
 
 	@container score-view (max-width: 1030px) {
@@ -329,7 +335,7 @@
 		}
 
 		.combo-mark {
-			left: 21px;
+			left: 17px;
 			width: 22px;
 			height: 26px;
 		}

@@ -150,6 +150,21 @@ describe('linkSongs', () => {
 		).toEqual({ 'Storm/Band': undefined });
 	});
 
+	it('does not pass the cloud song of a settled song on to one with the same title', () => {
+		const songs = [localSong('Storm', 'Band A'), localSong('Storm', 'Band B')];
+		const cloud = [cloudSong(1, 'Storm', 'Band A'), cloudSong(2, 'Snow', 'Band')];
+		const choose = (choice: string) => new Map([[songKey('Storm', 'Band A'), choice]]);
+
+		expect(linksOf(songs, cloud, choose(LEAVE_UNLINKED))).toEqual({
+			'Storm/Band A': undefined,
+			'Storm/Band B': undefined
+		});
+		expect(linksOf(songs, cloud, choose('2'))).toEqual({
+			'Storm/Band A': 2,
+			'Storm/Band B': undefined
+		});
+	});
+
 	it('matches automatically again when the chosen cloud song is gone', () => {
 		expect(
 			linksOf(

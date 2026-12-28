@@ -11,6 +11,7 @@
 		matchSongCharts,
 		mergeCopies,
 		setChoice,
+		setPick,
 		toScoreSongs,
 		type ChartPicks,
 		type LibrarySong
@@ -115,7 +116,7 @@
 	};
 
 	const handlePickChart = (cloudSongId: number, chartId: string, cloudChartId: string): void => {
-		picks = { ...picks, [cloudSongId]: { ...picks[cloudSongId], [chartId]: cloudChartId } };
+		picks = { ...picks, [cloudSongId]: setPick(picks[cloudSongId], chartId, cloudChartId) };
 	};
 
 	const skippedText = (chartId: string, reason: string): string => {

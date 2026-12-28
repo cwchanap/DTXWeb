@@ -138,7 +138,7 @@ export const linkSongs = (
 ): Map<string, SimfileModel> => {
 	const links = new Map<string, SimfileModel>();
 	const freeCloudSongs = new Map(cloudSongs.map((cloud) => [String(cloud.id), cloud]));
-	const undecided: LibrarySong[] = [];
+	const undecided = new Set<LibrarySong>();
 
 	for (const song of songs) {
 		const choice = choices.get(song.id);
@@ -148,17 +148,20 @@ export const linkSongs = (
 			links.set(song.id, chosen);
 			freeCloudSongs.delete(String(chosen.id));
 		} else {
-			undecided.push(song);
+			undecided.add(song);
 		}
 	}
 
 	const byKey = ({ title, artist }: LibrarySong | SimfileModel) => songKey(title, artist);
 	const byTitle = ({ title }: LibrarySong | SimfileModel) => normalizeText(title);
+	// Settled songs still count as rivals. Without them, "Leave unlinked" would
+	// pass the cloud song on to another song with the same title.
 	for (const keyOf of [byKey, byTitle]) {
-		const cloudByKey = uniqueBy<SimfileModel>(freeCloudSongs.values(), keyOf);
-		for (const [key, song] of uniqueBy<LibrarySong>(undecided, keyOf)) {
+		const cloudByKey = uniqueBy<SimfileModel>(cloudSongs, keyOf);
+		for (const [key, song] of uniqueBy<LibrarySong>(songs, keyOf)) {
 			const cloud = cloudByKey.get(key);
-			if (cloud && !links.has(song.id)) links.set(song.id, cloud);
+			if (!cloud || !freeCloudSongs.has(String(cloud.id))) continue;
+			if (undecided.has(song) && !links.has(song.id)) links.set(song.id, cloud);
 		}
 	}
 	return links;
@@ -166,6 +169,18 @@ export const linkSongs = (
 
 /** Cloud chart ids picked by hand, by local chart id. An empty id is "no chart". */
 export type ChartPicks = Record<string, string>;
+
+/** Adds a pick. A cloud chart belongs to one chart, so the last pick takes it from the others. */
+export const setPick = (
+	picks: ChartPicks | undefined,
+	chartId: string,
+	cloudChartId: string
+): ChartPicks => {
+	const kept = Object.entries(picks ?? {}).filter(
+		([, picked]) => picked === '' || picked !== cloudChartId
+	);
+	return { ...Object.fromEntries(kept), [chartId]: cloudChartId };
+};
 
 export const cloudChartsOf = ({ dtxFiles }: SimfileModel) =>
 	dtxFiles.map(({ id, label, level }) => ({ id: String(id), label, level }));

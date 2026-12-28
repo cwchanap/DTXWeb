@@ -256,6 +256,16 @@ describe('linking', () => {
 		await close();
 		expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 	});
+
+	it('stays open when Escape only cancels Japanese text input', async () => {
+		await openPage();
+		const dialog = await openDialog('Rain');
+		await fireEvent.keyDown(dialog.getByRole('searchbox'), {
+			key: 'Escape',
+			isComposing: true
+		});
+		expect(screen.getByRole('dialog')).toBeInTheDocument();
+	});
 });
 
 describe('upload', () => {
@@ -290,6 +300,27 @@ describe('upload', () => {
 
 		await click('Upload');
 		await waitFor(() => expect(uploadedChartIds()).toEqual(['11']));
+	});
+
+	it('gives a cloud chart to the last chart it was picked for', async () => {
+		await openPage();
+		const dialog = await openDialog('Storm');
+		const basic = dialog.getByRole('combobox', { name: /BASIC/ });
+		const master = dialog.getByRole('combobox', { name: /MASTER/ });
+		await fireEvent.change(master, { target: { value: '10' } });
+		await fireEvent.change(basic, { target: { value: '10' } });
+		expect(basic).toHaveValue('10');
+		expect(master).toHaveValue('11');
+
+		await click('Upload');
+		await waitFor(() =>
+			expect(host.uploadScores).toHaveBeenCalledWith({
+				charts: [
+					{ chartId: '10', ...stormBasic.aggregate, scores: [stormBasic.best] },
+					{ chartId: '11', ...stormMaster.aggregate, scores: [stormMaster.best] }
+				]
+			})
+		);
 	});
 
 	it('does not use cloud charts that are gone after the cloud songs were loaded again', async () => {

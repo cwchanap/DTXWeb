@@ -84,6 +84,23 @@ describe('mergeCopies', () => {
 		).toEqual([easyAgain, hardAgain]);
 	});
 
+	it('pairs equal levels before charts that share only their label', () => {
+		const easy = localChart('FULL', { level: [70, 0], rate: 95 });
+		const hard = localChart('FULL', { level: [90, 0], rate: 80 });
+		const unplayed = localChart('FULL', { level: [80, 0], rate: null });
+		const easyAgain = localChart('FULL', { level: [70, 0], rate: 90 });
+		const first = localSong('A', 'B', [easy, hard]);
+
+		for (const copy of [
+			[unplayed, easyAgain],
+			[easyAgain, unplayed]
+		]) {
+			const second = localSong('A', 'B', copy);
+			expect(mergeCopies([first, second])[0].charts).toEqual([easy, hard]);
+			expect(new Set(mergeCopies([second, first])[0].charts)).toEqual(new Set([easy, hard]));
+		}
+	});
+
 	it('takes the cover from the first copy that has one', () => {
 		const [song] = mergeCopies([
 			localSong('A', 'B', undefined, null),
@@ -227,7 +244,7 @@ describe('matchSongCharts', () => {
 
 	it('uses the picked charts, each cloud chart once', () => {
 		expect(matchSongCharts(song, cloud, { [basic.chartId]: '11' })).toEqual(['11', null]);
-		expect(matchSongCharts(song, cloud, { [basic.chartId]: '' })).toEqual([null, '11']);
+		expect(matchSongCharts(song, cloud, { [basic.chartId]: '' })).toEqual(['', '11']);
 	});
 
 	it('forgets a pick whose cloud chart is gone', () => {

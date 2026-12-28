@@ -31,15 +31,10 @@ describe('buildScoreUpload', () => {
 	it('sends the record, the best score and the recent plays of each matched chart', () => {
 		const recent = [{ ...localChart('BASIC').best!, isBest: false, displayOrder: 1 }];
 		const played = localChart('BASIC', { recent });
-		const unmatched = localChart('ADVANCED');
 		const unplayed = localChart('EXTREME', { rate: null });
 
 		const { charts, duplicates } = buildScoreUpload([
-			{
-				title: 'Storm',
-				charts: [played, unmatched, unplayed],
-				matches: ['10', null, '12']
-			}
+			{ title: 'Storm', charts: [played, unplayed], matches: ['10', '12'] }
 		]);
 
 		expect(charts).toEqual([
@@ -62,6 +57,23 @@ describe('buildScoreUpload', () => {
 			{ chartId: '10', title: 'Rain', label: 'BASIC' },
 			{ chartId: '10', title: 'Snow', label: 'BASIC' }
 		]);
+	});
+
+	it('reports the played charts that found no cloud chart, unless the player chose none', () => {
+		const { charts, unmatched } = buildScoreUpload([
+			{
+				title: 'Storm',
+				charts: [
+					localChart('BASIC'),
+					localChart('ADVANCED'),
+					localChart('EXTREME', { rate: null })
+				],
+				matches: ['', null, null]
+			}
+		]);
+
+		expect(charts).toEqual([]);
+		expect(unmatched).toEqual([{ title: 'Storm', label: 'ADVANCED' }]);
 	});
 
 	it('does not let a chart without scores take a cloud chart', () => {

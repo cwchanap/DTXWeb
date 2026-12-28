@@ -108,7 +108,7 @@ Rejected: returning covers as base64 through a command. It needs its own loading
 
 Songs with the same title and artist become one entry. Titles and artists are compared after normalizing width, case and spaces, with the same helper that cloud matching uses.
 
-- Charts are merged across copies only, by difficulty label. A chart without a label is matched by its level instead. Two charts inside one copy always stay separate.
+- Charts are merged across copies only, by difficulty label. A chart without a label is matched by its level instead. Charts with equal levels are paired first, so the order of the charts doesn't matter. Two charts inside one copy always stay separate.
 - One whole record is kept: cleared before failed, failed before unplayed, then the higher rate. Plays are not added up.
 - The first copy that has a cover supplies it.
 - Songs that were never played are not listed.
@@ -129,6 +129,8 @@ Automatic matches are worked out on each load and never saved, so a renamed or d
 "Leave unlinked" exists because a wrong automatic match has no better song to pick, and uploading to it would replace the scores already there. A song left unlinked stays out of Upload. "Use automatic matching" removes a saved choice.
 
 Choices stay in the existing saved map, keyed by account, title and artist, and saving one account's choices keeps the others'. The old key used the database path and row id, which break when the library is rebuilt.
+
+The upload report names each played chart of a linked song that found no cloud chart. Songs that are not linked and charts set to "none" are left out of it.
 
 The link dialog searches the loaded songs in memory, offers those two actions, and keeps the current per-chart choice. It does not use `CloudSongAutocomplete`, whose search also returns other users' published songs and returns no charts. That component stays for `SongDetails`.
 

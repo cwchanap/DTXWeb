@@ -131,6 +131,8 @@
 		picks = { ...picks, [cloudSongId]: setPick(picks[cloudSongId], chartId, cloudChartId) };
 	};
 
+	const labelText = (label: string): string => label || $_('score.drums_fallback');
+
 	const skippedText = (chartId: string, reason: string): string => {
 		const key = skipReasonKey(reason);
 		return $_('score.chart_skipped', { values: { chartId, reason: key ? $_(key) : reason } });
@@ -139,11 +141,20 @@
 	const handleUpload = async (): Promise<void> => {
 		if (!cloud) return;
 		const { account } = cloud;
-		const { charts, duplicates } = buildScoreUpload(
-			library.map((song) => ({ ...song, matches: matchesOf(song) }))
+		const { charts, duplicates, unmatched } = buildScoreUpload(
+			library
+				.filter(({ id }) => links?.has(id))
+				.map((song) => ({ ...song, matches: matchesOf(song) }))
+		);
+		const unmatchedTexts = unmatched.map(({ title, label }) =>
+			$_('score.unmatched_chart', { values: { title, label: labelText(label) } })
 		);
 		if (charts.length === 0) {
-			uploadReport = { account, status: $_('score.nothing_to_upload'), skipped: [] };
+			uploadReport = {
+				account,
+				status: $_('score.nothing_to_upload'),
+				skipped: unmatchedTexts
+			};
 			return;
 		}
 		uploading = true;
@@ -161,12 +172,11 @@
 			account,
 			status: status.join(' '),
 			skipped: [
+				...unmatchedTexts,
 				...duplicates.map(({ chartId, title, label }) =>
 					skippedText(
 						chartId,
-						$_('score.duplicate_match', {
-							values: { title, label: label || $_('score.drums_fallback') }
-						})
+						$_('score.duplicate_match', { values: { title, label: labelText(label) } })
 					)
 				),
 				...skipped.map(({ chartId, reason }) => skippedText(chartId, reason))

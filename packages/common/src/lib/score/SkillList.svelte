@@ -49,7 +49,7 @@
 </div>
 
 {#if top.length === 0}
-	<p class="score-empty">{labels.noPlays}</p>
+	<p class="score-empty">{labels.noSkill}</p>
 {/if}
 
 <!-- Two columns, read from top to bottom. -->

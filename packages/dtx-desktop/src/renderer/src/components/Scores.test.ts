@@ -400,6 +400,29 @@ describe('upload', () => {
 		expect(host.uploadScores).not.toHaveBeenCalled();
 	});
 
+	it('names the played charts of linked songs that found no cloud chart', async () => {
+		const unmatched = '“Storm” MASTER was not uploaded: no matching cloud chart';
+		loadCloud([
+			cloudSong(1, 'Storm', 'Band', [
+				[10, 'BASIC', 40],
+				[11, 'MASTER', 80]
+			])
+		]);
+		await openPage();
+		await click('Upload');
+		expect(await screen.findByText(/^Uploaded/)).toBeInTheDocument();
+		// Rain has scores too, but it isn't linked.
+		const report = within(screen.getByRole('status'));
+		expect(report.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+			unmatched
+		]);
+
+		loadCloud([cloudSong(1, 'Storm', 'Band', [])]);
+		await click('Upload');
+		expect(await screen.findByText(/^Nothing to upload/)).toBeInTheDocument();
+		expect(screen.getByText(unmatched)).toBeInTheDocument();
+	});
+
 	it('explains the charts that the server skipped', async () => {
 		host.uploadScores.mockResolvedValue({
 			success: true,

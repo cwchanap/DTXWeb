@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import type { Options } from '@wdio/types';
 
+import { buildSongsDb, readSongFixtures } from './scripts/build-songs-db';
 import { SENTINEL_PREFERENCES } from './support/sentinel-preferences';
 import { allocateWdioDataDirectory, cleanupWdioDataDirectory } from './support/wdio-data-dir';
 import { getOrCreatePreseededWorkspaceFixture } from './support/workspace-fixture';
@@ -41,6 +42,12 @@ writeFileSync(
 writeFileSync(
 	join(isolatedDataDir, 'dtxweb', 'workspace.json'),
 	JSON.stringify({ workspaceRoot: fixture.workspaceRoot })
+);
+
+// Where the app looks for the game's library when `DTX_E2E_DATA_DIR` is set.
+buildSongsDb(
+	readSongFixtures(join(packageRoot, 'fixtures/songs.json')),
+	join(isolatedDataDir, 'DTXManiaCX')
 );
 
 const isolatedAppEnv: Record<string, string> = {

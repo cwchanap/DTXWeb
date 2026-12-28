@@ -1,48 +1,10 @@
 import type { CloudChart } from './scoreMatching';
 
-export interface ScorePayload {
-	isBest: boolean;
-	score: number | null;
-	achievementRate: number | null;
-	rankLabel: string | null;
-	cleared: boolean | null;
-	perfect: number | null;
-	great: number | null;
-	good: number | null;
-	poor: number | null;
-	miss: number | null;
-	performedAt: string | null;
-	displayOrder: number | null;
-}
-
-export interface LocalChartData {
-	difficultyLevel: number;
-	difficultyLabel: string;
-	drumLevel: number;
-	/** DTXMania DrumLevelDec — decimal part (0-99). Combined with drumLevel for display/matching. */
-	drumLevelDec: number;
-	fileHash: string;
-	aggregate: {
-		playCount: number;
-		clearCount: number;
-		fullCombo: boolean;
-		maxCombo: number;
-		bestAchievementRate: number | null;
-		bestRankLabel: string | null;
-		lastPlayedAt: string | null;
-	};
-	best: ScorePayload | null;
-	recent: ScorePayload[];
-}
-
-export interface DtxmaniaSong {
-	/** DTXMania `Songs.Id` — combined with the songs.db path for songKey (collapse + score_links). */
-	songId: number;
-	title: string;
-	artist: string;
-	genre: string;
-	charts: LocalChartData[];
-}
+export type {
+	DtxmaniaChart as LocalChartData,
+	DtxmaniaSong,
+	ScorePayload
+} from './generated/native-api-contracts';
 
 export interface CloudSong {
 	id: string;

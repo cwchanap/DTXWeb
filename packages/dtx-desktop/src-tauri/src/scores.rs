@@ -1,7 +1,8 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::Serialize;
+use ts_rs::TS;
 
 use rusqlite::{Connection, OpenFlags};
 use tauri::{AppHandle, Manager};
@@ -14,31 +15,49 @@ use crate::error::{DesktopError, Result};
 ///
 /// Constructed by `build_best` (best row) and `group_joined_rows` (recent rows)
 /// from the DTXMania SQLite database.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(
+    export,
+    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
+)]
 pub struct ScorePayload {
     pub is_best: bool,
+    #[ts(type = "number | null")]
     pub score: Option<i64>,
     pub achievement_rate: Option<f64>,
     pub rank_label: Option<String>,
     pub cleared: Option<bool>,
+    #[ts(type = "number | null")]
     pub perfect: Option<i64>,
+    #[ts(type = "number | null")]
     pub great: Option<i64>,
+    #[ts(type = "number | null")]
     pub good: Option<i64>,
+    #[ts(type = "number | null")]
     pub poor: Option<i64>,
+    #[ts(type = "number | null")]
     pub miss: Option<i64>,
     pub performed_at: Option<String>,
+    #[ts(type = "number | null")]
     pub display_order: Option<i64>,
 }
 
 /// Per-chart aggregate records. Constructed by `group_joined_rows` from the
 /// joined DTXMania `SongScores` row.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(
+    export,
+    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
+)]
 pub struct ChartAggregate {
+    #[ts(type = "number")]
     pub play_count: i64,
+    #[ts(type = "number")]
     pub clear_count: i64,
     pub full_combo: bool,
+    #[ts(type = "number")]
     pub max_combo: i64,
     pub best_achievement_rate: Option<f64>,
     pub best_rank_label: Option<String>,
@@ -47,14 +66,26 @@ pub struct ChartAggregate {
 
 /// One chart within a DTXMania song. Constructed by `group_joined_rows` from
 /// the joined DTXMania `SongCharts` + `SongScores` rows.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(
+    export,
+    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
+)]
 pub struct DtxmaniaChart {
+    /// DTXMania `SongCharts.Id`.
+    #[ts(type = "number")]
+    pub chart_id: i64,
+    #[ts(type = "number")]
     pub difficulty_level: i64,
     pub difficulty_label: String,
+    #[ts(type = "number")]
     pub drum_level: i64,
+    #[ts(type = "number")]
     pub drum_level_dec: i64,
     pub file_hash: String,
+    /// 64 sections of the song: 0 not reached, 1 missed, 2 all hit, 3 no notes.
+    pub clear_meter: Option<String>,
     pub aggregate: ChartAggregate,
     pub best: Option<ScorePayload>,
     pub recent: Vec<ScorePayload>,
@@ -62,16 +93,21 @@ pub struct DtxmaniaChart {
 
 /// One song from the DTXMania library. Constructed by `group_joined_rows`
 /// from the joined DTXMania `Songs` + `SongCharts` + `SongScores` rows.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(
+    export,
+    export_to = "../../src/renderer/src/lib/generated/native-api-contracts.ts"
+)]
 pub struct DtxmaniaSong {
-    /// DTXMania `Songs.Id` (INTEGER PRIMARY KEY). Used as the stable song
-    /// identity for the renderer's `songKey` (collapse state + persisted
-    /// score_links) so two songs sharing title+artist+genre can't collide.
+    /// DTXMania `Songs.Id`. Unique within one database file.
+    #[ts(type = "number")]
     pub song_id: i64,
     pub title: String,
     pub artist: String,
     pub genre: String,
+    /// Absolute path of the song's cover image, when it exists on disk.
+    pub cover_path: Option<String>,
     pub charts: Vec<DtxmaniaChart>,
 }
 
@@ -85,9 +121,12 @@ pub struct DtxmaniaSong {
 /// rate below 45, so it is included in `VALID_RANK_LABELS` and returned here
 /// (unlike the previous implementation which only produced SS…D).
 ///
+/// The game grades the two decimals it shows, so 94.996% is 95.00% and SS.
+///
 /// Called when building chart-level aggregate records. Unit-tested directly
 /// (see `tests/scores_tests.rs`).
 pub fn derive_rank_label(rate: f64) -> &'static str {
+    let rate = format!("{rate:.2}").parse().unwrap_or(rate);
     if rate >= 95.0 {
         "SS"
     } else if rate >= 80.0 {
@@ -232,7 +271,13 @@ fn default_dtxmania_db_path_from(base_dir: Option<PathBuf>) -> Option<String> {
 /// Mismatched base dirs silently failed auto-discovery on Windows/Linux, forcing
 /// users to pick the database manually — see the review note on the previous
 /// `dirs::data_dir()`-only implementation.
+/// E2E builds look for the game's folder in `DTX_E2E_DATA_DIR`, next to the
+/// isolated app data, so automation never reads a real library.
 fn dtxmania_platform_base_dir() -> Option<PathBuf> {
+    #[cfg(feature = "e2e")]
+    if let Some(dir) = std::env::var_os("DTX_E2E_DATA_DIR").filter(|dir| !dir.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
     if cfg!(target_os = "windows") {
         dirs::data_local_dir()
     } else if cfg!(target_os = "macos") {
@@ -294,7 +339,7 @@ fn paths_equal(a: &str, b: &str) -> bool {
 /// the OS file dialog (stored in `DtxmaniaDbState`). Any other path is
 /// rejected so a compromised renderer cannot use `parse_dtxmania_scores` to
 /// open an arbitrary SQLite database.
-fn validate_dtxmania_db_path(db_path: &str, dialog_path: Option<&std::path::Path>) -> Result<()> {
+fn validate_dtxmania_db_path(db_path: &str, dialog_path: Option<&Path>) -> Result<()> {
     if let Some(default) = default_dtxmania_db_path() {
         if paths_equal(db_path, &default) {
             return Ok(());
@@ -315,7 +360,7 @@ fn validate_dtxmania_db_path(db_path: &str, dialog_path: Option<&std::path::Path
 /// it directly.
 pub(crate) fn parse_dtxmania_scores_with_dialog_path(
     db_path: &str,
-    dialog_path: Option<&std::path::Path>,
+    dialog_path: Option<&Path>,
 ) -> Result<Vec<DtxmaniaSong>> {
     validate_dtxmania_db_path(db_path, dialog_path)?;
     parse_dtxmania_scores_impl(db_path)
@@ -370,15 +415,23 @@ struct JoinedRow {
     drum_level: i64,
     drum_level_dec: i64,
     file_hash: String,
+    file_path: String,
+    preview_image: String,
+    progress_bar: String,
     score: DrumsScoreRow,
     hist_performed_at: Option<String>,
     hist_history_line: Option<String>,
     hist_display_order: Option<i64>,
 }
 
-/// Joined query fetching all Songs → SongCharts → SongScores → PerformanceHistory
+/// Joined query fetching normal-speed drum scores: all Songs → SongCharts → SongScores → PerformanceHistory
 /// rows in one SELECT. The `ph.Id` tiebreaker after `ph.DisplayOrder` ensures a
 /// deterministic row order when two history rows share the same display_order.
+///
+/// Every other play speed has its own `SongScores` row. DTXManiaCX creates the
+/// normal-speed drum row for each chart with drums, played or not, so the inner
+/// join keeps unplayed charts. `HasDrumChart` drops charts that lost their drums
+/// but kept an old score row.
 ///
 /// NOTE: this query fetches ALL PerformanceHistory rows per chart and caps at 5
 /// in Rust (`group_joined_rows`). DTXManiaCX typically keeps a small bounded
@@ -393,83 +446,17 @@ SELECT s.Id, s.Title, s.Artist, s.Genre, \
        ss.BestScore, ss.BestAchievementRate, ss.FullCombo, ss.PlayCount, \
        ss.ClearCount, ss.MaxCombo, ss.BestPerfect, ss.BestGreat, ss.BestGood, \
        ss.BestPoor, ss.BestMiss, ss.LastPlayedAt, \
-       ph.PerformedAt, ph.HistoryLine, ph.DisplayOrder \
+       ph.PerformedAt, ph.HistoryLine, ph.DisplayOrder, \
+       c.FilePath, c.PreviewImage, ss.ProgressBar \
 FROM Songs s \
 JOIN SongCharts c ON c.SongId = s.Id \
-JOIN SongScores ss ON ss.ChartId = c.Id AND ss.Instrument = 0 \
+JOIN SongScores ss ON ss.ChartId = c.Id AND ss.Instrument = 0 AND ss.PlaySpeedPercent = 100 \
 LEFT JOIN PerformanceHistory ph ON ph.SongScoreId = ss.Id \
+WHERE c.HasDrumChart = 1 \
 ORDER BY s.Id, c.Id, ph.DisplayOrder, ph.Id";
 
-/// Best-only fallback used when the `PerformanceHistory` table is absent from
-/// the DTXMania database (e.g. an older/other client that doesn't track
-/// per-play history). The three trailing `NULL` columns stand in for
-/// `ph.PerformedAt`, `ph.HistoryLine`, `ph.DisplayOrder` so the same
-/// `JoinedRow` mapper works — every history column is `None`, so
-/// `group_joined_rows` produces an empty `recent` list per chart. Best scores
-/// still load, which is strictly better than aborting the entire parse with a
-/// generic SQLite error.
-const BEST_ONLY_QUERY: &str = "\
-SELECT s.Id, s.Title, s.Artist, s.Genre, \
-       c.Id, c.DifficultyLevel, c.DifficultyLabel, c.DrumLevel, c.DrumLevelDec, c.FileHash, \
-       ss.BestScore, ss.BestAchievementRate, ss.FullCombo, ss.PlayCount, \
-       ss.ClearCount, ss.MaxCombo, ss.BestPerfect, ss.BestGreat, ss.BestGood, \
-       ss.BestPoor, ss.BestMiss, ss.LastPlayedAt, \
-       NULL, NULL, NULL \
-FROM Songs s \
-JOIN SongCharts c ON c.SongId = s.Id \
-JOIN SongScores ss ON ss.ChartId = c.Id AND ss.Instrument = 0 \
-ORDER BY s.Id, c.Id";
-
-/// Returns true if a table named `name` exists in the database's
-/// `sqlite_master`. Used to detect whether `PerformanceHistory` is present
-/// before running the joined query, so a schema mismatch degrades to the
-/// best-only fallback instead of aborting the whole parse.
-///
-/// A query error is propagated rather than silently treated as "table absent"
-/// — the `sqlite_master` query is trivial and should only fail on a genuinely
-/// unreadable/corrupt database, in which case degrading to BEST_ONLY would
-/// mask the real problem behind a silent partial result.
-fn has_table(conn: &Connection, name: &str) -> Result<bool> {
-    let exists: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
-        [name],
-        |row| row.get(0),
-    )?;
-    Ok(exists > 0)
-}
-
-/// Returns true if the `PerformanceHistory` table exists AND has a `SongScoreId`
-/// column (the column `JOINED_QUERY` joins on). Some legacy DTXManiaCX builds
-/// created `PerformanceHistory` without `SongScoreId`; running `JOINED_QUERY`
-/// against those fails with `no such column: ph.SongScoreId` and aborts the
-/// entire parse. Callers fall back to `BEST_ONLY_QUERY` when this returns
-/// false, preserving best-score import for older databases.
-///
-/// `PRAGMA table_info` does not accept bound parameters for the table name, so
-/// the table name is a hardcoded literal (not user input) — no injection risk.
-/// A query error is propagated for the same reason as `has_table`: masking it
-/// would hide a genuinely corrupt database behind a silent partial result.
-fn has_performance_history_score_scope(conn: &Connection) -> Result<bool> {
-    if !has_table(conn, "PerformanceHistory")? {
-        return Ok(false);
-    }
-    let mut stmt = conn.prepare("PRAGMA table_info(PerformanceHistory)")?;
-    let names: Vec<String> = stmt
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(names.iter().any(|n| n == "SongScoreId"))
-}
-
 fn read_joined_rows(conn: &Connection) -> Result<Vec<JoinedRow>> {
-    // Degrade to the best-only query when PerformanceHistory is missing OR lacks
-    // the SongScoreId column JOINED_QUERY joins on. Either schema mismatch would
-    // otherwise abort the whole parse with a SQLite error.
-    let query = if has_performance_history_score_scope(conn)? {
-        JOINED_QUERY
-    } else {
-        BEST_ONLY_QUERY
-    };
-    let mut stmt = conn.prepare(query)?;
+    let mut stmt = conn.prepare(JOINED_QUERY)?;
     let rows = stmt
         .query_map([], |row| {
             Ok(JoinedRow {
@@ -500,10 +487,31 @@ fn read_joined_rows(conn: &Connection) -> Result<Vec<JoinedRow>> {
                 hist_performed_at: row.get(22)?,
                 hist_history_line: row.get(23)?,
                 hist_display_order: row.get(24)?,
+                file_path: row.get::<_, Option<String>>(25)?.unwrap_or_default(),
+                preview_image: row.get::<_, Option<String>>(26)?.unwrap_or_default(),
+                progress_bar: row.get::<_, Option<String>>(27)?.unwrap_or_default(),
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+fn clear_meter(progress_bar: &str) -> Option<String> {
+    (progress_bar.len() == 64 && progress_bar.bytes().all(|b| (b'0'..=b'3').contains(&b)))
+        .then(|| progress_bar.to_string())
+}
+
+/// Path of a chart's cover image, or `None` when it has none on disk.
+/// `PreviewImage` is relative to the chart's folder, or absolute, in which case
+/// `join` keeps it as it is.
+fn find_cover(chart_path: &str, preview_image: &str) -> Option<String> {
+    if preview_image.is_empty() {
+        return None;
+    }
+    let cover = Path::new(chart_path).parent()?.join(preview_image);
+    cover
+        .is_file()
+        .then(|| cover.to_string_lossy().into_owned())
 }
 
 /// Groups the flat joined rows into the nested `DtxmaniaSong` → `DtxmaniaChart`
@@ -533,6 +541,7 @@ fn group_joined_rows(rows: Vec<JoinedRow>) -> Vec<DtxmaniaSong> {
                 title: row.title.clone(),
                 artist: row.artist.clone(),
                 genre: row.genre.clone(),
+                cover_path: None,
                 charts: Vec::new(),
             });
         }
@@ -546,6 +555,9 @@ fn group_joined_rows(rows: Vec<JoinedRow>) -> Vec<DtxmaniaSong> {
             }
             cur_chart_id = Some(row.chart_id);
             recent_count = 0;
+            if let Some(song) = songs.last_mut().filter(|song| song.cover_path.is_none()) {
+                song.cover_path = find_cover(&row.file_path, &row.preview_image);
+            }
             let best = build_best(&row.score);
             // A never-played chart (play_count == 0) has no achievement to
             // report: its zero defaults are not evidence of a real score, so
@@ -559,6 +571,8 @@ fn group_joined_rows(rows: Vec<JoinedRow>) -> Vec<DtxmaniaSong> {
             let best_rank_label =
                 best_achievement_rate.map(|rate| derive_rank_label(rate).to_string());
             cur_chart = Some(DtxmaniaChart {
+                chart_id: row.chart_id,
+                clear_meter: clear_meter(&row.progress_bar),
                 difficulty_level: row.difficulty_level,
                 difficulty_label: row.difficulty_label.clone(),
                 drum_level: row.drum_level,
@@ -647,11 +661,18 @@ pub async fn parse_dtxmania_scores(app: AppHandle, db_path: String) -> Result<Ve
     // The dialog path is read from managed state before spawning so the
     // blocking task can validate + parse in one shot.
     let dialog_path = app.state::<DtxmaniaDbState>().get();
-    tokio::task::spawn_blocking(move || {
+    let songs = tokio::task::spawn_blocking(move || {
         parse_dtxmania_scores_with_dialog_path(&db_path, dialog_path.as_deref())
     })
     .await
-    .map_err(|error| DesktopError::Message(format!("Parse task failed: {error}")))?
+    .map_err(|error| DesktopError::Message(format!("Parse task failed: {error}")))??;
+    // The asset scope starts empty, so the webview can load these covers only.
+    let scope = app.asset_protocol_scope();
+    for cover in songs.iter().filter_map(|song| song.cover_path.as_deref()) {
+        // A cover that can't be allowed shows the placeholder, like a missing one.
+        let _ = scope.allow_file(cover);
+    }
+    Ok(songs)
 }
 
 #[cfg(test)]

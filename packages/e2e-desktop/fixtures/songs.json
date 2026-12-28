@@ -1,0 +1,248 @@
+[
+	{
+		"title": "Aurora Drive",
+		"artist": "Test Band",
+		"charts": [
+			{
+				"label": "BASIC",
+				"level": [30, 0],
+				"scores": [
+					{
+						"rate": 85.0,
+						"plays": 4,
+						"clears": 3,
+						"score": 840000,
+						"maxCombo": 210
+					}
+				]
+			},
+			{
+				"label": "ADVANCED",
+				"level": [55, 0],
+				"scores": [
+					{
+						"rate": 40.0,
+						"plays": 2,
+						"clears": 0,
+						"score": 310000,
+						"maxCombo": 64
+					}
+				]
+			}
+		]
+	},
+	{
+		"title": "ＡＵＲＯＲＡ  Drive",
+		"artist": "test band",
+		"cover": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAV0lEQVR4nNXSsQ2AAAhE0fhzcAs4hCM6voUhtkdp/0g+geO8biy6cGHRwoWLFhYuurA+s9MWO91ipycp1i52epJi7Xcg15MU636XzvUkxXoOF+tJ+vcvPVr0DfLPKt/cAAAAAElFTkSuQmCC",
+		"charts": [
+			{
+				"label": "BASIC",
+				"level": [30, 0],
+				"scores": [
+					{
+						"rate": 90.0,
+						"plays": 6,
+						"clears": 6,
+						"score": 912345,
+						"maxCombo": 301,
+						"meter": "2222222222222222222222222222222222222222222222222222222222222222",
+						"history": ["1.26/11/2 Cleared (S: 90.00)", "2.26/11/1 Cleared (S: 84.50)"]
+					}
+				]
+			},
+			{
+				"label": "ADVANCED",
+				"level": [55, 0],
+				"scores": [
+					{
+						"rate": 70.0,
+						"plays": 3,
+						"clears": 1,
+						"score": 655000,
+						"maxCombo": 188,
+						"meter": "3322222222222222222211222222222222222222122222222222222222222222"
+					}
+				]
+			},
+			{
+				"label": "EXTREME",
+				"level": [72, 50],
+				"scores": []
+			}
+		]
+	},
+	{
+		"title": "Half Speed",
+		"artist": "Slow Hands",
+		"cover": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAWUlEQVR4nNXSsQ2AAAwDQRG/PQHjMAn7D0JBRJ2U9Fd85Bz3eUUYLCICFhaBCAtDxGdqpSNqpQO10p001xa10p0019F7w1h30lybd4ex7qS57uHmupP+/ksPvCMNkrp4fw0AAAAASUVORK5CYII=",
+		"charts": [
+			{
+				"label": "BASIC",
+				"level": [40, 0],
+				"scores": [
+					{
+						"rate": 75.0,
+						"plays": 1,
+						"clears": 1,
+						"score": 700000,
+						"maxCombo": 150,
+						"meter": "2222222222222222222222222222222222222222222222222222222222222222"
+					}
+				]
+			},
+			{
+				"label": "EXTREME",
+				"level": [82, 0],
+				"scores": [
+					{
+						"rate": 97.0,
+						"plays": 5,
+						"clears": 5,
+						"score": 960000,
+						"maxCombo": 700,
+						"speed": 75,
+						"meter": "2222222222222222222222222222222222222222222222222222222222222222"
+					}
+				]
+			}
+		]
+	},
+	{
+		"title": "Perfect Storm",
+		"artist": "Test Band",
+		"cover": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAWUlEQVR4nNXSMQ6AUAgD0Ng2JfFMzt7/SA6Gb/5GRzcCb2iA47wvWTRlqbp4O6Vv1AUirRIiTRORloVIyyvSTHeksVatLc10Rxprmoj0frjZBRHpfUu//aUHZLIOHz6cle0AAAAASUVORK5CYII=",
+		"charts": [
+			{
+				"label": "EXTREME",
+				"level": [78, 33],
+				"scores": [
+					{
+						"rate": 100.0,
+						"plays": 9,
+						"clears": 8,
+						"score": 1000000,
+						"maxCombo": 812,
+						"fullCombo": true,
+						"meter": "2222222222222222222222222222222222222222222222222222222222222222"
+					}
+				]
+			}
+		]
+	},
+	{
+		"title": "Full Circuit",
+		"artist": "Loop Pedal",
+		"cover": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAVElEQVR4nNXSoQ3AUAzEUDVnb9CZOtMfv6QKTmBZwAOWLtdzH8AIAgYQNACg8bsiWCsN1EobaqU7aarBWulOmmqgVrqTptpYK91JU93DTXUn/fuXXrXCDWaSH3TrAAAAAElFTkSuQmCC",
+		"charts": [
+			{
+				"label": "MASTER",
+				"level": [95, 0],
+				"scores": [
+					{
+						"rate": 96.5,
+						"plays": 12,
+						"clears": 10,
+						"score": 981200,
+						"maxCombo": 1404,
+						"fullCombo": true,
+						"meter": "2222222222222222222222222222222222222222222222222222222222222222"
+					}
+				]
+			}
+		]
+	},
+	{
+		"title": "Broken Sticks",
+		"artist": "Slow Hands",
+		"cover": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAVklEQVR4nM3SMQ6AMAwEQXH2NryE1+X/JQVRRKjuOjormmIV+xjXCQVq6hl4Db2/NKVIQynSoEyzkkw9k3wNyvSW5OheSaaeSb6GUqS/v+TsJNP/vKUbHKoNMq+C/qAAAAAASUVORK5CYII=",
+		"charts": [
+			{
+				"label": "EXTREME",
+				"level": [88, 0],
+				"scores": [
+					{
+						"rate": 45.0,
+						"plays": 3,
+						"clears": 0,
+						"score": 402000,
+						"maxCombo": 95,
+						"meter": "3322222222221122222222222222110000000000000000000000000000000000"
+					}
+				]
+			}
+		]
+	},
+	{
+		"title": "Six Strings",
+		"artist": "String Theory",
+		"charts": [
+			{
+				"label": "BASIC",
+				"level": [25, 0],
+				"scores": [
+					{
+						"rate": 81.25,
+						"plays": 2,
+						"clears": 2,
+						"score": 790000,
+						"maxCombo": 120,
+						"meter": "2222222222222222222222222222222222222222222222222222222222222222"
+					}
+				]
+			},
+			{
+				"label": "ADVANCED",
+				"level": [50, 0],
+				"drums": false,
+				"scores": []
+			},
+			{
+				"label": "EXTREME",
+				"level": [75, 0],
+				"drums": false,
+				"scores": [
+					{
+						"rate": 92.0,
+						"plays": 4,
+						"clears": 4,
+						"score": 900000,
+						"maxCombo": 500
+					}
+				]
+			}
+		]
+	},
+	{
+		"title": "夜明けの新世界",
+		"artist": "青空ドラム隊",
+		"cover": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAT0lEQVR4nNXSMQ4AIAhD0fgZ6AE8jvc/l4Oa6EZHt4a8oQFa70OgQJAnrEmeoCtg6cTUCjwtTC1MvSvVdWLqXamuFXj6OVzxgp5+tvTvL03nWAyieJUOSQAAAABJRU5ErkJggg==",
+		"charts": [
+			{
+				"label": "REAL",
+				"level": [800, 0],
+				"scores": [
+					{
+						"rate": 94.996,
+						"plays": 7,
+						"clears": 6,
+						"score": 948000,
+						"maxCombo": 655
+					}
+				]
+			}
+		]
+	},
+	{
+		"title": "Never Played",
+		"artist": "Quiet Room",
+		"cover": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAALklEQVR4nGPU0NBgZWVlY2NjZWUlhsFEkmpWVlYmklSzsbExkaR61EmjTqKikwDzNxCIC2/eAQAAAABJRU5ErkJggg==",
+		"charts": [
+			{
+				"label": "BASIC",
+				"level": [35, 0],
+				"scores": []
+			}
+		]
+	}
+]

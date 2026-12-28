@@ -213,35 +213,52 @@ fn default_path_absent_when_db_missing() {
 use rusqlite::Connection;
 
 /// Minimal DTXMania-shaped schema holding only the columns the parser reads.
+/// The defaults describe an ordinary normal-speed drum chart, so a seed only
+/// names the columns its test is about.
+const SCHEMA: &str = "
+    CREATE TABLE Songs (Id INTEGER PRIMARY KEY, Title TEXT, Artist TEXT, Genre TEXT);
+    CREATE TABLE SongCharts (Id INTEGER PRIMARY KEY, SongId INTEGER, DifficultyLevel INTEGER,
+        DifficultyLabel TEXT, DrumLevel INTEGER, DrumLevelDec INTEGER, FileHash TEXT DEFAULT '',
+        FilePath TEXT DEFAULT '', HasDrumChart INTEGER DEFAULT 1, PreviewImage TEXT DEFAULT '');
+    CREATE TABLE SongScores (Id INTEGER PRIMARY KEY, ChartId INTEGER, Instrument INTEGER DEFAULT 0,
+        PlaySpeedPercent INTEGER DEFAULT 100, BestScore INTEGER DEFAULT 0,
+        BestAchievementRate REAL DEFAULT 0, FullCombo INTEGER DEFAULT 0,
+        PlayCount INTEGER DEFAULT 0, ClearCount INTEGER DEFAULT 0, MaxCombo INTEGER DEFAULT 0,
+        BestPerfect INTEGER DEFAULT 0, BestGreat INTEGER DEFAULT 0, BestGood INTEGER DEFAULT 0,
+        BestPoor INTEGER DEFAULT 0, BestMiss INTEGER DEFAULT 0, ProgressBar TEXT DEFAULT '',
+        LastPlayedAt TEXT);
+    CREATE TABLE PerformanceHistory (Id INTEGER PRIMARY KEY, SongScoreId INTEGER,
+        PerformedAt TEXT, HistoryLine TEXT, DisplayOrder INTEGER);";
+
 fn seed_db(path: &std::path::Path) {
     let conn = Connection::open(path).expect("open seed db");
+    conn.execute_batch(SCHEMA).expect("schema");
     conn.execute_batch(
-        "CREATE TABLE Songs (Id INTEGER PRIMARY KEY, Title TEXT, Artist TEXT, Genre TEXT);
-         CREATE TABLE SongCharts (Id INTEGER PRIMARY KEY, SongId INTEGER, DifficultyLevel INTEGER,
-             DifficultyLabel TEXT, DrumLevel INTEGER, DrumLevelDec INTEGER, FileHash TEXT);
-         CREATE TABLE SongScores (Id INTEGER PRIMARY KEY, ChartId INTEGER, Instrument INTEGER,
-             BestScore INTEGER, BestAchievementRate REAL, FullCombo INTEGER, PlayCount INTEGER,
-             ClearCount INTEGER, MaxCombo INTEGER, BestPerfect INTEGER, BestGreat INTEGER,
-             BestGood INTEGER, BestPoor INTEGER, BestMiss INTEGER, LastPlayedAt TEXT);
-         CREATE TABLE PerformanceHistory (Id INTEGER PRIMARY KEY, SongScoreId INTEGER,
-             PerformedAt TEXT, HistoryLine TEXT, DisplayOrder INTEGER);
-
-         INSERT INTO Songs VALUES (1, 'Played Song', 'Artist A', 'Rock');
+        "INSERT INTO Songs VALUES (1, 'Played Song', 'Artist A', 'Rock');
          INSERT INTO Songs VALUES (2, 'Never Played', 'Artist B', 'Pop');
 
          -- Song 1: chart 1 played (with history), chart 2 has a NON-drums score only.
-         INSERT INTO SongCharts VALUES (1, 1, 2, 'BASIC', 55, 0, 'hash-basic');
-         INSERT INTO SongCharts VALUES (2, 1, 5, 'EXTREME', 88, 0, 'hash-extreme');
+         INSERT INTO SongCharts (Id, SongId, DifficultyLevel, DifficultyLabel, DrumLevel, DrumLevelDec, FileHash)
+             VALUES (1, 1, 2, 'BASIC', 55, 0, 'hash-basic');
+         INSERT INTO SongCharts (Id, SongId, DifficultyLevel, DifficultyLabel, DrumLevel, DrumLevelDec, FileHash)
+             VALUES (2, 1, 5, 'EXTREME', 88, 0, 'hash-extreme');
          -- Song 2: chart 3 never played (drums score exists, all zero).
-         INSERT INTO SongCharts VALUES (3, 2, 1, '', 33, 0, 'hash-np');
+         INSERT INTO SongCharts (Id, SongId, DifficultyLevel, DifficultyLabel, DrumLevel, DrumLevelDec, FileHash)
+             VALUES (3, 2, 1, '', 33, 0, 'hash-np');
 
          -- Drums score for chart 1 (played), with deliberately distinct chart
          -- aggregates and best-row judgement facts.
-         INSERT INTO SongScores VALUES (10, 1, 0, 987654, 96.25, 1, 7, 4, 812, 700, 80, 20, 8, 4, '2026-08-14T13:00:00Z');
+         INSERT INTO SongScores (Id, ChartId, Instrument, BestScore, BestAchievementRate, FullCombo, PlayCount,
+             ClearCount, MaxCombo, BestPerfect, BestGreat, BestGood, BestPoor, BestMiss, LastPlayedAt)
+             VALUES (10, 1, 0, 987654, 96.25, 1, 7, 4, 812, 700, 80, 20, 8, 4, '2026-08-14T13:00:00Z');
          -- Guitar score for chart 2 (Instrument=1) -> must be ignored, no drums row.
-         INSERT INTO SongScores VALUES (11, 2, 1, 111, 50.0, 0, 3, 1, 100, 0, 0, 0, 0, 0, '2026-06-01');
+         INSERT INTO SongScores (Id, ChartId, Instrument, BestScore, BestAchievementRate, FullCombo, PlayCount,
+             ClearCount, MaxCombo, BestPerfect, BestGreat, BestGood, BestPoor, BestMiss, LastPlayedAt)
+             VALUES (11, 2, 1, 111, 50.0, 0, 3, 1, 100, 0, 0, 0, 0, 0, '2026-06-01');
          -- Drums score for chart 3 (never played -> PlayCount 0).
-         INSERT INTO SongScores VALUES (12, 3, 0, 0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+         INSERT INTO SongScores (Id, ChartId, Instrument, BestScore, BestAchievementRate, FullCombo, PlayCount,
+             ClearCount, MaxCombo, BestPerfect, BestGreat, BestGood, BestPoor, BestMiss, LastPlayedAt)
+             VALUES (12, 3, 0, 0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
 
          -- Two recent rows for score 10 (one parseable, one garbage), plus a 6th
          -- ignored by the LIMIT 5 is not needed here; order by DisplayOrder.
@@ -407,25 +424,20 @@ fn parse_accepts_dialog_path_matching_canonical_form() {
 /// drums score.
 fn seed_db_with_scoreless_chart(path: &std::path::Path) {
     let conn = Connection::open(path).expect("open seed db");
+    conn.execute_batch(SCHEMA).expect("schema");
     conn.execute_batch(
-        "CREATE TABLE Songs (Id INTEGER PRIMARY KEY, Title TEXT, Artist TEXT, Genre TEXT);
-         CREATE TABLE SongCharts (Id INTEGER PRIMARY KEY, SongId INTEGER, DifficultyLevel INTEGER,
-             DifficultyLabel TEXT, DrumLevel INTEGER, DrumLevelDec INTEGER, FileHash TEXT);
-         CREATE TABLE SongScores (Id INTEGER PRIMARY KEY, ChartId INTEGER, Instrument INTEGER,
-             BestScore INTEGER, BestAchievementRate REAL, FullCombo INTEGER, PlayCount INTEGER,
-             ClearCount INTEGER, MaxCombo INTEGER, BestPerfect INTEGER, BestGreat INTEGER,
-             BestGood INTEGER, BestPoor INTEGER, BestMiss INTEGER, LastPlayedAt TEXT);
-         CREATE TABLE PerformanceHistory (Id INTEGER PRIMARY KEY, SongScoreId INTEGER,
-             PerformedAt TEXT, HistoryLine TEXT, DisplayOrder INTEGER);
-
-         INSERT INTO Songs VALUES (1, 'Mixed Song', 'Artist', 'Rock');
+        "INSERT INTO Songs VALUES (1, 'Mixed Song', 'Artist', 'Rock');
 
          -- Chart 1: has a drums score row (played).
-         INSERT INTO SongCharts VALUES (1, 1, 2, 'BASIC', 55, 0, 'hash-basic');
+         INSERT INTO SongCharts (Id, SongId, DifficultyLevel, DifficultyLabel, DrumLevel, DrumLevelDec, FileHash)
+             VALUES (1, 1, 2, 'BASIC', 55, 0, 'hash-basic');
          -- Chart 2: NO drums score row at all -> must be skipped.
-         INSERT INTO SongCharts VALUES (2, 1, 5, 'EXTREME', 88, 0, 'hash-extreme');
+         INSERT INTO SongCharts (Id, SongId, DifficultyLevel, DifficultyLabel, DrumLevel, DrumLevelDec, FileHash)
+             VALUES (2, 1, 5, 'EXTREME', 88, 0, 'hash-extreme');
 
-         INSERT INTO SongScores VALUES (20, 1, 0, 880000, 88.0, 0, 3, 2, 700, 400, 50, 20, 10, 5, '2026-06-01');",
+         INSERT INTO SongScores (Id, ChartId, Instrument, BestScore, BestAchievementRate, FullCombo, PlayCount,
+             ClearCount, MaxCombo, BestPerfect, BestGreat, BestGood, BestPoor, BestMiss, LastPlayedAt)
+             VALUES (20, 1, 0, 880000, 88.0, 0, 3, 2, 700, 400, 50, 20, 10, 5, '2026-06-01');",
     )
     .expect("seed");
 }
@@ -461,27 +473,24 @@ fn default_dtxmania_db_path_does_not_panic() {
 /// chart.
 fn seed_db_with_two_drums_charts(path: &std::path::Path) {
     let conn = Connection::open(path).expect("open seed db");
+    conn.execute_batch(SCHEMA).expect("schema");
     conn.execute_batch(
-        "CREATE TABLE Songs (Id INTEGER PRIMARY KEY, Title TEXT, Artist TEXT, Genre TEXT);
-         CREATE TABLE SongCharts (Id INTEGER PRIMARY KEY, SongId INTEGER, DifficultyLevel INTEGER,
-             DifficultyLabel TEXT, DrumLevel INTEGER, DrumLevelDec INTEGER, FileHash TEXT);
-         CREATE TABLE SongScores (Id INTEGER PRIMARY KEY, ChartId INTEGER, Instrument INTEGER,
-             BestScore INTEGER, BestAchievementRate REAL, FullCombo INTEGER, PlayCount INTEGER,
-             ClearCount INTEGER, MaxCombo INTEGER, BestPerfect INTEGER, BestGreat INTEGER,
-             BestGood INTEGER, BestPoor INTEGER, BestMiss INTEGER, LastPlayedAt TEXT);
-         CREATE TABLE PerformanceHistory (Id INTEGER PRIMARY KEY, SongScoreId INTEGER,
-             PerformedAt TEXT, HistoryLine TEXT, DisplayOrder INTEGER);
-
-         INSERT INTO Songs VALUES (1, 'Two-Chart Song', 'Artist', 'Rock');
+        "INSERT INTO Songs VALUES (1, 'Two-Chart Song', 'Artist', 'Rock');
 
          -- Chart 1: BASIC, drums score (played).
-         INSERT INTO SongCharts VALUES (1, 1, 2, 'BASIC', 55, 0, 'hash-basic');
+         INSERT INTO SongCharts (Id, SongId, DifficultyLevel, DifficultyLabel, DrumLevel, DrumLevelDec, FileHash)
+             VALUES (1, 1, 2, 'BASIC', 55, 0, 'hash-basic');
          -- Chart 2: EXTREME, drums score (played) — a SECOND drums-scored chart
          -- for the same song, which the other seeds never produce.
-         INSERT INTO SongCharts VALUES (2, 1, 5, 'EXTREME', 88, 0, 'hash-extreme');
+         INSERT INTO SongCharts (Id, SongId, DifficultyLevel, DifficultyLabel, DrumLevel, DrumLevelDec, FileHash)
+             VALUES (2, 1, 5, 'EXTREME', 88, 0, 'hash-extreme');
 
-         INSERT INTO SongScores VALUES (10, 1, 0, 950000, 91.3, 1, 7, 5, 800, 500, 30, 10, 5, 2, '2026-06-02');
-         INSERT INTO SongScores VALUES (11, 2, 0, 880000, 88.0, 0, 3, 2, 700, 400, 50, 20, 10, 5, '2026-06-01');
+         INSERT INTO SongScores (Id, ChartId, Instrument, BestScore, BestAchievementRate, FullCombo, PlayCount,
+             ClearCount, MaxCombo, BestPerfect, BestGreat, BestGood, BestPoor, BestMiss, LastPlayedAt)
+             VALUES (10, 1, 0, 950000, 91.3, 1, 7, 5, 800, 500, 30, 10, 5, 2, '2026-06-02');
+         INSERT INTO SongScores (Id, ChartId, Instrument, BestScore, BestAchievementRate, FullCombo, PlayCount,
+             ClearCount, MaxCombo, BestPerfect, BestGreat, BestGood, BestPoor, BestMiss, LastPlayedAt)
+             VALUES (11, 2, 0, 880000, 88.0, 0, 3, 2, 700, 400, 50, 20, 10, 5, '2026-06-01');
 
          INSERT INTO PerformanceHistory VALUES (100, 10, '2026-06-02T00:00:00', '10.26/6/2 Cleared (S: 91.30)', 1);
          INSERT INTO PerformanceHistory VALUES (101, 11, '2026-06-01T00:00:00', '9.26/5/28 Cleared (A: 88.00)', 1);",
@@ -528,20 +537,14 @@ fn parse_groups_multiple_drums_charts_per_song() {
 /// is never tested with enough rows to actually trigger the cap.
 fn seed_db_with_six_history_rows(path: &std::path::Path) {
     let conn = Connection::open(path).expect("open seed db");
+    conn.execute_batch(SCHEMA).expect("schema");
     conn.execute_batch(
-        "CREATE TABLE Songs (Id INTEGER PRIMARY KEY, Title TEXT, Artist TEXT, Genre TEXT);
-         CREATE TABLE SongCharts (Id INTEGER PRIMARY KEY, SongId INTEGER, DifficultyLevel INTEGER,
-             DifficultyLabel TEXT, DrumLevel INTEGER, DrumLevelDec INTEGER, FileHash TEXT);
-         CREATE TABLE SongScores (Id INTEGER PRIMARY KEY, ChartId INTEGER, Instrument INTEGER,
-             BestScore INTEGER, BestAchievementRate REAL, FullCombo INTEGER, PlayCount INTEGER,
-             ClearCount INTEGER, MaxCombo INTEGER, BestPerfect INTEGER, BestGreat INTEGER,
-             BestGood INTEGER, BestPoor INTEGER, BestMiss INTEGER, LastPlayedAt TEXT);
-         CREATE TABLE PerformanceHistory (Id INTEGER PRIMARY KEY, SongScoreId INTEGER,
-             PerformedAt TEXT, HistoryLine TEXT, DisplayOrder INTEGER);
-
-         INSERT INTO Songs VALUES (1, 'Capped Song', 'Artist', 'Rock');
-         INSERT INTO SongCharts VALUES (1, 1, 2, 'BASIC', 55, 0, 'hash-basic');
-         INSERT INTO SongScores VALUES (10, 1, 0, 950000, 91.3, 1, 7, 5, 800, 500, 30, 10, 5, 2, '2026-06-02');
+        "INSERT INTO Songs VALUES (1, 'Capped Song', 'Artist', 'Rock');
+         INSERT INTO SongCharts (Id, SongId, DifficultyLevel, DifficultyLabel, DrumLevel, DrumLevelDec, FileHash)
+             VALUES (1, 1, 2, 'BASIC', 55, 0, 'hash-basic');
+         INSERT INTO SongScores (Id, ChartId, Instrument, BestScore, BestAchievementRate, FullCombo, PlayCount,
+             ClearCount, MaxCombo, BestPerfect, BestGreat, BestGood, BestPoor, BestMiss, LastPlayedAt)
+             VALUES (10, 1, 0, 950000, 91.3, 1, 7, 5, 800, 500, 30, 10, 5, 2, '2026-06-02');
 
          -- 6 history rows (DisplayOrder 1..6); the cap at recent_count < 5 must
          -- keep only the first 5 and drop the 6th.
@@ -586,20 +589,14 @@ fn parse_caps_recent_scores_at_five() {
 /// the entire chart to be rejected.
 fn seed_db_with_non_contiguous_display_order(path: &std::path::Path) {
     let conn = Connection::open(path).expect("open seed db");
+    conn.execute_batch(SCHEMA).expect("schema");
     conn.execute_batch(
-        "CREATE TABLE Songs (Id INTEGER PRIMARY KEY, Title TEXT, Artist TEXT, Genre TEXT);
-         CREATE TABLE SongCharts (Id INTEGER PRIMARY KEY, SongId INTEGER, DifficultyLevel INTEGER,
-             DifficultyLabel TEXT, DrumLevel INTEGER, DrumLevelDec INTEGER, FileHash TEXT);
-         CREATE TABLE SongScores (Id INTEGER PRIMARY KEY, ChartId INTEGER, Instrument INTEGER,
-             BestScore INTEGER, BestAchievementRate REAL, FullCombo INTEGER, PlayCount INTEGER,
-             ClearCount INTEGER, MaxCombo INTEGER, BestPerfect INTEGER, BestGreat INTEGER,
-             BestGood INTEGER, BestPoor INTEGER, BestMiss INTEGER, LastPlayedAt TEXT);
-         CREATE TABLE PerformanceHistory (Id INTEGER PRIMARY KEY, SongScoreId INTEGER,
-             PerformedAt TEXT, HistoryLine TEXT, DisplayOrder INTEGER);
-
-         INSERT INTO Songs VALUES (1, 'Non-Contiguous Song', 'Artist', 'Rock');
-         INSERT INTO SongCharts VALUES (1, 1, 2, 'BASIC', 55, 0, 'hash-basic');
-         INSERT INTO SongScores VALUES (10, 1, 0, 950000, 91.3, 1, 3, 2, 800, 500, 30, 10, 5, 2, '2026-06-02');
+        "INSERT INTO Songs VALUES (1, 'Non-Contiguous Song', 'Artist', 'Rock');
+         INSERT INTO SongCharts (Id, SongId, DifficultyLevel, DifficultyLabel, DrumLevel, DrumLevelDec, FileHash)
+             VALUES (1, 1, 2, 'BASIC', 55, 0, 'hash-basic');
+         INSERT INTO SongScores (Id, ChartId, Instrument, BestScore, BestAchievementRate, FullCombo, PlayCount,
+             ClearCount, MaxCombo, BestPerfect, BestGreat, BestGood, BestPoor, BestMiss, LastPlayedAt)
+             VALUES (10, 1, 0, 950000, 91.3, 1, 3, 2, 800, 500, 30, 10, 5, 2, '2026-06-02');
 
          -- Non-contiguous DisplayOrder values (10, 20, 30) that would fail
          -- the app validator's 1..5 range check if passed through raw.
@@ -636,20 +633,14 @@ fn parse_renormalizes_display_order_to_contiguous_1_to_n() {
 
 fn seed_db_with_null_integers(path: &std::path::Path) {
     let conn = Connection::open(path).expect("open seed db");
+    conn.execute_batch(SCHEMA).expect("schema");
     conn.execute_batch(
-        "CREATE TABLE Songs (Id INTEGER PRIMARY KEY, Title TEXT, Artist TEXT, Genre TEXT);
-         CREATE TABLE SongCharts (Id INTEGER PRIMARY KEY, SongId INTEGER, DifficultyLevel INTEGER,
-             DifficultyLabel TEXT, DrumLevel INTEGER, DrumLevelDec INTEGER, FileHash TEXT);
-         CREATE TABLE SongScores (Id INTEGER PRIMARY KEY, ChartId INTEGER, Instrument INTEGER,
-             BestScore INTEGER, BestAchievementRate REAL, FullCombo INTEGER, PlayCount INTEGER,
-             ClearCount INTEGER, MaxCombo INTEGER, BestPerfect INTEGER, BestGreat INTEGER,
-             BestGood INTEGER, BestPoor INTEGER, BestMiss INTEGER, LastPlayedAt TEXT);
-         CREATE TABLE PerformanceHistory (Id INTEGER PRIMARY KEY, SongScoreId INTEGER,
-             PerformedAt TEXT, HistoryLine TEXT, DisplayOrder INTEGER);
-
-         INSERT INTO Songs VALUES (1, 'Null Song', 'Artist', 'Rock');
-         INSERT INTO SongCharts VALUES (1, 1, NULL, 'BASIC', NULL, NULL, 'hash');
-         INSERT INTO SongScores VALUES (10, 1, 0, NULL, NULL, NULL, 5, 2, NULL, NULL, NULL, NULL, NULL, NULL, NULL);",
+        "INSERT INTO Songs VALUES (1, 'Null Song', 'Artist', 'Rock');
+         INSERT INTO SongCharts (Id, SongId, DifficultyLevel, DifficultyLabel, DrumLevel, DrumLevelDec, FileHash)
+             VALUES (1, 1, NULL, 'BASIC', NULL, NULL, 'hash');
+         INSERT INTO SongScores (Id, ChartId, Instrument, BestScore, BestAchievementRate, FullCombo, PlayCount,
+             ClearCount, MaxCombo, BestPerfect, BestGreat, BestGood, BestPoor, BestMiss, LastPlayedAt)
+             VALUES (10, 1, 0, NULL, NULL, NULL, 5, 2, NULL, NULL, NULL, NULL, NULL, NULL, NULL);",
     )
     .expect("seed");
 }
@@ -683,124 +674,153 @@ fn parse_tolerates_null_integer_columns() {
     assert_eq!(best.performed_at, None);
 }
 
-/// Seed a DTXMania-shaped DB WITHOUT the `PerformanceHistory` table, simulating
-/// an older/other DTXManiaCX build whose schema lacks the per-play history
-/// table. The best-only fallback must still load songs + best scores (with
-/// empty `recent`), rather than aborting the whole parse with a generic SQLite
-/// "no such table" error.
-fn seed_db_without_performance_history(path: &std::path::Path) {
-    let conn = Connection::open(path).expect("open seed db");
-    conn.execute_batch(
-        "CREATE TABLE Songs (Id INTEGER PRIMARY KEY, Title TEXT, Artist TEXT, Genre TEXT);
-         CREATE TABLE SongCharts (Id INTEGER PRIMARY KEY, SongId INTEGER, DifficultyLevel INTEGER,
-             DifficultyLabel TEXT, DrumLevel INTEGER, DrumLevelDec INTEGER, FileHash TEXT);
-         CREATE TABLE SongScores (Id INTEGER PRIMARY KEY, ChartId INTEGER, Instrument INTEGER,
-             BestScore INTEGER, BestAchievementRate REAL, FullCombo INTEGER, PlayCount INTEGER,
-             ClearCount INTEGER, MaxCombo INTEGER, BestPerfect INTEGER, BestGreat INTEGER,
-             BestGood INTEGER, BestPoor INTEGER, BestMiss INTEGER, LastPlayedAt TEXT);
-         -- No PerformanceHistory table: simulates a schema-drift build.
+/// Runs `rows` against an empty DTXMania schema and parses the result.
+fn parse_rows(rows: &str) -> Vec<DtxmaniaSong> {
+    let dir = tempdir().expect("tempdir");
+    let db = dir.path().join("songs.db");
+    let conn = Connection::open(&db).expect("open seed db");
+    conn.execute_batch(SCHEMA).expect("schema");
+    conn.execute_batch(rows).expect("seed");
+    parse_dtxmania_scores_impl(db.to_str().unwrap()).expect("parse")
+}
 
-         INSERT INTO Songs VALUES (1, 'Drift Song', 'Artist', 'Rock');
-         INSERT INTO SongCharts VALUES (1, 1, 2, 'BASIC', 55, 0, 'hash-basic');
-         INSERT INTO SongScores VALUES (10, 1, 0, 950000, 91.3, 1, 7, 5, 800, 500, 30, 10, 5, 2, '2026-06-02');",
-    )
-    .expect("seed");
+/// One played BASIC chart with the given rate and clear meter.
+fn parse_played_chart(rate: f64, progress_bar: &str) -> DtxmaniaChart {
+    let mut songs = parse_rows(&format!(
+        "INSERT INTO Songs VALUES (1, 'Song', 'Artist', '');
+         INSERT INTO SongCharts (Id, SongId, DifficultyLabel, DrumLevel) VALUES (7, 1, 'BASIC', 55);
+         INSERT INTO SongScores (Id, ChartId, BestAchievementRate, PlayCount, ProgressBar)
+             VALUES (1, 7, {rate}, 1, '{progress_bar}');"
+    ));
+    songs.remove(0).charts.remove(0)
 }
 
 #[test]
-fn parse_degrades_to_best_only_when_performance_history_missing() {
-    let dir = tempdir().expect("tempdir");
-    let db = dir.path().join("songs.db");
-    seed_db_without_performance_history(&db);
-
-    // Without the schema-drift pre-check, JOINED_QUERY would fail with
-    // "no such table: PerformanceHistory" and return no songs at all. With the
-    // pre-check, the best-only fallback runs and the song loads with its best
-    // score intact and an empty recent list.
-    let songs = parse_dtxmania_scores_impl(db.to_str().unwrap()).expect("parse");
-    assert_eq!(songs.len(), 1);
-    let chart = &songs[0].charts[0];
-    assert_eq!(chart.aggregate.play_count, 7);
-    assert_eq!(chart.aggregate.clear_count, 5);
-    assert!(chart.aggregate.full_combo);
-    assert_eq!(chart.aggregate.max_combo, 800);
-    assert_eq!(chart.aggregate.best_achievement_rate, Some(91.3));
-    assert_eq!(chart.aggregate.best_rank_label.as_deref(), Some("S"));
-    assert_eq!(
-        chart.aggregate.last_played_at.as_deref(),
-        Some("2026-06-02")
+fn parse_ignores_scores_played_at_another_speed() {
+    let songs = parse_rows(
+        "INSERT INTO Songs VALUES (1, 'Song', 'Artist', '');
+         INSERT INTO SongCharts (Id, SongId, DifficultyLabel, DrumLevel) VALUES (1, 1, 'BASIC', 55);
+         INSERT INTO SongCharts (Id, SongId, DifficultyLabel, DrumLevel) VALUES (2, 1, 'EXTREME', 80);
+         INSERT INTO SongScores (Id, ChartId, PlaySpeedPercent, BestScore, BestAchievementRate, PlayCount, ClearCount)
+             VALUES (2, 1, 100, 800000, 82.0, 4, 3);
+         INSERT INTO SongScores (Id, ChartId, PlaySpeedPercent, BestScore, BestAchievementRate, PlayCount, ClearCount)
+             VALUES (1, 1, 75, 990000, 99.0, 9, 9);
+         -- Played only at 0.75x: the game still keeps an empty 1.00x row.
+         INSERT INTO SongScores (Id, ChartId, PlaySpeedPercent) VALUES (4, 2, 100);
+         INSERT INTO SongScores (Id, ChartId, PlaySpeedPercent, BestScore, BestAchievementRate, PlayCount, ClearCount)
+             VALUES (3, 2, 75, 950000, 95.0, 2, 2);",
     );
-    let best = chart.best.as_ref().expect("best present");
-    assert_eq!(best.score, Some(950000));
-    assert_eq!(best.achievement_rate, None);
-    assert_eq!(best.rank_label, None);
-    assert_eq!(best.cleared, None);
-    assert_eq!(best.performed_at, None);
-    // No PerformanceHistory rows -> recent is empty, but the chart still loads.
-    assert!(chart.recent.is_empty());
-}
 
-/// Seed a DTXMania-shaped DB whose `PerformanceHistory` table predates the
-/// `SongScoreId` column (legacy schema). JOINED_QUERY joins on `ph.SongScoreId`,
-/// so without the column-scope pre-check the parse would abort with
-/// `no such column: ph.SongScoreId`. The best-only fallback must keep the
-/// song + best score importable.
-fn seed_db_with_legacy_performance_history(path: &std::path::Path) {
-    let conn = Connection::open(path).expect("open seed db");
-    conn.execute_batch(
-        "CREATE TABLE Songs (Id INTEGER PRIMARY KEY, Title TEXT, Artist TEXT, Genre TEXT);
-         CREATE TABLE SongCharts (Id INTEGER PRIMARY KEY, SongId INTEGER, DifficultyLevel INTEGER,
-             DifficultyLabel TEXT, DrumLevel INTEGER, DrumLevelDec INTEGER, FileHash TEXT);
-         CREATE TABLE SongScores (Id INTEGER PRIMARY KEY, ChartId INTEGER, Instrument INTEGER,
-             BestScore INTEGER, BestAchievementRate REAL, FullCombo INTEGER, PlayCount INTEGER,
-             ClearCount INTEGER, MaxCombo INTEGER, BestPerfect INTEGER, BestGreat INTEGER,
-             BestGood INTEGER, BestPoor INTEGER, BestMiss INTEGER, LastPlayedAt TEXT);
-         -- Legacy PerformanceHistory schema: no SongScoreId column. Older builds
-         -- keyed history by chart id directly; JOINED_QUERY cannot join on this.
-         CREATE TABLE PerformanceHistory (Id INTEGER PRIMARY KEY, ChartId INTEGER,
-             PerformedAt TEXT, HistoryLine TEXT, DisplayOrder INTEGER);
-
-         INSERT INTO Songs VALUES (1, 'Legacy Song', 'Artist', 'Rock');
-         INSERT INTO SongCharts VALUES (1, 1, 2, 'BASIC', 55, 0, 'hash-basic');
-         INSERT INTO SongScores VALUES (10, 1, 0, 950000, 91.3, 1, 7, 5, 800, 500, 30, 10, 5, 2, '2026-06-02');
-         INSERT INTO PerformanceHistory VALUES (100, 1, '2026-06-02T00:00:00', '10.26/6/2 Cleared (S: 91.30)', 1);",
-    )
-    .expect("seed");
+    let charts = &songs[0].charts;
+    assert_eq!(charts.len(), 2);
+    assert_eq!(charts[0].aggregate.play_count, 4);
+    assert_eq!(charts[0].best.as_ref().unwrap().score, Some(800000));
+    assert_eq!(charts[1].aggregate.play_count, 0);
+    assert_eq!(charts[1].best, None);
 }
 
 #[test]
-fn parse_degrades_to_best_only_when_performance_history_lacks_song_score_id() {
-    let dir = tempdir().expect("tempdir");
-    let db = dir.path().join("songs.db");
-    seed_db_with_legacy_performance_history(&db);
-
-    // Without the column-scope pre-check, JOINED_QUERY would fail with
-    // "no such column: ph.SongScoreId" and abort the whole parse. With the
-    // pre-check, the best-only fallback runs and the song loads with its best
-    // score intact and an empty recent list (the legacy history rows are
-    // unreachable via BEST_ONLY_QUERY, which is the intended trade-off).
-    let songs = parse_dtxmania_scores_impl(db.to_str().unwrap()).expect("parse");
-    assert_eq!(songs.len(), 1);
-    let chart = &songs[0].charts[0];
-    assert_eq!(chart.aggregate.play_count, 7);
-    assert_eq!(chart.aggregate.clear_count, 5);
-    assert!(chart.aggregate.full_combo);
-    assert_eq!(chart.aggregate.max_combo, 800);
-    assert_eq!(chart.aggregate.best_achievement_rate, Some(91.3));
-    assert_eq!(chart.aggregate.best_rank_label.as_deref(), Some("S"));
-    assert_eq!(
-        chart.aggregate.last_played_at.as_deref(),
-        Some("2026-06-02")
+fn parse_leaves_out_charts_without_drums() {
+    let songs = parse_rows(
+        "INSERT INTO Songs VALUES (1, 'Song', 'Artist', '');
+         INSERT INTO SongCharts (Id, SongId, DifficultyLabel, HasDrumChart) VALUES (1, 1, 'BASIC', 1);
+         INSERT INTO SongScores (Id, ChartId, Instrument) VALUES (1, 1, 0);
+         INSERT INTO SongCharts (Id, SongId, DifficultyLabel, HasDrumChart) VALUES (2, 1, 'ADVANCED', 0);
+         INSERT INTO SongScores (Id, ChartId, Instrument) VALUES (2, 2, 1);
+         -- The drums were removed from this chart, but its old drum score is still there.
+         INSERT INTO SongCharts (Id, SongId, DifficultyLabel, HasDrumChart) VALUES (3, 1, 'EXTREME', 0);
+         INSERT INTO SongScores (Id, ChartId, Instrument, BestAchievementRate, PlayCount)
+             VALUES (3, 3, 0, 90.0, 5);",
     );
-    let best = chart.best.as_ref().expect("best present");
-    assert_eq!(best.score, Some(950000));
-    assert_eq!(best.achievement_rate, None);
-    assert_eq!(best.rank_label, None);
-    assert_eq!(best.cleared, None);
-    assert_eq!(best.performed_at, None);
-    // Legacy history rows are not joined -> recent is empty, but the chart
-    // still loads with its best score.
-    assert!(chart.recent.is_empty());
+
+    let labels: Vec<_> = songs[0]
+        .charts
+        .iter()
+        .map(|chart| chart.difficulty_label.as_str())
+        .collect();
+    assert_eq!(labels, ["BASIC"]);
+}
+
+#[test]
+fn parse_reads_chart_id_and_clear_meter() {
+    let meter = "0123".repeat(16);
+    let chart = parse_played_chart(80.0, &meter);
+    assert_eq!(chart.chart_id, 7);
+    assert_eq!(chart.clear_meter, Some(meter));
+}
+
+#[test]
+fn parse_treats_a_malformed_clear_meter_as_missing() {
+    for bad in ["", "222", &"4".repeat(64), &"2".repeat(65)] {
+        assert_eq!(parse_played_chart(80.0, bad).clear_meter, None, "{bad:?}");
+    }
+}
+
+#[test]
+fn parse_grades_the_rate_as_shown_and_keeps_the_raw_rate() {
+    // DTXManiaCX grades the two decimals it shows, so 94.996% shows 95.00% and is SS.
+    let chart = parse_played_chart(94.996, "");
+    assert_eq!(chart.aggregate.best_rank_label.as_deref(), Some("SS"));
+    assert_eq!(chart.aggregate.best_achievement_rate, Some(94.996));
+
+    let chart = parse_played_chart(94.994, "");
+    assert_eq!(chart.aggregate.best_rank_label.as_deref(), Some("S"));
+
+    // 100% is what makes an excellent, so 99.996% must not be rounded up.
+    let chart = parse_played_chart(99.996, "");
+    assert_eq!(chart.aggregate.best_achievement_rate, Some(99.996));
+}
+
+#[test]
+fn parse_resolves_the_first_cover_that_exists() {
+    let dir = tempdir().expect("tempdir");
+    let song_dir = dir.path().join("song");
+    std::fs::create_dir_all(song_dir.join("img")).expect("mkdir");
+    let relative = song_dir.join("img").join("cover.png");
+    let absolute = dir.path().join("absolute.png");
+    std::fs::write(&relative, b"png").expect("write cover");
+    std::fs::write(&absolute, b"png").expect("write cover");
+    let chart_path = song_dir.join("bas.dtx");
+
+    let cover_of = |images: [&str; 2]| {
+        let mut rows = "INSERT INTO Songs VALUES (1, 'Song', 'Artist', '');".to_string();
+        for (index, image) in images.iter().enumerate() {
+            rows += &format!(
+                "INSERT INTO SongCharts (Id, SongId, FilePath, PreviewImage)
+                     VALUES ({index}, 1, '{}', '{image}');
+                 INSERT INTO SongScores (Id, ChartId) VALUES ({index}, {index});",
+                chart_path.display()
+            );
+        }
+        parse_rows(&rows).remove(0).cover_path
+    };
+    let text = |path: &std::path::Path| Some(path.to_string_lossy().into_owned());
+
+    assert_eq!(cover_of(["img/cover.png", ""]), text(&relative));
+    assert_eq!(cover_of([absolute.to_str().unwrap(), ""]), text(&absolute));
+    assert_eq!(cover_of(["gone.png", "img/cover.png"]), text(&relative));
+    assert_eq!(cover_of(["gone.png", ""]), None);
+    assert_eq!(cover_of(["", ""]), None);
+    // A folder is not a picture.
+    assert_eq!(cover_of(["img", ""]), None);
+}
+
+#[cfg(feature = "e2e")]
+#[test]
+fn default_path_uses_the_e2e_data_dir() {
+    let dir = tempdir().expect("tempdir");
+    let dtx_dir = dir.path().join("DTXManiaCX");
+    std::fs::create_dir_all(&dtx_dir).expect("mkdir");
+    std::fs::write(dtx_dir.join("songs.db"), b"x").expect("write db");
+
+    let _lock = crate::native_persistence::native_persistence_env_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _env = crate::native_persistence::NativePersistenceEnvGuard::replace(dir.path());
+    assert_eq!(
+        default_dtxmania_db_path(),
+        Some(dtx_dir.join("songs.db").to_string_lossy().into_owned())
+    );
 }
 
 // ---------------------------------------------------------------------------

@@ -12,6 +12,9 @@ export type ScoreUploadChart = ChartAggregate & { chartId: string; scores: Score
 /** A chart that isn't sent because another chart already uses its cloud chart. */
 export type DuplicateChart = { chartId: string; title: string; label: string };
 
+/** A chart with scores that isn't sent because it has no cloud chart. */
+export type UnmatchedChart = { title: string; label: string };
+
 export type ScoreUploadResult = {
 	updated: number;
 	inserted: number;
@@ -26,17 +29,24 @@ export type ScoreUploadResult = {
  */
 const INITIAL_BATCH_SIZE = 100;
 
-/** Collects the charts that have scores and a cloud chart. `matches` holds the cloud chart ids. */
+/** Collects the charts that have scores and a cloud chart. `matches` comes from `matchSongCharts`. */
 export const buildScoreUpload = (
 	songs: { title: string; charts: DtxmaniaChart[]; matches: (string | null)[] }[]
-): { charts: ScoreUploadChart[]; duplicates: DuplicateChart[] } => {
+): {
+	charts: ScoreUploadChart[];
+	duplicates: DuplicateChart[];
+	unmatched: UnmatchedChart[];
+} => {
 	const charts = new Map<string, ScoreUploadChart>();
 	const duplicates: DuplicateChart[] = [];
+	const unmatched: UnmatchedChart[] = [];
 	for (const { title, charts: localCharts, matches } of songs) {
 		localCharts.forEach(({ aggregate, best, recent, difficultyLabel }, index) => {
 			const chartId = matches[index];
 			const scores = [...(best ? [best] : []), ...recent];
-			if (!chartId || scores.length === 0) return;
+			if (scores.length === 0) return;
+			if (chartId === null) unmatched.push({ title, label: difficultyLabel });
+			if (!chartId) return;
 			if (charts.has(chartId)) {
 				duplicates.push({ chartId, title, label: difficultyLabel });
 			} else {
@@ -44,7 +54,7 @@ export const buildScoreUpload = (
 			}
 		});
 	}
-	return { charts: [...charts.values()], duplicates };
+	return { charts: [...charts.values()], duplicates, unmatched };
 };
 
 /** Sends the charts in batches. Batches sent before a failure stay counted. */

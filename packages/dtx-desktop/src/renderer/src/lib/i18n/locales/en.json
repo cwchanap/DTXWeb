@@ -18,6 +18,7 @@
 		"read_failed": "Failed to read songs.db",
 		"save_links_failed": "Could not save song links",
 		"duplicate_match": "duplicate match — “{title}” {label} already linked from another song",
+		"unmatched_chart": "“{title}” {label} was not uploaded: no matching cloud chart",
 		"none": "— none —",
 		"drums_fallback": "DRUMS",
 		"link": {

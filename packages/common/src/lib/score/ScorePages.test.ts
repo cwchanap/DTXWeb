@@ -237,6 +237,12 @@ describe('Skill 50', () => {
 		expect(onNavigate).toHaveBeenLastCalledWith({ page: 'song', songId: 'aurora' });
 	});
 
+	it('says that no song qualifies when nothing was cleared', () => {
+		const failed = song({ charts: [chart({ plays: 1, bestRate: 40 })] });
+		open({ page: 'skill' }, { songs: [failed] });
+		expect(screen.getByText('No songs qualify for Skill 50 yet')).toBeInTheDocument();
+	});
+
 	it('numbers the songs after the top three from 4', async () => {
 		const played = [9, 8, 7, 6, 5].map((level) =>
 			song({

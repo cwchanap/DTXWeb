@@ -18,6 +18,7 @@
 		"read_failed": "songs.db の読み込みに失敗しました",
 		"save_links_failed": "楽曲リンクを保存できませんでした",
 		"duplicate_match": "重複マッチ — “{title}” {label} は別の楽曲から既にリンク済みです",
+		"unmatched_chart": "“{title}” {label} は未アップロード: 一致するクラウドのチャートがありません",
 		"none": "— なし —",
 		"drums_fallback": "DRUMS",
 		"link": {

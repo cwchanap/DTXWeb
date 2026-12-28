@@ -38,36 +38,45 @@ const recordOf = ({ aggregate }: DtxmaniaChart) => ({
 	bestRate: aggregate.bestAchievementRate
 });
 
-const isSameDifficulty = (a: DtxmaniaChart, b: DtxmaniaChart): boolean => {
-	const [labelA, labelB] = [a, b].map((chart) => normalizeText(chart.difficultyLabel));
-	return labelA && labelB ? labelA === labelB : levelOf(a) === levelOf(b);
-};
+type ChartTest = (a: DtxmaniaChart, b: DtxmaniaChart) => boolean;
+
+const isSameLevel: ChartTest = (a, b) => levelOf(a) === levelOf(b);
+const isSameLabel: ChartTest = (a, b) =>
+	normalizeText(a.difficultyLabel) === normalizeText(b.difficultyLabel);
+const isLabelMissing: ChartTest = (a, b) =>
+	!normalizeText(a.difficultyLabel) || !normalizeText(b.difficultyLabel);
+
+/** What makes two charts the same difficulty, from the surest to the weakest sign. */
+const PAIRINGS: ChartTest[] = [
+	(a, b) => isSameLevel(a, b) && isSameLabel(a, b),
+	(a, b) => isSameLevel(a, b) && isLabelMissing(a, b),
+	(a, b) => isSameLabel(a, b) && !isLabelMissing(a, b)
+];
 
 /** Pairs the charts of another copy with `charts` and keeps the better record of each pair. */
 const mergeCharts = (charts: DtxmaniaChart[], copy: DtxmaniaChart[]): DtxmaniaChart[] => {
 	const merged = [...charts];
-	// Charts of one copy are never joined, so each place is used once.
-	const free = new Set(charts.keys());
-	for (const chart of copy) {
-		const places = [...free].filter((place) => isSameDifficulty(charts[place], chart));
-		const place =
-			places.find((candidate) => levelOf(charts[candidate]) === levelOf(chart)) ?? places[0];
-		if (place === undefined) {
-			merged.push(chart);
-			continue;
+	// Charts of one copy are never joined, so each chart is paired once.
+	const freePlaces = new Set(charts.keys());
+	const unpaired = new Set(copy);
+	for (const isPair of PAIRINGS) {
+		for (const chart of unpaired) {
+			const place = [...freePlaces].find((candidate) => isPair(charts[candidate], chart));
+			if (place === undefined) continue;
+			freePlaces.delete(place);
+			unpaired.delete(chart);
+			const current = charts[place];
+			const [kept, other] =
+				compareRecords(recordOf(chart), recordOf(current)) < 0
+					? [chart, current]
+					: [current, chart];
+			merged[place] = {
+				...kept,
+				difficultyLabel: kept.difficultyLabel || other.difficultyLabel
+			};
 		}
-		free.delete(place);
-		const current = charts[place];
-		const [kept, other] =
-			compareRecords(recordOf(chart), recordOf(current)) < 0
-				? [chart, current]
-				: [current, chart];
-		merged[place] = {
-			...kept,
-			difficultyLabel: kept.difficultyLabel || other.difficultyLabel
-		};
 	}
-	return merged;
+	return [...merged, ...unpaired];
 };
 
 /** Joins the songs that are in the library more than once. */
@@ -187,7 +196,10 @@ export const setPick = (
 export const cloudChartsOf = ({ dtxFiles }: SimfileModel) =>
 	dtxFiles.map(({ id, label, level }) => ({ id: String(id), label, level }));
 
-/** The cloud chart id of each chart of a song, or null. Each cloud chart is used once. */
+/**
+ * The cloud chart id of each chart of a song. It is null when no cloud chart was
+ * found, and '' when the player picked none. Each cloud chart is used once.
+ */
 export const matchSongCharts = (
 	song: LibrarySong,
 	cloud: SimfileModel,
@@ -202,7 +214,7 @@ export const matchSongCharts = (
 		matches.forEach((match, other) => {
 			if (match === pick) matches[other] = null;
 		});
-		matches[index] = pick || null;
+		matches[index] = pick;
 	});
 	return matches;
 };

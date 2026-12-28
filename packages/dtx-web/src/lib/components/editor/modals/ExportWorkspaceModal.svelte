@@ -53,7 +53,7 @@
 			const seenDirs = new Map<string, string>();
 			const missingAudio: string[] = [];
 			const duplicates: string[] = [];
-			const pendingDtx: { name: string; content: string }[] = [];
+			const pendingDtx: { name: string; content: string; hasDamagedBytes?: boolean }[] = [];
 			const pendingAudio: { name: string; file: File }[] = [];
 
 			const claimName = (path: string): boolean => {
@@ -82,7 +82,11 @@
 			// Collect DTX files (from stored content)
 			for (const dtxFile of workspace.dtxFiles) {
 				if (!claimName(dtxFile.path)) continue;
-				pendingDtx.push({ name: dtxFile.path, content: dtxFile.content });
+				pendingDtx.push({
+					name: dtxFile.path,
+					content: dtxFile.content,
+					hasDamagedBytes: dtxFile.hasDamagedBytes
+				});
 			}
 
 			// Collect audio files (from sound library and session storage) if enabled
@@ -186,6 +190,9 @@
 			for (const { name, data } of audioData) zip.file(name, data);
 			const addedDtxCount = pendingDtx.length;
 			const addedAudioCount = pendingAudio.length;
+			const damagedDtx = pendingDtx
+				.filter((entry) => entry.hasDamagedBytes)
+				.map((entry) => entry.name);
 
 			// Generate and download zip
 			const zipBlob = await zip.generateAsync({ type: 'blob' });
@@ -213,6 +220,12 @@
 			toastStore.success({
 				title: message
 			});
+			if (damagedDtx.length > 0) {
+				toastStore.warning({
+					title: 'Exported charts contain unreadable bytes',
+					description: `The original bytes of ${damagedDtx.join(', ')} could not be read and were not preserved in the export.`
+				});
+			}
 		} catch (error) {
 			console.error('Error exporting workspace:', error);
 			exportWorkspaceError =

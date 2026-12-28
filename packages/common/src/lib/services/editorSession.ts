@@ -167,7 +167,10 @@ let saveQueued: {
 	request: SaveRequest;
 	promise: Promise<void>;
 	handoff: (attempt: Promise<void>) => void;
+	reject: (reason?: unknown) => void;
 } | null = null;
+const sameSaveKey = (a: SaveRequest, b: SaveRequest): boolean =>
+	a.levelId === b.levelId && a.levels === b.levels && a.dtx === b.dtx;
 // The running attempt's request: a remount re-apply defers only for a
 // save bound to its own chart — the level id and level list it captured —
 // and waits on that request's settled promise, then on any same-chart
@@ -245,16 +248,25 @@ const rollbackCanceledImport = (imp: PendingImport | null) => {
 	}
 };
 
+// Saved revision per working chart instance: a save that finishes after a
+// switch still records what it saved on the object it snapshotted, so a
+// rollback that restores that object keeps the right saved count.
+const savedRevisionByDtx = new WeakMap<DTXFile, number>();
+
+// Whether the editor scene currently holds THIS chart: the loaded handshake
+// exists and no import is queued, reserved or still awaiting acknowledgement.
+// Until that, store.editorNotes still holds whatever was open before (often
+// nothing) — a save would write it over the file and erase the chart's notes
+// on disk.
+const isChartReady = (): boolean =>
+	editorLoaded && pendingImport === null && reservedImport === null && inFlightImport === null;
+
 const publish = () => {
 	state.set({
 		levels,
 		current,
 		loading,
-		ready:
-			editorLoaded &&
-			pendingImport === null &&
-			reservedImport === null &&
-			inFlightImport === null,
+		ready: isChartReady(),
 		hasUnsavedChanges: editCount !== savedEditCount
 	});
 };
@@ -288,7 +300,11 @@ const restoreChartSnapshot = (snapshot: ChartSnapshot) => {
 	store.editorNotes.set(snapshot.editorNotes);
 	store.measureCount.set(snapshot.measureCount);
 	editCount = snapshot.editCount;
-	savedEditCount = snapshot.savedEditCount;
+	const savedRevision = snapshot.dtxFile ? savedRevisionByDtx.get(snapshot.dtxFile) : undefined;
+	savedEditCount =
+		savedRevision !== undefined && savedRevision <= snapshot.editCount
+			? Math.max(snapshot.savedEditCount, savedRevision)
+			: snapshot.savedEditCount;
 };
 
 const stopPreview = () => {
@@ -375,6 +391,24 @@ const queueImport = (imp: PendingImport) => {
 	cancelImport(pendingImport);
 	pendingImport = imp;
 	dispatch();
+};
+
+/** Waits for the running save chain of this chart/level, if any; a foreign
+ * chart's save is never awaited. */
+const waitForSameChartSave = async (
+	levelId: string | null,
+	chartLevels: ChartLevel[]
+): Promise<void> => {
+	let pending = saveRunning ? saveRequest : null;
+	while (pending && pending.levelId === levelId && pending.levels === chartLevels) {
+		try {
+			await pending.settled;
+		} catch {
+			// A failed save still leaves the stored copy to re-apply.
+		}
+		const next = saveRunning ? saveRequest : null;
+		pending = next && next.levelId === levelId && next.levels === chartLevels ? next : null;
+	}
 };
 
 // Re-applies the committed chart to a fresh Editor instance. Level charts go
@@ -620,10 +654,18 @@ const applyLoaded = async (
 		if (seq !== loadSeq) {
 			stale = true;
 		} else {
-			loading = false;
-			outcome = applyLevel(level, dtx, chart, waitForImport);
-			level.dtx = dtx;
-			publish();
+			await waitForSameChartSave(level.id, chart.levels);
+			if (seq !== loadSeq) {
+				stale = true;
+			} else {
+				loading = false;
+				// Read now: a same-chart save that settled during the wait
+				// contributed its written copy to level.dtx.
+				const appliedDtx = level.dtx ?? dtx;
+				outcome = applyLevel(level, appliedDtx, chart, waitForImport);
+				level.dtx = appliedDtx;
+				publish();
+			}
 		}
 	} catch (error) {
 		if (seq !== loadSeq) {
@@ -829,6 +871,15 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 	if (!liveDtx || !level) {
 		throw new Error('No chart is open');
 	}
+	// The refusal must precede every target call: before the import lands the
+	// store's notes are not this chart's, and writing them would erase the
+	// notes on disk. Every attempt — first or queued follow-up — goes through
+	// here, so every caller is covered.
+	if (!isChartReady()) {
+		throw new Error(
+			'The chart is still loading; nothing was written. Try again once it has finished opening.'
+		);
+	}
 	// Writing back would destroy the bytes the reader could not decode, and
 	// the refusal must leave the song folder untouched.
 	if (liveDtx.hasDamagedBytes) {
@@ -842,6 +893,10 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 	const snapshot = liveDtx.clone();
 	const notes = copyNotes(get(store.editorNotes));
 	const sounds = get(store.currentSoundChip).map(copyChip);
+	// Preflight the serialization BEFORE any target call: an unrepresentable
+	// value or a note position that fits no pattern refuses the save without
+	// copying sounds; the same text is reused unless a rename changed a name.
+	const preflightText = snapshot.toDtxText(notes, { sounds });
 	const renames: { savedChip: SoundChip; fileName: string }[] = [];
 	for (const [id, fileName] of await target.copyAddedSounds(sounds.filter((chip) => chip.file))) {
 		const chip = sounds.find((candidate) => candidate.id === id);
@@ -851,7 +906,7 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 		rebaseChipPath(chip, oldName);
 		renames.push({ savedChip: chip, fileName });
 	}
-	const text = snapshot.toDtxText(notes, { sounds });
+	const text = renames.length > 0 ? snapshot.toDtxText(notes, { sounds }) : preflightText;
 	await target.writeChart(level.fileName, text);
 	// Step 3 uses exactly the text that was written: the stored copy of the
 	// chart that was saved is now exactly that text — whether or not the
@@ -860,6 +915,7 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 	const saved = new DTXFile(undefined, level.label);
 	await saved.parseFromText(text);
 	level.dtx = saved;
+	savedRevisionByDtx.set(liveDtx, editCountAtStart);
 	// The live refresh and the saved mark belong to the working instance
 	// the save started from: identity, not the load sequence, decides. A
 	// disconnect or a failed open moves the load sequence without replacing
@@ -944,18 +1000,28 @@ const save = (target: ChartSaveTarget): Promise<void> => {
 		levels
 	};
 	if (saveRunning) {
-		// Only one follow-up is ever queued: later presses while one waits
-		// share it, and it snapshots at its own start, so it still writes the
-		// newest edits.
-		if (!saveQueued) {
-			let handoff!: (attempt: Promise<void>) => void;
-			const gate = new Promise<Promise<void>>((resolveGate) => (handoff = resolveGate));
-			// Promise flattening settles this with the queued attempt's own
-			// outcome, not the outcome of the attempt now running.
-			const promise = gate.then((attempt) => attempt);
-			saveQueued = { request, promise, handoff };
+		// Only one follow-up is ever queued: later presses for the same working
+		// chart share it, and it snapshots at its own start, so it still writes
+		// the newest edits. A different chart's request replaces the queued
+		// one — the stale follow-up settles with its own rejection instead of
+		// handing that outcome to the new chart's caller.
+		if (saveQueued) {
+			if (sameSaveKey(saveQueued.request, request)) return saveQueued.promise;
+			saveQueued.reject(new Error('Superseded by a newer save'));
 		}
-		return saveQueued.promise;
+		let handoff!: (attempt: Promise<void>) => void;
+		let resolveQueued!: () => void;
+		let rejectQueued!: (reason?: unknown) => void;
+		const gate = new Promise<Promise<void>>((resolveGate) => (handoff = resolveGate));
+		const promise = new Promise<void>((resolve, reject) => {
+			resolveQueued = resolve;
+			rejectQueued = reject;
+		});
+		// The gate adopts the handed-off attempt promise, so settling the gate
+		// settles this promise with the queued attempt's own outcome.
+		gate.then(resolveQueued, rejectQueued);
+		saveQueued = { request, promise, handoff, reject: rejectQueued };
+		return promise;
 	}
 	saveRunning = true;
 	return runAttempt(request);

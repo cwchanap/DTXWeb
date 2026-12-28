@@ -105,6 +105,13 @@
 		// The store's chips are authoritative: sounds added in the Sound tab
 		// exist only here, never on the parsed file.
 		const sounds = get(store.currentSoundChip);
+		if (dtxFile?.hasDamagedBytes) {
+			toastStore.warning({
+				title: 'Export warning',
+				description:
+					'This chart contains unreadable bytes; the exported file cannot preserve them.'
+			});
+		}
 		dtxFile
 			?.export(notes, {
 				sounds,

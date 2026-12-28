@@ -15,6 +15,9 @@ export interface WorkspaceDTX {
 	name: string;
 	content: string;
 	path: string;
+	/** The chart reader could only decode this file's bytes tolerantly; the
+	 * original bytes cannot be recovered from the stored text. */
+	hasDamagedBytes?: boolean;
 	parsed?: DTXFile;
 	simFile?: SimFile;
 }
@@ -61,12 +64,13 @@ export class WorkspaceService {
 			if (fileName.endsWith('.dtx')) {
 				// Decode through the shared chart reader (BOM, strict UTF-8,
 				// Shift-JIS, tolerant on damaged bytes).
-				const { text } = readChartText(await file.arrayBuffer());
+				const { text, damaged } = readChartText(await file.arrayBuffer());
 
 				dtxFiles.push({
 					name: file.name,
 					content: text,
-					path: relativePath
+					path: relativePath,
+					hasDamagedBytes: damaged
 				});
 			} else if (this.isAudioFile(file)) {
 				// Handle audio files - check if large before storing
@@ -183,6 +187,7 @@ export class WorkspaceService {
 
 			// Parse DTX content (encoding already detected during import)
 			await dtxFile.parseFromText(dtxEntry.content);
+			dtxFile.hasDamagedBytes = dtxEntry.hasDamagedBytes ?? false;
 
 			// Parse sound chips from DTX
 			const soundChips = dtxFile.parseSoundChips();

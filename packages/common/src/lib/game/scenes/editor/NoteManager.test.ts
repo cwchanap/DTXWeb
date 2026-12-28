@@ -1028,6 +1028,25 @@ describe('NoteManager', () => {
 			expect(undoSpy).toHaveBeenCalledWith(expect.anything());
 		});
 
+		it('should not notify when the undo history is empty', () => {
+			const notifyModifiedSpy = vi.spyOn(noteManager as any, 'notifyNotesModified');
+
+			noteManager.undoLastAction();
+
+			expect(notifyModifiedSpy).not.toHaveBeenCalled();
+		});
+
+		it('should notify when an action is undone', () => {
+			mockEditor._addMockNote('lane1', 0, 0.5, '11');
+			noteManager.selectedNotes.add('note-0-0-0.5');
+			noteManager.deleteSelectedNotes();
+			const notifyModifiedSpy = vi.spyOn(noteManager as any, 'notifyNotesModified');
+
+			noteManager.undoLastAction();
+
+			expect(notifyModifiedSpy).toHaveBeenCalledTimes(1);
+		});
+
 		it('should undo the click-add before restoring a delete at the same cell', () => {
 			mockEditor.deleteNoteByKey.mockImplementation((noteKey) =>
 				noteManager.deleteNoteByKey(noteKey)

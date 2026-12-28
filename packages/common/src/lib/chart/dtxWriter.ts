@@ -1,4 +1,9 @@
-import { parseDtxDirective, parseNoteLineHeader } from './dtxReferences';
+import {
+	indexSoundControls,
+	parseDtxDirective,
+	parseDtxLevel,
+	parseNoteLineHeader
+} from './dtxReferences';
 import { LaneMeasureNote } from './note';
 import { isSameCellOffset } from '../utils/position';
 import { EDITOR_LANE_IDS } from '../game/interface';
@@ -55,10 +60,17 @@ const splitLines = (text: string): SourceLine[] => {
 	return lines;
 };
 
-/** The line with `value` in place of the old one; prefix and `;` comment kept. */
+/** The line with `value` in place of the old one; prefix and `;` comment kept.
+ * A carrier without a colon (`#VOLUME01`) cannot take a value by
+ * concatenation — the rewrite emits the canonical `COMMAND: value` form and
+ * keeps any trailing comment. */
 const rewriteValue = (line: string, value: string): string => {
 	const match = VALUE_PREFIX.exec(line);
 	const prefix = match ? match[0] : '';
+	if (!prefix.endsWith(':')) {
+		const semi = line.indexOf(';');
+		return `${prefix.trimEnd()}: ${value}${semi === -1 ? '' : ` ${line.slice(semi)}`}`;
+	}
 	const rest = line.slice(prefix.length);
 	const semi = rest.indexOf(';');
 	if (semi === -1) {
@@ -90,6 +102,9 @@ const withComments = (line: string, comments: string[]): string => {
 };
 
 const byPosition = (a: NoteShape, b: NoteShape): number => a.position - b.position;
+
+/** The reader's base-BPM semantics: a positive finite decimal, else 0. */
+const positiveFinite = (value: number): number => (Number.isFinite(value) && value > 0 ? value : 0);
 
 const sameNotes = (a: NoteShape[], b: NoteShape[]): boolean => {
 	if (a.length !== b.length) return false;
@@ -143,26 +158,41 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 	};
 
 	// --- Headers: rewritten only when the value differs; defaults never add. ---
+	// The comparison uses the value the READER loads from the source (same
+	// parser + default semantics), not the raw line: the editor fills model
+	// defaults (BPM 120, level 0), so `#BPM: 0`, an empty `#BPM:` or a decimal
+	// `#DLEVEL: 55.5` of an unedited chart stay byte-identical instead of being
+	// normalized.
 	let lastHeaderLine = -1;
 	const headerInserts: string[] = [];
 	for (const [command, key, fallback] of HEADER_VALUES) {
-		// The editor fills defaults into the model (BPM 120, level 0); they do
-		// not count as edits.
-		const desired =
-			command === 'BPM' || command === 'DLEVEL'
-				? `${Number(dtx[key]) || Number(fallback)}`
-				: `${dtx[key] ?? ''}`;
 		const idx = directives.findIndex(
 			(directive) => directive.command.toUpperCase() === command
 		);
+		if (command === 'BPM' || command === 'DLEVEL') {
+			const desired = `${Number(dtx[key]) || Number(fallback)}`;
+			if (idx !== -1) {
+				lastHeaderLine = Math.max(lastHeaderLine, idx);
+				const raw = directives[idx].value;
+				const loaded =
+					command === 'BPM'
+						? positiveFinite(parseFloat(raw)) || Number(fallback)
+						: parseDtxLevel(raw);
+				if (loaded !== Number(desired)) {
+					edits.set(idx, rewriteValue(lines[idx].text, desired));
+				}
+				continue;
+			}
+			if (desired === '' || desired === fallback) continue;
+			headerInserts.push(`#${command}: ${desired}`);
+			continue;
+		}
+		const desired = `${dtx[key] ?? ''}`;
 		if (idx !== -1) {
 			lastHeaderLine = Math.max(lastHeaderLine, idx);
-			const current = directives[idx].value;
-			const differs =
-				command === 'DLEVEL' || command === 'BPM'
-					? parseFloat(current) !== parseFloat(desired)
-					: current !== desired;
-			if (differs) edits.set(idx, rewriteValue(lines[idx].text, desired));
+			if (directives[idx].value !== desired) {
+				edits.set(idx, rewriteValue(lines[idx].text, desired));
+			}
 			continue;
 		}
 		if (desired === '' || desired === fallback) continue;
@@ -176,15 +206,11 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 	// --- Sound lines: #WAV carries the authored name and its label;
 	// volume/pan rewrite in place; nothing is ever deleted. ---
 	// parseSoundChips emits one chip per #WAV line, so duplicate source
-	// definitions arrive as several chips of one id.
-	const chipsById = new Map<number, SoundChip[]>();
-	for (const chip of options.sounds) {
-		const chips = chipsById.get(chip.id);
-		if (chips) chips.push(chip);
-		else chipsById.set(chip.id, [chip]);
-	}
-	const hasVolumeLine = new Set<number>();
-	const hasPanLine = new Set<number>();
+	// definitions arrive as several chips of one id. Volume/pan are one value
+	// per id; these indexes feed the add decision below and the shared
+	// effective-value lookup.
+	const volumeLinesById = new Map<number, number[]>();
+	const panLinesById = new Map<number, number[]>();
 	const wavLineIndexes = new Map<number, number[]>();
 	let lastSoundLine = -1;
 	lines.forEach((line, idx) => {
@@ -192,8 +218,6 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		if (!match) return;
 		lastSoundLine = Math.max(lastSoundLine, idx);
 		const id = parseInt(match[2], 36);
-		const chips = chipsById.get(id);
-		if (!chips) return;
 		const kind = match[1];
 		if (kind === 'WAV') {
 			const idxs = wavLineIndexes.get(id);
@@ -201,16 +225,57 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 			else wavLineIndexes.set(id, [idx]);
 			return;
 		}
-		// Volume and pan are one value per id; the store keeps every chip of
-		// an id in sync, so the last chip speaks for all of them.
-		const chip = chips[chips.length - 1];
 		const isVolume = kind === 'VOLUME' || kind === 'WAVVOL';
-		(isVolume ? hasVolumeLine : hasPanLine).add(id);
-		const desired = isVolume ? chip.volume : chip.pan;
-		if (parseInt(directives[idx].value, 10) !== desired) {
-			edits.set(idx, rewriteValue(line.text, `${desired}`));
-		}
+		const map = isVolume ? volumeLinesById : panLinesById;
+		const idxs = map.get(id);
+		if (idxs) idxs.push(idx);
+		else map.set(id, [idx]);
 	});
+	// An untouched placeholder (a NEW slot: New Sound, nothing picked or
+	// typed) is excluded BEFORE any patching: it owns no source line, so
+	// patching its id's control lines with the defaults would overwrite
+	// authored values. A chip is new iff, within its id group, its index is
+	// at or above the source #WAV count for that id — the pairing below is
+	// positional and new sounds come after the source definitions.
+	const isPlaceholder = (chip: SoundChip): boolean =>
+		chip.fileName === '' && chip.label === '' && chip.volume === 100 && chip.pan === 0;
+	const chipsById = new Map<number, SoundChip[]>();
+	const groupIndexById = new Map<number, number>();
+	for (const chip of options.sounds) {
+		const groupIndex = groupIndexById.get(chip.id) ?? 0;
+		groupIndexById.set(chip.id, groupIndex + 1);
+		if (groupIndex >= (wavLineIndexes.get(chip.id)?.length ?? 0) && isPlaceholder(chip)) {
+			continue;
+		}
+		const chips = chipsById.get(chip.id);
+		if (chips) chips.push(chip);
+		else chipsById.set(chip.id, [chip]);
+	}
+	const rawLines = lines.map((line) => line.text);
+	const soundControls = indexSoundControls(rawLines);
+	/** The carrier and loaded value come from the SAME lookup the reader loads
+	 * by, so writer and reader cannot pick different occurrences of one
+	 * spelling; only the line CARRYING that value is rewritten, and only when
+	 * the model differs from it. */
+	const patchSoundValue = (
+		idText: string,
+		family: 'VOLUME' | 'PAN',
+		legacy: 'WAVVOL' | 'WAVPAN',
+		model: number,
+		fallback: number
+	): void => {
+		const { value, carrier } = soundControls.lookup(idText, family, legacy, fallback);
+		if (value === model || carrier === null) return;
+		edits.set(carrier, rewriteValue(lines[carrier].text, `${model}`));
+	};
+	for (const [id, chips] of chipsById) {
+		// The store keeps every chip of an id in sync, so the last chip speaks
+		// for all of them.
+		const chip = chips[chips.length - 1];
+		const idText = id.toString(36).toUpperCase().padStart(2, '0');
+		patchSoundValue(idText, 'VOLUME', 'WAVVOL', chip.volume, 100);
+		patchSoundValue(idText, 'PAN', 'WAVPAN', chip.pan, 0);
+	}
 
 	// Each #WAV line pairs with the chips of its id in order, so duplicate
 	// source definitions survive untouched unless their own chip was edited.
@@ -243,18 +308,22 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 			const added = [
 				chipLine(chip, 'WAV', chip.fileName) + (chip.label ? ` ; ${chip.label}` : '')
 			];
-			if (chip.volume !== 100) added.push(chipLine(chip, 'VOLUME', chip.volume));
-			if (chip.pan !== 0) added.push(chipLine(chip, 'PAN', chip.pan));
+			if (chip.volume !== 100 && !(volumeLinesById.get(id)?.length ?? 0)) {
+				added.push(chipLine(chip, 'VOLUME', chip.volume));
+			}
+			if (chip.pan !== 0 && !(panLinesById.get(id)?.length ?? 0)) {
+				added.push(chipLine(chip, 'PAN', chip.pan));
+			}
 			if (lastSoundLine >= 0) appendInserts(lastSoundLine, added);
 			else if (lastHeaderLine >= 0) appendInserts(lastHeaderLine, added);
 			else prefixLines.push(...added.map((line) => line + '\r\n'));
 			continue;
 		}
 		const added: string[] = [];
-		if (chip.volume !== 100 && !hasVolumeLine.has(id)) {
+		if (chip.volume !== 100 && !(volumeLinesById.get(id)?.length ?? 0)) {
 			added.push(chipLine(chip, 'VOLUME', chip.volume));
 		}
-		if (chip.pan !== 0 && !hasPanLine.has(id)) {
+		if (chip.pan !== 0 && !(panLinesById.get(id)?.length ?? 0)) {
 			added.push(chipLine(chip, 'PAN', chip.pan));
 		}
 		appendInserts(wavIdx, added);
@@ -310,6 +379,7 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		measure: number,
 		lane: string
 	): string[] => {
+		if (notes.length === 0) return [];
 		const sorted = [...notes].sort(byPosition);
 		const readsBack = (pattern: string, expected: NoteShape[]): boolean =>
 			sameNotes(LaneMeasureNote.parseFromPattern(pattern, measureLength), expected);

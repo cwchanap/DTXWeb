@@ -94,6 +94,26 @@ describe('lossless writer (patching)', () => {
 		expect(dtx.toDtxText()).toBe(source);
 	});
 
+	it('keeps an unedited decimal DLEVEL line byte-for-byte', async () => {
+		const source = L('#TITLE: t') + L('#DLEVEL: 55.5') + L('#BPM: 120') + L('#WAV01: a.wav');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+
+		expect(dtx.toDtxText()).toBe(source);
+	});
+
+	it('keeps an unedited zero or empty BPM line byte-for-byte even after the editor default', async () => {
+		for (const bpmLine of ['#BPM: 0', '#BPM:']) {
+			const source = L('#TITLE: t') + L(bpmLine) + L('#WAV01: a.wav');
+			const dtx = new DTXFile(source);
+			await dtx.parse();
+			// editorSession fills the model default (applyLevel: bpm ||= 120).
+			dtx.bpm ||= 120;
+
+			expect(dtx.toDtxText()).toBe(source);
+		}
+	});
+
 	it('rewrites an edited bar and keeps its comment, leaving every other line alone', async () => {
 		const dtx = await parsedRich();
 		const notes = groupByLane(dtx);
@@ -182,6 +202,14 @@ describe('lossless writer (patching)', () => {
 
 		const edited = dtx.toDtxText(notes, { sounds });
 		expect(edited).toBe(RICH_SOURCE.replace('#00211: 0100\r\n', ''));
+	});
+
+	it('writes nothing for an empty note group with no source line', async () => {
+		const source = L('#TITLE: t');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+
+		expect(dtx.toDtxText({ '11': [new LaneMeasureNote(1, '11', [])] })).toBe(source);
 	});
 
 	it('rewrites a BPM-lane edit, keeping its LF line ending and the #BPM lines', async () => {
@@ -367,6 +395,44 @@ describe('lossless writer (patching)', () => {
 		);
 	});
 
+	it('preserves unedited duplicate and conflicting sound control lines', async () => {
+		const source =
+			L('#TITLE: t') +
+			L('#WAV01: a.wav') +
+			L('#WAVVOL01: 80') +
+			L('#VOLUME01: 60') +
+			L('#VOLUME01: 70') +
+			L('#WAVPAN01: 30') +
+			L('#PAN01: 10') +
+			L('#PAN01: 20');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+
+		expect(dtx.toDtxText(undefined, { sounds })).toBe(source);
+	});
+
+	it('rewrites only the effective sound control carrier on an edit', async () => {
+		const source =
+			L('#TITLE: t') +
+			L('#WAV01: a.wav') +
+			L('#VOLUME01: 60') +
+			L('#VOLUME01: 70') +
+			L('#WAVVOL01: 80');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		sounds[0].volume = 90;
+
+		expect(dtx.toDtxText(undefined, { sounds })).toBe(
+			L('#TITLE: t') +
+				L('#WAV01: a.wav') +
+				L('#VOLUME01: 90') +
+				L('#VOLUME01: 70') +
+				L('#WAVVOL01: 80')
+		);
+	});
+
 	it('leaves definition lines with no chip at their position exactly as they are', async () => {
 		const source =
 			L('#TITLE: t') + L('#WAV01: a.wav') + L('#WAV01: b.wav') + L('#WAV01: c.wav');
@@ -538,5 +604,21 @@ describe('lossless writer (patching)', () => {
 		notes['11'] = [new LaneMeasureNote(1, '11', [{ noteID: '11', position: 1 / 1000 }])];
 
 		expect(() => dtx.toDtxText(notes, { sounds })).toThrow(/measure 1 lane 11/);
+	});
+
+	it('refuses authored values containing a semicolon before producing text', async () => {
+		const dtx = new DTXFile(L('#TITLE: Old') + L('#BPM: 120'));
+		await dtx.parse();
+		dtx.title = 'Steins;Gate';
+		expect(() => dtx.toDtxText()).toThrow(/;/);
+
+		const fresh = new DTXFile();
+		fresh.title = 'Steins;Gate';
+		expect(() => fresh.toDtxText()).toThrow(/;/);
+
+		const rich = await parsedRich();
+		const sounds = rich.parseSoundChips();
+		sounds[0].fileName = 'kick;alt.wav';
+		expect(() => rich.toDtxText(undefined, { sounds })).toThrow(/;/);
 	});
 });

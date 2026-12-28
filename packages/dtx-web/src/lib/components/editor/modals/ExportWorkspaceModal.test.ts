@@ -29,7 +29,8 @@ const soundLibMock = vi.hoisted(() => ({
 
 const toastMock = vi.hoisted(() => ({
 	success: vi.fn(),
-	error: vi.fn()
+	error: vi.fn(),
+	warning: vi.fn()
 }));
 
 const mockZipInstance = vi.hoisted(() => ({
@@ -292,6 +293,35 @@ describe('ExportWorkspaceModal', () => {
 				title: 'Workspace "Workspace A" exported successfully! (2 DTX files, 1 audio files)'
 			});
 			expect(onClose).toHaveBeenCalledTimes(1);
+		});
+
+		it('warns when an exported chart had unreadable bytes', async () => {
+			mockService.getWorkspaces.mockReturnValue([
+				makeWorkspace({
+					name: 'Damaged Workspace',
+					dtxFiles: [
+						{
+							name: 'broken.dtx',
+							content: '#TITLE: Broken',
+							path: 'broken.dtx',
+							hasDamagedBytes: true
+						}
+					],
+					audioFiles: []
+				})
+			]);
+
+			render(ExportWorkspaceModal, { props: defaultProps });
+			await clickExport('Damaged Workspace');
+
+			await vi.waitFor(() => {
+				expect(toastMock.success).toHaveBeenCalled();
+				expect(toastMock.warning).toHaveBeenCalledWith({
+					title: 'Exported charts contain unreadable bytes',
+					description:
+						'The original bytes of broken.dtx could not be read and were not preserved in the export.'
+				});
+			});
 		});
 
 		it('preserves the original filename casing of every ZIP entry on success', async () => {

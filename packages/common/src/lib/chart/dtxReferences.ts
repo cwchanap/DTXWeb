@@ -40,6 +40,51 @@ export const parseNoteLineHeader = (
 	return { measure: parseInt(header.slice(1, 4)), laneID: header.slice(4, 6) };
 };
 
+/** A sound-control command carrying its two-character id: `#VOLUME01`, `#wavpanA1`. */
+const SOUND_CONTROL_COMMAND = /^(?:VOLUME|PAN|WAVVOL|WAVPAN)[0-9A-Z]{2}$/;
+
+export interface SoundControlLookup {
+	/** The reader's effective volume/pan for one sound id, plus the line a save
+	 * must rewrite: the FIRST modern occurrence whenever one exists (whatever
+	 * it holds), else the first legacy occurrence, else none. The value follows
+	 * the reader's rule: first modern when it parses, else first legacy, else
+	 * the fallback. */
+	lookup: (
+		id: string,
+		modern: 'VOLUME' | 'PAN',
+		legacy: 'WAVVOL' | 'WAVPAN',
+		fallback: number
+	) => { value: number; carrier: number | null };
+}
+
+/** Parses every line once and indexes, per exact uppercased sound-control
+ * command, the FIRST occurrence's line index and parsed value (`parseInt`,
+ * no radix; NaN → undefined). */
+export const indexSoundControls = (lines: readonly string[]): SoundControlLookup => {
+	const first = new Map<string, { index: number; value: number | undefined }>();
+	for (let index = 0; index < lines.length; index++) {
+		const { command, value } = parseDtxDirective(lines[index]);
+		const name = command.toUpperCase();
+		if (!SOUND_CONTROL_COMMAND.test(name) || first.has(name)) continue;
+		const parsed = parseInt(value);
+		first.set(name, { index, value: Number.isNaN(parsed) ? undefined : parsed });
+	}
+	return {
+		lookup: (id, modern, legacy, fallback) => {
+			const modernLine = first.get(`${modern}${id}`);
+			const legacyLine = first.get(`${legacy}${id}`);
+			const carrier = (modernLine ?? legacyLine)?.index ?? null;
+			const value = modernLine?.value ?? legacyLine?.value ?? fallback;
+			return { value, carrier };
+		}
+	};
+};
+
+/** The reader's DLEVEL rule: `parseInt` with no radix (so `0x1A` reads as 26),
+ * else 0. Shared by the reader and the writer so an unedited line never gets
+ * normalized. */
+export const parseDtxLevel = (raw: string): number => parseInt(raw) || 0;
+
 /** Value of the first `#PATH_WAV` directive, trimmed, or undefined when absent. */
 export const parseDtxPathWav = (lines: readonly string[]): string | undefined => {
 	// The command must match exactly, so #PATH_WAV_EXTRA or #PATH_WAV2 cannot

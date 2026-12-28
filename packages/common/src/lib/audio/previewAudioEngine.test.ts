@@ -532,6 +532,19 @@ describe('PreviewAudioEngine coverage', () => {
 		expect(res.loaded).toBe(0); // no playable events -> nothing fetched
 	});
 
+	it('skips a bare directory prefix when the chip has no file name', async () => {
+		const note = new LaneMeasureNote(0, '12', [{ noteID: '01', position: 0 }]);
+		const chip = new SoundChip('', 1, 100, 0, '');
+		// localPaths parsing keeps #PATH_WAV as a bare prefix for an empty #WAV.
+		chip.path = 'samples/';
+
+		const res = await load({ '12': [note] }, [chip]);
+
+		expect(res.loaded).toBe(0);
+		expect(res.failedFiles).toEqual([]);
+		expect(fetchFn).not.toHaveBeenCalled();
+	});
+
 	it('skips legacy bpm channel 03 so hex tempo values are not played as samples', async () => {
 		// Channel 03 noteIDs are hex BPM values (e.g. '0A' = 10). Without the
 		// whitelist, noteID '0A' would resolve to chip id 10 (parseInt('0A', 36))

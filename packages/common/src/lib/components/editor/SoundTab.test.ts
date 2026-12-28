@@ -27,9 +27,34 @@ const { mockStore, MockSoundChip, mockXAaudioContext } = vi.hoisted(() => {
 			this.volume = volume;
 			this.pan = pan;
 			this.fileName = fileName || '';
-			// The web lookup path is lowercase (parseSoundChips sets it).
-			this.path = (fileName || '').toLowerCase();
+			// Match the real SoundChip constructor: parseSoundChips, not
+			// construction, fills the lookup path.
+			this.path = '';
 			this.file = file;
+		}
+
+		clone(): MockSoundChip {
+			const copy = new MockSoundChip(
+				this.label,
+				this.id,
+				this.volume,
+				this.pan,
+				this.fileName,
+				this.file
+			);
+			copy.path = this.path;
+			return copy;
+		}
+
+		rebasePath(oldName: string): void {
+			if (!this.path) return;
+			const keepsPrefix =
+				oldName.length === 0 || this.path.toLowerCase().endsWith(oldName.toLowerCase());
+			if (keepsPrefix) {
+				this.path =
+					this.path.slice(0, this.path.length - oldName.length) +
+					this.fileName.toLowerCase();
+			}
 		}
 	}
 
@@ -673,6 +698,8 @@ describe('SoundTab component', () => {
 
 	it('assigns a file to a chip via file input change', async () => {
 		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav');
+		// This chip simulates a parsed definition, whose lookup path is set.
+		chip.path = 'kick.wav';
 		setCurrentSoundChips([chip]);
 		render(SoundTab);
 		const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
@@ -754,7 +781,12 @@ describe('SoundTab component', () => {
 		});
 		expect(mockStore.currentSoundChip.set).toHaveBeenCalledWith(
 			expect.arrayContaining([
-				expect.objectContaining({ id: 1, file: newFile, fileName: 'KICK.WAV' })
+				expect.objectContaining({
+					id: 1,
+					file: newFile,
+					fileName: 'KICK.WAV',
+					path: 'kick.wav'
+				})
 			])
 		);
 	});
@@ -913,7 +945,7 @@ describe('SoundTab key binding', () => {
 		const chip = new MockSoundChip('kick', 1, 100, 0, 'kick.wav');
 		setCurrentSoundChips([chip]);
 		render(SoundTab);
-		const inputs = document.querySelectorAll('input[type="number"]');
+		const inputs = document.querySelectorAll<HTMLInputElement>('input[type="number"]');
 		expect(inputs[1]).toHaveAttribute('min', '-100');
 		expect(inputs[1]).toHaveAttribute('max', '100');
 
@@ -922,12 +954,31 @@ describe('SoundTab key binding', () => {
 			.at(-1)?.[0]
 			.find((c: MockSoundChipInstance) => c.id === 1);
 		expect(updated.pan).toBe(100);
+		expect(inputs[1].value).toBe('100');
 
 		await fireEvent.change(inputs[1], { target: { value: '-150' } });
 		updated = mockStore.currentSoundChip.set.mock.calls
 			.at(-1)?.[0]
 			.find((c: MockSoundChipInstance) => c.id === 1);
 		expect(updated.pan).toBe(-100);
+	});
+
+	it('keeps pan when the field is cleared and does not mark an unchanged value unsaved', async () => {
+		const chip = new MockSoundChip('kick', 1, 100, 40, 'kick.wav');
+		setWritableSoundChips([chip]);
+		render(SoundTab);
+		const input = document.querySelectorAll('input[type="number"]')[1] as HTMLInputElement;
+		mockStore.currentSoundChip.set.mockClear();
+		vi.mocked(editorSession.markUnsaved).mockClear();
+
+		await fireEvent.change(input, { target: { value: '' } });
+		expect(mockStore.currentSoundChip.set).not.toHaveBeenCalled();
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+		expect(input.value).toBe('40');
+
+		await fireEvent.change(input, { target: { value: '40' } });
+		expect(mockStore.currentSoundChip.set).not.toHaveBeenCalled();
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
 	});
 
 	it('plays a remote chip file held in memory without a provider lookup', async () => {

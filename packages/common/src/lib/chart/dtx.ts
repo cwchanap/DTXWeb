@@ -59,6 +59,31 @@ export class SoundChip {
 			this.file = file;
 		}
 	}
+
+	/** Copies the chip, including its lookup path; the audio File stays shared. */
+	public clone(): SoundChip {
+		const copy = new SoundChip(
+			this.label,
+			this.id,
+			this.volume,
+			this.pan,
+			this.fileName,
+			this.file
+		);
+		copy.path = this.path;
+		return copy;
+	}
+
+	/** Rebases the lookup path onto the current fileName after a rename. */
+	public rebasePath(oldName: string): void {
+		if (!this.path) return;
+		const keepsPrefix =
+			oldName.length === 0 || this.path.toLowerCase().endsWith(oldName.toLowerCase());
+		if (keepsPrefix) {
+			this.path =
+				this.path.slice(0, this.path.length - oldName.length) + this.fileName.toLowerCase();
+		}
+	}
 }
 
 export class DTXFile {
@@ -102,18 +127,7 @@ export class DTXFile {
 		copy.lines = [...this.lines];
 		copy.sourceText = this.sourceText;
 		if (this.soundChips) {
-			copy.soundChips = this.soundChips.map((chip) => {
-				const chipCopy = new SoundChip(
-					chip.label,
-					chip.id,
-					chip.volume,
-					chip.pan,
-					chip.fileName,
-					chip.file
-				);
-				chipCopy.path = chip.path;
-				return chipCopy;
-			});
+			copy.soundChips = this.soundChips.map((chip) => chip.clone());
 		}
 		copy.hasDamagedBytes = this.hasDamagedBytes;
 		return copy;

@@ -1835,16 +1835,18 @@ describe('NoteManager', () => {
 			newLaneId: 'lane2'
 		});
 
-		it('reports a landed drag move to the session as an edit', () => {
-			const markUnsavedSpy = vi.spyOn(editorSession, 'markUnsaved');
+		it('reports a landed drag move through the notes-modified callback', () => {
+			const callback = vi.fn();
+			noteManager.setOnNotesModified(callback);
 			noteManager.recordMoveAction([landedMove()]);
-			expect(markUnsavedSpy).toHaveBeenCalled();
+			expect(callback).toHaveBeenCalledTimes(1);
 		});
 
 		it('does not report a drag that landed nothing', () => {
-			const markUnsavedSpy = vi.spyOn(editorSession, 'markUnsaved');
+			const callback = vi.fn();
+			noteManager.setOnNotesModified(callback);
 			noteManager.recordMoveAction([]);
-			expect(markUnsavedSpy).not.toHaveBeenCalled();
+			expect(callback).not.toHaveBeenCalled();
 		});
 	});
 

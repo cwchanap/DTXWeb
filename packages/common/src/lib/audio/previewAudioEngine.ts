@@ -161,8 +161,9 @@ export class PreviewAudioEngine {
 				for (const note of measureNote.notes) {
 					if (note.noteID === '00') continue;
 					const chip = chipById.get(parseInt(note.noteID, 36));
-					// Lookups go through the chip's path, never its authored name.
-					if (!chip || !chip.path) continue;
+					// Lookups go through the chip's path, never its authored name. A
+					// bare directory prefix without a file name is not a sample.
+					if (!chip || !chip.fileName || !chip.path) continue;
 					this.events.push({
 						timeSec: params.timing.positionToTime(measureNote.measure, note.position),
 						path: chip.path,

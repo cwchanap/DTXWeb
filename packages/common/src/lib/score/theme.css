@@ -1,0 +1,134 @@
+/* The look of the score pages. It stands alone, so the pages match in every app. */
+.score-pages {
+	--score-bg: #090d1c;
+	--score-panel: #121c36f0;
+	--score-line: #2a3a5c;
+	--score-text: #b9c8de;
+	--score-bright: #f1f5f9;
+	--score-muted: #7f93b7;
+	--score-cyan: #22d3ee;
+	--score-magenta: #e879f9;
+	--score-gold: #ffd23c;
+	--score-unlinked: #ff8a5c;
+
+	/* Table columns: BASIC, ADVANCED, EXTREME, MASTER, and FULL / REAL. */
+	--score-column-1: #4cb4ff;
+	--score-column-2: #ffd23c;
+	--score-column-3: #ff5a5f;
+	--score-column-4: #b57bff;
+	--score-column-5: #eef4ff;
+
+	--score-rank-SS: #ffd86b;
+	--score-rank-S: #38dcf5;
+	--score-rank-A: #3fe594;
+	--score-rank-B: #c8f04e;
+	--score-rank-C: #ffc93a;
+	--score-rank-D: #ff9a3d;
+	--score-rank-E: #ff6d80;
+
+	--score-japanese:
+		'Noto Sans JP', 'Noto Sans CJK JP', 'Hiragino Sans', 'Yu Gothic UI', sans-serif;
+	--score-font-display: Orbitron, var(--score-japanese);
+	--score-font-number: 'Chakra Petch', var(--score-japanese);
+	--score-font-body: Sora, var(--score-japanese);
+
+	container: score / inline-size;
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+	background: var(--score-bg);
+	color: var(--score-text);
+	font: 14px/1.45 var(--score-font-body);
+}
+
+.score-pages :is(button, input) {
+	border: 0;
+	padding: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: inherit;
+}
+
+.score-pages button:not(:disabled) {
+	cursor: pointer;
+}
+
+.score-pages :focus-visible {
+	outline: 2px solid var(--score-cyan);
+	outline-offset: 2px;
+}
+
+.score-pages .score-panel {
+	position: relative;
+	overflow: hidden;
+	border: 1px solid var(--score-line);
+	background: linear-gradient(160deg, #16223df0, #0e1529f0);
+	clip-path: polygon(
+		14px 0,
+		100% 0,
+		100% calc(100% - 14px),
+		calc(100% - 14px) 100%,
+		0 100%,
+		0 14px
+	);
+}
+
+/* Bright text that fades from white into --from and --to. */
+.score-pages .score-glow {
+	background: linear-gradient(
+		180deg,
+		#fff 12%,
+		var(--from, #a5f3fc) 48%,
+		var(--to, var(--score-cyan)) 90%
+	);
+	background-clip: text;
+	color: transparent;
+	filter: drop-shadow(0 0 14px color-mix(in srgb, var(--to, var(--score-cyan)) 45%, transparent));
+}
+
+.score-pages .score-empty {
+	display: grid;
+	place-items: center;
+	gap: 8px;
+	padding: 56px 0;
+	font: 700 24px var(--score-font-number);
+	color: var(--score-muted);
+}
+
+/* For the controls that an app adds to the header or to a song. */
+.score-pages .score-icon-button {
+	display: grid;
+	place-items: center;
+	width: 36px;
+	height: 36px;
+	border: 1px solid var(--score-line);
+	background: #16213c;
+}
+
+.score-pages .score-icon-button:hover:not(:disabled) {
+	border-color: var(--score-cyan);
+	color: var(--score-bright);
+}
+
+.score-pages .score-primary-button {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 36px;
+	padding: 0 16px;
+	background: var(--score-cyan);
+	color: #06202a;
+	font: 700 14px var(--score-font-number);
+	white-space: nowrap;
+	clip-path: polygon(9px 0, 100% 0, 100% calc(100% - 9px), calc(100% - 9px) 100%, 0 100%, 0 9px);
+}
+
+.score-pages :is(.score-icon-button, .score-primary-button):disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}

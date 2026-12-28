@@ -57,7 +57,7 @@ const ja: ScoreLabels = {
 	clearMeter: 'クリアメーター',
 	notPlayed: '未プレー',
 	failed: '失敗',
-	notLinked: 'クラウド曲に未リンク'
+	notLinked: 'クラウド楽曲に未リンク'
 };
 
 export const scoreLabels: Record<ScoreLocale, ScoreLabels> = { en, ja };

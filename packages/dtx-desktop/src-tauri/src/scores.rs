@@ -501,7 +501,7 @@ fn clear_meter(progress_bar: &str) -> Option<String> {
         .then(|| progress_bar.to_string())
 }
 
-/// Path of a chart's cover image, or `None` when it has none on disk.
+/// Absolute path of a chart's cover image, or `None` when it has none on disk.
 /// `PreviewImage` is relative to the chart's folder, or absolute, in which case
 /// `join` keeps it as it is.
 fn find_cover(chart_path: &str, preview_image: &str) -> Option<String> {
@@ -509,9 +509,7 @@ fn find_cover(chart_path: &str, preview_image: &str) -> Option<String> {
         return None;
     }
     let cover = Path::new(chart_path).parent()?.join(preview_image);
-    cover
-        .is_file()
-        .then(|| cover.to_string_lossy().into_owned())
+    (cover.is_absolute() && cover.is_file()).then(|| cover.to_string_lossy().into_owned())
 }
 
 /// Groups the flat joined rows into the nested `DtxmaniaSong` → `DtxmaniaChart`

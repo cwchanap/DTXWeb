@@ -806,6 +806,22 @@ fn parse_resolves_the_first_cover_that_exists() {
     assert_eq!(cover_of(["img", ""]), None);
 }
 
+#[test]
+fn parse_ignores_a_cover_without_an_absolute_path() {
+    // Cargo runs the tests in the crate's folder, so this file is found there.
+    assert!(std::path::Path::new("Cargo.toml").is_file());
+    for file_path in ["NULL", "''", "'bas.dtx'"] {
+        let song = parse_rows(&format!(
+            "INSERT INTO Songs VALUES (1, 'Song', 'Artist', '');
+             INSERT INTO SongCharts (Id, SongId, FilePath, PreviewImage)
+                 VALUES (1, 1, {file_path}, 'Cargo.toml');
+             INSERT INTO SongScores (Id, ChartId) VALUES (1, 1);"
+        ))
+        .remove(0);
+        assert_eq!(song.cover_path, None, "{file_path}");
+    }
+}
+
 #[cfg(feature = "e2e")]
 #[test]
 fn default_path_uses_the_e2e_data_dir() {

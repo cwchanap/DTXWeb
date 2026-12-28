@@ -58,9 +58,10 @@
 	const links = $derived(cloud && linkSongs(library, cloud.songs, cloud.choices));
 	const songs = $derived(toScoreSongs(library, links, desktopHost.assetUrl));
 	const linkedCount = $derived(songs.filter(({ linked }) => linked).length);
+	/** The listed song that each cloud song is linked to, by cloud song id. */
 	const owners = $derived(
 		new Map(
-			library.flatMap(({ id, title }) => {
+			songs.flatMap(({ id, title }) => {
 				const linkedTo = links?.get(id);
 				return linkedTo ? [[String(linkedTo.id), title] as const] : [];
 			})

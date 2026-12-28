@@ -132,8 +132,8 @@
 		align-items: center;
 		gap: 26px;
 		/* Fills the padding of the scrolling area. */
-		margin: -22px -26px 20px;
-		padding: 22px 26px;
+		margin: calc(-1 * var(--score-view-pad-y)) calc(-1 * var(--score-view-pad-x)) 20px;
+		padding: var(--score-view-pad-y) var(--score-view-pad-x);
 		/* Not hidden, which would still let the enlarged backdrop scroll. */
 		overflow: clip;
 		border-bottom: 1px solid var(--score-line);
@@ -409,8 +409,7 @@
 		header {
 			--cover-width: 84px;
 			gap: 12px;
-			margin: -14px -14px 14px;
-			padding: 14px;
+			margin-bottom: 14px;
 		}
 
 		.name {

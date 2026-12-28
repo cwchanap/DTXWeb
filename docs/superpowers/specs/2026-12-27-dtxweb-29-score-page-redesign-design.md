@@ -100,7 +100,7 @@ The column names and rules below were checked against a `songs.db` (schema versi
 
 ### Covers
 
-Covers use Tauri's [asset protocol](https://v2.tauri.app/security/asset-protocol/), so the webview loads them from disk only when they scroll into view. This needs the `protocol-asset` feature and the asset source in the image policy of both `tauri.conf.json` and `tauri.dev.conf.json`. The configured scope is empty. The command that reads the database then allows only the exact image files that it found, and the parser itself stays free of Tauri.
+Covers use Tauri's [asset protocol](https://v2.tauri.app/security/asset-protocol/), so the webview loads them from disk only when they scroll into view. This needs the `protocol-asset` feature and the asset source in the image policy of both `tauri.conf.json` and `tauri.dev.conf.json`. The configured scope is empty. The command that reads the database then allows only the exact cover files that it found, and the parser itself stays free of Tauri.
 
 Rejected: returning covers as base64 through a command. It needs its own loading queue and cache for hundreds of images.
 

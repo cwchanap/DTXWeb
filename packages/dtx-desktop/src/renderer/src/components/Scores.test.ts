@@ -269,6 +269,24 @@ describe('linking', () => {
 		expect(button).toHaveFocus();
 	});
 
+	it('keeps Tab inside the dialog', async () => {
+		await openPage();
+		const dialog = await openDialog('Rain');
+		const close = dialog.getByRole('button', { name: 'Close' });
+		const last = dialog.getByRole('button', { name: 'Leave unlinked' });
+
+		last.focus();
+		await fireEvent.keyDown(last, { key: 'Tab' });
+		expect(close).toHaveFocus();
+		await fireEvent.keyDown(close, { key: 'Tab', shiftKey: true });
+		expect(last).toHaveFocus();
+
+		// The focus leaves the dialog when the focused button turns disabled.
+		last.blur();
+		await fireEvent.keyDown(document.body, { key: 'Tab' });
+		expect(close).toHaveFocus();
+	});
+
 	it('does not open the dialog again after signing out and in', async () => {
 		await openPage();
 		await openDialog('Storm');
@@ -429,6 +447,23 @@ describe('upload', () => {
 				'Upload failed. Partial upload: 100 chart(s), 200 score(s) committed before failure.'
 			)
 		).toBeInTheDocument();
+	});
+
+	it('shows a report only to the account that uploaded', async () => {
+		let finish = (_result: unknown) => {};
+		host.uploadScores.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+		await openPage();
+		await click('Upload');
+		expect(screen.getByText('Uploading…')).toBeInTheDocument();
+
+		signIn('user-2');
+		await waitFor(() => expect(screen.queryByText('Uploading…')).not.toBeInTheDocument());
+		finish({ success: true, data: { updatedCharts: 2, insertedScores: 4, skipped: [] } });
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Upload' })).toBeEnabled());
+		expect(screen.queryByText(/Uploaded/)).not.toBeInTheDocument();
+
+		signIn();
+		expect(await screen.findByText('Uploaded 2 chart(s), 4 score(s).')).toBeInTheDocument();
 	});
 
 	it('locks the controls while sending', async () => {

@@ -188,9 +188,14 @@
 
 	function removeFile(chip: SoundChip) {
 		// The writer emits an empty #WAV value so the chip's number and label
-		// survive; the authored file name and its lookup path go with the
-		// removed file.
-		replaceChip(chip, new SoundChip(chip.label, chip.id, chip.volume, chip.pan, ''));
+		// survive. The removed file's name goes, but its directory prefix stays
+		// so a later pick can rebase into the same chart folder.
+		const removed = new SoundChip(chip.label, chip.id, chip.volume, chip.pan, '');
+		const nameLength = chip.fileName.length;
+		if (nameLength > 0 && chip.path.toLowerCase().endsWith(chip.fileName.toLowerCase())) {
+			removed.path = chip.path.slice(0, chip.path.length - nameLength);
+		}
+		replaceChip(chip, removed);
 	}
 
 	const handleNewSound = () => {

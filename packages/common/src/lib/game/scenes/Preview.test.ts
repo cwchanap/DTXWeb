@@ -3689,7 +3689,7 @@ describe('Preview Scene', () => {
 		it('should play audio when soundChip and audio found in cache', () => {
 			const mockAudio = { play: vi.fn() };
 			// id must match parseInt('1', 36) = 1
-			const mockSoundChip = { id: 1, volume: 80, fileName: 'drum.wav' };
+			const mockSoundChip = { id: 1, volume: 80, pan: -150, fileName: 'drum.wav' };
 
 			// Configure mock store to return sound chip via get()
 			mockStore.currentSoundChip.subscribe.mockImplementationOnce(
@@ -3716,7 +3716,7 @@ describe('Preview Scene', () => {
 			const callback = delayedCallMock.mock.calls[0]?.[1];
 			callback?.();
 
-			expect(mockAudio.play).toHaveBeenCalledWith({ volume: 0.8 });
+			expect(mockAudio.play).toHaveBeenCalledWith({ volume: 0.8, pan: -1 });
 			expect(previewScene['playingAudio']).toContain(mockAudio);
 		});
 	});
@@ -3738,7 +3738,7 @@ describe('Preview Scene', () => {
 
 		it('should play audio with seek when soundChip and audio found in cache', () => {
 			const mockAudio = { play: vi.fn() };
-			const mockSoundChip = { id: 1, volume: 100, fileName: 'bgm.wav' };
+			const mockSoundChip = { id: 1, volume: 100, pan: 150, fileName: 'bgm.wav' };
 
 			mockStore.currentSoundChip.subscribe.mockImplementationOnce(
 				(callback: (chips: any[]) => void) => {
@@ -3763,7 +3763,7 @@ describe('Preview Scene', () => {
 			const callback = delayedCallMock.mock.calls[0]?.[1];
 			callback?.();
 
-			expect(mockAudio.play).toHaveBeenCalledWith({ seek: 0, volume: 1 });
+			expect(mockAudio.play).toHaveBeenCalledWith({ seek: 0, volume: 1, pan: 1 });
 		});
 	});
 

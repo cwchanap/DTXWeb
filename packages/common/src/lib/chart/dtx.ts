@@ -318,7 +318,7 @@ export class DTXFile {
 			// pattern is read.
 			const pattern = parseDtxDirective(line).value;
 			const parsedNotes = LaneMeasureNote.parseFromPattern(pattern);
-			return [new LaneMeasureNote(header.measure, header.laneID, parsedNotes)];
+			return [new LaneMeasureNote(header.measure, header.laneID.toUpperCase(), parsedNotes)];
 		});
 		if (notes.length === 0) console.log('No note line found.');
 		return notes;

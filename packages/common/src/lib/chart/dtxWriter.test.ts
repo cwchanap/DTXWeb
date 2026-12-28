@@ -157,9 +157,12 @@ describe('lossless writer (patching)', () => {
 			]
 		};
 
-		expect(dtx.toDtxText(notes, { sounds })).toBe(
-			L('#TITLE: t') + L('#0011a: 01000200 ; ride bell')
-		);
+		const output = dtx.toDtxText(notes, { sounds });
+		expect(output).toBe(L('#TITLE: t') + L('#0011a: 01000200 ; ride bell'));
+
+		const reparsed = new DTXFile(output);
+		await reparsed.parse();
+		expect(reparsed.parseNotes()[0]?.laneID).toBe('1A');
 	});
 
 	it('replaces all repeated lines of an edited bar and lane with lines that read back the same notes', async () => {

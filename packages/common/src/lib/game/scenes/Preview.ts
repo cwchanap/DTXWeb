@@ -860,7 +860,8 @@ export class Preview extends BaseGame {
 						this.playingAudio.push(audio as Phaser.Sound.WebAudioSound);
 						audio.play({
 							seek: seek,
-							volume: soundChip.volume / 100
+							volume: soundChip.volume / 100,
+							pan: Math.max(-1, Math.min(1, (soundChip.pan ?? 0) / 100))
 						});
 					}
 				}
@@ -937,7 +938,8 @@ export class Preview extends BaseGame {
 						if (audio) {
 							this.playingAudio.push(audio as Phaser.Sound.WebAudioSound);
 							audio.play({
-								volume: soundChip.volume / 100
+								volume: soundChip.volume / 100,
+								pan: Math.max(-1, Math.min(1, (soundChip.pan ?? 0) / 100))
 							});
 						}
 					}

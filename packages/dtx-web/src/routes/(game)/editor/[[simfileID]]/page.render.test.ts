@@ -249,14 +249,18 @@ import MainModule from '@dtx/common/game';
 
 const defaultData = { simfileID: null, metadata: null };
 
-const resetSessionState = () => {
+const setSessionState = (ready: boolean, loading = false) => {
 	sessionStateStore.set({
 		levels: [],
 		current: null,
-		loading: false,
-		ready: false,
+		loading,
+		ready,
 		hasUnsavedChanges: false
 	});
+};
+
+const resetSessionState = () => {
+	setSessionState(false);
 	simfileIDStore.set(null);
 };
 
@@ -1070,7 +1074,33 @@ describe('Editor Page – functions via EditorNavigation props', () => {
 		expect(() => navProps!.onShowSoundLibraryModal()).not.toThrow();
 	});
 
+	it.each([
+		{ ready: false, loading: false },
+		{ ready: true, loading: true }
+	])('onExportFile refuses before the editor accepts the chart (%o)', ({ ready, loading }) => {
+		setSessionState(ready, loading);
+		const exportMock = vi.fn().mockResolvedValue(undefined);
+		render(EditorPage, { props: { data: defaultData } });
+		const navProps = getLastMockProps<Record<string, () => void>>(
+			vi.mocked(EditorNavigationModule)
+		);
+		// A refused export must not consume these stores at all. Use a default
+		// rather than one-time returns: the refusal leaves no queued values to
+		// leak into the next export test.
+		vi.mocked(get).mockReturnValue({ export: exportMock } as never);
+
+		navProps!.onExportFile();
+		vi.mocked(get).mockReturnValue(null);
+
+		expect(exportMock).not.toHaveBeenCalled();
+		expect(vi.mocked(toastStore.warning)).toHaveBeenCalledWith({
+			title: 'Chart still loading',
+			description: 'Wait for the chart to finish loading before exporting.'
+		});
+	});
+
 	it('exportFile does not throw via onExportFile (store returns null dtxFile)', () => {
+		setSessionState(true);
 		render(EditorPage, { props: { data: defaultData } });
 		const navProps = getLastMockProps<Record<string, () => void>>(
 			vi.mocked(EditorNavigationModule)
@@ -1081,6 +1111,7 @@ describe('Editor Page – functions via EditorNavigation props', () => {
 	});
 
 	it('onExportFile routes export warnings to the toast sink', () => {
+		setSessionState(true);
 		const exportMock = vi.fn().mockResolvedValue(undefined);
 		render(EditorPage, { props: { data: defaultData } });
 		const navProps = getLastMockProps<Record<string, () => void>>(
@@ -1106,6 +1137,7 @@ describe('Editor Page – functions via EditorNavigation props', () => {
 	});
 
 	it('onExportFile warns before exporting a chart with damaged bytes', () => {
+		setSessionState(true);
 		const exportMock = vi.fn().mockResolvedValue(undefined);
 		render(EditorPage, { props: { data: defaultData } });
 		const navProps = getLastMockProps<Record<string, () => void>>(
@@ -1128,6 +1160,7 @@ describe('Editor Page – functions via EditorNavigation props', () => {
 	});
 
 	it('onExportFile reports a rejected export through the toast store', async () => {
+		setSessionState(true);
 		const exportMock = vi.fn().mockRejectedValue(new Error('Cannot write measure 1 lane 11'));
 		render(EditorPage, { props: { data: defaultData } });
 		const navProps = getLastMockProps<Record<string, () => void>>(
@@ -1371,13 +1404,7 @@ describe('Editor Page – DifficultyModal', () => {
 	});
 
 	it('derives isEditorReady from session ready and loading', () => {
-		sessionStateStore.set({
-			levels: [],
-			current: null,
-			loading: false,
-			ready: true,
-			hasUnsavedChanges: false
-		});
+		setSessionState(true);
 
 		render(EditorPage, { props: { data: defaultData } });
 

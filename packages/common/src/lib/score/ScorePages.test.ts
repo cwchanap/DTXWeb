@@ -236,6 +236,23 @@ describe('Skill 50', () => {
 		await fireEvent.click(entries[1]);
 		expect(onNavigate).toHaveBeenLastCalledWith({ page: 'song', songId: 'aurora' });
 	});
+
+	it('numbers the songs after the top three from 4', async () => {
+		const played = [9, 8, 7, 6, 5].map((level) =>
+			song({
+				id: `level-${level}`,
+				title: `Level ${level}`,
+				charts: [chart({ level, plays: 1, clears: 1, bestRate: 80, bestRank: 'S' })]
+			})
+		);
+		const { container } = open({ page: 'skill' }, { songs: played });
+
+		const rows = [...container.querySelectorAll('.list button')];
+		expect(rows.map((row) => row.querySelector('.position')?.textContent)).toEqual(['4', '5']);
+		expect(rows.map((row) => row.querySelector('b')?.textContent)).toEqual(['96.00', '80.00']);
+		await fireEvent.click(rows[1]);
+		expect(onNavigate).toHaveBeenLastCalledWith({ page: 'song', songId: 'level-5' });
+	});
 });
 
 describe('every page', () => {

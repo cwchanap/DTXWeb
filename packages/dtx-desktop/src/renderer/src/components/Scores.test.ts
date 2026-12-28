@@ -221,6 +221,15 @@ describe('linking', () => {
 		expect(dialog.getByRole('button', { name: /Storm/ })).toHaveTextContent('Linked: Storm');
 	});
 
+	it('does not name a song without plays, which the list leaves out', async () => {
+		loadCloud([stormCloud, cloudSong(3, 'Never Played', 'Band', [[30, 'BASIC', 50]])]);
+		await openPage();
+		const dialog = await openDialog('Rain');
+		expect(dialog.getByRole('button', { name: /Never Played/ })).not.toHaveTextContent(
+			'Linked'
+		);
+	});
+
 	it('keeps the choices of another account', async () => {
 		const { rerender } = await openPage();
 		await fireEvent.click(

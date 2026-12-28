@@ -202,8 +202,7 @@
 	th {
 		position: sticky;
 		z-index: 3;
-		/* The scrolling area starts with this much padding. */
-		top: -22px;
+		top: calc(-1 * var(--score-view-pad-y));
 		height: 48px;
 		padding: 0 10px;
 		background: #0c1326;

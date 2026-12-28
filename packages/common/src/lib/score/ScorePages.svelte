@@ -222,10 +222,13 @@
 	}
 
 	.view {
+		/* The pages use these to reach the edges of the scrolling area. */
+		--score-view-pad-y: 22px;
+		--score-view-pad-x: 26px;
 		container: score-view / inline-size;
 		flex: 1;
 		min-height: 0;
-		padding: 22px 26px 26px;
+		padding: var(--score-view-pad-y) var(--score-view-pad-x) var(--score-view-pad-x);
 		overflow: hidden auto;
 	}
 
@@ -278,7 +281,8 @@
 		}
 
 		.view {
-			padding: 14px;
+			--score-view-pad-y: 14px;
+			--score-view-pad-x: 14px;
 		}
 	}
 </style>

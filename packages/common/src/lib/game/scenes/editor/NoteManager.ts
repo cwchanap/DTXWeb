@@ -1,5 +1,4 @@
 import type { Editor } from '../Editor';
-import { editorSession } from '../../../services/editorSession';
 import { isUserTyping } from '../../../utils/isUserTyping';
 import { NoteBuffer, type DeletedNoteData, type MovedNoteData } from './NoteBuffer';
 import { NoteCopy } from './NoteCopy';
@@ -264,7 +263,7 @@ export class NoteManager {
 		// A drag that landed notes is a note edit; report it like the other
 		// mutation paths, which reach here through notifyNotesModified.
 		if (movedNotes.length > 0) {
-			editorSession.markUnsaved();
+			this.notifyNotesModified();
 		}
 	}
 

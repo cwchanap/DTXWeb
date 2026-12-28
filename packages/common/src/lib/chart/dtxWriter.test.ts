@@ -504,6 +504,18 @@ describe('lossless writer (patching)', () => {
 		expect(dtx.toDtxText(undefined, { sounds })).toBe(source);
 	});
 
+	it('does not double whitespace when assigning a file to a whitespace-only #WAV value', async () => {
+		const source = L('#TITLE: t') + L('#WAV01:  ; Kick Drum');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = dtx.parseSoundChips();
+		sounds[0].fileName = 'kick.wav';
+
+		expect(dtx.toDtxText(undefined, { sounds })).toBe(
+			L('#TITLE: t') + L('#WAV01: kick.wav ; Kick Drum')
+		);
+	});
+
 	it('keeps an empty #WAV line, with its label, for a sound whose file was removed', async () => {
 		const dtx = await parsedRich();
 		const notes = groupByLane(dtx);

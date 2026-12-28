@@ -468,6 +468,8 @@ const reapplyCommittedChart = () => {
 	// request of another chart is never awaited.
 	const seq = applySeq;
 	void (async () => {
+		// Keep this wait inline: awaiting the helper adds a promise tick and
+		// lets save callers resume before this re-apply lands.
 		let pending: SaveRequest | null = request;
 		while (pending) {
 			try {
@@ -841,31 +843,6 @@ const setSoundChips = (chips: SoundChip[]): void => {
 	store.currentSoundChip.set(chips);
 };
 
-// Rebases the lookup path onto a renamed file the way SoundTab's changeFile
-// does, so provider lookups keep working after a rename.
-const rebaseChipPath = (chip: SoundChip, oldName: string): void => {
-	if (!chip.path) return;
-	const keepsPrefix =
-		oldName.length === 0 || chip.path.toLowerCase().endsWith(oldName.toLowerCase());
-	if (keepsPrefix) {
-		chip.path =
-			chip.path.slice(0, chip.path.length - oldName.length) + chip.fileName.toLowerCase();
-	}
-};
-
-const copyChip = (chip: SoundChip): SoundChip => {
-	const copy = new SoundChip(
-		chip.label,
-		chip.id,
-		chip.volume,
-		chip.pan,
-		chip.fileName,
-		chip.file
-	);
-	copy.path = chip.path;
-	return copy;
-};
-
 // Deep-enough copy shielding the written text from edits made while the
 // save is in flight: the editor mutates the shared LaneMeasureNote groups in
 // place (addNote/removeNote push into or replace the nested note array), so
@@ -913,7 +890,7 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 	const editCountAtStart = editCount;
 	const snapshot = liveDtx.clone();
 	const notes = copyNotes(get(store.editorNotes));
-	const sounds = get(store.currentSoundChip).map(copyChip);
+	const sounds = get(store.currentSoundChip).map((chip) => chip.clone());
 	// Preflight the serialization BEFORE any target call: an unrepresentable
 	// value or a note position that fits no pattern refuses the save without
 	// copying sounds; the same text is reused unless a rename changed a name.
@@ -931,7 +908,7 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 			if (!chip || chip.fileName === fileName) continue;
 			const oldName = chip.fileName;
 			chip.fileName = fileName;
-			rebaseChipPath(chip, oldName);
+			chip.rebasePath(oldName);
 			renames.push({ savedChip: chip, fileName });
 		}
 	} while (toCopy.length > 0);
@@ -967,7 +944,7 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 				}
 				const oldName = liveChip.fileName;
 				liveChip.fileName = fileName;
-				rebaseChipPath(liveChip, oldName);
+				liveChip.rebasePath(oldName);
 				liveRenamed = true;
 			}
 		}

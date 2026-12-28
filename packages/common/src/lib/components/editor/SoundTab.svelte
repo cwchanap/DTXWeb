@@ -134,19 +134,6 @@
 		}
 	}
 
-	const copyChip = (chip: SoundChip): SoundChip => {
-		const copy = new SoundChip(
-			chip.label,
-			chip.id,
-			chip.volume,
-			chip.pan,
-			chip.fileName,
-			chip.file
-		);
-		copy.path = chip.path;
-		return copy;
-	};
-
 	// A chart may define one number several times. Label and file belong to the
 	// edited definition; volume and pan are one value per number.
 	const replaceChip = (chip: SoundChip, updated: SoundChip): void => {
@@ -154,7 +141,7 @@
 			soundChips.map((c) => {
 				if (c === chip) return updated;
 				if (c.id !== chip.id) return c;
-				const sibling = copyChip(c);
+				const sibling = c.clone();
 				sibling.volume = updated.volume;
 				sibling.pan = updated.pan;
 				return sibling;
@@ -191,15 +178,11 @@
 		// prefix); rebase its prefix onto the picked name's lowercase form so
 		// provider lookups stay chart-relative after a pick-then-remove cycle.
 		// An empty fileName means path is the bare directory prefix (e.g.
-		// "song/") and is kept whole.
-		if (chip.path) {
-			const nameLength = chip.fileName.length;
-			const keepsPrefix =
-				nameLength === 0 || chip.path.toLowerCase().endsWith(chip.fileName.toLowerCase());
-			updated.path = keepsPrefix
-				? chip.path.slice(0, chip.path.length - nameLength) + updated.fileName.toLowerCase()
-				: chip.path;
-		}
+		// "song/") and is kept whole. A new or cleared chip has no path yet,
+		// so its lookup key is just the picked name.
+		updated.path = chip.path;
+		updated.rebasePath(chip.fileName);
+		if (!updated.path) updated.path = updated.fileName.toLowerCase();
 		replaceChip(chip, updated);
 	}
 
@@ -233,7 +216,7 @@
 	// Explicit edit handlers: the tab changed label, volume and pan in place
 	// without telling the store, so the session never heard the edit.
 	const editChip = (chip: SoundChip, edit: (updated: SoundChip) => void): void => {
-		const updated = copyChip(chip);
+		const updated = chip.clone();
 		edit(updated);
 		replaceChip(chip, updated);
 	};
@@ -256,9 +239,12 @@
 
 	const handlePanChange = (chip: SoundChip, event: Event): void => {
 		// Pan clamps to -100..100 here; the writer never clamps.
-		const parsed = parseInt((event.currentTarget as HTMLInputElement).value);
-		const clamped = Number.isNaN(parsed) ? 0 : Math.max(-100, Math.min(100, parsed));
-		editChip(chip, (updated) => (updated.pan = clamped));
+		const input = event.currentTarget as HTMLInputElement;
+		const parsed = parseInt(input.value);
+		const pan = Number.isNaN(parsed) ? chip.pan : Math.max(-100, Math.min(100, parsed));
+		input.value = `${pan}`;
+		if (pan === chip.pan) return;
+		editChip(chip, (updated) => (updated.pan = pan));
 	};
 
 	function selectActiveNote(noteId: string) {

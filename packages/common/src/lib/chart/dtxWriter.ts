@@ -78,6 +78,7 @@ const rewriteValue = (line: string, value: string): string => {
 		return prefix + leading + value;
 	}
 	const valuePart = rest.slice(0, semi);
+	if (valuePart.trim() === '') return `${prefix} ${value} ${rest.slice(semi)}`;
 	const leading = valuePart.slice(0, valuePart.length - valuePart.trimStart().length);
 	const trailing = valuePart.slice(valuePart.trimEnd().length);
 	return prefix + leading + value + trailing + rest.slice(semi);
@@ -95,10 +96,7 @@ const setLabel = (line: string, label: string): string => {
  * space in source order. */
 const withComments = (line: string, comments: string[]): string => {
 	const joined = comments.filter((comment) => comment !== '').join(' ');
-	if (joined === '') return line;
-	const semi = line.indexOf(';');
-	if (semi === -1) return `${line} ; ${joined}`;
-	return `${line.slice(0, semi + 1)} ${joined}`;
+	return joined === '' ? line : setLabel(line, joined);
 };
 
 const byPosition = (a: NoteShape, b: NoteShape): number => a.position - b.position;

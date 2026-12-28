@@ -134,6 +134,35 @@
 		}
 	}
 
+	const copyChip = (chip: SoundChip): SoundChip => {
+		const copy = new SoundChip(
+			chip.label,
+			chip.id,
+			chip.volume,
+			chip.pan,
+			chip.fileName,
+			chip.file
+		);
+		copy.path = chip.path;
+		return copy;
+	};
+
+	// A chart may define one number several times. Label and file belong to the
+	// edited definition; volume and pan are one value per number.
+	const replaceChip = (chip: SoundChip, updated: SoundChip): void => {
+		store.currentSoundChip.set(
+			soundChips.map((c) => {
+				if (c === chip) return updated;
+				if (c.id !== chip.id) return c;
+				const sibling = copyChip(c);
+				sibling.volume = updated.volume;
+				sibling.pan = updated.pan;
+				return sibling;
+			})
+		);
+		editorSession.markUnsaved();
+	};
+
 	function changeFile(chip: SoundChip, file: File) {
 		const extension = SOUND_FILE_EXTENSIONS.find((ext) =>
 			file.name.toLowerCase().endsWith(ext)
@@ -171,20 +200,14 @@
 				? chip.path.slice(0, chip.path.length - nameLength) + updated.fileName.toLowerCase()
 				: chip.path;
 		}
-		store.currentSoundChip.set(soundChips.map((c) => (c.id === chip.id ? updated : c)));
-		editorSession.markUnsaved();
+		replaceChip(chip, updated);
 	}
 
 	function removeFile(chip: SoundChip) {
 		// The writer emits an empty #WAV value so the chip's number and label
 		// survive; the authored file name and its lookup path go with the
 		// removed file.
-		store.currentSoundChip.set(
-			soundChips.map((c) =>
-				c.id === chip.id ? new SoundChip(chip.label, chip.id, chip.volume, chip.pan, '') : c
-			)
-		);
-		editorSession.markUnsaved();
+		replaceChip(chip, new SoundChip(chip.label, chip.id, chip.volume, chip.pan, ''));
 	}
 
 	const handleNewSound = () => {
@@ -210,18 +233,9 @@
 	// Explicit edit handlers: the tab changed label, volume and pan in place
 	// without telling the store, so the session never heard the edit.
 	const editChip = (chip: SoundChip, edit: (updated: SoundChip) => void): void => {
-		const updated = new SoundChip(
-			chip.label,
-			chip.id,
-			chip.volume,
-			chip.pan,
-			chip.fileName,
-			chip.file
-		);
-		updated.path = chip.path;
+		const updated = copyChip(chip);
 		edit(updated);
-		store.currentSoundChip.set(soundChips.map((c) => (c.id === chip.id ? updated : c)));
-		editorSession.markUnsaved();
+		replaceChip(chip, updated);
 	};
 
 	const handleLabelChange = (chip: SoundChip, event: Event): void => {
@@ -230,8 +244,14 @@
 	};
 
 	const handleVolumeChange = (chip: SoundChip, event: Event): void => {
-		const value = parseInt((event.currentTarget as HTMLInputElement).value);
-		editChip(chip, (updated) => (updated.volume = value));
+		const input = event.currentTarget as HTMLInputElement;
+		const parsed = parseInt(input.value);
+		const volume = Number.isNaN(parsed) ? chip.volume : Math.max(0, Math.min(100, parsed));
+		// A rejected or clamped entry may leave the stored value as it was, so
+		// the field is put back here rather than by a re-render.
+		input.value = `${volume}`;
+		if (volume === chip.volume) return;
+		editChip(chip, (updated) => (updated.volume = volume));
 	};
 
 	const handlePanChange = (chip: SoundChip, event: Event): void => {
@@ -301,7 +321,7 @@
 
 	{#if compact}
 		<ul class="sound-list">
-			{#each soundChips as chip (chip.id)}
+			{#each soundChips as chip, index (index)}
 				{@const id = chip.id.toString(36).toUpperCase().padStart(2, '0')}
 				{@const name = chip.file?.name || chip.fileName}
 				{@const expanded = expandedChip === chip.id}
@@ -425,7 +445,7 @@
 					</tr>
 				</thead>
 				<tbody>
-					{#each soundChips as chip (chip.id)}
+					{#each soundChips as chip, index (index)}
 						{@const chipId = chip.id.toString(36).toUpperCase().padStart(2, '0')}
 						<tr
 							class="{classes.tableRow} {activeNote === chipId

@@ -72,20 +72,30 @@
 		dtx.comment = value;
 		return true;
 	});
-	// An empty or non-numeric commit is not a value; the store keeps the last
-	// committed one.
+	// A rejected value must not stay on screen as if it had been saved.
+	const rejectNumber = (dtx: DTXFile, message: string): false => {
+		EventBus.emit(EventType.VALIDATION_ERROR, message);
+		bpm = dtx.bpm;
+		level = dtx.level;
+		return false;
+	};
 	const handleBpmChange = applySavedField((dtx, value) => {
 		const parsed = parseFloat(value);
-		if (!Number.isFinite(parsed) || parsed <= 0 || dtx.bpm === parsed) return false;
+		if (!Number.isFinite(parsed) || parsed <= 0) {
+			return rejectNumber(dtx, 'BPM must be a number greater than 0');
+		}
+		if (dtx.bpm === parsed) return false;
 		dtx.bpm = parsed;
 		return true;
 	});
 	const handleLevelChange = applySavedField((dtx, value) => {
 		// Full numeric conversion (not parseInt, which turns "1e2" into 1),
 		// with an empty-value guard because Number("") is 0.
-		if (value.trim() === '') return false;
 		const parsed = Number(value);
-		if (!Number.isInteger(parsed) || dtx.level === parsed) return false;
+		if (value.trim() === '' || !Number.isInteger(parsed)) {
+			return rejectNumber(dtx, 'Level must be a whole number');
+		}
+		if (dtx.level === parsed) return false;
 		dtx.level = parsed;
 		return true;
 	});

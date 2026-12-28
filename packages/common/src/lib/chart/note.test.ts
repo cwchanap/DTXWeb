@@ -55,6 +55,13 @@ describe('LaneMeasureNote', () => {
 			expect(result[1]).toEqual({ noteID: '02', position: 1 });
 		});
 
+		it('ignores a trailing half pair', () => {
+			expect(LaneMeasureNote.parseFromPattern('01020')).toEqual([
+				{ noteID: '01', position: 0 },
+				{ noteID: '02', position: 0.5 }
+			]);
+		});
+
 		it('should return empty array for invalid pattern', () => {
 			const pattern = '';
 			const result = LaneMeasureNote.parseFromPattern(pattern);

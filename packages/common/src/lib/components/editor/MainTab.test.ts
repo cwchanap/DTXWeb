@@ -313,6 +313,24 @@ describe('MainTab', () => {
 		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		['Level:', '5.5', 7],
+		['Level:', '', 7],
+		['BPM:', '', 120],
+		['BPM:', '-3', 120]
+	])('restores %s and reports it when "%s" is rejected', async (label, typed, kept) => {
+		renderWithDtxFile({ level: 7 });
+		const input = screen.getByLabelText(label);
+		mockEmit.mockClear();
+
+		await fireEvent.input(input, { target: { value: typed } });
+		await fireEvent.change(input);
+
+		expect(mockEmit).toHaveBeenCalledWith('validation-error', expect.any(String));
+		await waitFor(() => expect(input).toHaveValue(kept));
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+	});
+
 	it('commits an exponent level value as its full numeric value', async () => {
 		renderWithDtxFile({ level: 50 });
 		const levelInput = screen.getByLabelText('Level:');

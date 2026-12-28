@@ -220,6 +220,76 @@ describe('SoundTab component', () => {
 		expect(screen.getByText('File')).toBeInTheDocument();
 	});
 
+	it.each([false, true])(
+		'edits only its own definition when two sounds share a number (compact: %s)',
+		async (compact) => {
+			const first = new MockSoundChip('A', 1, 100, 0, 'a.wav');
+			const second = new MockSoundChip('B', 1, 100, 0, 'b.wav');
+			setWritableSoundChips([first, second]);
+			const { container } = render(SoundTab, { props: { compact } });
+			if (compact) {
+				await fireEvent.click(screen.getAllByLabelText('Sound 01 settings')[0]);
+			}
+			const row = container.querySelector(compact ? 'li' : 'tbody tr')!;
+			const [label] = row.querySelectorAll<HTMLInputElement>('input[type="text"]');
+			const [volume] = row.querySelectorAll<HTMLInputElement>('input[type="number"]');
+
+			await fireEvent.change(label, { target: { value: 'Kick' } });
+			expect(mockStore.currentSoundChip.set.mock.calls.at(-1)?.[0]).toMatchObject([
+				{ label: 'Kick', fileName: 'a.wav' },
+				{ label: 'B', fileName: 'b.wav' }
+			]);
+
+			// Volume belongs to the number, so both definitions take it.
+			await fireEvent.change(volume, { target: { value: '60' } });
+			expect(mockStore.currentSoundChip.set.mock.calls.at(-1)?.[0]).toMatchObject([
+				{ label: 'Kick', fileName: 'a.wav', volume: 60 },
+				{ label: 'B', fileName: 'b.wav', volume: 60 }
+			]);
+		}
+	);
+
+	it('changes and removes the file of only one of two sounds that share a number', async () => {
+		setWritableSoundChips([
+			new MockSoundChip('A', 1, 100, 0, 'a.wav'),
+			new MockSoundChip('B', 1, 100, 0, 'b.wav')
+		]);
+		const { container } = render(SoundTab);
+		const picker = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+
+		await fireEvent.change(picker, { target: { files: [new File(['x'], 'new.wav')] } });
+		expect(mockStore.currentSoundChip.set.mock.calls.at(-1)?.[0]).toMatchObject([
+			{ fileName: 'new.wav' },
+			{ fileName: 'b.wav' }
+		]);
+
+		await fireEvent.click(screen.getByTitle('Remove file'));
+		expect(mockStore.currentSoundChip.set.mock.calls.at(-1)?.[0]).toMatchObject([
+			{ fileName: '' },
+			{ fileName: 'b.wav' }
+		]);
+	});
+
+	it('keeps the volume when the field is cleared and clamps it to 0-100', async () => {
+		setWritableSoundChips([new MockSoundChip('A', 1, 70, 0, 'a.wav')]);
+		const { container } = render(SoundTab);
+		const volume = container.querySelector<HTMLInputElement>('input[type="number"]')!;
+		mockStore.currentSoundChip.set.mockClear();
+
+		await fireEvent.change(volume, { target: { value: '' } });
+		expect(mockStore.currentSoundChip.set).not.toHaveBeenCalled();
+		expect(volume.value).toBe('70');
+
+		for (const [typed, stored] of [
+			['500', 100],
+			['-20', 0]
+		] as const) {
+			await fireEvent.change(volume, { target: { value: typed } });
+			expect(mockStore.currentSoundChip.set.mock.calls.at(-1)?.[0][0].volume).toBe(stored);
+			expect(volume.value).toBe(`${stored}`);
+		}
+	});
+
 	it('shows New Sound button for local charts (no simfileID)', () => {
 		render(SoundTab);
 		expect(screen.getByText('New Sound')).toBeInTheDocument();

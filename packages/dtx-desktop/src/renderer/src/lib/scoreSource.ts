@@ -1,0 +1,220 @@
+import { normalizeLevel, type SimfileModel } from '@dtx/common';
+import { compareRecords, type ScoreChart, type ScoreRank, type ScoreSong } from '@dtx/common/score';
+import type { DtxmaniaChart, DtxmaniaSong } from './generated/native-api-contracts';
+import { matchCharts } from './scoreMatching';
+
+/** One song of the library, with the best record of all its copies. */
+export type LibrarySong = {
+	/** Title and artist, so it stays the same when songs.db is rebuilt. */
+	id: string;
+	title: string;
+	artist: string;
+	coverPath: string | null;
+	charts: DtxmaniaChart[];
+};
+
+/** A saved choice that keeps a song off the cloud. Every other choice is a cloud song id. */
+export const LEAVE_UNLINKED = 'unlinked';
+
+// Unit separator, which can't be part of an account id, a title or an artist.
+const KEY_SEPARATOR = '\u001f';
+
+/** Ignores width, case and spacing. */
+const normalizeText = (text: string): string =>
+	text.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+
+export const songKey = (title: string, artist: string): string =>
+	normalizeText(title) + KEY_SEPARATOR + normalizeText(artist);
+
+/** Two decimals, so 78 with 33 is 8.13 and equals 813. */
+const levelOf = ({ drumLevel, drumLevelDec }: DtxmaniaChart): number =>
+	Math.round(normalizeLevel(drumLevel, drumLevelDec) * 100) / 100;
+
+const recordOf = ({ aggregate }: DtxmaniaChart) => ({
+	plays: aggregate.playCount,
+	clears: aggregate.clearCount,
+	bestRate: aggregate.bestAchievementRate
+});
+
+const isSameDifficulty = (a: DtxmaniaChart, b: DtxmaniaChart): boolean => {
+	const [labelA, labelB] = [a, b].map((chart) => normalizeText(chart.difficultyLabel));
+	return labelA && labelB ? labelA === labelB : levelOf(a) === levelOf(b);
+};
+
+/** Pairs the charts of another copy with `charts` and keeps the better record of each pair. */
+const mergeCharts = (charts: DtxmaniaChart[], copy: DtxmaniaChart[]): DtxmaniaChart[] => {
+	const merged = [...charts];
+	// Charts of one copy are never joined, so each place is used once.
+	const free = new Set(charts.keys());
+	for (const chart of copy) {
+		const places = [...free].filter((place) => isSameDifficulty(charts[place], chart));
+		const place =
+			places.find((candidate) => levelOf(charts[candidate]) === levelOf(chart)) ?? places[0];
+		if (place === undefined) {
+			merged.push(chart);
+			continue;
+		}
+		free.delete(place);
+		const current = charts[place];
+		const [kept, other] =
+			compareRecords(recordOf(chart), recordOf(current)) < 0
+				? [chart, current]
+				: [current, chart];
+		merged[place] = {
+			...kept,
+			difficultyLabel: kept.difficultyLabel || other.difficultyLabel
+		};
+	}
+	return merged;
+};
+
+/** Joins the songs that are in the library more than once. */
+export const mergeCopies = (songs: DtxmaniaSong[]): LibrarySong[] => {
+	const merged = new Map<string, LibrarySong>();
+	for (const { title, artist, coverPath, charts } of songs) {
+		const id = songKey(title, artist);
+		const song = merged.get(id);
+		if (song) {
+			song.charts = mergeCharts(song.charts, charts);
+			song.coverPath ??= coverPath;
+		} else {
+			merged.set(id, { id, title, artist, coverPath, charts });
+		}
+	}
+	return [...merged.values()];
+};
+
+/** The saved choices of one account: song id to cloud song id or `LEAVE_UNLINKED`. */
+export const choicesOf = (
+	saved: Record<string, string>,
+	account: string
+): ReadonlyMap<string, string> => {
+	const prefix = account + KEY_SEPARATOR;
+	return new Map(
+		Object.entries(saved)
+			.filter(([key]) => key.startsWith(prefix))
+			.map(([key, choice]) => [key.slice(prefix.length), choice])
+	);
+};
+
+/**
+ * Saves a choice, or removes it when `choice` is null. A cloud song belongs to
+ * one song of an account, so the last choice takes it from the others.
+ */
+export const setChoice = (
+	saved: Record<string, string>,
+	account: string,
+	songId: string,
+	choice: string | null
+): Record<string, string> => {
+	const prefix = account + KEY_SEPARATOR;
+	const key = prefix + songId;
+	const kept = Object.entries(saved).filter(
+		([other, value]) =>
+			other !== key &&
+			!(other.startsWith(prefix) && value === choice && choice !== LEAVE_UNLINKED)
+	);
+	return Object.fromEntries(choice === null ? kept : [...kept, [key, choice]]);
+};
+
+/** The items that share their key with no other item, by key. */
+const uniqueBy = <T>(items: Iterable<T>, keyOf: (item: T) => string): Map<string, T> => {
+	const unique = new Map<string, T>();
+	const seen = new Set<string>();
+	for (const item of items) {
+		const key = keyOf(item);
+		if (seen.has(key)) unique.delete(key);
+		else unique.set(key, item);
+		seen.add(key);
+	}
+	return unique;
+};
+
+/** Finds the cloud song of each song: a saved choice, then title and artist, then the title. */
+export const linkSongs = (
+	songs: LibrarySong[],
+	cloudSongs: SimfileModel[],
+	choices: ReadonlyMap<string, string>
+): Map<string, SimfileModel> => {
+	const links = new Map<string, SimfileModel>();
+	const freeCloudSongs = new Map(cloudSongs.map((cloud) => [String(cloud.id), cloud]));
+	const undecided: LibrarySong[] = [];
+
+	for (const song of songs) {
+		const choice = choices.get(song.id);
+		if (choice === LEAVE_UNLINKED) continue;
+		const chosen = choice === undefined ? undefined : freeCloudSongs.get(choice);
+		if (chosen) {
+			links.set(song.id, chosen);
+			freeCloudSongs.delete(String(chosen.id));
+		} else {
+			undecided.push(song);
+		}
+	}
+
+	const byKey = ({ title, artist }: LibrarySong | SimfileModel) => songKey(title, artist);
+	const byTitle = ({ title }: LibrarySong | SimfileModel) => normalizeText(title);
+	for (const keyOf of [byKey, byTitle]) {
+		const cloudByKey = uniqueBy<SimfileModel>(freeCloudSongs.values(), keyOf);
+		for (const [key, song] of uniqueBy<LibrarySong>(undecided, keyOf)) {
+			const cloud = cloudByKey.get(key);
+			if (cloud && !links.has(song.id)) links.set(song.id, cloud);
+		}
+	}
+	return links;
+};
+
+/** Cloud chart ids picked by hand, by local chart id. An empty id is "no chart". */
+export type ChartPicks = Record<string, string>;
+
+export const cloudChartsOf = ({ dtxFiles }: SimfileModel) =>
+	dtxFiles.map(({ id, label, level }) => ({ id: String(id), label, level }));
+
+/** The cloud chart id of each chart of a song, or null. Each cloud chart is used once. */
+export const matchSongCharts = (
+	song: LibrarySong,
+	cloud: SimfileModel,
+	picks: ChartPicks = {}
+): (string | null)[] => {
+	const cloudCharts = cloudChartsOf(cloud);
+	const matches = matchCharts(song.charts, cloudCharts);
+	song.charts.forEach(({ chartId }, index) => {
+		const pick = picks[chartId];
+		if (pick === undefined) return;
+		if (pick !== '' && !cloudCharts.some(({ id }) => id === pick)) return;
+		matches.forEach((match, other) => {
+			if (match === pick) matches[other] = null;
+		});
+		matches[index] = pick || null;
+	});
+	return matches;
+};
+
+const toScoreChart = (chart: DtxmaniaChart): ScoreChart => ({
+	id: String(chart.chartId),
+	label: chart.difficultyLabel,
+	level: levelOf(chart) || null,
+	...recordOf(chart),
+	fullCombo: chart.aggregate.fullCombo,
+	maxCombo: chart.aggregate.maxCombo,
+	bestRank: chart.aggregate.bestRankLabel as ScoreRank | null,
+	highScore: chart.best?.score ?? 0,
+	clearMeter: chart.clearMeter
+});
+
+/** The played songs, in the shape of the shared pages. `links` is null until the cloud is loaded. */
+export const toScoreSongs = (
+	songs: LibrarySong[],
+	links: Map<string, SimfileModel> | null,
+	coverUrl: (path: string) => string
+): ScoreSong[] =>
+	songs
+		.filter(({ charts }) => charts.some(({ aggregate }) => aggregate.playCount > 0))
+		.map(({ id, title, artist, coverPath, charts }) => ({
+			id,
+			title,
+			artist,
+			coverUrl: coverPath && coverUrl(coverPath),
+			linked: links?.has(id),
+			charts: charts.map(toScoreChart)
+		}));

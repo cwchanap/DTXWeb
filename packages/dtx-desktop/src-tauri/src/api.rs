@@ -42,18 +42,6 @@ query SimfileSearch($query: String!, $excludeIds: [ID!], $limit: Int) {
 }
 "#;
 
-const SIMFILE_CHARTS_QUERY: &str = r#"
-query SimfileCharts($id: ID!) {
-  simfile(id: $id) {
-    dtxFiles {
-      id
-      label
-      level
-    }
-  }
-}
-"#;
-
 const UPLOAD_SCORES_MUTATION: &str = r#"
 mutation UploadScores($input: UploadScoresInput!) {
   uploadScores(input: $input) {
@@ -509,53 +497,6 @@ pub async fn search_cloud_songs(
     let base_url = api_base_url_from_env()?;
     let token = current_session_token(&app.state::<AuthState>()).await?;
     search_cloud_songs_impl(&base_url, &token, query, limit, exclude_linked_song_ids).await
-}
-
-pub(crate) async fn fetch_cloud_song_charts_impl(
-    base_url: &str,
-    token: &str,
-    cloud_song_id: Value,
-) -> Result<Value> {
-    let result = graphql_result_with_url(
-        base_url,
-        token,
-        SIMFILE_CHARTS_QUERY,
-        json!({ "id": cloud_song_id.to_string().trim_matches('"') }),
-    )
-    .await?;
-    let data = match result.success_data() {
-        Ok(data) => data,
-        Err((error, _)) => return Ok(api_failure(error)),
-    };
-    let Some(simfile) = data.get("simfile").filter(|simfile| !simfile.is_null()) else {
-        return Ok(api_failure("Simfile not found"));
-    };
-
-    let charts = simfile
-        .get("dtxFiles")
-        .and_then(Value::as_array)
-        .map(|files| {
-            files
-                .iter()
-                .map(|file| {
-                    json!({
-                        "id": file["id"],
-                        "label": file["label"],
-                        "level": file["level"],
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    Ok(api_success(Value::Array(charts)))
-}
-
-#[tauri::command]
-pub async fn fetch_cloud_song_charts(app: AppHandle, cloud_song_id: Value) -> Result<Value> {
-    let base_url = api_base_url_from_env()?;
-    let token = current_session_token(&app.state::<AuthState>()).await?;
-    fetch_cloud_song_charts_impl(&base_url, &token, cloud_song_id).await
 }
 
 // ---------------------------------------------------------------------------

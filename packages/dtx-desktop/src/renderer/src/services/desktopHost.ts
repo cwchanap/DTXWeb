@@ -1,4 +1,4 @@
-import { invoke as tauriInvoke } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { getVersion, getTauriVersion } from '@tauri-apps/api/app';
 import type {
 	CreateLinkedDraftInput,
@@ -377,8 +377,8 @@ export const desktopHost = {
 	parseDtxmaniaScores: async <T = unknown>(dbPath: string): Promise<T> =>
 		await invokeHost<T>('parse_dtxmania_scores', { dbPath }),
 
-	fetchCloudSongCharts: async <T = unknown>(cloudSongId: string): Promise<T> =>
-		await invokeHost<T>('fetch_cloud_song_charts', { cloudSongId }),
+	/** Address of a local image that a native command has allowed, such as a cover. */
+	assetUrl: (path: string): string => convertFileSrc(path),
 
 	uploadScores: async <T = unknown>(payload: unknown): Promise<T> =>
 		await invokeHost<T>('upload_scores', { payload }),

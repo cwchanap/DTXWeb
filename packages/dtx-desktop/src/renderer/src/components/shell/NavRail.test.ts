@@ -15,9 +15,10 @@ describe('NavRail', () => {
 	});
 	afterEach(() => cleanup());
 
-	it('shows Library, Templates and Settings when unauthenticated', () => {
+	it('shows Library, Scores, Templates and Settings when unauthenticated', () => {
 		render(NavRail);
 		expect(screen.getByRole('button', { name: /Library/i })).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: /Scores/i })).toBeInTheDocument();
 		expect(screen.getByRole('button', { name: /Templates/i })).toBeInTheDocument();
 		expect(screen.getByRole('button', { name: /Settings/i })).toBeInTheDocument();
 		expect(screen.queryByRole('button', { name: /Cloud/i })).not.toBeInTheDocument();

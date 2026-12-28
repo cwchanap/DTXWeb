@@ -21,6 +21,7 @@ vi.mock('../../services/preferencesService', () => ({
 vi.mock('../Workspace.svelte', () => ({ default: vi.fn() }));
 vi.mock('./DetailPane.svelte', () => ({ default: vi.fn() }));
 vi.mock('../Templates.svelte', () => ({ default: vi.fn() }));
+vi.mock('../Scores.svelte', () => ({ default: vi.fn() }));
 vi.mock('../Settings.svelte', () => ({ default: vi.fn() }));
 vi.mock('../SimFileList.svelte', () => ({ default: vi.fn() }));
 vi.mock('../NewSong.svelte', () => ({ default: vi.fn() }));
@@ -105,6 +106,17 @@ describe('AppShell', () => {
 		await tick();
 
 		expect(get(workspaceStore).activeSection).toBe('library');
+	});
+
+	it('stays on Scores when the user signs out', async () => {
+		authStore.setUser({ id: 'u1', email: 'a@b.c' });
+		workspaceStore.setActiveSection('scores');
+		render(AppShell);
+
+		authStore.logout();
+		await tick();
+
+		expect(get(workspaceStore).activeSection).toBe('scores');
 	});
 
 	it('auto-collapses the master pane in medium mode when a song is selected', () => {

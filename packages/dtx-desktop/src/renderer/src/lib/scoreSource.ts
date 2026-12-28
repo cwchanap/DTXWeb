@@ -20,7 +20,7 @@ export const LEAVE_UNLINKED = 'unlinked';
 const KEY_SEPARATOR = '\u001f';
 
 /** Ignores width, case and spacing. */
-const normalizeText = (text: string): string =>
+export const normalizeText = (text: string): string =>
 	text.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
 
 export const songKey = (title: string, artist: string): string =>

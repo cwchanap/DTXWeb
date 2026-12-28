@@ -253,6 +253,20 @@ describe('every page', () => {
 		expect(screen.getByRole('heading', { name: 'SCORES' })).toBeInTheDocument();
 	});
 
+	it('shows a message in place of a page', () => {
+		render(ScorePages, {
+			props: {
+				songs: [],
+				locale: 'en',
+				view: { page: 'overview' },
+				onNavigate,
+				message: 'Reading'
+			}
+		});
+		expect(screen.getByText('Reading')).toBeInTheDocument();
+		expect(screen.queryByTestId('score-skill')).not.toBeInTheDocument();
+	});
+
 	it('is available in Japanese', () => {
 		open({ page: 'song', songId: 'storm' }, { locale: 'ja' });
 		expect(screen.getByRole('button', { name: '概要' })).toBeInTheDocument();

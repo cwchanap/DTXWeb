@@ -36,11 +36,7 @@
 	// and keep rendering the cloud list for a signed-out session. Reset to the
 	// local library so the master pane always reflects an accessible section.
 	$effect(() => {
-		if (
-			!$authStore.isAuthenticated &&
-			($workspaceStore.activeSection === 'cloud' ||
-				$workspaceStore.activeSection === 'scores')
-		) {
+		if (!$authStore.isAuthenticated && $workspaceStore.activeSection === 'cloud') {
 			workspaceStore.setActiveSection('library');
 		}
 	});

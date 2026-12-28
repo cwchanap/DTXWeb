@@ -34,6 +34,7 @@
 	}: Props = $props();
 
 	let query = $state('');
+	let dialog: HTMLElement;
 	let searchInput: HTMLInputElement;
 	const found = $derived(
 		cloudSongs.filter(({ title, artist }) =>
@@ -47,7 +48,22 @@
 		return () => opener instanceof HTMLElement && opener.focus();
 	});
 
+	/** Moves the focus round from the last control to the first, or back with Shift. */
+	const handleTab = (event: KeyboardEvent): void => {
+		const controls = [
+			...dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input, select')
+		];
+		const [first, last] = event.shiftKey
+			? [controls.at(-1), controls[0]]
+			: [controls[0], controls.at(-1)];
+		const focused = document.activeElement;
+		if (focused !== last && dialog.contains(focused)) return;
+		event.preventDefault();
+		first?.focus();
+	};
+
 	const handleKeydown = (event: KeyboardEvent): void => {
+		if (event.key === 'Tab') handleTab(event);
 		if (event.key !== 'Escape' || event.isComposing) return;
 		event.preventDefault();
 		onClose();
@@ -63,6 +79,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <div
+	bind:this={dialog}
 	class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
 	role="dialog"
 	aria-modal="true"

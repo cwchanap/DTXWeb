@@ -38,7 +38,12 @@
 	let dialogSongId = $state<string | null>(null);
 
 	let uploading = $state(false);
-	let uploadReport = $state.raw<{ status: string; skipped: string[] } | null>(null);
+	/** Shown only while the account that uploaded is signed in. */
+	let uploadReport = $state.raw<{
+		account: string;
+		status: string;
+		skipped: string[];
+	} | null>(null);
 
 	/** The player's own cloud songs, or null while there is nothing to link to. */
 	const cloud = $derived(
@@ -131,15 +136,17 @@
 	};
 
 	const handleUpload = async (): Promise<void> => {
+		if (!cloud) return;
+		const { account } = cloud;
 		const { charts, duplicates } = buildScoreUpload(
 			library.map((song) => ({ ...song, matches: matchesOf(song) }))
 		);
 		if (charts.length === 0) {
-			uploadReport = { status: $_('score.nothing_to_upload'), skipped: [] };
+			uploadReport = { account, status: $_('score.nothing_to_upload'), skipped: [] };
 			return;
 		}
 		uploading = true;
-		uploadReport = { status: $_('score.uploading'), skipped: [] };
+		uploadReport = { account, status: $_('score.uploading'), skipped: [] };
 		const { updated, inserted, skipped, failure } = await uploadScores(charts);
 		const counts = { values: { updated, inserted } };
 		const status =
@@ -150,6 +157,7 @@
 						...(updated + inserted > 0 ? [$_('score.partial_upload', counts)] : [])
 					];
 		uploadReport = {
+			account,
 			status: status.join(' '),
 			skipped: [
 				...duplicates.map(({ chartId, title, label }) =>
@@ -178,7 +186,7 @@
 		onNavigate={(next) => (view = next)}
 	/>
 
-	{#if uploadReport}
+	{#if uploadReport && uploadReport.account === cloud?.account}
 		<div
 			class="border-hairline bg-surface-1 text-base-text absolute right-20 bottom-4 z-10 flex max-w-md items-start gap-3 rounded-lg border p-4 text-sm shadow-xl"
 			role="status"

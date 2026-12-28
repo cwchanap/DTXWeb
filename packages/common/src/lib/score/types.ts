@@ -27,6 +27,7 @@ export type ScoreSong = {
 	coverUrl: string | null;
 	/** Left out when the app doesn't know, which hides every cloud hint. */
 	linked?: boolean;
+	/** At least one. */
 	charts: ScoreChart[];
 };
 

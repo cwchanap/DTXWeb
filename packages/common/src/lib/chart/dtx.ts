@@ -375,7 +375,9 @@ export class DTXFile {
 		if (sounds.length > 0) {
 			sounds.forEach((chip) => {
 				const id = chip.id.toString(36).toUpperCase().padStart(2, '0');
-				content.push(`#WAV${id}: ${chip.fileName}`);
+				content.push(
+					`#WAV${id}: ${chip.fileName}` + (chip.label ? ` ; ${chip.label}` : '')
+				);
 				if (chip.volume !== 100) {
 					content.push(`#VOLUME${id}: ${chip.volume}`);
 				}

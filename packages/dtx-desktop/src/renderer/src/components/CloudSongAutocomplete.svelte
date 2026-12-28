@@ -155,7 +155,7 @@
 
 	const handleClickOutside = (event: MouseEvent) => {
 		const target = event.target as Element;
-		// Include the trigger (e.g. ScoreSongCard "Link to cloud song" / "change")
+		// Include the trigger (e.g. SongDetails "Link to cloud song" / "change")
 		// so reopening or interacting with the button does not immediately close.
 		if (
 			!target.closest('.autocomplete-popup') &&
@@ -173,7 +173,7 @@
 	});
 
 	// Only listen for outside clicks while open. The component stays mounted
-	// when closed (ScoreSongCard always renders it), so a permanent document
+	// when closed (SongDetails always renders it), so a permanent document
 	// listener would close the popup on the same click that opens it.
 	$effect(() => {
 		if (!isOpen) {

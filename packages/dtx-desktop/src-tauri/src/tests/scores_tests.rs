@@ -8,6 +8,7 @@ fn derive_rank_label_covers_all_bands() {
     assert_eq!(derive_rank_label(100.0), "SS");
     assert_eq!(derive_rank_label(95.0), "SS");
     assert_eq!(derive_rank_label(94.99), "S");
+    assert_eq!(derive_rank_label(94.99499999999999), "SS");
     assert_eq!(derive_rank_label(80.0), "S");
     assert_eq!(derive_rank_label(79.99), "A");
     assert_eq!(derive_rank_label(73.0), "A");

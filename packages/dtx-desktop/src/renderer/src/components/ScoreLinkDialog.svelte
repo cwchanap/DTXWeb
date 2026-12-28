@@ -44,7 +44,7 @@
 	onMount(() => searchInput.focus());
 
 	const handleKeydown = (event: KeyboardEvent): void => {
-		if (event.key !== 'Escape') return;
+		if (event.key !== 'Escape' || event.isComposing) return;
 		event.preventDefault();
 		onClose();
 	};

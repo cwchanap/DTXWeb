@@ -122,11 +122,12 @@ pub struct DtxmaniaSong {
 /// (unlike the previous implementation which only produced SS…D).
 ///
 /// The game grades the two decimals it shows, so 94.996% is 95.00% and SS.
+/// It rounds 94.99499999999999 up as well, as it only looks at 15 digits.
 ///
 /// Called when building chart-level aggregate records. Unit-tested directly
 /// (see `tests/scores_tests.rs`).
 pub fn derive_rank_label(rate: f64) -> &'static str {
-    let rate = format!("{rate:.2}").parse().unwrap_or(rate);
+    let rate = format!("{:.2}", rate + 1e-9).parse().unwrap_or(rate);
     if rate >= 95.0 {
         "SS"
     } else if rate >= 80.0 {

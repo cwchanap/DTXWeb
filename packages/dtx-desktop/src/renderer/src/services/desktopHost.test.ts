@@ -394,12 +394,6 @@ describe('desktopHost', () => {
 			{ dbPath: '/path/songs.db' }
 		);
 		await expectTauriInvoke(
-			{ success: true, data: [] },
-			() => desktopHost.fetchCloudSongCharts('42'),
-			'fetch_cloud_song_charts',
-			{ cloudSongId: '42' }
-		);
-		await expectTauriInvoke(
 			{ success: true, data: { updatedCharts: 1 } },
 			() => desktopHost.uploadScores({ charts: [] }),
 			'upload_scores',

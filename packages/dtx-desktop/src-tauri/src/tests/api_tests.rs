@@ -1109,51 +1109,6 @@ async fn load_asset_files_impl_returns_failure_for_general_graphql_error() {
 }
 
 #[tokio::test]
-async fn fetch_cloud_song_charts_returns_real_ids() {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/graphql"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "data": { "simfile": { "dtxFiles": [
-                { "id": "10", "label": "BASIC", "level": 5.5 },
-                { "id": "11", "label": "EXTREME", "level": 8.8 }
-            ] } }
-        })))
-        .mount(&server)
-        .await;
-
-    let result = fetch_cloud_song_charts_impl(&server.uri(), "token", serde_json::json!("42"))
-        .await
-        .expect("charts");
-
-    assert_eq!(result["success"], serde_json::json!(true));
-    let charts = result["data"].as_array().expect("data array");
-    assert_eq!(charts.len(), 2);
-    assert_eq!(charts[0]["id"], serde_json::json!("10"));
-    assert_eq!(charts[0]["level"], serde_json::json!(5.5));
-    assert_eq!(charts[1]["id"], serde_json::json!("11"));
-}
-
-#[tokio::test]
-async fn fetch_cloud_song_charts_returns_failure_when_simfile_null() {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/graphql"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "data": { "simfile": null }
-        })))
-        .mount(&server)
-        .await;
-
-    let result = fetch_cloud_song_charts_impl(&server.uri(), "token", serde_json::json!("42"))
-        .await
-        .expect("charts");
-
-    assert_eq!(result["success"], serde_json::json!(false));
-    assert_eq!(result["error"], serde_json::json!("Simfile not found"));
-}
-
-#[tokio::test]
 async fn upload_scores_returns_result() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -1455,27 +1410,6 @@ async fn upload_scores_rejects_negative_clear_count() {
         .contains("clearCount' must be non-negative"));
 }
 
-#[tokio::test]
-async fn fetch_cloud_song_charts_returns_empty_when_dtx_files_absent() {
-    // A simfile whose `dtxFiles` field is missing or non-array degrades to an
-    // empty chart list (success, not an error) rather than aborting the parse.
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/graphql"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "data": { "simfile": {} }
-        })))
-        .mount(&server)
-        .await;
-
-    let result = fetch_cloud_song_charts_impl(&server.uri(), "token", serde_json::json!("42"))
-        .await
-        .expect("charts");
-
-    assert_eq!(result["success"], serde_json::json!(true));
-    assert_eq!(result["data"], serde_json::json!([]));
-}
-
 // ---------------------------------------------------------------------------
 // search_cloud_songs_impl — exclude_ids coercion of non-string values.
 // ---------------------------------------------------------------------------
@@ -1510,28 +1444,6 @@ async fn search_cloud_songs_impl_coerces_numeric_exclude_ids_to_strings() {
     .expect("result");
 
     assert_eq!(result["success"], serde_json::json!(true));
-}
-
-// ---------------------------------------------------------------------------
-// fetch_cloud_song_charts_impl — GraphQL error branch.
-// ---------------------------------------------------------------------------
-#[tokio::test]
-async fn fetch_cloud_song_charts_impl_returns_failure_on_graphql_error() {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/graphql"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "errors": [{ "message": "forbidden", "extensions": { "code": "FORBIDDEN" } }]
-        })))
-        .mount(&server)
-        .await;
-
-    let result = fetch_cloud_song_charts_impl(&server.uri(), "token-1", serde_json::json!("42"))
-        .await
-        .expect("result");
-
-    assert_eq!(result["success"], serde_json::json!(false));
-    assert!(result["error"].as_str().unwrap().contains("forbidden"));
 }
 
 // ---------------------------------------------------------------------------

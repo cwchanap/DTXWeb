@@ -54,13 +54,10 @@ pub struct Preferences {
     pub detail_pane_width: f64,
     #[serde(default = "default_detail_pane_visible")]
     pub detail_pane_visible: bool,
-    /// DTXMania-song → cloud-simfile-id mappings for the Scores view (spec §5.3).
-    /// Keyed by `"{songs.db absolute path}\\u{001f}{Songs.Id}"`, matching
-    /// `songKey` in Scores.svelte — `Songs.Id` is only unique within one
-    /// database file, so the path scopes links when the user switches DBs.
-    /// Legacy unscoped keys (bare songId / title+artist) are orphaned and
-    /// pruned on the next load. Empty by default so older preferences files
-    /// without this field load cleanly.
+    /// Choices made on the Score page, for songs whose automatic match with a
+    /// cloud song is not wanted. Keyed by account and song (see `setChoice` in
+    /// `scoreSource.ts`); the value is a cloud simfile id, or `unlinked`.
+    /// Empty by default so older preferences files without this field load.
     #[serde(default)]
     pub score_links: HashMap<String, String>,
     /// Workspace song folder → cloud-simfile-id mappings for manual
@@ -289,8 +286,8 @@ pub fn write_preferences(prefs: LayoutPreferences) -> Result<()> {
     Ok(())
 }
 
-/// Returns the DTXMania-song → cloud-simfile-id link map from the preferences
-/// store (spec §5.3). Empty when preferences are missing or the score_links
+/// Returns the saved choices of the Score page from the preferences store.
+/// Empty when preferences are missing or the score_links
 /// field is absent (serde default).
 #[tauri::command]
 pub fn read_score_song_links() -> HashMap<String, String> {

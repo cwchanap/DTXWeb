@@ -41,13 +41,6 @@ const MAX_LEVEL_DELTA = 0.5;
 const normalizeCloudLevel = (level: number): number => normalizeLevel(level);
 
 /**
- * Format a raw `dtx_files.level` for display (e.g. the manual-target dropdown),
- * applying the same encoded-integer decode as `normalizeCloudLevel` and rendering
- * to two decimal places, matching the web `formatLevelDisplay` output.
- */
-export const formatCloudLevel = (level: number): string => normalizeCloudLevel(level).toFixed(2);
-
-/**
  * Pair local DTXMania charts to a linked simfile's cloud charts by difficulty.
  * Returns, aligned to `local` by index, the matched cloud chart id or null.
  *

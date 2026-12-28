@@ -16,6 +16,7 @@
 		songs,
 		locale,
 		view,
+		message,
 		onNavigate,
 		actions,
 		songActions
@@ -23,6 +24,8 @@
 		songs: ScoreSong[];
 		locale: ScoreLocale;
 		view: ScoreView;
+		/** Shown in place of the page, such as while the scores are loading. */
+		message?: string;
 		onNavigate: (view: ScoreView) => void;
 		/** Controls the app adds to the header. */
 		actions?: Snippet;
@@ -81,7 +84,9 @@
 		{/if}
 	</div>
 	<div class="view" bind:this={scroller} onscroll={handleScroll}>
-		{#if page === 'overview'}
+		{#if message}
+			<p class="score-empty" role="status">{message}</p>
+		{:else if page === 'overview'}
 			<Overview {songs} {labels} {onNavigate} />
 		{:else if page === 'songs'}
 			<SongTable {songs} {labels} bind:table onOpen={openSong} />

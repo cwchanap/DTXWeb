@@ -12,7 +12,7 @@ export default defineConfig({
 		exclude: ['**/node_modules/**', '**/dist/**', '**/out/**', '**/src-tauri/**', '**/e2e/**'],
 		server: {
 			deps: {
-				inline: [/^svelte/, /@testing-library\/svelte/, /@dtx\/common/],
+				inline: [/^svelte/, /@lucide\/svelte/, /@testing-library\/svelte/, /@dtx\/common/],
 				external: ['svelte/server']
 			}
 		},

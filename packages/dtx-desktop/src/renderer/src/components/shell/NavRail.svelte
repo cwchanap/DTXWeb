@@ -8,7 +8,7 @@
 	const items: Item[] = [
 		{ id: 'library', label: 'Library', icon: HardDrive },
 		{ id: 'cloud', label: 'Cloud', icon: Cloud, authOnly: true },
-		{ id: 'scores', label: 'Scores', icon: Trophy, authOnly: true },
+		{ id: 'scores', label: 'Scores', icon: Trophy },
 		{ id: 'templates', label: 'Templates', icon: FileText },
 		{ id: 'settings', label: 'Settings', icon: Settings }
 	];

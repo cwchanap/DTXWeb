@@ -123,7 +123,6 @@ pub fn run() {
             api::get_preview_url,
             api::get_sound_preview_url,
             api::upload_file,
-            api::fetch_cloud_song_charts,
             api::upload_scores,
             filesystem::select_folder,
             workspace::select_workspace_folder,

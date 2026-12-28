@@ -518,6 +518,13 @@ export class Editor extends BaseGame {
 			}
 		);
 
+		// Phaser prevents the default focus change on canvas clicks, so a panel
+		// field would keep swallowing the editor keys. Registered after the main
+		// handler: blurring commits the field, which can restart this scene.
+		this.input.on('pointerdown', () => {
+			if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+		});
+
 		this.input.keyboard?.on('keydown-Q', (event: KeyboardEvent) => {
 			if (isUserTyping(event)) return;
 			this.isEditing = !this.isEditing;

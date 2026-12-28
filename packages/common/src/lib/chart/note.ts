@@ -35,7 +35,8 @@ export class LaneMeasureNote {
 		pattern: string,
 		measureLength: number = 1
 	): { noteID: string; position: number }[] {
-		const patterns = pattern.match(/.{1,2}/g);
+		// Cells are character pairs; a stray odd character at the end is no cell.
+		const patterns = pattern.match(/.{2}/g);
 		if (!patterns) return [];
 		const patternCount = patterns.length;
 		// Snap to the pattern's own cell spacing, not a fixed 192-slot grid:

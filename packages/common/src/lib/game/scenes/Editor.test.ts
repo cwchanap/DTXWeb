@@ -1068,6 +1068,22 @@ describe('Editor Scene', () => {
 		});
 	});
 
+	it('takes keyboard focus back from a form field on pointerdown', () => {
+		const editor = new Editor();
+		editor.create();
+		const input = document.createElement('input');
+		document.body.appendChild(input);
+		input.focus();
+		expect(document.activeElement).toBe(input);
+
+		vi.mocked(editor.input.on)
+			.mock.calls.filter((call) => call[0] === 'pointerdown')
+			.forEach((call) => (call[1] as (pointer: unknown) => void)({ x: 0, y: 0 }));
+
+		expect(document.activeElement).not.toBe(input);
+		input.remove();
+	});
+
 	describe('pointerdown behavior when not editing', () => {
 		it('should return early without modifying state when not editing and handlePointerDown returns false', () => {
 			editorScene.create();

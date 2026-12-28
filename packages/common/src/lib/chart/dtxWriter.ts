@@ -297,14 +297,13 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 	}
 
 	// New lines go next to lines of the same kind. Defaults (100 / 0) and
-	// nameless chips without a source line add nothing.
+	// untouched placeholders (filtered out above) add nothing.
 	const chipLine = (chip: SoundChip, command: string, value: string | number): string =>
 		`#${command}${chip.id.toString(36).toUpperCase().padStart(2, '0')}: ${value}`;
 	for (const [id, chips] of [...chipsById].sort((a, b) => a[0] - b[0])) {
 		const chip = chips[chips.length - 1];
 		const wavIdx = wavLineIndexes.get(id)?.[0];
 		if (wavIdx === undefined) {
-			if (chip.fileName === '') continue;
 			const added = [
 				chipLine(chip, 'WAV', chip.fileName) + (chip.label ? ` ; ${chip.label}` : '')
 			];
@@ -354,6 +353,9 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 	// untouched. Without notes no line is managed.
 	const notesSupplied = options.notes !== undefined;
 	const sourceGroups = new Map<string, number[]>();
+	/** Cell counts the source uses that are finer than toPattern() emits: a
+	 * note already sitting on one can only be written back on that grid. */
+	const fineGrids: number[] = [];
 	let lastNoteLine = -1;
 	lines.forEach((line, idx) => {
 		// Same recognition as the reader (parseNotes): a note line starts at
@@ -365,6 +367,8 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		if (!EDITOR_LANES.has(lane)) return;
 		lastNoteLine = Math.max(lastNoteLine, idx);
 		if (!notesSupplied) return;
+		const cells = Math.floor(directives[idx].value.length / 2);
+		if (cells > 768 && !fineGrids.includes(cells)) fineGrids.push(cells);
 		const key = `${parsed.measure}:${lane}`;
 		const group = sourceGroups.get(key) ?? [];
 		group.push(idx);
@@ -383,17 +387,24 @@ export const patchChartText = (dtx: DTXFile, options: PatchDtxOptions): string =
 		const sorted = [...notes].sort(byPosition);
 		const readsBack = (pattern: string, expected: NoteShape[]): boolean =>
 			sameNotes(LaneMeasureNote.parseFromPattern(pattern, measureLength), expected);
-		const single = new LaneMeasureNote(measure, lane, sorted, measureLength).toPattern();
-		if (single && readsBack(single, sorted)) return [single];
+		const onOneLine = (part: NoteShape[]): string | undefined =>
+			[
+				new LaneMeasureNote(measure, lane, part, measureLength).toPattern(),
+				...fineGrids.map((cells) => {
+					const pattern: string[] = new Array(cells).fill('00');
+					for (const note of part) {
+						pattern[Math.round((note.position / measureLength) * cells)] = note.noteID;
+					}
+					return pattern.join('');
+				})
+			].find((pattern) => readsBack(pattern, part));
 		const split = (part: NoteShape[]): string[] => {
+			const pattern = onOneLine(part);
+			if (pattern !== undefined) return [pattern];
 			if (part.length === 1) {
-				const pattern = new LaneMeasureNote(measure, lane, part, measureLength).toPattern();
-				if (!pattern || !readsBack(pattern, part)) {
-					throw new Error(
-						`Cannot write measure ${measure} lane ${lane}: the note at position ${part[0].position} fits no pattern line`
-					);
-				}
-				return [pattern];
+				throw new Error(
+					`Cannot write measure ${measure} lane ${lane}: the note at position ${part[0].position} fits no pattern line`
+				);
 			}
 			const mid = Math.floor(part.length / 2);
 			return [...split(part.slice(0, mid)), ...split(part.slice(mid))];

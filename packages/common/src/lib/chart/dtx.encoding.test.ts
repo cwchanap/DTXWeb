@@ -59,6 +59,39 @@ describe('readChartText', () => {
 	});
 });
 
+describe('damaged charts with a byte order mark', () => {
+	it('keeps UTF-8 text readable around a damaged byte', () => {
+		const bytes = new Uint8Array([
+			0xef,
+			0xbb,
+			0xbf,
+			...new TextEncoder().encode('#TITLE: 日本語\r\n#ARTIST: x'),
+			0xff
+		]);
+
+		const result = readChartText(bytes.buffer);
+
+		expect(result.damaged).toBe(true);
+		expect(result.text).toContain('#TITLE: 日本語\r\n');
+		expect(result.text.startsWith('#TITLE')).toBe(true);
+	});
+
+	it('keeps UTF-16LE text readable around a lone surrogate', () => {
+		const text = '#TITLE: 日本語\r\n';
+		const units = Array.from(text).flatMap((char) => {
+			const code = char.charCodeAt(0);
+			return [code & 0xff, code >> 8];
+		});
+
+		const result = readChartText(
+			new Uint8Array([0xff, 0xfe, ...units, 0x00, 0xd8, 0x0a, 0x00]).buffer
+		);
+
+		expect(result.damaged).toBe(true);
+		expect(result.text.startsWith(text)).toBe(true);
+	});
+});
+
 describe('DTXFile through the chart reader', () => {
 	it('reads a UTF-8 file without a byte order mark as UTF-8, not Shift-JIS', async () => {
 		const file = new File([UTF8_CHART], 'test.dtx', { type: 'text/plain' });
@@ -109,15 +142,13 @@ describe('DTXFile through the chart reader', () => {
 	});
 
 	it('keeps the first header of a damaged byte-order-marked chart', async () => {
-		// The tolerant Shift-JIS fallback must not decode the BOM as text, or
-		// the mojibake prefix stops the exact-command parser from recognizing
-		// the chart's first directive line.
+		// The tolerant fallback must not leave the BOM in the text, or the
+		// exact-command parser misses the chart's first directive line.
 		const bytes = new Uint8Array([
 			0xef,
 			0xbb,
 			0xbf,
-			...new TextEncoder().encode('#TITLE: '),
-			...TAIKO_BYTES,
+			...new TextEncoder().encode('#TITLE: 太鼓'),
 			0x0d,
 			0x0a,
 			0x81,

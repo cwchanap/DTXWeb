@@ -2996,6 +2996,144 @@ describe('editorSession', () => {
 			expect(vi.mocked(targetTwo.writeChart)).toHaveBeenCalledTimes(1);
 		});
 
+		it('a remounted editor still waiting for its chart is not ready and cannot overwrite the file', async () => {
+			await openChart('bas', ['#00011: 01000000']);
+			const draft = get(store.currentDtxFile)!;
+			const heldWrite = deferred();
+			const saving = editorSession.save(
+				makeTarget({ writeChart: vi.fn(() => heldWrite.promise) })
+			);
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await saving;
+			};
+
+			const freshScene = {};
+			EventBus.emit(EventType.EDITOR_LOADED, freshScene);
+			expect(state().ready).toBe(false);
+
+			// A click in the still-empty scene replaces the store's notes.
+			store.editorNotes.set({
+				'11': [new LaneMeasureNote(5, '11', [{ noteID: '01', position: 0 }])]
+			});
+			const target = makeTarget();
+			const refused = expect(editorSession.save(target)).rejects.toThrow(/still loading/);
+			heldWrite.resolve();
+			await saving;
+			await refused;
+			expect(target.writeChart).not.toHaveBeenCalled();
+
+			await vi.waitFor(() => expect(get(store.currentDtxFile)).not.toBe(draft));
+			EventBus.emit(EventType.EDITOR_LOADED, freshScene);
+			expect(state().ready).toBe(true);
+			expect(get(store.editorNotes)['11'][0].measure).toBe(0);
+		});
+
+		it('re-applies the chart when a load that replaced a waiting remount fails', async () => {
+			await openChart('bas');
+			const heldWrite = deferred();
+			const saving = editorSession.save(
+				makeTarget({ writeChart: vi.fn(() => heldWrite.promise) })
+			);
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await saving;
+			};
+			EventBus.emit(EventType.EDITOR_LOADED, {});
+
+			const read = deferred();
+			setFileProvider(
+				createProvider({}, async () => {
+					await read.promise;
+					return undefined;
+				})
+			);
+			const opening = expect(
+				editorSession.open({ levels: [fileLevel('other', 'other.dtx')] })
+			).rejects.toThrow('Could not read other.dtx');
+			const imports = vi.fn();
+			EventBus.on(EventType.NOTE_IMPORT, imports);
+			heldWrite.resolve();
+			await saving;
+			read.resolve();
+			await opening;
+
+			expect(imports).toHaveBeenCalledTimes(1);
+			expect(state().current).toBe('bas');
+		});
+
+		it('reopening a chart during its save reads the saved file', async () => {
+			disconnect = editorSession.connect();
+			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);
+			EventBus.emit(EventType.EDITOR_LOADED);
+			let onDisk = chartText('Old');
+			setFileProvider(createProvider({}, async () => new File([onDisk], 'bas.dtx')));
+			await editorSession.open({ levels: [fileLevel('bas', 'bas.dtx')] });
+			EventBus.emit(EventType.EDITOR_LOADED);
+			get(store.currentDtxFile)!.title = 'Edited';
+			editorSession.markUnsaved();
+
+			const heldWrite = deferred();
+			const saving = editorSession.save(
+				makeTarget({
+					writeChart: vi.fn(async (_fileName: string, text: string) => {
+						await heldWrite.promise;
+						onDisk = text;
+					})
+				})
+			);
+			releaseHeldWrite = async () => {
+				heldWrite.resolve();
+				await saving;
+			};
+
+			const reopening = editorSession.open({ levels: [fileLevel('bas', 'bas.dtx')] });
+			// Let a read that does not wait for the save finish first.
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			heldWrite.resolve();
+			await saving;
+			await reopening;
+
+			expect(get(store.currentDtxFile)?.title).toBe('Edited');
+		});
+
+		it.each([
+			['different files', 'snare.wav', 'snare.wav'],
+			['the same file', 'kick.wav', 'kick_2.wav']
+		])(
+			'renames each of two sounds that share a number and hold %s',
+			async (_name, firstName, firstSaved) => {
+				await openChart('bas', ['#WAV01: a.wav', '#WAV01: b.wav']);
+				const kick = new File(['kick'], 'kick.wav');
+				const firstFile = firstName === 'kick.wav' ? kick : new File(['s'], firstName);
+				store.currentSoundChip.set([
+					new SoundChip('', 1, 100, 0, firstName, firstFile),
+					new SoundChip('', 1, 100, 0, 'kick.wav', kick)
+				]);
+				editorSession.markUnsaved();
+				const target = makeTarget({
+					copyAddedSounds: vi.fn(
+						async (chips: SoundChip[]) =>
+							new Map(
+								chips
+									.filter((chip) => chip.fileName === 'kick.wav')
+									.map((chip) => [chip.id, 'kick_2.wav'])
+							)
+					)
+				});
+
+				await editorSession.save(target);
+
+				expect(vi.mocked(target.writeChart).mock.calls[0][1]).toContain(
+					`#WAV01: ${firstSaved}\r\n#WAV01: kick_2.wav`
+				);
+				expect(get(store.currentSoundChip).map((chip) => chip.fileName)).toEqual([
+					firstSaved,
+					'kick_2.wav'
+				]);
+			}
+		);
+
 		it('a queued save runs with its own target and chart', async () => {
 			disconnect = editorSession.connect();
 			EventBus.on(EventType.NOTE_IMPORT, applyImportToStores);

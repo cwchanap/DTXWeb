@@ -606,6 +606,39 @@ describe('lossless writer (patching)', () => {
 		expect(() => dtx.toDtxText(notes, { sounds })).toThrow(/measure 1 lane 11/);
 	});
 
+	it('writes an added sound that has settings but no file yet', async () => {
+		const source = L('#TITLE: t') + L('#WAV01: a.wav');
+		const dtx = new DTXFile(source);
+		await dtx.parse();
+		const sounds = [...dtx.parseSoundChips(), new SoundChip('snare', 2, 80, 0, '')];
+
+		const reparsed = new DTXFile(dtx.toDtxText(undefined, { sounds }));
+		await reparsed.parse();
+
+		expect(reparsed.parseSoundChips()[1]).toMatchObject({
+			id: 2,
+			label: 'snare',
+			volume: 80,
+			fileName: ''
+		});
+	});
+
+	it.each([
+		['a 960-cell grid', `0001${'00'.repeat(958)}`],
+		['a stray odd character', '01020']
+	])('saves a note added to a bar with %s', async (_name, pattern) => {
+		const dtx = new DTXFile(L('#TITLE: t') + L(`#00111: ${pattern} ; fine`));
+		await dtx.parse();
+		const notes = groupByLane(dtx);
+		const wanted = [...notes['11'][0].notes, { noteID: '03', position: 0.75 }];
+		notes['11'] = [new LaneMeasureNote(1, '11', wanted)];
+
+		const reparsed = new DTXFile(dtx.toDtxText(notes, { sounds: [] }));
+		await reparsed.parse();
+
+		expect(reparsed.parseNotes().flatMap((group) => group.notes)).toEqual(wanted);
+	});
+
 	it('refuses authored values containing a semicolon before producing text', async () => {
 		const dtx = new DTXFile(L('#TITLE: Old') + L('#BPM: 120'));
 		await dtx.parse();

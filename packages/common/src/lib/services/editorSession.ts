@@ -117,6 +117,9 @@ interface SaveRequest {
 	levelId: string | null;
 	dtx: DTXFile | null;
 	levels: ChartLevel[];
+	// The file the save writes: a load of the same file waits for it.
+	simfileId: string | null;
+	fileName: string | undefined;
 	// Assigned before this request's attempt starts, and resolved from that
 	// attempt's finally — slightly before the attempt promise itself
 	// settles. It marks the attempt's settlement, success or failure.
@@ -200,10 +203,12 @@ let editorLoaded = false;
 // different instance means the previous scene died with its game, so its
 // notes are gone and the committed chart must be re-applied.
 let loadedScene: object | null = null;
-// A fresh Editor arrived while a replacement load was in flight. If that
-// load fails, no import will arrive to fill the blank scene, so the failure
-// path owes it the previously committed chart.
-let deferredRehydration = false;
+// Set while a fresh Editor scene has not drawn the committed chart yet, to
+// the notes the store held when that scene arrived. A click in the blank scene
+// replaces them, and a save must then not write the replacement. If the load
+// that was going to fill the scene fails, the failure path re-applies the
+// committed chart.
+let blankSceneNotes: Record<string, LaneMeasureNote[]> | null = null;
 let connections = 0;
 // Serializes dispatch: publish() notifies subscribers synchronously and one
 // may queueImport/emit EDITOR_LOADED/reset/disconnect reentrantly. Nested
@@ -253,13 +258,19 @@ const rollbackCanceledImport = (imp: PendingImport | null) => {
 // rollback that restores that object keeps the right saved count.
 const savedRevisionByDtx = new WeakMap<DTXFile, number>();
 
-// Whether the editor scene currently holds THIS chart: the loaded handshake
-// exists and no import is queued, reserved or still awaiting acknowledgement.
-// Until that, store.editorNotes still holds whatever was open before (often
-// nothing) — a save would write it over the file and erase the chart's notes
-// on disk.
-const isChartReady = (): boolean =>
-	editorLoaded && pendingImport === null && reservedImport === null && inFlightImport === null;
+// Whether store.editorNotes holds THIS chart: the loaded handshake exists, no
+// import is queued, reserved or still awaiting acknowledgement, and no blank
+// scene has replaced the notes. Until that a save would write foreign notes
+// (often none) over the file and erase the chart's notes on disk.
+const storeHoldsChartNotes = (): boolean =>
+	editorLoaded &&
+	pendingImport === null &&
+	reservedImport === null &&
+	inFlightImport === null &&
+	(blankSceneNotes === null || get(store.editorNotes) === blankSceneNotes);
+
+// Whether the editor scene currently shows THIS chart.
+const isChartReady = (): boolean => blankSceneNotes === null && storeHoldsChartNotes();
 
 const publish = () => {
 	state.set({
@@ -517,11 +528,12 @@ const handleEditorLoaded = (scene?: object) => {
 	// Acks an emitted import. A reserved-but-unemitted import is not
 	// in-flight, so this can neither cancel nor acknowledge it — dispatch
 	// proceeds exactly once in the outer loop.
-	if (inFlightImport) settleImportOutcome(inFlightImport.outcome);
-	inFlightImport = null;
-	if (freshInstance && loading && sessionChart !== null) {
-		deferredRehydration = true;
+	if (inFlightImport) {
+		settleImportOutcome(inFlightImport.outcome);
+		blankSceneNotes = null;
 	}
+	inFlightImport = null;
+	if (freshInstance && sessionChart !== null) blankSceneNotes = get(store.editorNotes);
 	if (
 		freshInstance &&
 		!loading &&
@@ -568,6 +580,13 @@ const handleNoteImportError = (message?: unknown) => {
 
 const loadLevel = async (level: ChartLevel, chart: SessionChart): Promise<DTXFile> => {
 	if (level.dtx) return level.dtx;
+	// Reopening a song builds new levels, so the file identifies the chart: a
+	// running or queued save of it lands first, or the read returns old text.
+	const writesFile = (request?: SaveRequest | null): boolean =>
+		request?.simfileId === chart.simfileId && request.fileName === level.fileName;
+	while (saveRunning && (writesFile(saveRequest) || writesFile(saveQueued?.request))) {
+		await saveRequest?.settled;
+	}
 	const file = await getFileProvider().getFile(chart.simfileId, level.fileName);
 	if (!file) {
 		throw new Error(`Could not read ${level.fileName}`);
@@ -633,7 +652,6 @@ const applyLevel = (
 		transaction: { levelId: level.id, dtx: editableDtx, rollback },
 		outcome
 	});
-	deferredRehydration = false;
 	return outcome;
 };
 
@@ -672,8 +690,12 @@ const applyLoaded = async (
 			stale = true;
 		} else {
 			loading = false;
-			if (deferredRehydration) {
-				deferredRehydration = false;
+			if (
+				blankSceneNotes !== null &&
+				pendingImport === null &&
+				reservedImport === null &&
+				inFlightImport === null
+			) {
 				reapplyCommittedChart();
 			}
 			publish();
@@ -713,7 +735,6 @@ const connect = (): (() => void) => {
 		pendingImport = null;
 		reservedImport = null;
 		loading = false;
-		deferredRehydration = false;
 		if (connections === 0) {
 			// No shell remains: the Editor handshake is gone with the last
 			// connection — an emitted import can never be acknowledged, so it
@@ -730,6 +751,7 @@ const connect = (): (() => void) => {
 			inFlightImport = null;
 			editorLoaded = false;
 			loadedScene = null;
+			blankSceneNotes = null;
 			store.isPreviewing.set(false);
 			EventBus.off(EventType.EDITOR_LOADED, handleEditorLoaded);
 			EventBus.off(EventType.NOTE_IMPORT_ERROR, handleNoteImportError);
@@ -798,7 +820,6 @@ const reset = (dtx?: DTXFile, difficulty?: string | null): void => {
 	levels = [];
 	current = null;
 	loading = false;
-	deferredRehydration = false;
 	store.currentSimfileID.set(null);
 	store.currentSimfile.set(null);
 	store.currentDtxFile.set(dtx ?? null);
@@ -875,7 +896,7 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 	// store's notes are not this chart's, and writing them would erase the
 	// notes on disk. Every attempt — first or queued follow-up — goes through
 	// here, so every caller is covered.
-	if (!isChartReady()) {
+	if (!storeHoldsChartNotes()) {
 		throw new Error(
 			'The chart is still loading; nothing was written. Try again once it has finished opening.'
 		);
@@ -898,14 +919,22 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 	// copying sounds; the same text is reused unless a rename changed a name.
 	const preflightText = snapshot.toDtxText(notes, { sounds });
 	const renames: { savedChip: SoundChip; fileName: string }[] = [];
-	for (const [id, fileName] of await target.copyAddedSounds(sounds.filter((chip) => chip.file))) {
-		const chip = sounds.find((candidate) => candidate.id === id);
-		if (!chip || chip.fileName === fileName) continue;
-		const oldName = chip.fileName;
-		chip.fileName = fileName;
-		rebaseChipPath(chip, oldName);
-		renames.push({ savedChip: chip, fileName });
-	}
+	// The target reports renames by id, so sounds sharing an id go in separate
+	// calls: each rename then names exactly one sound.
+	let toCopy = sounds.filter((chip) => chip.file);
+	do {
+		const batch = new Map<number, SoundChip>();
+		for (const chip of toCopy) if (!batch.has(chip.id)) batch.set(chip.id, chip);
+		toCopy = toCopy.filter((chip) => batch.get(chip.id) !== chip);
+		for (const [id, fileName] of await target.copyAddedSounds([...batch.values()])) {
+			const chip = batch.get(id);
+			if (!chip || chip.fileName === fileName) continue;
+			const oldName = chip.fileName;
+			chip.fileName = fileName;
+			rebaseChipPath(chip, oldName);
+			renames.push({ savedChip: chip, fileName });
+		}
+	} while (toCopy.length > 0);
 	const text = renames.length > 0 ? snapshot.toDtxText(notes, { sounds }) : preflightText;
 	await target.writeChart(level.fileName, text);
 	// Step 3 uses exactly the text that was written: the stored copy of the
@@ -926,18 +955,21 @@ const runSave = async (target: ChartSaveTarget): Promise<void> => {
 		liveDtx.lines = [...saved.lines];
 		let liveRenamed = false;
 		for (const { savedChip, fileName } of renames) {
-			const liveChip = get(store.currentSoundChip).find(
-				(candidate) => candidate.id === savedChip.id
-			);
-			// A rename is applied to the live store only if that sound still
-			// carries the file this save copied.
-			if (!liveChip || liveChip.file !== savedChip.file || liveChip.fileName === fileName) {
-				continue;
+			for (const liveChip of get(store.currentSoundChip)) {
+				// A rename is applied to the live store only if that sound still
+				// carries the file this save copied.
+				if (
+					liveChip.id !== savedChip.id ||
+					liveChip.file !== savedChip.file ||
+					liveChip.fileName === fileName
+				) {
+					continue;
+				}
+				const oldName = liveChip.fileName;
+				liveChip.fileName = fileName;
+				rebaseChipPath(liveChip, oldName);
+				liveRenamed = true;
 			}
-			const oldName = liveChip.fileName;
-			liveChip.fileName = fileName;
-			rebaseChipPath(liveChip, oldName);
-			liveRenamed = true;
 		}
 		if (liveRenamed) store.currentSoundChip.set([...get(store.currentSoundChip)]);
 		// An edit made during the save bumped the count past editCountAtStart
@@ -997,7 +1029,9 @@ const save = (target: ChartSaveTarget): Promise<void> => {
 		target,
 		levelId: current,
 		dtx: get(store.currentDtxFile),
-		levels
+		levels,
+		simfileId: sessionChart?.simfileId ?? null,
+		fileName: levels.find((level) => level.id === current)?.fileName
 	};
 	if (saveRunning) {
 		// Only one follow-up is ever queued: later presses for the same working

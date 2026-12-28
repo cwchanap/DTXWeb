@@ -185,32 +185,27 @@ export function decodeArrayBufferWithBomDetection(
 	return text;
 }
 
-/** Byte-order-mark lengths the reader recognizes, checked at offset 0. */
-const bomLength = (uint8: Uint8Array): number => {
-	if (uint8[0] === 0xef && uint8[1] === 0xbb && uint8[2] === 0xbf) return 3;
-	if ((uint8[0] === 0xff && uint8[1] === 0xfe) || (uint8[0] === 0xfe && uint8[1] === 0xff))
-		return 2;
-	return 0;
-};
+const hasByteOrderMark = (uint8: Uint8Array): boolean =>
+	(uint8[0] === 0xff && uint8[1] === 0xfe) ||
+	(uint8[0] === 0xfe && uint8[1] === 0xff) ||
+	(uint8[0] === 0xef && uint8[1] === 0xbb && uint8[2] === 0xbf);
 
 /**
  * The single chart reader every `.dtx` source goes through: byte order mark
  * first, then strict UTF-8/UTF-16, then strict Shift-JIS (all via
  * {@link decodeChartText}). Damaged bytes that no strict encoding can read
- * fall back to a tolerant Shift-JIS decode so the chart still opens, and
+ * fall back to a tolerant decode — in the encoding the byte order mark names,
+ * else Shift-JIS — so the chart still opens, and
  * `damaged` reports that case — writing the chart back would destroy the
  * bytes it could not read.
  */
 export function readChartText(buffer: ArrayBuffer): { text: string; damaged: boolean } {
 	const strict = decodeChartText(buffer);
 	if (strict !== null) return { text: strict, damaged: false };
-	// A damaged chart keeps its byte order mark out of the text: decoding it
-	// as Shift-JIS would prepend mojibake to the first directive line and the
-	// exact-command parser would lose the chart's first header.
-	const uint8 = new Uint8Array(buffer);
-	const skip = bomLength(uint8);
-	const body = skip ? uint8.subarray(skip) : uint8;
-	return { text: new TextDecoder('shift-jis').decode(body), damaged: true };
+	const text = hasByteOrderMark(new Uint8Array(buffer))
+		? decodeArrayBufferWithBomDetection(buffer)
+		: new TextDecoder('shift-jis').decode(buffer);
+	return { text, damaged: true };
 }
 
 /**
@@ -289,15 +284,10 @@ export function encodeChartText(content: string): string | Uint8Array {
  * decodes the bytes strictly.
  */
 export function decodeChartText(buffer: ArrayBuffer): string | null {
-	const uint8 = new Uint8Array(buffer);
-	const hasBom =
-		(uint8[0] === 0xff && uint8[1] === 0xfe) ||
-		(uint8[0] === 0xfe && uint8[1] === 0xff) ||
-		(uint8[0] === 0xef && uint8[1] === 0xbb && uint8[2] === 0xbf);
 	try {
 		return decodeArrayBufferWithBomDetection(buffer, { fatal: true });
 	} catch {
-		if (hasBom) return null;
+		if (hasByteOrderMark(new Uint8Array(buffer))) return null;
 	}
 	try {
 		return new TextDecoder('shift_jis', { fatal: true }).decode(buffer);

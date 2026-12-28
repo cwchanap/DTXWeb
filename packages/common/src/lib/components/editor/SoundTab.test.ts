@@ -432,9 +432,11 @@ describe('SoundTab component', () => {
 		);
 	});
 
-	it('clears the authored name and lookup path on removal, keeping id and label', async () => {
+	it('clears the authored name on removal but keeps a directory prefix, id and label', async () => {
 		// The writer emits an empty #WAV value for a chip without a file, so
 		// its number and label survive — the old file name must not linger.
+		// The directory portion is not the removed file, though: keeping it lets
+		// a later file pick rebase into the same chart folder.
 		const file = new File(['content'], 'Kick.WAV', { type: 'audio/wav' });
 		const chip = new MockSoundChip('Kick Drum', 1, 100, 0, 'Kick.WAV', file);
 		chip.path = 'song/kick.wav';
@@ -446,7 +448,7 @@ describe('SoundTab component', () => {
 			(c: MockSoundChipInstance) => c.id === 1
 		);
 		expect(updated.fileName).toBe('');
-		expect(updated.path).toBe('');
+		expect(updated.path).toBe('song/');
 		expect(updated.label).toBe('Kick Drum');
 		expect(updated.file).toBeUndefined();
 	});

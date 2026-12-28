@@ -149,7 +149,13 @@ import { __resetPendingTeardownForTests } from './DesktopEditor.svelte';
 import { editorMappingStore } from '../stores/editorMappingStore';
 import { workspaceStore } from '../stores/workspaceStore';
 import Phaser from 'phaser';
-import { DTXFile, SimFile, editorSession, getFileProvider } from '@dtx/common';
+import {
+	DTXFile,
+	SimFile,
+	editorSession,
+	getFileProvider,
+	type LaneMeasureNote
+} from '@dtx/common';
 import { get } from 'svelte/store';
 import { toastStore } from '../stores/toastStore';
 import { EventBus as sessionEventBus } from '../../../../../common/src/lib/game/EventBus';
@@ -175,6 +181,38 @@ const createDeferred = <T>() => {
 const openCharts = () => vi.mocked(editorSession.open).mock.calls.map((call) => call[0]);
 
 const dtxText = '#BPM:120\n#00011:01';
+
+// Mimics the real Editor scene's import: the flat NOTE_IMPORT payload becomes
+// the lane-keyed editorNotes store before the next EDITOR_LOADED acknowledges it.
+const applyImportToStores = (notes: LaneMeasureNote[], draftMeasureCount?: number) => {
+	const grouped: Record<string, LaneMeasureNote[]> = {};
+	for (const note of notes) {
+		(grouped[note.laneID] ??= []).push(note);
+	}
+	sessionStore.editorNotes.set(grouped);
+	const resolved =
+		notes.length > 0
+			? Math.max(
+					notes.reduce((max, note) => Math.max(max, note.measure), 0) + 1,
+					draftMeasureCount || 0
+				)
+			: draftMeasureCount || get(sessionStore.measureCount);
+	sessionStore.measureCount.set(resolved);
+};
+
+const completeEditorImport = () => {
+	const noteImportListener = (...args: unknown[]) => {
+		applyImportToStores(args[0] as LaneMeasureNote[], args[2] as number | undefined);
+	};
+	sessionEventBus.on(SessionEventType.NOTE_IMPORT, noteImportListener);
+	try {
+		sessionEventBus.emit(SessionEventType.EDITOR_LOADED);
+		sessionEventBus.emit(SessionEventType.EDITOR_LOADED);
+		expect(get(editorSession.state).ready).toBe(true);
+	} finally {
+		sessionEventBus.off(SessionEventType.NOTE_IMPORT, noteImportListener);
+	}
+};
 
 describe('DesktopEditor', () => {
 	let disconnectMock: ReturnType<typeof vi.fn>;
@@ -1325,6 +1363,7 @@ describe('DesktopEditor', () => {
 			mockDesktopHost.writeFile.mockResolvedValue({ kind: 'written' });
 			render(DesktopEditor);
 			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+			completeEditorImport();
 		};
 
 		it('saves with Ctrl+S through the save target and clears the unsaved state', async () => {
@@ -1415,6 +1454,7 @@ describe('DesktopEditor', () => {
 			render(DesktopEditor);
 			const selector = await screen.findByRole('combobox');
 			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+			completeEditorImport();
 			editorSession.markUnsaved();
 			return selector;
 		};

@@ -1,5 +1,6 @@
-import { join, sep } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
+import { join, sep } from 'node:path';
 
 import { browser, expect } from '@wdio/globals';
 
@@ -88,9 +89,13 @@ describe('Desktop native filesystem boundary', () => {
 	});
 
 	it('returns text and binary files using the renderer wire contract', async () => {
-		const dtx = await readFile(join(fixture.songFolder, 'basic.dtx'));
-		expect(dtx).toMatchObject({ kind: 'text', error: null });
-		expect(dtx.content).toContain(`#TITLE:${fixtureSongTitle}`);
+		const dtxPath = join(fixture.songFolder, 'basic.dtx');
+		const dtx = await readFile(dtxPath);
+		expect(dtx).toEqual({
+			kind: 'binary',
+			error: null,
+			content: Array.from(readFileSync(dtxPath))
+		});
 
 		// Verify forward-slash concatenation works across platforms (no \\?\ verbatim failure on Windows).
 		const setDef = await readFile(`${fixture.songFolder}/SET.def`);

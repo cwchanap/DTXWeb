@@ -1054,6 +1054,19 @@ describe('DTXFile', () => {
 			expect(text).toContain('#00012: 01000000');
 		});
 
+		it('serializes sound labels on a fresh chart', async () => {
+			const file = new DTXFile();
+			const text = file.toDtxText(undefined, {
+				sounds: [new SoundChip('Kick Drum', 1, 100, 0, 'Kick.wav')]
+			});
+
+			expect(text).toContain('#WAV01: Kick.wav ; Kick Drum');
+
+			const reparsed = new DTXFile(text);
+			await reparsed.parse();
+			expect(reparsed.parseSoundChips()[0].label).toBe('Kick Drum');
+		});
+
 		it('should emit channel-02 lengths when notes are omitted', () => {
 			// Controls-only export: measure lengths must not be dropped just
 			// because no note patterns were supplied.

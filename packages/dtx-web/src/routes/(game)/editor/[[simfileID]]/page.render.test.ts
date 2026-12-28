@@ -1105,6 +1105,28 @@ describe('Editor Page – functions via EditorNavigation props', () => {
 		});
 	});
 
+	it('onExportFile warns before exporting a chart with damaged bytes', () => {
+		const exportMock = vi.fn().mockResolvedValue(undefined);
+		render(EditorPage, { props: { data: defaultData } });
+		const navProps = getLastMockProps<Record<string, () => void>>(
+			vi.mocked(EditorNavigationModule)
+		);
+		vi.mocked(get)
+			.mockReturnValueOnce({ export: exportMock, hasDamagedBytes: true } as never)
+			.mockReturnValueOnce(null)
+			.mockReturnValueOnce([]);
+
+		navProps!.onExportFile();
+		vi.mocked(get).mockReturnValue(null);
+
+		expect(vi.mocked(toastStore.warning)).toHaveBeenCalledWith({
+			title: 'Export warning',
+			description:
+				'This chart contains unreadable bytes; the exported file cannot preserve them.'
+		});
+		expect(exportMock).toHaveBeenCalledTimes(1);
+	});
+
 	it('onExportFile reports a rejected export through the toast store', async () => {
 		const exportMock = vi.fn().mockRejectedValue(new Error('Cannot write measure 1 lane 11'));
 		render(EditorPage, { props: { data: defaultData } });

@@ -300,6 +300,32 @@ describe('MainTab', () => {
 		expect(editorSession.markUnsaved).toHaveBeenCalled();
 	});
 
+	it('does not mark unsaved when clearing BPM is rejected', async () => {
+		const mockDtxFile = renderWithDtxFile();
+		const bpmInput = screen.getByLabelText('BPM:');
+		mockStore.currentDtxFile.set.mockClear();
+
+		await fireEvent.input(bpmInput, { target: { value: '' } });
+		await fireEvent.change(bpmInput, { target: { value: '' } });
+
+		expect(mockDtxFile.bpm).toBe(120);
+		expect(mockStore.currentDtxFile.set).not.toHaveBeenCalled();
+		expect(editorSession.markUnsaved).not.toHaveBeenCalled();
+	});
+
+	it('commits an exponent level value as its full numeric value', async () => {
+		renderWithDtxFile({ level: 50 });
+		const levelInput = screen.getByLabelText('Level:');
+		mockStore.currentDtxFile.set.mockClear();
+
+		await fireEvent.input(levelInput, { target: { value: '1e2' } });
+		await fireEvent.change(levelInput, { target: { value: '1e2' } });
+
+		const written = mockStore.currentDtxFile.set.mock.calls.at(-1)?.[0] as MockDtxFile;
+		expect(written.level).toBe(100);
+		expect(editorSession.markUnsaved).toHaveBeenCalledTimes(1);
+	});
+
 	it('loading a chart writes nothing back and does not mark the session unsaved', () => {
 		renderWithDtxFile({ title: 'Loaded', artist: 'Loaded Artist' });
 

@@ -2,7 +2,9 @@ import { LaneMeasureNote } from './note';
 import { readChartText, encodeChartText } from './encoding-utils';
 import {
 	containedPathWavDirectory,
+	indexSoundControls,
 	parseDtxDirective,
+	parseDtxLevel,
 	parseDtxPathWav,
 	parseNoteLineHeader
 } from './dtxReferences';
@@ -169,7 +171,7 @@ export class DTXFile {
 		this.title = directiveValue('TITLE');
 		this.comment = directiveValue('COMMENT');
 		this.artist = directiveValue('ARTIST');
-		this.level = parseInt(directiveValue('DLEVEL')) || 0;
+		this.level = parseDtxLevel(directiveValue('DLEVEL'));
 		// Base BPM must be the exact `#BPM` directive: an earlier `#BPMxx`
 		// definition (e.g. `#BPM01: 200`) must not shadow it. parseFloat keeps
 		// decimal BPMs alive; the positive/finite validation stops a malformed
@@ -190,20 +192,12 @@ export class DTXFile {
 		// so bare file names next to the .dtx keep resolving.
 		const dir = localPaths ? containedPathWavDirectory(this.pathWav) : undefined;
 
-		// Numeric value of an exact sound-line command (e.g. VOLUME01), or
-		// undefined when the line is absent or its value does not parse.
-		const soundValue = (command: string): number | undefined => {
-			const line = this.lines.find(
-				(l) => parseDtxDirective(l).command.toUpperCase() === command
-			);
-			if (line === undefined) return undefined;
-			const value = parseInt(parseDtxDirective(line).value);
-			return Number.isNaN(value) ? undefined : value;
-		};
-
 		// Sound lines are matched by exact command, so the older volume/pan
 		// spellings (#WAVVOL/#WAVPAN) no longer turn up as sounds. #PAN and its
-		// older name #WAVPAN feed pan; #POSITION stays an unknown line.
+		// older name #WAVPAN feed pan; #POSITION stays an unknown line. Volume
+		// and pan come from the ONE shared effective-value lookup the writer
+		// patches by, so both sides of a save always agree on the carrier line.
+		const controls = indexSoundControls(this.lines);
 		this.soundChips = this.lines.flatMap((line) => {
 			// The command carries the ID (#WAV01, #WAVA1). The value is read the way
 			// DTXMania reads it: after a colon or a space, ending at a `;` comment;
@@ -212,8 +206,8 @@ export class DTXFile {
 			const name = command.toUpperCase();
 			if (!/^WAV[0-9A-Z]{2}$/.test(name)) return [];
 			const id = name.slice(3);
-			const volume = soundValue(`VOLUME${id}`) ?? soundValue(`WAVVOL${id}`) ?? 100;
-			const pan = soundValue(`PAN${id}`) ?? soundValue(`WAVPAN${id}`) ?? 0;
+			const volume = controls.lookup(id, 'VOLUME', 'WAVVOL', 100).value;
+			const pan = controls.lookup(id, 'PAN', 'WAVPAN', 0).value;
 			const chip = new SoundChip(comment, parseInt(id, 36), volume, pan, soundFile);
 			// fileName keeps the authored spelling; path is the one lookup key:
 			// lowercase on the web (uploads and workspace files are stored
@@ -324,14 +318,38 @@ export class DTXFile {
 	 * dtxWriter.ts); a chart without a source keeps the full write.
 	 */
 	toDtxText(notes?: Record<string, LaneMeasureNote[]>, controls?: DtxExportControls): string {
-		if (this.sourceText) {
-			return patchChartText(this, {
-				notes,
-				sounds: controls?.sounds ?? this.soundChips ?? []
-			});
+		// Values ride DTX lines, where a `;` starts a comment: an authored value
+		// containing one would come back truncated (and grow or misreference on
+		// every later save). Source-loaded values cannot contain `;` — the
+		// reader splits it off as a comment — so only an authored edit can trip
+		// this. Every serialization path refuses here, before anything is
+		// produced.
+		for (const [field, value] of [
+			['title', this.title],
+			['artist', this.artist],
+			['comment', this.comment],
+			['preview path', this.preview],
+			['sound preview path', this.soundPreview]
+		] as [string, string][]) {
+			if ((value ?? '').includes(';')) {
+				throw new Error(
+					`The chart's ${field} contains ";" which the DTX format cannot store. Nothing was written.`
+				);
+			}
+		}
+		const sounds = controls?.sounds ?? this.soundChips ?? [];
+		for (const chip of sounds) {
+			if (chip.fileName.includes(';')) {
+				throw new Error(
+					`The sound file name "${chip.fileName}" contains ";" which the DTX format cannot store. Nothing was written.`
+				);
+			}
 		}
 
-		const sounds = controls?.sounds ?? this.soundChips ?? [];
+		if (this.sourceText) {
+			return patchChartText(this, { notes, sounds });
+		}
+
 		const content: string[] = [];
 
 		// Add header information

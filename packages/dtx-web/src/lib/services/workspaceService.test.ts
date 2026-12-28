@@ -285,6 +285,32 @@ describe('WorkspaceService', () => {
 			expect(result.dtxFiles.find((f) => f.name === 'sjis.dtx')?.content).toBe(
 				'#TITLE: 太鼓'
 			);
+			expect(result.dtxFiles.every((f) => f.hasDamagedBytes === false)).toBe(true);
+		});
+
+		it('retains and persists the damaged-byte flag for a tolerantly decoded chart', async () => {
+			// A trailing incomplete Shift-JIS lead byte cannot be decoded
+			// strictly; readChartText reports damaged: true.
+			const damagedFile = new File(
+				[new Uint8Array([0x23, 0x54, 0x49, 0x54, 0x4c, 0x45, 0x3a, 0x20, 0x81])],
+				'damaged.dtx'
+			);
+			Object.defineProperty(damagedFile, 'webkitRelativePath', {
+				value: 'MyFolder/damaged.dtx',
+				writable: false
+			});
+			mockLocalStorage.getItem.mockReturnValue('[]');
+
+			const result = await workspaceService.importFolder([
+				damagedFile
+			] as unknown as FileList);
+
+			expect(result.dtxFiles[0].hasDamagedBytes).toBe(true);
+			const savedPayload = mockLocalStorage.setItem.mock.calls.find(
+				(call) => call[0] === 'dtx_workspaces'
+			)?.[1] as string;
+			const savedWorkspaces = JSON.parse(savedPayload) as Workspace[];
+			expect(savedWorkspaces[0].dtxFiles[0].hasDamagedBytes).toBe(true);
 		});
 
 		it('should not record a hash when the sound library rejects the audio file', async () => {
@@ -564,6 +590,43 @@ describe('WorkspaceService', () => {
 				'#TITLE: Test Song\n#ARTIST: Test Artist\n#WAV01: kick.wav'
 			);
 			expect(mockDTXFile.parseSoundChips).toHaveBeenCalled();
+		});
+
+		it('restores the stored damaged-byte flag on the parsed chart', async () => {
+			const { DTXFile, SimFile } = await import('@dtx/common');
+			const mockDTXFile = {
+				parseFromText: vi.fn().mockResolvedValue(undefined),
+				parseSoundChips: vi.fn().mockReturnValue([]),
+				title: 'Damaged Song'
+			};
+			const mockSimFile = { files: [], title: '' };
+			vi.mocked(DTXFile).mockImplementation(function () {
+				return mockDTXFile as any;
+			});
+			vi.mocked(SimFile).mockImplementation(function () {
+				return mockSimFile as any;
+			});
+
+			const workspace: Workspace = {
+				name: 'Test Workspace',
+				path: 'test-path',
+				dtxFiles: [
+					{
+						name: 'damaged.dtx',
+						content: '#TITLE: Damaged Song',
+						path: 'damaged.dtx',
+						hasDamagedBytes: true
+					}
+				],
+				audioFiles: [],
+				currentDTX: 'damaged.dtx',
+				lastModified: Date.now()
+			};
+			mockLocalStorage.getItem.mockReturnValue('[]');
+
+			const result = await workspaceService.parseDTXFile(workspace, 'damaged.dtx');
+
+			expect(result?.dtxFile.hasDamagedBytes).toBe(true);
 		});
 
 		it('should return null for non-existent DTX file', async () => {

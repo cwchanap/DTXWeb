@@ -1009,9 +1009,10 @@ export class NoteManager {
 	 * Handle undo operation
 	 */
 	undoLastAction(): void {
-		this.noteBuffer.undoLastAction(this.editor);
-		// Notify that notes have been modified
-		this.notifyNotesModified();
+		if (this.noteBuffer.undoLastAction(this.editor)) {
+			// Notify only when an action was actually undone.
+			this.notifyNotesModified();
+		}
 	}
 
 	/**

@@ -45,29 +45,49 @@
 
 	// Explicit edit handlers: writing every field back to the store on each
 	// load would look like an edit, so only a committed field change reports
-	// itself to the session. The committed value comes from the change event.
+	// itself to the session. The committed value comes from the change event;
+	// a rejected or unchanged value returns false and writes nothing.
 	const applySavedField =
-		(apply: (dtx: DTXFile, value: string) => void) =>
+		(apply: (dtx: DTXFile, value: string) => boolean) =>
 		(event: Event): void => {
 			if (!dtxFile) return;
 			const value = (event.currentTarget as HTMLInputElement).value;
-			apply(dtxFile, value);
+			if (!apply(dtxFile, value)) return;
 			store.currentDtxFile.set(dtxFile);
 			editorSession.markUnsaved();
 		};
 
-	const handleTitleChange = applySavedField((dtx, value) => (dtx.title = value));
-	const handleArtistChange = applySavedField((dtx, value) => (dtx.artist = value));
-	const handleCommentChange = applySavedField((dtx, value) => (dtx.comment = value));
+	const handleTitleChange = applySavedField((dtx, value) => {
+		if (dtx.title === value) return false;
+		dtx.title = value;
+		return true;
+	});
+	const handleArtistChange = applySavedField((dtx, value) => {
+		if (dtx.artist === value) return false;
+		dtx.artist = value;
+		return true;
+	});
+	const handleCommentChange = applySavedField((dtx, value) => {
+		if (dtx.comment === value) return false;
+		dtx.comment = value;
+		return true;
+	});
 	// An empty or non-numeric commit is not a value; the store keeps the last
 	// committed one.
 	const handleBpmChange = applySavedField((dtx, value) => {
 		const parsed = parseFloat(value);
-		if (Number.isFinite(parsed)) dtx.bpm = parsed;
+		if (!Number.isFinite(parsed) || parsed <= 0 || dtx.bpm === parsed) return false;
+		dtx.bpm = parsed;
+		return true;
 	});
 	const handleLevelChange = applySavedField((dtx, value) => {
-		const parsed = parseInt(value);
-		if (Number.isInteger(parsed)) dtx.level = parsed;
+		// Full numeric conversion (not parseInt, which turns "1e2" into 1),
+		// with an empty-value guard because Number("") is 0.
+		if (value.trim() === '') return false;
+		const parsed = Number(value);
+		if (!Number.isInteger(parsed) || dtx.level === parsed) return false;
+		dtx.level = parsed;
+		return true;
 	});
 
 	function handleMeasureChange() {

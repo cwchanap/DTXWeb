@@ -38,6 +38,17 @@ describe('sortSongs', () => {
 		expect(ids({ query: 'nothing' })).toEqual([]);
 	});
 
+	it('finds a full-width title by its plain letters, and the other way round', () => {
+		const wide = [
+			song({ id: 'wide', title: 'ＡＵＲＯＲＡ　Ⅱ' }),
+			song({ id: 'plain', title: 'Aurora II' })
+		];
+		for (const query of ['aurora ii', 'ａｕｒｏｒａ　ｉｉ']) {
+			const found = sortSongs(wide, { query, column: TITLE_COLUMN, reversed: false });
+			expect(found).toHaveLength(2);
+		}
+	});
+
 	it('uses the better record when a column has two charts', () => {
 		const twoReals = [
 			song({ id: 'one', title: 'A', charts: [cleared('FULL', 80)] }),

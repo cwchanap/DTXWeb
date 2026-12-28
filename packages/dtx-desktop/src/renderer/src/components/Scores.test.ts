@@ -123,7 +123,7 @@ describe('reading songs.db', () => {
 	});
 
 	it('shows why reading failed, and can read again', async () => {
-		host.parseDtxmaniaScores.mockRejectedValueOnce(new Error('database is locked'));
+		host.parseDtxmaniaScores.mockRejectedValueOnce('database is locked');
 		render(Scores);
 		expect(await screen.findByText('database is locked')).toBeInTheDocument();
 
@@ -254,6 +254,29 @@ describe('linking', () => {
 		await openPage();
 		await openDialog('Storm');
 		await close();
+		expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+	});
+
+	it('returns the focus to the link button when the dialog closes', async () => {
+		await openPage();
+		await openSong('Storm');
+		const button = screen.getByRole('button', { name: /cloud song/i });
+		button.focus();
+		await fireEvent.click(button);
+		expect(screen.getByRole('searchbox')).toHaveFocus();
+
+		await fireEvent.keyDown(document.body, { key: 'Escape' });
+		expect(button).toHaveFocus();
+	});
+
+	it('does not open the dialog again after signing out and in', async () => {
+		await openPage();
+		await openDialog('Storm');
+		authStore.reset();
+		await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+		signIn();
+		await waitFor(() => expect(linkCount()).toBe('1 / 2'));
 		expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 	});
 

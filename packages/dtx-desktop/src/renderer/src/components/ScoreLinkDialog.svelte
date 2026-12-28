@@ -3,8 +3,8 @@
 	import { _ } from 'svelte-i18n';
 	import { Check, Cloud, CloudOff, Search, WandSparkles, X } from '@lucide/svelte';
 	import { formatLevel, type SimfileModel } from '@dtx/common';
-	import type { ScoreSong } from '@dtx/common/score';
-	import { LEAVE_UNLINKED, normalizeText } from '../lib/scoreSource';
+	import { normalizeText, type ScoreSong } from '@dtx/common/score';
+	import { LEAVE_UNLINKED } from '../lib/scoreSource';
 
 	interface Props {
 		song: ScoreSong;
@@ -41,7 +41,11 @@
 		)
 	);
 
-	onMount(() => searchInput.focus());
+	onMount(() => {
+		const opener = document.activeElement;
+		searchInput.focus();
+		return () => opener instanceof HTMLElement && opener.focus();
+	});
 
 	const handleKeydown = (event: KeyboardEvent): void => {
 		if (event.key !== 'Escape' || event.isComposing) return;

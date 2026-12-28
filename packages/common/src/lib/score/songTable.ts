@@ -1,4 +1,5 @@
 import { chartInColumn, isCleared } from './stats';
+import { normalizeText } from './text';
 import type { ScoreSong } from './types';
 
 export const TITLE_COLUMN = 0;
@@ -18,9 +19,9 @@ export const sortSongs = (
 	songs: ScoreSong[],
 	{ query, column, reversed }: SongTableState
 ): ScoreSong[] => {
-	const needle = query.trim().toLowerCase();
+	const needle = normalizeText(query);
 	const found = songs
-		.filter(({ title, artist }) => `${title} ${artist}`.toLowerCase().includes(needle))
+		.filter(({ title, artist }) => normalizeText(`${title} ${artist}`).includes(needle))
 		.sort((a, b) => titleOrder(a.title, b.title));
 
 	if (column === TITLE_COLUMN) return reversed ? found.reverse() : found;

@@ -4,6 +4,7 @@
 	import { Cloud, CloudOff, FolderOpen, Link2, RefreshCw, Upload, X } from '@lucide/svelte';
 	import { ScorePages, type ScoreSong, type ScoreView } from '@dtx/common/score';
 	import type { DtxmaniaSong } from '../lib/generated/native-api-contracts';
+	import { nativeErrorText } from '../lib/nativeError';
 	import { skipReasonKey } from '../lib/scoreSkipReason';
 	import {
 		choicesOf,
@@ -61,6 +62,11 @@
 		)
 	);
 
+	// Signing in again must not bring back a dialog that signing out closed.
+	$effect(() => {
+		if (!cloud) dialogSongId = null;
+	});
+
 	const message = $derived.by(() => {
 		if (loading) return $_('score.reading');
 		if (error) return error;
@@ -89,7 +95,7 @@
 		} catch (cause) {
 			if (generation !== loadGeneration) return;
 			library = [];
-			error = cause instanceof Error ? cause.message : $_('score.read_failed');
+			error = nativeErrorText(cause) || $_('score.read_failed');
 		}
 		loading = false;
 	};

@@ -3,6 +3,7 @@ import type {
 	DtxmaniaChart,
 	ScorePayload
 } from '../lib/generated/native-api-contracts';
+import { nativeErrorText } from '../lib/nativeError';
 import type { SkippedChart, UploadScoresResult } from '../lib/scoreTypes';
 import { desktopHost } from './desktopHost';
 
@@ -71,6 +72,6 @@ export const uploadScores = async (charts: ScoreUploadChart[]): Promise<ScoreUpl
 		}
 		return result;
 	} catch (error) {
-		return { ...result, failure: error instanceof Error ? error.message : '' };
+		return { ...result, failure: nativeErrorText(error) };
 	}
 };

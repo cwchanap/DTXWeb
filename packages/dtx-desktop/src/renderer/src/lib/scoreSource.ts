@@ -1,5 +1,11 @@
 import { normalizeLevel, type SimfileModel } from '@dtx/common';
-import { compareRecords, type ScoreChart, type ScoreRank, type ScoreSong } from '@dtx/common/score';
+import {
+	compareRecords,
+	normalizeText,
+	type ScoreChart,
+	type ScoreRank,
+	type ScoreSong
+} from '@dtx/common/score';
 import type { DtxmaniaChart, DtxmaniaSong } from './generated/native-api-contracts';
 import { matchCharts } from './scoreMatching';
 
@@ -18,10 +24,6 @@ export const LEAVE_UNLINKED = 'unlinked';
 
 // Unit separator, which can't be part of an account id, a title or an artist.
 const KEY_SEPARATOR = '\u001f';
-
-/** Ignores width, case and spacing. */
-export const normalizeText = (text: string): string =>
-	text.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
 
 export const songKey = (title: string, artist: string): string =>
 	normalizeText(title) + KEY_SEPARATOR + normalizeText(artist);

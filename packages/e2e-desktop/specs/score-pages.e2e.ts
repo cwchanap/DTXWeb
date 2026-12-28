@@ -346,6 +346,15 @@ describe('Desktop Score pages', function () {
 		expect((await upload()).map(({ chartId }) => chartId)).toEqual(['4021']);
 	});
 
+	it('says why songs.db could not be read', async () => {
+		await openScores();
+		await stubNativeCommands({
+			parse_dtxmania_scores: { value: 'SQLite error: database is locked', rejects: true }
+		});
+		await $('button[aria-label="Read songs.db again"]').click();
+		await waitForUiDisplayed('[role="status"]', { text: 'SQLite error: database is locked' });
+	});
+
 	it('still shows every page when the cloud songs cannot be loaded', async () => {
 		await openScores({ signedIn: true });
 		await openTab('Songs');

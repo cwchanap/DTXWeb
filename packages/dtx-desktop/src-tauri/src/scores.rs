@@ -114,12 +114,10 @@ pub struct DtxmaniaSong {
 /// Rank label for the best row, derived from the achievement rate (0–100).
 /// Recent rows keep the RANK token parsed from the history line instead.
 ///
-/// Thresholds match DTXManiaCX `ResultScreenModel.ComputeRank` (verified
-/// against the DTXManiaCX source code):
+/// Thresholds match DTXManiaCX `SongScore.ComputeRank`:
 ///   SS ≥ 95, S ≥ 80, A ≥ 73, B ≥ 63, C ≥ 53, D ≥ 45, E < 45.
 /// There is no "F" rank in DTXManiaCX. `E` is produced from an achievement
-/// rate below 45, so it is included in `VALID_RANK_LABELS` and returned here
-/// (unlike the previous implementation which only produced SS…D).
+/// rate below 45, so it is included in `VALID_RANK_LABELS` and returned here.
 ///
 /// The game grades the two decimals it shows, so 94.996% is 95.00% and SS.
 /// It rounds 94.99499999999999 up as well, as it only looks at 15 digits.
@@ -272,6 +270,7 @@ fn default_dtxmania_db_path_from(base_dir: Option<PathBuf>) -> Option<String> {
 /// Mismatched base dirs silently failed auto-discovery on Windows/Linux, forcing
 /// users to pick the database manually — see the review note on the previous
 /// `dirs::data_dir()`-only implementation.
+///
 /// E2E builds look for the game's folder in `DTX_E2E_DATA_DIR`, next to the
 /// isolated app data, so automation never reads a real library.
 fn dtxmania_platform_base_dir() -> Option<PathBuf> {

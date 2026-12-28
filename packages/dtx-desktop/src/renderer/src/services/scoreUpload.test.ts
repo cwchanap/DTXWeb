@@ -124,9 +124,10 @@ describe('uploadScores', () => {
 		['an error result', () => ({ success: false, error: 'Rate limited' }), 'Rate limited'],
 		['no message', () => ({ success: false }), ''],
 		[
-			'a thrown error',
+			'a rejected command',
 			() => {
-				throw new Error('Offline');
+				// Tauri rejects with the error text itself.
+				throw 'Offline';
 			},
 			'Offline'
 		]

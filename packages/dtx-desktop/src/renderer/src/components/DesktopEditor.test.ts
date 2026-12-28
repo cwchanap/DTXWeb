@@ -1368,12 +1368,6 @@ describe('DesktopEditor', () => {
 
 		it('saves with Ctrl+S through the save target and clears the unsaved state', async () => {
 			await mountOpenChart();
-			// The mocked scene never syncs notes; seed the lane the chart declares
-			// so the save writes that lane too.
-			const { LaneMeasureNote } = await import('@dtx/common');
-			sessionStore.editorNotes.set({
-				'11': [new LaneMeasureNote(0, '11', [{ noteID: '01', position: 0 }])]
-			});
 			editorSession.markUnsaved();
 			expect(get(editorSession.state).hasUnsavedChanges).toBe(true);
 

@@ -1,5 +1,4 @@
 <script lang="ts">
-	import './fonts';
 	import './theme.css';
 	import { tick, untrack, type Snippet } from 'svelte';
 	import { LayoutDashboard, Music, Zap } from '@lucide/svelte';

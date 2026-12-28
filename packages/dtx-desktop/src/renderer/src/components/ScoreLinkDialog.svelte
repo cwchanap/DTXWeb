@@ -139,7 +139,7 @@
 				{@const owner = owners.get(String(cloud.id))}
 				<li>
 					<button
-						class="hover:bg-surface-2 flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left"
+						class="hover:bg-surface-2 flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left -outline-offset-2"
 						onclick={() => onChoose(String(cloud.id))}
 					>
 						<span class="min-w-0 flex-1">

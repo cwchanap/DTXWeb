@@ -173,7 +173,7 @@
 
 	{#if uploadReport}
 		<div
-			class="border-hairline bg-surface-1 text-base-text absolute right-4 bottom-4 z-10 flex max-w-md items-start gap-3 rounded-lg border p-4 text-sm shadow-xl"
+			class="border-hairline bg-surface-1 text-base-text absolute right-20 bottom-4 z-10 flex max-w-md items-start gap-3 rounded-lg border p-4 text-sm shadow-xl"
 			role="status"
 		>
 			<div class="min-w-0 flex-1">

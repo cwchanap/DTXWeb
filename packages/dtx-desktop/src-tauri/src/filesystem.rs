@@ -322,6 +322,11 @@ async fn write_file_path(
                 new_file.write_all(content).await?;
                 new_file.flush().await?;
                 new_file.sync_all().await?;
+                // The file fsync does not publish a new directory entry:
+                // sync the containing folder and the chain that create_dir_all
+                // may have created before reporting success.
+                #[cfg(unix)]
+                sync_directory_chain(parent, &canonical_root).await?;
                 Ok::<(), DesktopError>(())
             }
             .await;
@@ -355,6 +360,23 @@ async fn write_file_path(
         }
         Err(error) => Err(error.into()),
     }
+}
+
+#[cfg(unix)]
+fn directory_chain_through_root(parent: &Path, canonical_root: &Path) -> Vec<PathBuf> {
+    parent
+        .ancestors()
+        .take_while(|directory| directory.starts_with(canonical_root))
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+#[cfg(unix)]
+async fn sync_directory_chain(parent: &Path, canonical_root: &Path) -> Result<()> {
+    for directory in directory_chain_through_root(parent, canonical_root) {
+        fs::File::open(directory).await?.sync_all().await?;
+    }
+    Ok(())
 }
 
 /// Resolves `file_path` to the path to write. Only the ANCESTORS are

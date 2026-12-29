@@ -132,14 +132,18 @@ fn ensure_private_parent(path: &Path) -> Result<&Path> {
     Ok(parent)
 }
 
-fn create_temp_file(parent: &Path, file_name: &str) -> Result<(PathBuf, File)> {
+fn create_temp_file(
+    parent: &Path,
+    temp_prefix: &str,
+    user_private: bool,
+) -> Result<(PathBuf, File)> {
     loop {
         let id = NEXT_TEMP_FILE_ID.fetch_add(1, Ordering::Relaxed);
-        let temp_path = parent.join(format!(".{file_name}.tmp-{}-{id}", std::process::id()));
+        let temp_path = parent.join(format!("{temp_prefix}-{}-{id}", std::process::id()));
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
-        {
+        if user_private {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
@@ -204,7 +208,7 @@ where
             ))
         })?;
     let json = serde_json::to_vec_pretty(value)?;
-    let (temp_path, mut temp_file) = create_temp_file(parent, file_name)?;
+    let (temp_path, mut temp_file) = create_temp_file(parent, &format!(".{file_name}.tmp"), true)?;
     let write_result = (|| -> Result<()> {
         temp_file.write_all(&json)?;
         temp_file.flush()?;
@@ -223,9 +227,9 @@ where
 /// Atomically replaces a file's bytes: temp file + fsync + rename, reusing
 /// only the file replacement step of `write_json_atomic`. Deliberately does
 /// NOT apply that module's user-private permissions: the replaced file keeps
-/// its existing permission mode (a private 0600 chart stays private); new
-/// files never reach this function — the write command creates them
-/// exclusively with ordinary creation permissions (umask).
+/// its existing permission mode (a private 0600 chart stays private); if the
+/// original vanished mid-flight, the replacement keeps the temp file's
+/// ordinary creation permissions (umask).
 /// The parent directory must already exist.
 pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or_else(|| {
@@ -234,29 +238,19 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
             path.display()
         ))
     })?;
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| {
-            DesktopError::Message(format!(
-                "Could not resolve a file name for {}",
-                path.display()
-            ))
-        })?;
-    let (temp_path, mut temp_file) = create_temp_file(parent, file_name)?;
+    let (temp_path, mut temp_file) = create_temp_file(parent, ".dtxtmp", false)?;
     let write_result = (|| -> Result<()> {
         temp_file.write_all(bytes)?;
         temp_file.flush()?;
         temp_file.sync_all()?;
-        // Temp files are created user-private (0600); the replacement keeps
-        // the mode of the file it replaces. If that file vanished mid-flight,
-        // keep the temp file's own mode (ordinary umask-respecting creation
-        // permissions) rather than forcing a fixed one.
+        // The replacement keeps the mode of the file it replaces. If that
+        // file vanished mid-flight, the temp file keeps its own ordinary
+        // umask-respecting creation mode rather than a fixed private one.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             if let Some(mode) = replacement_mode(path)? {
-                fs::set_permissions(&temp_path, PermissionsExt::from_mode(mode & 0o7777))?;
+                temp_file.set_permissions(PermissionsExt::from_mode(mode & 0o7777))?;
             }
         }
         Ok(())

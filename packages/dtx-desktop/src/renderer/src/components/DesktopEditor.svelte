@@ -37,6 +37,10 @@
 	} from '@dtx/common';
 	import { DesktopFileProvider } from '../services/desktopFileProvider';
 	import { desktopHost } from '../services/desktopHost';
+	import {
+		setEditorLeaveGuard,
+		markEditorInitiatedNavigation
+	} from '../services/editorLeaveGuard';
 	import { isWindowsPath } from '../utils/fileUtils';
 	import { editorMappingStore } from '../stores/editorMappingStore';
 	import { workspaceStore } from '../stores/workspaceStore';
@@ -108,12 +112,14 @@
 		}
 	});
 
-	// The one unsaved-changes prompt for Back, a difficulty switch and the
-	// window close. The trigger decides where "leave" goes; Save re-checks
-	// the session afterwards.
-	type LeaveTrigger = 'back' | 'difficulty' | 'close';
+	// The one unsaved-changes prompt for Back, a difficulty switch, the
+	// window close and a hash-driven departure (history navigation). The
+	// trigger decides where "leave" goes; Save re-checks the session
+	// afterwards.
+	type LeaveTrigger = 'back' | 'difficulty' | 'close' | 'hash';
 	let pendingLeave = $state<LeaveTrigger | null>(null);
 	let pendingDifficultyId = $state<string | null>(null);
+	let pendingHash = $state<string | null>(null);
 	// The chart open when the prompt was raised; Save leaves only if this one
 	// is still open without newer edits.
 	let promptChartId = $state<string | null>(null);
@@ -134,40 +140,55 @@
 		if (isPromptSaving) return;
 		pendingLeave = null;
 		pendingDifficultyId = null;
+		pendingHash = null;
 		promptChartId = null;
 		selectedDtx = $sessionState.current ?? '';
 	};
 
 	const leaveNow = async () => {
+		if (isPromptSaving) return;
 		const trigger = pendingLeave;
 		const difficultyId = pendingDifficultyId;
+		const hash = pendingHash;
 		pendingLeave = null;
 		pendingDifficultyId = null;
+		pendingHash = null;
 		promptChartId = null;
 		if (trigger === 'back') {
 			navigateBack();
 		} else if (trigger === 'difficulty' && difficultyId) {
 			await performSwitchDifficulty(difficultyId);
+		} else if (trigger === 'hash' && hash !== null) {
+			// The shell refused this navigation on our behalf; the departure is
+			// ours now and must not be prompted again.
+			markEditorInitiatedNavigation();
+			window.location.hash = hash;
 		} else if (trigger === 'close') {
 			await desktopHost.destroyWindow();
 		}
 	};
 
 	// Leaves immediately unless the open chart has unsaved edits; then the
-	// shared prompt takes over and every trigger waits inside it.
-	const requestLeave = (trigger: LeaveTrigger, difficultyId?: string) => {
+	// shared prompt takes over and every trigger waits inside it. The second
+	// argument is the difficulty id for 'difficulty' and the destination hash
+	// for 'hash'.
+	const requestLeave = (trigger: LeaveTrigger, destination?: string) => {
 		if (!isPromptSaving && !$sessionState.hasUnsavedChanges) {
 			if (trigger === 'back') {
 				navigateBack();
-			} else if (trigger === 'difficulty' && difficultyId) {
-				void performSwitchDifficulty(difficultyId);
+			} else if (trigger === 'difficulty' && destination) {
+				void performSwitchDifficulty(destination);
+			} else if (trigger === 'hash' && destination !== undefined) {
+				markEditorInitiatedNavigation();
+				window.location.hash = destination;
 			} else if (trigger === 'close') {
 				void desktopHost.destroyWindow();
 			}
 			return;
 		}
 		pendingLeave = trigger;
-		pendingDifficultyId = difficultyId ?? null;
+		pendingDifficultyId = trigger === 'difficulty' ? (destination ?? null) : null;
+		pendingHash = trigger === 'hash' ? (destination ?? null) : null;
 		promptChartId = $sessionState.current;
 	};
 
@@ -180,7 +201,7 @@
 	let newestSave: Promise<void> | null = null;
 
 	const handlePromptSave = async () => {
-		if (!fileProvider || isPromptSaving) return;
+		if (!fileProvider || isPromptSaving || $sessionState.current === null) return;
 		isPromptSaving = true;
 		// Decision loop: await the newest save; when it settles, a newer one
 		// may already have been issued (a Ctrl/Cmd+S during the wait coalesces
@@ -216,6 +237,7 @@
 	};
 
 	const navigateBack = () => {
+		markEditorInitiatedNavigation();
 		window.location.hash = '';
 	};
 
@@ -227,16 +249,20 @@
 	// unsaved and is reported once through the app's notification path. The
 	// returned promise is the raw newest save (R18′): it keeps rejecting so
 	// the prompt's leave decision reads the attempt's outcome — the catch
-	// here only reports and marks the rejection handled.
+	// here only reports and marks the rejection handled. Repeated presses
+	// share the queued promise, so only a new promise gets a new handler.
 	const saveThroughTarget = (): Promise<void> => {
 		if (!fileProvider) return Promise.resolve();
-		newestSave = editorSession.save(fileProvider.saveTarget);
-		newestSave.catch((error) => {
-			toastStore.error(
-				`Could not save the chart: ${error instanceof Error ? error.message : String(error)}`
-			);
-		});
-		return newestSave;
+		const save = editorSession.save(fileProvider.saveTarget);
+		if (save !== newestSave) {
+			newestSave = save;
+			save.catch((error) => {
+				toastStore.error(
+					`Could not save the chart: ${error instanceof Error ? error.message : String(error)}`
+				);
+			});
+		}
+		return save;
 	};
 
 	// Panel fields commit on blur, so an edit still being typed is not in the
@@ -257,7 +283,13 @@
 	const handleEditorKeydown = (event: KeyboardEvent) => {
 		if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
 			event.preventDefault();
-			void handleSave();
+			// The prompt's own Save entry point while it is idle; a press during
+			// its save still coalesces into a queued follow-up.
+			if (isSavePromptOpen && !isPromptSaving) {
+				void handlePromptSave();
+			} else {
+				void handleSave();
+			}
 		}
 	};
 
@@ -354,6 +386,14 @@
 		// bumps the session's sequence and drops the late open().
 		const disconnect = editorSession.connect();
 		mounted = true;
+		// A hash-driven departure (history navigation among them) reaches the
+		// shell, which consults this guard — a dirty chart refuses the
+		// departure behind the shared prompt instead of being unmounted by it.
+		setEditorLeaveGuard((targetHash: string) => {
+			if (!isPromptSaving && !$sessionState.hasUnsavedChanges) return true;
+			requestLeave('hash', targetHash);
+			return false;
+		});
 		// The macOS Quit item closes the window, which reaches this request:
 		// an unsaved chart holds the window open behind the shared prompt.
 		desktopHost
@@ -472,6 +512,7 @@
 		return () => {
 			disconnect();
 			mounted = false;
+			setEditorLeaveGuard(null);
 			if (unlistenClose) {
 				unlistenClose();
 				unlistenClose = null;

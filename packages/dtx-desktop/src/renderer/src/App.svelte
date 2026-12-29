@@ -194,7 +194,9 @@
 			</div>
 		</div>
 	{:else if currentRoute === 'editor'}
-		<DesktopEditor simFileId={routeParams.simFileId} />
+		{#key routeParams.simFileId}
+			<DesktopEditor simFileId={routeParams.simFileId} />
+		{/key}
 	{:else}
 		<AppShell />
 	{/if}

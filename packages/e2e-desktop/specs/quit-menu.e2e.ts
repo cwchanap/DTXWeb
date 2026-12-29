@@ -1,7 +1,7 @@
 import { $, browser, expect } from '@wdio/globals';
 
-import { openWorkspace, waitForUiDisplayed } from '../support/app';
-import { losslessSongTitle } from '../support/workspace-fixture';
+import { waitForUiDisplayed } from '../support/app';
+import { openLosslessEditor } from '../support/lossless-editor';
 
 type E2eMenuEntry = { id: string; title: string; children: E2eMenuEntry[] | null };
 
@@ -14,12 +14,7 @@ describe('Desktop Quit menu item', () => {
 			return this.skip();
 		}
 
-		await openWorkspace();
-		await waitForUiDisplayed('span', { text: losslessSongTitle });
-		await $(`//button[.//span[normalize-space()="${losslessSongTitle}"]]`).click();
-		await waitForUiDisplayed('button[aria-label="Open Editor"]');
-		await $('button[aria-label="Open Editor"]').click();
-		await waitForUiDisplayed('#title-input');
+		await openLosslessEditor();
 
 		// Unsaved change: the orange dot marks it.
 		const title = await $('#title-input');

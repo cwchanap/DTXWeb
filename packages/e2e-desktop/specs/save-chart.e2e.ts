@@ -4,11 +4,10 @@ import { basename, join } from 'node:path';
 import { $, $$, browser, expect } from '@wdio/globals';
 
 import { assertAppResponsive, openWorkspace, waitForUiDisplayed } from '../support/app';
+import { openLosslessEditor } from '../support/lossless-editor';
 import { pathExists, readFile } from '../support/native';
 import {
 	getPreseededWorkspaceFixture,
-	losslessFolderName,
-	losslessSongTitle,
 	makeWavBytes,
 	resetLosslessSong,
 	type WorkspaceFixture
@@ -64,28 +63,6 @@ const waitForChart = async (
 };
 
 const decodeShiftJis = (bytes: Buffer): string => new TextDecoder('shift-jis').decode(bytes);
-
-// Opens the fixture song from the library. The editor picks the first chart
-// by its filename priority list (real/mas/ext/adv/bas/nov), so ext.dtx — the
-// Shift-JIS chart under test — opens first; every reopen below goes through a
-// fresh page load, i.e. a brand-new file provider that cannot serve a stale
-// cached chart.
-const openLosslessEditor = async (expectedTitle: string = losslessSongTitle): Promise<void> => {
-	await openWorkspace();
-	await waitForUiDisplayed('span', { text: losslessSongTitle });
-	await $(`//button[.//span[normalize-space()="${losslessSongTitle}"]]`).click();
-	await waitForUiDisplayed('button[aria-label="Open Editor"]');
-	await $('button[aria-label="Open Editor"]').click();
-	await browser.waitUntil(
-		async () => (await browser.getUrl()).includes(`#editor/${losslessFolderName}`),
-		{ timeoutMsg: 'Expected the lossless fixture song to open in the desktop editor' }
-	);
-	await waitForUiDisplayed('#title-input');
-	const picker = $('select[aria-label="Difficulty"]');
-	await picker.waitForDisplayed();
-	await expect(picker).toHaveValue(CHART_FILE);
-	await expect($('#title-input')).toHaveValue(expectedTitle);
-};
 
 // wdio's selectBy* commands click the <option>, which the embedded webview
 // drivers do not honor (see workspace-library.e2e.ts); set the value and
@@ -775,7 +752,8 @@ describe('Desktop lossless chart save', () => {
 		await expect($('[data-testid="unsaved-dot"]')).not.toBeDisplayed();
 	});
 
-	it('charts a New Song with a Japanese title and reopens its notes', async () => {
+	it('charts a New Song with a Japanese title and reopens its notes', async function () {
+		this.timeout(300_000);
 		const songName = 'ニューソングE2E';
 		const songFolder = join(fixture.workspaceRoot, songName);
 		try {

@@ -233,7 +233,11 @@ export class DesktopFileProvider implements IFileProvider {
 		const folder = directory ? this.joinAbsolutePath(directory) : this._workspaceRoot!;
 		const result = await desktopHost.pathExists(folder);
 		if (!result.exists) {
-			throw new Error('Song folder is missing');
+			throw new Error(
+				result.error && result.error !== 'not-found'
+					? `Could not check the song folder: ${result.error}`
+					: 'Song folder is missing'
+			);
 		}
 	}
 

@@ -664,6 +664,15 @@ describe('DesktopFileProvider', () => {
 			expect(host.writeFile).not.toHaveBeenCalled();
 		});
 
+		it('preserves the native cause when the song folder check fails', async () => {
+			host.pathExists.mockResolvedValue({ exists: false, error: 'permission-denied' });
+
+			await expect(provider.saveTarget.writeChart('ext.dtx', '#TITLE: Sky')).rejects.toThrow(
+				'Could not check the song folder: permission-denied'
+			);
+			expect(host.writeFile).not.toHaveBeenCalled();
+		});
+
 		it('checks the chart folder, not the root: a subfolder chart refuses both steps when its folder was deleted', async () => {
 			// R27: the guard must check the directory that receives the write —
 			// the chart file's parent (root joined with the fileName's directory

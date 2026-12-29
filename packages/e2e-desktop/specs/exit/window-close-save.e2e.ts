@@ -3,7 +3,8 @@ import { join } from 'node:path';
 
 import { $, browser, expect } from '@wdio/globals';
 
-import { openWorkspace, waitForSessionGone, waitForUiDisplayed } from '../../support/app';
+import { waitForSessionGone } from '../../support/app';
+import { openLosslessEditor } from '../../support/lossless-editor';
 import {
 	getPreseededWorkspaceFixture,
 	resetLosslessSong,
@@ -26,12 +27,7 @@ describe('Desktop window close exit (Save)', () => {
 	});
 
 	it('writes the chart and closes the app when Save is chosen', async () => {
-		await openWorkspace();
-		await waitForUiDisplayed('span', { text: 'ロストソング' });
-		await $('//button[.//span[normalize-space()="ロストソング"]]').click();
-		await waitForUiDisplayed('button[aria-label="Open Editor"]');
-		await $('button[aria-label="Open Editor"]').click();
-		await waitForUiDisplayed('#title-input');
+		await openLosslessEditor();
 
 		// Unsaved change: the orange dot marks it.
 		const title = await $('#title-input');

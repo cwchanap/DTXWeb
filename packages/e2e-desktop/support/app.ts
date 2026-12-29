@@ -42,11 +42,13 @@ export const waitForUiDisplayed = async (
 	);
 };
 
-export const resetApp = async (): Promise<void> => {
-	await browser.execute(() => {
+export const resetApp = async (storage: Record<string, string> = {}): Promise<void> => {
+	await browser.execute((seed) => {
 		localStorage.clear();
-		window.location.hash = '';
-	});
+		// replaceState emits no hashchange the editor leave guard can refuse.
+		window.history.replaceState(null, '', window.location.href.split('#')[0]);
+		for (const [key, value] of Object.entries(seed)) localStorage.setItem(key, value);
+	}, storage);
 	await browser.refresh();
 	await $('#app').waitForDisplayed();
 };

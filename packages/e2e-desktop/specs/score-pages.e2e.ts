@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { $, $$, browser, expect } from '@wdio/globals';
 
-import { waitForUiDisplayed } from '../support/app';
+import { resetApp, waitForUiDisplayed } from '../support/app';
 import { stubNativeCommands, waitForCalls } from '../support/stub-native';
 
 const userId = 'dtx-e2e-user';
@@ -65,22 +65,14 @@ const openScores = async ({
 	signedIn = false,
 	cloud = null
 }: { signedIn?: boolean; cloud?: unknown[] | null } = {}): Promise<void> => {
-	await browser.execute(
-		(stored, cached) => {
-			localStorage.clear();
-			window.location.hash = '';
-			if (stored) localStorage.setItem('auth_session', JSON.stringify(stored));
-			// The app takes the player's cloud songs from this cache while it is fresh.
-			if (cached) {
-				localStorage.setItem('simfiles_cache_v2', JSON.stringify(cached));
-				localStorage.setItem('simfiles_cache_timestamp_v2', String(Date.now()));
-			}
-		},
-		signedIn ? session : null,
-		cloud ? { ownerId: userId, data: cloud } : null
-	);
-	await browser.refresh();
-	await $('#app').waitForDisplayed();
+	const storage: Record<string, string> = {};
+	if (signedIn) storage.auth_session = JSON.stringify(session);
+	// The app takes the player's cloud songs from this cache while it is fresh.
+	if (cloud) {
+		storage.simfiles_cache_v2 = JSON.stringify({ ownerId: userId, data: cloud });
+		storage.simfiles_cache_timestamp_v2 = String(Date.now());
+	}
+	await resetApp(storage);
 	await waitForUiDisplayed('button[aria-label="Scores"]');
 	await $('button[aria-label="Scores"]').click();
 	await waitForUiDisplayed(testId('score-skill'));

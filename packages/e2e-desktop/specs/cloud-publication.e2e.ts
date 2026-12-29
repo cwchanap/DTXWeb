@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { $, browser, expect } from '@wdio/globals';
 
-import { waitForUiDisplayed } from '../support/app';
+import { resetApp, waitForUiDisplayed } from '../support/app';
 import { removeWorkspaceSongLink, seedWorkspaceSongLink } from '../support/native';
 import { stubNativeCommands, waitForCalls, type Answers } from '../support/stub-native';
 import {
@@ -121,12 +121,6 @@ const openSongDetails = async (
 		answers = {}
 	}: { linked?: boolean; isPublished?: boolean; answers?: Answers } = {}
 ): Promise<void> => {
-	// One reload: clear the previous session and route, then load with the new session.
-	await browser.execute((stored) => {
-		localStorage.clear();
-		window.location.hash = '';
-		localStorage.setItem('auth_session', JSON.stringify(stored));
-	}, session);
 	if (linked) {
 		await seedWorkspaceSongLink(
 			fixture.songFolder,
@@ -137,7 +131,8 @@ const openSongDetails = async (
 	} else {
 		await removeWorkspaceSongLink(fixture.songFolder, e2eUserId, fixture.workspaceRoot);
 	}
-	await browser.refresh();
+	// One reload: clear the previous session and route, then load with the new session.
+	await resetApp({ auth_session: JSON.stringify(session) });
 	await waitForUiDisplayed('input[placeholder="Search songs and folders..."]', {
 		timeoutMsg: 'Expected the authenticated E2E workspace to restore'
 	});

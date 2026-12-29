@@ -245,11 +245,11 @@ where
 }
 
 /// Atomically replaces a file's bytes: temp file + fsync + rename, reusing
-/// only the file replacement step of `write_json_atomic`. Deliberately does
-/// NOT apply that module's user-private permissions: the replaced file keeps
-/// its existing permission mode (a private 0600 chart stays private); if the
-/// original vanished mid-flight, the replacement keeps the temp file's
-/// ordinary creation permissions (umask).
+/// only the file replacement step of `write_json_atomic`. The temp file is
+/// created user-private (0600) so chart bytes are not readable mid-write;
+/// before the rename it receives the replaced file's permission mode (a
+/// private 0600 chart stays private), or, if the original vanished
+/// mid-flight, the ordinary umask-respecting creation mode.
 /// The parent directory must already exist.
 pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or_else(|| {
@@ -293,7 +293,7 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(unix)]
 fn replacement_mode(path: &Path) -> std::io::Result<Option<u32>> {
     use std::os::unix::fs::PermissionsExt;
-    match fs::metadata(path) {
+    match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata.permissions().mode())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),

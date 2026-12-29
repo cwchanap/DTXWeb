@@ -315,6 +315,7 @@ async fn write_file_path(
             }
             .await;
             if let Err(error) = written {
+                drop(new_file);
                 let _ = fs::remove_file(&target).await;
                 return Err(error);
             }

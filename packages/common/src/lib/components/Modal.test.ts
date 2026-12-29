@@ -451,6 +451,31 @@ describe('Modal', () => {
 		});
 	});
 
+	describe('dismissible prop', () => {
+		it('ignores Escape, the close button and backdrop clicks when false', async () => {
+			const onClose = vi.fn();
+			render(Modal, {
+				props: {
+					open: true,
+					title: 'T',
+					children: noopSnippet,
+					onClose,
+					dismissible: false
+				}
+			});
+
+			const dialog = screen.getByRole('dialog');
+			await waitFor(() => expect(dialog).toHaveFocus());
+			expect(screen.getByLabelText('Close modal')).toBeDisabled();
+			await fireEvent.keyDown(dialog, { key: 'Escape' });
+			await fireEvent.click(screen.getByLabelText('Close modal'));
+			await fireEvent.click(dialog, { target: dialog, currentTarget: dialog });
+
+			expect(screen.getByRole('dialog')).toBeInTheDocument();
+			expect(onClose).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('testId prop', () => {
 		it('puts the given data-testid on the dialog', () => {
 			render(Modal, {

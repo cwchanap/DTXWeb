@@ -1093,6 +1093,27 @@ async fn create_song_with_workspace_root_canonicalizes_selected_path_without_tem
 }
 
 #[tokio::test]
+async fn create_song_rejects_a_line_break_in_the_title_before_creating_the_folder() {
+    for song_title in ["Song\nPart 2", "Song\rPart 2"] {
+        let root = tempdir().expect("tempdir");
+        let options = CreateSongOptions {
+            selected_path: root.path().to_string_lossy().into_owned(),
+            sanitized_folder_name: "DTXFiles.Song".to_string(),
+            sanitized_song_name: song_title.to_string(),
+            template_folder_path: None,
+        };
+
+        let error = create_song_folder(options).await.expect_err("refused");
+
+        assert!(
+            error.to_string().contains("line break"),
+            "unexpected error: {error}"
+        );
+        assert!(!root.path().join("DTXFiles.Song").exists());
+    }
+}
+
+#[tokio::test]
 async fn create_song_rejects_a_semicolon_in_the_title_before_creating_the_folder() {
     let root = tempdir().expect("tempdir");
     let options = CreateSongOptions {

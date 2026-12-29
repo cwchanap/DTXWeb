@@ -346,6 +346,29 @@ fn write_json_atomic_errors_when_the_file_name_is_not_valid_utf8() {
 
 #[cfg(unix)]
 #[test]
+fn replacement_mode_does_not_follow_a_symlink() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("private.dtx");
+    let link = dir.path().join("link.dtx");
+    fs::write(&target, b"private").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&target, &link).unwrap();
+
+    let mode = replacement_mode(&link)
+        .expect("lookup succeeds")
+        .expect("mode");
+
+    assert_ne!(
+        mode & 0o777,
+        0o600,
+        "a symlink must not copy its target's mode"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn replacement_mode_reports_no_mode_when_the_old_file_is_missing() {
     let dir = TempDir::new().unwrap();
     let missing = dir.path().join("missing.dtx");

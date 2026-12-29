@@ -1459,6 +1459,26 @@ describe('DesktopEditor', () => {
 			await new Promise((resolve) => setTimeout(resolve, 0));
 			expect(mockDesktopHost.writeFile).not.toHaveBeenCalled();
 		});
+
+		it('ignores Ctrl+S when no chart is open', async () => {
+			render(DesktopEditor);
+			const save = vi.spyOn(editorSession, 'save');
+			const errors: string[] = [];
+			const unsubscribe = toastStore.subscribe((toasts) => {
+				errors.length = 0;
+				errors.push(
+					...toasts.filter((toast) => toast.kind === 'error').map((t) => t.message)
+				);
+			});
+
+			await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			expect(save).not.toHaveBeenCalled();
+			expect(errors).toEqual([]);
+			save.mockRestore();
+			unsubscribe();
+		});
 	});
 
 	describe('save prompt', () => {
@@ -1832,6 +1852,73 @@ describe('DesktopEditor', () => {
 			expect(get(editorSession.state).hasUnsavedChanges).toBe(false);
 			expect(screen.getByTestId('save-prompt')).toBeInTheDocument();
 			expect(window.location.hash).toBe('#editor/ext');
+			unsubscribe();
+		});
+
+		it('does not dismiss the prompt via Escape, close button or backdrop while saving', async () => {
+			await mountUnsavedChart();
+			window.location.hash = '#editor/ext';
+			await triggers.back();
+			let releaseWrite!: (value: { kind: 'written' }) => void;
+			mockDesktopHost.writeFile.mockImplementationOnce(
+				() =>
+					new Promise<{ kind: 'written' }>((resolve) => {
+						releaseWrite = resolve;
+					})
+			);
+
+			await fireEvent.click(await screen.findByTestId('save-prompt-save'));
+			const prompt = await screen.findByTestId('save-prompt');
+			await fireEvent.keyDown(prompt, { key: 'Escape' });
+			await fireEvent.click(screen.getByLabelText('Close modal'));
+			await fireEvent.click(prompt, { target: prompt, currentTarget: prompt });
+
+			expect(screen.getByTestId('save-prompt')).toBeInTheDocument();
+			expect(screen.getByTestId('save-prompt-save')).toBeDisabled();
+
+			releaseWrite({ kind: 'written' });
+			await waitFor(() => expect(window.location.hash).toBe(''));
+			expect(screen.queryByTestId('save-prompt')).toBeNull();
+		});
+
+		it('keeps the window open when close arrives during a coalesced follow-up save', async () => {
+			await mountUnsavedChart();
+			window.location.hash = '#editor/ext';
+			await triggers.back();
+			let releaseFirst!: (value: { kind: 'written' }) => void;
+			const followUp = createDeferred<{ kind: 'written' }>();
+			mockDesktopHost.writeFile
+				.mockImplementationOnce(
+					() =>
+						new Promise<{ kind: 'written' }>((resolve) => {
+							releaseFirst = resolve;
+						})
+				)
+				.mockImplementationOnce(() => followUp.promise);
+			const errors: string[] = [];
+			const unsubscribe = toastStore.subscribe((toasts) => {
+				errors.length = 0;
+				errors.push(
+					...toasts.filter((toast) => toast.kind === 'error').map((t) => t.message)
+				);
+			});
+
+			await fireEvent.click(await screen.findByTestId('save-prompt-save'));
+			await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+			releaseFirst({ kind: 'written' });
+			await waitFor(() => expect(mockDesktopHost.writeFile).toHaveBeenCalledTimes(2));
+
+			// Save #1 left the chart clean while the follow-up is still in
+			// flight: close must be refused instead of tearing down mid-save.
+			expect(get(editorSession.state).hasUnsavedChanges).toBe(false);
+			await expect(closeHandler!()).resolves.toBe(false);
+			expect(mockDesktopHost.destroyWindow).not.toHaveBeenCalled();
+
+			followUp.reject(new Error('disk full'));
+			await waitFor(() => expect(errors).toHaveLength(1));
+			await waitFor(() => expect(screen.getByTestId('save-prompt-save')).toBeEnabled());
+			expect(screen.getByTestId('save-prompt')).toBeInTheDocument();
+			expect(mockDesktopHost.destroyWindow).not.toHaveBeenCalled();
 			unsubscribe();
 		});
 

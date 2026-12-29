@@ -38,6 +38,8 @@
 		footer?: Snippet;
 		/** Reports every close path (Escape, close button, backdrop) to the owner. */
 		onClose?: () => void;
+		/** When false, Escape, the close button and backdrop leave the dialog open. */
+		dismissible?: boolean;
 		/** data-testid for the dialog element. */
 		testId?: string;
 	}
@@ -54,12 +56,14 @@
 		theme = 'light',
 		footer,
 		onClose,
+		dismissible = true,
 		testId
 	}: Props = $props();
 
 	const titleId = $props.id();
 
 	function closeModal() {
+		if (!dismissible) return;
 		open = false;
 		onClose?.();
 	}
@@ -127,6 +131,7 @@
 				<button
 					type="button"
 					onclick={closeModal}
+					disabled={!dismissible}
 					class="rounded-full p-1 {closeButtonClasses[theme]}"
 					aria-label="Close modal"
 				>

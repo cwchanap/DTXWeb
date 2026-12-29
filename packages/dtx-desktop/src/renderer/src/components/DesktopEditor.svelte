@@ -131,6 +131,7 @@
 	// difficulty picker goes back to the chart still open — even when a
 	// superseding trigger replaced the attempted difficulty.
 	const closeSavePrompt = () => {
+		if (isPromptSaving) return;
 		pendingLeave = null;
 		pendingDifficultyId = null;
 		promptChartId = null;
@@ -155,7 +156,7 @@
 	// Leaves immediately unless the open chart has unsaved edits; then the
 	// shared prompt takes over and every trigger waits inside it.
 	const requestLeave = (trigger: LeaveTrigger, difficultyId?: string) => {
-		if (!$sessionState.hasUnsavedChanges) {
+		if (!isPromptSaving && !$sessionState.hasUnsavedChanges) {
 			if (trigger === 'back') {
 				navigateBack();
 			} else if (trigger === 'difficulty' && difficultyId) {
@@ -248,6 +249,7 @@
 	};
 
 	const handleSave = () => {
+		if ($sessionState.current === null) return;
 		commitFocusedField();
 		void saveThroughTarget();
 	};
@@ -357,7 +359,7 @@
 		desktopHost
 			.onWindowCloseRequested(async () => {
 				commitFocusedField();
-				if (!$sessionState.hasUnsavedChanges) return true;
+				if (!isPromptSaving && !$sessionState.hasUnsavedChanges) return true;
 				requestLeave('close');
 				return false;
 			})
@@ -715,6 +717,7 @@
 		title={savePromptTitle}
 		theme="dark"
 		testId="save-prompt"
+		dismissible={!isPromptSaving}
 		onClose={closeSavePrompt}
 	>
 		{#if $sessionState.current === null}

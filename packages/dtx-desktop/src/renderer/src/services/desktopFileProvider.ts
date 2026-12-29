@@ -223,12 +223,13 @@ export class DesktopFileProvider implements IFileProvider {
 		const base = dotIndex > 0 ? fileName.slice(0, dotIndex) : fileName;
 		const extension = dotIndex > 0 ? fileName.slice(dotIndex) : '';
 		let candidate = fileName;
+		const content = Array.from(bytes);
 		for (let attempt = 1; attempt <= MAX_SOUND_NAME_CANDIDATES; attempt++) {
 			if (attempt > 1) candidate = `${base}_${attempt}${extension}`;
 			const relative = directory ? `${directory}/${candidate}` : candidate;
 			const result = await desktopHost.writeFile(
 				this.joinAbsolutePath(relative),
-				Array.from(bytes),
+				content,
 				false
 			);
 			if (result.kind === 'written') return candidate;

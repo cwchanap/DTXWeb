@@ -1829,8 +1829,10 @@ describe('DesktopEditor', () => {
 			render(DesktopEditor);
 			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
 
-			expect(closeHandler).not.toBeNull();
-			await expect(closeHandler!()).resolves.toBe(true);
+			const registeredCloseHandler =
+				mockDesktopHost.onWindowCloseRequested.mock.calls.at(-1)?.[0];
+			expect(registeredCloseHandler).toBeTypeOf('function');
+			await expect(registeredCloseHandler!()).resolves.toBe(true);
 		});
 
 		it('shows a save failure as one notification and keeps the prompt open', async () => {

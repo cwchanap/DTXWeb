@@ -817,6 +817,72 @@ describe('DesktopFileProvider', () => {
 			expect(renames.size).toBe(0);
 		});
 
+		it('copies every batch into the #PATH_WAV captured when the target was created', async () => {
+			await openChart('#TITLE: Sky\n#PATH_WAV: first');
+			const target = provider.saveTarget;
+			await openChart('#TITLE: Sky\n#PATH_WAV: second');
+			host.writeFile.mockResolvedValue({ kind: 'written' });
+
+			await target.copyAddedSounds([makeChip('', [1], 'kick.wav')]);
+			await target.copyAddedSounds([makeChip('', [2], 'snare.wav')]);
+
+			expect(host.writeFile).toHaveBeenNthCalledWith(
+				1,
+				'/workspace/first/kick.wav',
+				[1],
+				false
+			);
+			expect(host.writeFile).toHaveBeenNthCalledWith(
+				2,
+				'/workspace/first/snare.wav',
+				[2],
+				false
+			);
+		});
+
+		it.each([
+			[' kick.wav', 'kick.wav'],
+			['drum\\snare.wav', 'drum_snare.wav'],
+			['line\nbreak.wav', 'line_break.wav'],
+			[' .wav', '_.wav']
+		])('copies a picked sound under a round-trippable name', async (picked, expected) => {
+			host.writeFile.mockResolvedValue({ kind: 'written' });
+			const chip = makeChip('', [1], picked);
+
+			const renames = await provider.saveTarget.copyAddedSounds([chip]);
+
+			expect(host.writeFile).toHaveBeenCalledWith(`/workspace/${expected}`, [1], false);
+			expect(renames.get(chip.id)).toBe(expected);
+		});
+
+		it('applies collision handling after normalizing the picked name', async () => {
+			host.writeFile
+				.mockResolvedValueOnce({ kind: 'alreadyExists' })
+				.mockResolvedValueOnce({ kind: 'written' });
+			host.readFile.mockResolvedValue({
+				kind: 'binary',
+				error: null,
+				content: new Uint8Array([9, 9])
+			});
+			const chip = makeChip('', [1, 2, 3], ' kick.wav');
+
+			const renames = await provider.saveTarget.copyAddedSounds([chip]);
+
+			expect(host.writeFile).toHaveBeenNthCalledWith(
+				1,
+				'/workspace/kick.wav',
+				[1, 2, 3],
+				false
+			);
+			expect(host.writeFile).toHaveBeenNthCalledWith(
+				2,
+				'/workspace/kick_2.wav',
+				[1, 2, 3],
+				false
+			);
+			expect(renames.get(chip.id)).toBe('kick_2.wav');
+		});
+
 		it('drops the cached chart after writing so the next read sees the saved file', async () => {
 			host.readFile.mockResolvedValue({ kind: 'text', error: null, content: 'old' });
 			const before = await provider.getFile(null, 'ext.dtx');

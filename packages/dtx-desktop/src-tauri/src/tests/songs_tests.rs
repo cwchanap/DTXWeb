@@ -1091,3 +1091,22 @@ async fn create_song_with_workspace_root_canonicalizes_selected_path_without_tem
         .join("SET.def")
         .is_file());
 }
+
+#[tokio::test]
+async fn create_song_rejects_a_semicolon_in_the_title_before_creating_the_folder() {
+    let root = tempdir().expect("tempdir");
+    let options = CreateSongOptions {
+        selected_path: root.path().to_string_lossy().into_owned(),
+        sanitized_folder_name: "DTXFiles.Song".to_string(),
+        sanitized_song_name: "Song;Part 2".to_string(),
+        template_folder_path: None,
+    };
+
+    let error = create_song_folder(options).await.expect_err("refused");
+
+    assert!(
+        error.to_string().contains("semicolon"),
+        "unexpected error: {error}"
+    );
+    assert!(!root.path().join("DTXFiles.Song").exists());
+}

@@ -22,6 +22,18 @@ const bytesEqual = (a: Uint8Array | ArrayBuffer, b: Uint8Array): boolean => {
 	return true;
 };
 
+/** A picked sound name must survive the one-line DTX value and the provider's
+ * authored-path lookup: the reader trims edges, '\' is a separator there, and
+ * a line break cannot appear inside the value. */
+const roundTrippableSoundFileName = (fileName: string): string => {
+	const normalized = fileName
+		.trim()
+		.replaceAll('\\', '_')
+		.replace(/[\r\n]/g, '_');
+	// Rust's Path treats `.wav` as a stemless dotfile, not as a .wav file.
+	return /^\.[^.]+$/.test(normalized) ? `_${normalized}` : normalized;
+};
+
 export class DesktopFileProvider implements IFileProvider {
 	private fileCache = new Map<string, File>();
 	private listedFileNames: Set<string> | null = null;
@@ -125,8 +137,12 @@ export class DesktopFileProvider implements IFileProvider {
 	 * sees the saved file.
 	 */
 	get saveTarget(): ChartSaveTarget {
+		// Capture the chart's sound directory with the target: duplicate chip
+		// ids split one save into awaited batches, and a chart switch must not
+		// move a later batch into the newly opened chart's folder.
+		const directory = containedPathWavDirectory(get(store.currentDtxFile)?.pathWav) ?? '';
 		return {
-			copyAddedSounds: (chips) => this.copyAddedSounds(chips),
+			copyAddedSounds: (chips) => this.copyAddedSounds(chips, directory),
 			writeChart: (fileName, text) => this.writeChart(fileName, text)
 		};
 	}
@@ -150,18 +166,17 @@ export class DesktopFileProvider implements IFileProvider {
 		if (lookup) this.fileCache.delete(lookup.key);
 	}
 
-	private async copyAddedSounds(chips: SoundChip[]): Promise<Map<number, string>> {
+	private async copyAddedSounds(
+		chips: SoundChip[],
+		directory: string
+	): Promise<Map<number, string>> {
 		this.requireWorkspaceRoot();
-		// The saved chart resolves its sound lines under its own contained
-		// `#PATH_WAV` folder, so every copy belongs there — the chip lookup
-		// path cannot tell: a chip added or re-picked in the editor has an
-		// empty one. A non-contained value means next to the chart.
-		const directory = containedPathWavDirectory(get(store.currentDtxFile)?.pathWav) ?? '';
 		const renames = new Map<number, string>();
 		for (const chip of chips) {
 			if (!chip.file) continue;
 			const bytes = new Uint8Array(await chip.file.arrayBuffer());
-			const finalName = await this.writeSoundCopy(directory, chip.fileName, bytes);
+			const copyName = roundTrippableSoundFileName(chip.fileName);
+			const finalName = await this.writeSoundCopy(directory, copyName, bytes);
 			if (finalName !== chip.fileName) renames.set(chip.id, finalName);
 		}
 		return renames;

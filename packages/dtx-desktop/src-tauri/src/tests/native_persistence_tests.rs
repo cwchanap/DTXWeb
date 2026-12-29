@@ -358,3 +358,40 @@ fn replacement_mode_reports_no_mode_when_the_old_file_is_missing() {
 
     assert_eq!(mode, None, "a vanished original must set no mode");
 }
+
+#[test]
+fn write_bytes_atomic_replaces_a_file_whose_name_is_near_the_component_limit() {
+    let dir = TempDir::new().unwrap();
+    // 82 Japanese characters use 246 UTF-8 bytes; with `.dtx` the chart name
+    // is valid on a 255-byte-component filesystem but leaves no room for the
+    // temporary name to repeat it.
+    let file_name = format!("{}.dtx", "あ".repeat(82));
+    assert_eq!(file_name.len(), 250);
+    let path = dir.path().join(file_name);
+    fs::write(&path, b"old").unwrap();
+
+    write_bytes_atomic(&path, b"new").expect("save near the component limit");
+
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+}
+
+#[cfg(unix)]
+#[test]
+fn write_bytes_atomic_uses_ordinary_creation_permissions_when_the_original_is_missing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let missing = dir.path().join("missing.dtx");
+    let reference = dir.path().join("reference.dtx");
+
+    write_bytes_atomic(&missing, b"new").expect("write missing chart");
+    // A file created normally under the same umask.
+    fs::write(&reference, b"reference").unwrap();
+
+    let mode = |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        mode(&missing),
+        mode(&reference),
+        "a vanished original must fall back to ordinary creation permissions"
+    );
+}

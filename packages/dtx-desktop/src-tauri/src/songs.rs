@@ -102,6 +102,11 @@ pub(crate) async fn create_song_with_workspace_root(
 
 pub async fn create_song_folder(options: CreateSongOptions) -> Result<CreateSongResult> {
     validate_safe_file_name(&options.sanitized_folder_name, "song folder name")?;
+    if options.sanitized_song_name.contains(';') {
+        return Err(DesktopError::Message(
+            "Song title cannot contain a semicolon".to_string(),
+        ));
+    }
 
     let song_folder_path =
         PathBuf::from(&options.selected_path).join(&options.sanitized_folder_name);

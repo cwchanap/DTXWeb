@@ -723,6 +723,27 @@ fn strip_bom_bytes_leaves_content_without_bom_unchanged() {
     assert_eq!(strip_bom_bytes(b"hello"), b"hello");
 }
 
+#[cfg(unix)]
+#[test]
+fn directory_chain_through_root_stops_at_the_workspace_root() {
+    let chain = directory_chain_through_root(
+        Path::new("/workspace/song/#PATH_WAV"),
+        Path::new("/workspace"),
+    );
+
+    assert_eq!(
+        chain,
+        vec![
+            PathBuf::from("/workspace/song/#PATH_WAV"),
+            PathBuf::from("/workspace/song"),
+            PathBuf::from("/workspace"),
+        ]
+    );
+    assert!(
+        directory_chain_through_root(Path::new("/outside"), Path::new("/workspace")).is_empty()
+    );
+}
+
 // ---------------------------------------------------------------------------
 // write_file: workspace write command
 // ---------------------------------------------------------------------------
@@ -1089,10 +1110,16 @@ async fn write_file_leaves_folder_permissions_unchanged() {
         .permissions()
         .mode()
         & 0o777;
-    assert_ne!(
-        created_mode & 0o077,
-        0,
-        "new folder must not be user-private"
+    let reference = root.path().join("reference");
+    std::fs::create_dir(&reference).expect("reference");
+    let reference_mode = std::fs::metadata(&reference)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(
+        created_mode, reference_mode,
+        "new folder uses ordinary creation permissions (umask)"
     );
 }
 

@@ -155,6 +155,26 @@ fn create_temp_file(
     }
 }
 
+/// The mode a normally created file receives under the current umask. The
+/// probe contains no sensitive bytes, so the chart temp file itself can stay
+/// private until its final mode is applied.
+#[cfg(unix)]
+fn ordinary_creation_mode(parent: &Path) -> Result<u32> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (probe_path, probe_file) = create_temp_file(parent, ".dtxmode", false)?;
+    let result = (|| -> Result<u32> {
+        let mode = probe_file.metadata()?.permissions().mode() & 0o7777;
+        drop(probe_file);
+        fs::remove_file(&probe_path)?;
+        Ok(mode)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&probe_path);
+    }
+    result
+}
+
 #[cfg(unix)]
 fn replace_file(temp_path: &Path, path: &Path, parent: &Path) -> Result<()> {
     fs::rename(temp_path, path)?;
@@ -238,20 +258,22 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
             path.display()
         ))
     })?;
-    let (temp_path, mut temp_file) = create_temp_file(parent, ".dtxtmp", false)?;
+    let (temp_path, mut temp_file) = create_temp_file(parent, ".dtxtmp", true)?;
     let write_result = (|| -> Result<()> {
         temp_file.write_all(bytes)?;
         temp_file.flush()?;
         temp_file.sync_all()?;
         // The replacement keeps the mode of the file it replaces. If that
-        // file vanished mid-flight, the temp file keeps its own ordinary
-        // umask-respecting creation mode rather than a fixed private one.
+        // file vanished mid-flight, apply the ordinary umask-respecting
+        // creation mode before the bytes become visible at the chart path.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if let Some(mode) = replacement_mode(path)? {
-                temp_file.set_permissions(PermissionsExt::from_mode(mode & 0o7777))?;
-            }
+            let mode = match replacement_mode(path)? {
+                Some(mode) => mode,
+                None => ordinary_creation_mode(parent)?,
+            };
+            temp_file.set_permissions(PermissionsExt::from_mode(mode & 0o7777))?;
         }
         Ok(())
     })();
@@ -265,9 +287,9 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// The permission mode a replacement keeps: the mode of the file at `path`,
-/// or `None` when it vanished mid-flight (the temp file then keeps its own
-/// umask-respecting creation mode). Any other metadata error is propagated —
-/// it must not be silently treated as "the file is gone".
+/// or `None` when it vanished mid-flight (the caller then applies ordinary
+/// creation permissions). Any other metadata error is propagated — it must
+/// not be silently treated as "the file is gone".
 #[cfg(unix)]
 fn replacement_mode(path: &Path) -> std::io::Result<Option<u32>> {
     use std::os::unix::fs::PermissionsExt;

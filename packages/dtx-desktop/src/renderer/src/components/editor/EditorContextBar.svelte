@@ -8,6 +8,7 @@
 		onBack: () => void;
 		onSwitchDifficulty: (name: string) => void;
 		hasUnsavedChanges: boolean;
+		canSave: boolean;
 		onSave: () => void;
 	}
 	let {
@@ -18,6 +19,7 @@
 		onBack,
 		onSwitchDifficulty,
 		hasUnsavedChanges,
+		canSave,
 		onSave
 	}: Props = $props();
 	const title = $derived(
@@ -65,9 +67,10 @@
 		data-testid="save-button"
 		aria-label={hasUnsavedChanges ? 'Save — unsaved changes' : 'Save'}
 		title="Save"
-		class="relative flex h-9 w-auto min-w-[42px] shrink-0 items-center justify-center rounded-md bg-[#ff2d9b] px-2 text-[#190b19] hover:brightness-110"
+		class="relative flex h-9 w-auto min-w-[42px] shrink-0 items-center justify-center rounded-md bg-[#ff2d9b] px-2 text-[#190b19] hover:brightness-110 disabled:opacity-50"
 		class:ml-auto={difficulties.length <= 1}
 		onclick={onSave}
+		disabled={!canSave}
 	>
 		<Save size={19} strokeWidth={2} />
 		{#if hasUnsavedChanges}

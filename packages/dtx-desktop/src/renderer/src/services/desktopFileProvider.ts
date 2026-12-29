@@ -37,6 +37,9 @@ const roundTrippableSoundFileName = (fileName: string): string => {
 export class DesktopFileProvider implements IFileProvider {
 	private fileCache = new Map<string, File>();
 	private listedFileNames: Set<string> | null = null;
+	// Where each picked sound was already copied: chips keep their File after
+	// a save, and resending megabytes on every save stalls the editor.
+	private copiedSounds = new WeakMap<File, { directory: string; name: string }>();
 	private _workspaceRoot: string | null = null;
 
 	get workspaceRoot() {
@@ -174,12 +177,29 @@ export class DesktopFileProvider implements IFileProvider {
 		const renames = new Map<number, string>();
 		for (const chip of chips) {
 			if (!chip.file) continue;
-			const bytes = new Uint8Array(await chip.file.arrayBuffer());
-			const copyName = roundTrippableSoundFileName(chip.fileName);
-			const finalName = await this.writeSoundCopy(directory, copyName, bytes);
+			const finalName =
+				(await this.findEarlierCopy(chip.file, directory)) ??
+				(await this.writeSoundCopy(
+					directory,
+					roundTrippableSoundFileName(chip.fileName),
+					new Uint8Array(await chip.file.arrayBuffer())
+				));
+			this.copiedSounds.set(chip.file, {
+				directory: this.joinAbsolutePath(directory),
+				name: finalName
+			});
 			if (finalName !== chip.fileName) renames.set(chip.id, finalName);
 		}
 		return renames;
+	}
+
+	/** The name this file was already copied under, if that copy still exists. */
+	private async findEarlierCopy(file: File, directory: string): Promise<string | null> {
+		const copied = this.copiedSounds.get(file);
+		if (copied?.directory !== this.joinAbsolutePath(directory)) return null;
+		const relative = directory ? `${directory}/${copied.name}` : copied.name;
+		const { exists } = await desktopHost.pathExists(this.joinAbsolutePath(relative));
+		return exists ? copied.name : null;
 	}
 
 	private requireWorkspaceRoot(): void {

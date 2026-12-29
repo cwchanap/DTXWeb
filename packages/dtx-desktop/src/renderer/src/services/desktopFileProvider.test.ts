@@ -6,6 +6,7 @@ import { DTXFile, SoundChip, store } from '@dtx/common';
 vi.mock('./desktopHost', () => ({
 	desktopHost: {
 		readFile: vi.fn(),
+		pathExists: vi.fn(),
 		writeFile: vi.fn()
 	}
 }));
@@ -752,8 +753,7 @@ describe('DesktopFileProvider', () => {
 		it('reuses the identical copy on a retry after a failed save', async () => {
 			// kick.wav is taken by DIFFERENT content, so the first attempt's
 			// copy lands as kick_2.wav and the chart write then fails. The retry
-			// recognises its own bytes at kick_2.wav and reuses the copy — no
-			// rewrite, and never a kick_3.wav.
+			// reuses that copy — no rewrite, and never a kick_3.wav.
 			const taken = new Uint8Array([9, 9]);
 			const copied = new Uint8Array([1, 2, 3]);
 			const created = new Set<string>();
@@ -771,6 +771,10 @@ describe('DesktopFileProvider', () => {
 				if (name === 'kick_2.wav') return { kind: 'binary', error: null, content: copied };
 				return { kind: 'error', error: 'not found', content: '' };
 			});
+			host.pathExists.mockImplementation(async (path: string) => ({
+				exists: created.has(path.slice('/workspace/'.length)),
+				error: null
+			}));
 			const chip = makeChip('kick.wav', [1, 2, 3]);
 
 			const firstRenames = await provider.saveTarget.copyAddedSounds([chip]);
@@ -782,10 +786,46 @@ describe('DesktopFileProvider', () => {
 			const retryRenames = await provider.saveTarget.copyAddedSounds([chip]);
 
 			expect(retryRenames.get(chip.id)).toBe('kick_2.wav');
-			// The retry's kick_2.wav create was rejected as taken and the bytes
-			// there matched: the file was created exactly once, never rewritten.
+			// The file was created exactly once, never rewritten.
 			expect(created).toEqual(new Set(['kick_2.wav']));
 			expect(host.writeFile.mock.calls.some(([path]) => path.includes('kick_3'))).toBe(false);
+		});
+
+		it('does not send a sound again on a later save while its copy is still there', async () => {
+			host.writeFile
+				.mockResolvedValueOnce({ kind: 'alreadyExists' })
+				.mockResolvedValueOnce({ kind: 'written' });
+			host.readFile.mockResolvedValue({
+				kind: 'binary',
+				error: null,
+				content: new Uint8Array([9, 9])
+			});
+			host.pathExists.mockResolvedValue({ exists: true, error: null });
+			const chip = makeChip('kick.wav', [1, 2, 3]);
+			await provider.saveTarget.copyAddedSounds([chip]);
+			host.writeFile.mockClear();
+
+			// The first save's chart write may have failed, so the chip can still
+			// carry its old name: the rename must be reported again.
+			const renames = await provider.saveTarget.copyAddedSounds([chip]);
+
+			expect(host.pathExists).toHaveBeenCalledWith('/workspace/kick_2.wav');
+			expect(host.writeFile).not.toHaveBeenCalled();
+			expect(renames.get(chip.id)).toBe('kick_2.wav');
+		});
+
+		it('copies a sound again when its copy is gone or the folder changed', async () => {
+			host.writeFile.mockResolvedValue({ kind: 'written' });
+			host.pathExists.mockResolvedValue({ exists: false, error: 'not-found' });
+			const chip = makeChip('kick.wav', [1]);
+			await provider.saveTarget.copyAddedSounds([chip]);
+			await provider.saveTarget.copyAddedSounds([chip]);
+			expect(host.writeFile).toHaveBeenCalledTimes(2);
+
+			host.pathExists.mockResolvedValue({ exists: true, error: null });
+			provider.setWorkspaceRoot('/other');
+			await provider.saveTarget.copyAddedSounds([chip]);
+			expect(host.writeFile).toHaveBeenLastCalledWith('/other/kick.wav', [1], false);
 		});
 
 		it('never replaces an existing sound, moving on when the taken file cannot be read', async () => {

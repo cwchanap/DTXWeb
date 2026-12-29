@@ -171,7 +171,7 @@ function verifyDtxFile(
 		} catch {
 			utf8Rejected = true;
 		}
-		const text = new TextDecoder('shift-jis').decode(bytes);
+		const text = new TextDecoder('shift-jis', { fatal: true }).decode(bytes);
 		return {
 			filename,
 			size: bytes.length,

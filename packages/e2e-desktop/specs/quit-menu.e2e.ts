@@ -50,7 +50,7 @@ describe('Desktop Quit menu item', () => {
 			({ core }) => core.invoke('read_e2e_menu_structure') as unknown as E2eMenuEntry[]
 		);
 		const edit = menu.find((submenu) => submenu.title === 'Edit');
-		expect(edit, 'Expected the installed menu to have an Edit submenu').toBeTruthy();
+		expect(edit).toBeTruthy();
 		const itemTitles = (edit?.children ?? []).map((item) => item.title.trim().toLowerCase());
 		for (const expected of ['undo', 'redo', 'cut', 'copy', 'paste', 'select all']) {
 			expect(itemTitles).toContain(expected);

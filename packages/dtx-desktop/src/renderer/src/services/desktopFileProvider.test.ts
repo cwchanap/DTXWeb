@@ -820,10 +820,10 @@ describe('DesktopFileProvider', () => {
 		it('copies every batch into the #PATH_WAV captured when the target was created', async () => {
 			await openChart('#TITLE: Sky\n#PATH_WAV: first');
 			const target = provider.saveTarget;
-			await openChart('#TITLE: Sky\n#PATH_WAV: second');
 			host.writeFile.mockResolvedValue({ kind: 'written' });
 
 			await target.copyAddedSounds([makeChip('', [1], 'kick.wav')]);
+			await openChart('#TITLE: Sky\n#PATH_WAV: second');
 			await target.copyAddedSounds([makeChip('', [2], 'snare.wav')]);
 
 			expect(host.writeFile).toHaveBeenNthCalledWith(

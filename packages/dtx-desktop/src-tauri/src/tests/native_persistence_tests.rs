@@ -351,9 +351,9 @@ fn replacement_mode_reports_no_mode_when_the_old_file_is_missing() {
     let missing = dir.path().join("missing.dtx");
 
     // An Err(NotFound) lookup means the old file vanished mid-flight: the
-    // replacement must set no mode, so the temp file keeps its own
-    // umask-respecting creation mode. Unit-tested directly — no
-    // process-wide umask manipulation that parallel tests could observe.
+    // replacement must set no mode, so the caller applies ordinary creation
+    // permissions. Unit-tested directly — no process-wide umask manipulation
+    // that parallel tests could observe.
     let mode = replacement_mode(&missing).expect("lookup succeeds");
 
     assert_eq!(mode, None, "a vanished original must set no mode");
@@ -393,5 +393,24 @@ fn write_bytes_atomic_uses_ordinary_creation_permissions_when_the_original_is_mi
         mode(&missing),
         mode(&reference),
         "a vanished original must fall back to ordinary creation permissions"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ordinary_creation_mode_matches_a_reference_file_and_leaves_no_probe() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let mode = ordinary_creation_mode(dir.path()).expect("ordinary mode");
+    let reference = dir.path().join("reference.dtx");
+    fs::write(&reference, b"reference").unwrap();
+    let reference_mode = fs::metadata(&reference).unwrap().permissions().mode() & 0o7777;
+
+    assert_eq!(mode, reference_mode);
+    assert_eq!(
+        fs::read_dir(dir.path()).unwrap().count(),
+        1,
+        "the permission probe must be removed"
     );
 }

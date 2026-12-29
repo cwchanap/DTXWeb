@@ -1046,6 +1046,65 @@ async fn write_file_refuses_a_symlink_at_the_target_even_when_it_points_inside()
         .is_symlink());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn write_file_reports_a_symlinked_sound_as_taken_and_leaves_its_target_alone() {
+    use std::os::unix::fs::symlink;
+    let root = tempdir().expect("tempdir");
+    let outside = tempdir().expect("outside");
+    let shared = root.path().join("shared.wav");
+    fs::write(&shared, b"shared").await.expect("seed");
+    symlink(&shared, root.path().join("kick.wav")).expect("symlink");
+    let dangling = outside.path().join("missing.wav");
+    symlink(&dangling, root.path().join("snare.wav")).expect("symlink");
+    let state = managed_workspace_state(root.path());
+
+    for name in ["kick.wav", "snare.wav"] {
+        let result = write_file_with_workspace_state(
+            &state,
+            root.path().join(name).to_string_lossy().into_owned(),
+            b"different".to_vec(),
+            false,
+        )
+        .await
+        .expect("a taken name, not a refusal");
+        assert!(matches!(result, WriteFileResult::AlreadyExists));
+    }
+
+    assert_eq!(fs::read(&shared).await.expect("bytes"), b"shared");
+    assert!(!dangling.exists(), "nothing may be created outside");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn write_file_keeps_a_new_sound_when_its_folder_cannot_be_synced() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempdir().expect("tempdir");
+    let song_dir = root.path().join("song");
+    fs::create_dir(&song_dir).await.expect("mkdir");
+    // Writable and searchable but not readable: the folder cannot be opened
+    // for fsync, like a mount without directory fsync support.
+    fs::set_permissions(&song_dir, std::fs::Permissions::from_mode(0o300))
+        .await
+        .expect("chmod");
+    let file = song_dir.join("kick.wav");
+    let state = managed_workspace_state(root.path());
+
+    let result = write_file_with_workspace_state(
+        &state,
+        file.to_string_lossy().into_owned(),
+        b"sound".to_vec(),
+        false,
+    )
+    .await;
+    fs::set_permissions(&song_dir, std::fs::Permissions::from_mode(0o700))
+        .await
+        .expect("restore");
+
+    assert!(matches!(result.expect("written"), WriteFileResult::Written));
+    assert_eq!(fs::read(&file).await.expect("bytes"), b"sound");
+}
+
 #[tokio::test]
 async fn write_file_creates_a_missing_path_wav_folder() {
     let root = tempdir().expect("tempdir");

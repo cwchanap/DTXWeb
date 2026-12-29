@@ -238,7 +238,17 @@
 		return newestSave;
 	};
 
+	// Panel fields commit on blur, so an edit still being typed is not in the
+	// chart yet. Focus returns so typing goes on instead of hitting editor keys.
+	const commitFocusedField = () => {
+		const focused = document.activeElement;
+		if (!(focused instanceof HTMLElement)) return;
+		focused.blur();
+		focused.focus({ preventScroll: true });
+	};
+
 	const handleSave = () => {
+		commitFocusedField();
 		void saveThroughTarget();
 	};
 
@@ -346,6 +356,7 @@
 		// an unsaved chart holds the window open behind the shared prompt.
 		desktopHost
 			.onWindowCloseRequested(async () => {
+				commitFocusedField();
 				if (!$sessionState.hasUnsavedChanges) return true;
 				requestLeave('close');
 				return false;
@@ -641,6 +652,7 @@
 		onBack={handleBackToWorkspace}
 		onSwitchDifficulty={switchChartDifficulty}
 		hasUnsavedChanges={$sessionState.hasUnsavedChanges}
+		canSave={$sessionState.current !== null}
 		onSave={() => void handleSave()}
 	/>
 	<div class="relative flex min-h-0 flex-1">
@@ -705,6 +717,11 @@
 		testId="save-prompt"
 		onClose={closeSavePrompt}
 	>
+		{#if $sessionState.current === null}
+			<p class="text-[13px] text-[#c9c5de]">
+				There is no .dtx file open, so these changes cannot be saved.
+			</p>
+		{/if}
 		{#snippet footer()}
 			<!-- Mockup: ghost "Don't save" left; "Cancel" and pink "Save" right. -->
 			<button
@@ -725,15 +742,17 @@
 			>
 				Cancel
 			</button>
-			<button
-				type="button"
-				data-testid="save-prompt-save"
-				class="h-8 rounded-md bg-[#ff2d9b] px-3.5 text-[13px] font-semibold text-[#190b19] hover:brightness-110 disabled:opacity-50"
-				onclick={() => void handlePromptSave()}
-				disabled={isPromptSaving}
-			>
-				Save
-			</button>
+			{#if $sessionState.current !== null}
+				<button
+					type="button"
+					data-testid="save-prompt-save"
+					class="h-8 rounded-md bg-[#ff2d9b] px-3.5 text-[13px] font-semibold text-[#190b19] hover:brightness-110 disabled:opacity-50"
+					onclick={() => void handlePromptSave()}
+					disabled={isPromptSaving}
+				>
+					Save
+				</button>
+			{/if}
 		{/snippet}
 	</Modal>
 </div>

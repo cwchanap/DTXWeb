@@ -178,6 +178,16 @@ const createDeferred = <T>() => {
 	return { promise, resolve, reject };
 };
 
+// jsdom never fires the native `change` a browser sends when an edited field
+// loses focus, so a blur listener stands in for the panel field's commit.
+const focusPendingField = (): HTMLInputElement => {
+	const field = document.createElement('input');
+	field.addEventListener('blur', () => editorSession.markUnsaved(), { once: true });
+	document.body.append(field);
+	field.focus();
+	return field;
+};
+
 const openCharts = () => vi.mocked(editorSession.open).mock.calls.map((call) => call[0]);
 
 const dtxText = '#BPM:120\n#00011:01';
@@ -1413,6 +1423,33 @@ describe('DesktopEditor', () => {
 			unsubscribe();
 		});
 
+		it('commits the field being typed in before saving and keeps the cursor there', async () => {
+			await mountOpenChart();
+			const field = focusPendingField();
+			const save = vi.spyOn(editorSession, 'save');
+			let unsavedAtSave = false;
+			save.mockImplementationOnce(async () => {
+				unsavedAtSave = get(editorSession.state).hasUnsavedChanges;
+			});
+
+			await fireEvent.keyDown(field, { key: 's', ctrlKey: true });
+
+			expect(save).toHaveBeenCalledTimes(1);
+			expect(unsavedAtSave).toBe(true);
+			expect(field).toHaveFocus();
+			save.mockRestore();
+			field.remove();
+		});
+
+		it('enables Save only once a chart file is open', async () => {
+			render(DesktopEditor);
+			expect(screen.getByTestId('save-button')).toBeDisabled();
+			cleanup();
+
+			await mountOpenChart();
+			expect(screen.getByTestId('save-button')).toBeEnabled();
+		});
+
 		it('does not save on a plain S key', async () => {
 			await mountOpenChart();
 			editorSession.markUnsaved();
@@ -1796,6 +1833,30 @@ describe('DesktopEditor', () => {
 			expect(screen.getByTestId('save-prompt')).toBeInTheDocument();
 			expect(window.location.hash).toBe('#editor/ext');
 			unsubscribe();
+		});
+
+		it('prompts on close for an edit still being typed', async () => {
+			await mountUnsavedChart();
+			await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+			await waitFor(() => expect(get(editorSession.state).hasUnsavedChanges).toBe(false));
+			const field = focusPendingField();
+
+			await expect(closeHandler!()).resolves.toBe(false);
+
+			expect(await screen.findByTestId('save-prompt')).toBeInTheDocument();
+			field.remove();
+		});
+
+		it('explains why a blank chart cannot be saved instead of offering Save', async () => {
+			render(DesktopEditor);
+			editorSession.markUnsaved();
+			await triggers.back();
+
+			const prompt = await screen.findByTestId('save-prompt');
+			expect(prompt).toHaveTextContent('no .dtx file');
+			expect(screen.queryByTestId('save-prompt-save')).toBeNull();
+			expect(screen.getByTestId('save-prompt-dont-save')).toBeEnabled();
+			expect(screen.getByTestId('save-prompt-cancel')).toBeEnabled();
 		});
 
 		it('returns the picker to the current chart when a close supersedes a difficulty prompt', async () => {

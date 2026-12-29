@@ -11,6 +11,7 @@ const base = {
 	onBack: vi.fn(),
 	onSwitchDifficulty: vi.fn(),
 	hasUnsavedChanges: false,
+	canSave: true,
 	onSave: vi.fn()
 };
 
@@ -67,6 +68,11 @@ describe('EditorContextBar', () => {
 		await rerender({ ...base, hasUnsavedChanges: true });
 
 		expect(screen.getByTestId('unsaved-dot')).toBeInTheDocument();
+	});
+
+	it('disables the save button when there is no chart file to save to', () => {
+		render(EditorContextBar, { ...base, canSave: false });
+		expect(screen.getByTestId('save-button')).toBeDisabled();
 	});
 
 	it('calls onSave when the save button is clicked', async () => {

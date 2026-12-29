@@ -268,17 +268,6 @@ async fn write_file_path(
     }
 
     let canonical_root = fs::canonicalize(workspace_root).await?;
-    // A symlink at the final path component is refused before resolution
-    // canonicalizes it away — dangling or pointing inside the workspace
-    // alike; a link to elsewhere must never be followed. Links deeper in
-    // the path are already refused by the resolution below.
-    if let Ok(metadata) = fs::symlink_metadata(file_path).await {
-        if metadata.file_type().is_symlink() {
-            return Err(DesktopError::Message(
-                "Path is outside the workspace".to_string(),
-            ));
-        }
-    }
     let target = resolve_writable_path(file_path, &canonical_root).await?;
 
     let extension = normalized_extension(&target);
@@ -322,11 +311,6 @@ async fn write_file_path(
                 new_file.write_all(content).await?;
                 new_file.flush().await?;
                 new_file.sync_all().await?;
-                // The file fsync does not publish a new directory entry:
-                // sync the containing folder and the chain that create_dir_all
-                // may have created before reporting success.
-                #[cfg(unix)]
-                sync_directory_chain(parent, &canonical_root).await?;
                 Ok::<(), DesktopError>(())
             }
             .await;
@@ -334,9 +318,18 @@ async fn write_file_path(
                 let _ = fs::remove_file(&target).await;
                 return Err(error);
             }
+            // The file fsync does not publish a new directory entry: sync the
+            // containing folder and the chain create_dir_all may have created.
+            #[cfg(unix)]
+            sync_directory_chain(parent, &canonical_root).await;
             Ok(WriteFileResult::Written)
         }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            // A taken name, symlink or not: nothing was followed, and the
+            // renderer moves on to the next free name.
+            if !allow_replace {
+                return Ok(WriteFileResult::AlreadyExists);
+            }
             // Any symlink at the final component is refused, dangling or
             // pointing inside the workspace alike: a link to elsewhere must
             // never be followed or replaced.
@@ -348,9 +341,6 @@ async fn write_file_path(
                 return Err(DesktopError::Message(
                     "Path is outside the workspace".to_string(),
                 ));
-            }
-            if !allow_replace {
-                return Ok(WriteFileResult::AlreadyExists);
             }
             // write_bytes_atomic renames over the path, replacing the entry
             // itself; it does not follow a symlink swapped in after the
@@ -371,12 +361,15 @@ fn directory_chain_through_root(parent: &Path, canonical_root: &Path) -> Vec<Pat
         .collect()
 }
 
+/// Best effort, like replace_file: some network and FUSE mounts cannot fsync a
+/// directory, and the file's own bytes are already synced.
 #[cfg(unix)]
-async fn sync_directory_chain(parent: &Path, canonical_root: &Path) -> Result<()> {
+async fn sync_directory_chain(parent: &Path, canonical_root: &Path) {
     for directory in directory_chain_through_root(parent, canonical_root) {
-        fs::File::open(directory).await?.sync_all().await?;
+        if let Ok(directory) = fs::File::open(directory).await {
+            let _ = directory.sync_all().await;
+        }
     }
-    Ok(())
 }
 
 /// Resolves `file_path` to the path to write. Only the ANCESTORS are

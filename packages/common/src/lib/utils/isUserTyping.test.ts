@@ -49,6 +49,17 @@ describe('isUserTyping', () => {
 		expect(isUserTyping(keyEvent(document.body))).toBe(false);
 	});
 
+	it('is true for any target while a modal dialog is open', () => {
+		const dialog = document.createElement('div');
+		dialog.setAttribute('aria-modal', 'true');
+		document.body.append(dialog);
+		// A disabled dialog button drops focus to the body, so the body counts too.
+		expect(isUserTyping(keyEvent(dialog))).toBe(true);
+		expect(isUserTyping(keyEvent(document.body))).toBe(true);
+		dialog.remove();
+		expect(isUserTyping(keyEvent(document.body))).toBe(false);
+	});
+
 	it('is false when the event has no target, so Phaser mock handlers keep working', () => {
 		expect(isUserTyping(keyEvent(null))).toBe(false);
 		expect(isUserTyping(undefined)).toBe(false);

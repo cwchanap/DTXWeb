@@ -390,6 +390,7 @@
 		// shell, which consults this guard — a dirty chart refuses the
 		// departure behind the shared prompt instead of being unmounted by it.
 		setEditorLeaveGuard((targetHash: string) => {
+			commitFocusedField();
 			if (!isPromptSaving && !$sessionState.hasUnsavedChanges) return true;
 			requestLeave('hash', targetHash);
 			return false;

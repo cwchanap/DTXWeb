@@ -108,12 +108,48 @@ const mockDesktopHost = vi.hoisted(() => ({
 	listFiles: vi.fn(),
 	writeFile: vi.fn(),
 	onWindowCloseRequested: vi.fn(),
-	destroyWindow: vi.fn()
+	destroyWindow: vi.fn(),
+	getWorkspaceRoot: vi.fn(),
+	getCurrentWorkspaceRootId: vi.fn()
 }));
 
 vi.mock('../services/desktopHost', () => ({
 	desktopHost: mockDesktopHost
 }));
+
+const mockAuthService = vi.hoisted(() => ({ restoreSession: vi.fn() }));
+
+vi.mock('../services/authService', () => ({ authService: mockAuthService }));
+
+const mockWorkspaceService = vi.hoisted(() => ({
+	loadSubWorkspaces: vi.fn(),
+	loadTreeStructure: vi.fn(),
+	refreshDriveLinks: vi.fn(),
+	getTransitionGeneration: vi.fn(() => 0),
+	isTransitionCurrent: vi.fn(() => true),
+	disposeOperations: vi.fn()
+}));
+
+vi.mock('../services/workspaceService', () => ({ workspaceService: mockWorkspaceService }));
+
+const mockSimFileService = vi.hoisted(() => ({
+	fetchUserSimFiles: vi.fn(),
+	clearCache: vi.fn(),
+	hasPendingFetch: vi.fn(() => false)
+}));
+
+vi.mock('../services/simFileService', () => ({ simFileService: mockSimFileService }));
+
+const mockBookmarkStore = vi.hoisted(() => ({
+	refresh: vi.fn().mockResolvedValue(undefined),
+	subscribe: vi.fn(() => () => {})
+}));
+
+vi.mock('../stores/bookmarkStore', () => ({ bookmarkStore: mockBookmarkStore }));
+vi.mock('./Login.svelte', () => ({ default: vi.fn() }));
+vi.mock('./shell/AppShell.svelte', () => ({ default: vi.fn() }));
+vi.mock('./VersionsModal.svelte', () => ({ default: vi.fn() }));
+vi.mock('./shell/Toaster.svelte', () => ({ default: vi.fn() }));
 
 const mockStore = vi.hoisted(() => ({
 	currentSimfileID: { set: vi.fn() },
@@ -145,6 +181,7 @@ vi.mock('../stores/editorMappingStore', () => ({
 }));
 
 import DesktopEditor from './DesktopEditor.svelte';
+import App from '../App.svelte';
 import { __resetPendingTeardownForTests } from './DesktopEditor.svelte';
 import { editorMappingStore } from '../stores/editorMappingStore';
 import { workspaceStore } from '../stores/workspaceStore';
@@ -258,6 +295,26 @@ describe('DesktopEditor', () => {
 		mockDesktopHost.onWindowCloseRequested.mockResolvedValue(() => {});
 		mockDesktopHost.destroyWindow.mockReset();
 		mockDesktopHost.destroyWindow.mockResolvedValue(undefined);
+		mockDesktopHost.getWorkspaceRoot.mockReset();
+		mockDesktopHost.getWorkspaceRoot.mockResolvedValue(null);
+		mockDesktopHost.getCurrentWorkspaceRootId.mockReset();
+		mockDesktopHost.getCurrentWorkspaceRootId.mockResolvedValue(null);
+		mockAuthService.restoreSession.mockReset();
+		mockAuthService.restoreSession.mockResolvedValue(undefined);
+		mockWorkspaceService.getTransitionGeneration.mockReset();
+		mockWorkspaceService.getTransitionGeneration.mockReturnValue(0);
+		mockWorkspaceService.isTransitionCurrent.mockReset();
+		mockWorkspaceService.isTransitionCurrent.mockReturnValue(true);
+		mockWorkspaceService.loadSubWorkspaces.mockReset();
+		mockWorkspaceService.loadSubWorkspaces.mockResolvedValue(undefined);
+		mockWorkspaceService.loadTreeStructure.mockReset();
+		mockWorkspaceService.loadTreeStructure.mockResolvedValue(undefined);
+		mockSimFileService.fetchUserSimFiles.mockReset();
+		mockSimFileService.fetchUserSimFiles.mockResolvedValue({
+			data: [],
+			error: null,
+			fromCache: false
+		});
 		workspaceStore.reset();
 		// Module-singleton stores must not leak toasts (6s TTL outlives the
 		// next test) between tests.
@@ -1961,6 +2018,19 @@ describe('DesktopEditor', () => {
 			field.remove();
 		});
 
+		it('prompts on history navigation for an edit still being typed', async () => {
+			const { requestEditorHashNavigation } = await import('../services/editorLeaveGuard');
+			await mountUnsavedChart();
+			await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+			await waitFor(() => expect(get(editorSession.state).hasUnsavedChanges).toBe(false));
+			const field = focusPendingField();
+
+			expect(requestEditorHashNavigation('#editor/adv')).toBe(false);
+
+			expect(await screen.findByTestId('save-prompt')).toBeInTheDocument();
+			field.remove();
+		});
+
 		it('explains why a blank chart cannot be saved instead of offering Save', async () => {
 			render(DesktopEditor);
 			editorSession.markUnsaved();
@@ -2153,6 +2223,50 @@ describe('DesktopEditor', () => {
 				);
 			});
 			consoleError.mockRestore();
+		});
+	});
+
+	describe('App editor routing', () => {
+		afterEach(() => {
+			window.location.hash = '';
+		});
+
+		it('loads the destination song folder when the route parameter changes', async () => {
+			vi.mocked(editorMappingStore.getSongMetadata).mockReturnValue(null);
+			vi.mocked(editorMappingStore.getFolderPath).mockImplementation((id) =>
+				id === 'foo' ? '/songs/foo' : '/songs/bar'
+			);
+			mockDesktopHost.listFiles.mockImplementation(async (path: string) => ({
+				files: [{ fileName: path.endsWith('/bar') ? 'adv.dtx' : 'ext.dtx' }],
+				error: null
+			}));
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+			window.location.hash = '#editor/foo';
+
+			render(App);
+
+			await waitFor(() =>
+				expect(mockDesktopHost.listFiles).toHaveBeenCalledWith('/songs/foo')
+			);
+			await waitFor(() => expect(get(editorSession.state).current).toBe('ext.dtx'));
+			completeEditorImport();
+			editorSession.markUnsaved();
+
+			window.location.hash = '#editor/bar';
+
+			const prompt = await screen.findByTestId('save-prompt');
+			expect(window.location.hash).toBe('#editor/foo');
+			await fireEvent.click(within(prompt).getByTestId('save-prompt-save'));
+
+			await waitFor(() =>
+				expect(mockDesktopHost.listFiles).toHaveBeenCalledWith('/songs/bar')
+			);
+			await waitFor(() => expect(get(editorSession.state).current).toBe('adv.dtx'));
+			expect(window.location.hash).toBe('#editor/bar');
 		});
 	});
 });

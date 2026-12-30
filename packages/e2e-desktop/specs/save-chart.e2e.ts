@@ -1044,7 +1044,9 @@ describe('Desktop lossless chart save', () => {
 		await browser.keys(['Backspace']);
 		await browser.keys(['Backspace']);
 		await browser.keys('25');
-		await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
+		// Prove the keystrokes landed. Do not require the dot yet: Chromium
+		// commits a number field only on blur, which Ctrl+S triggers below.
+		await expect(level).toHaveValue('25');
 
 		await browser.keys(['Control', 's']);
 		await expect($('[data-testid="unsaved-dot"]')).not.toBeDisplayed();

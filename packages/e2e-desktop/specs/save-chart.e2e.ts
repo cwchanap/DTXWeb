@@ -808,7 +808,10 @@ describe('Desktop lossless chart save', () => {
 			await $('button[aria-label="Open Editor"]').click();
 			await waitForUiDisplayed('#title-input');
 			await expect($('#title-input')).toHaveValue(songName);
-			await waitForEditorScene(false);
+			await $('button[aria-label="Play preview"]').waitForEnabled({
+				timeout: 30_000,
+				timeoutMsg: 'Expected the editor scene to finish importing the new song chart'
+			});
 			await pressEditorKey('q');
 			await browser.waitUntil(async () => (await readEditorSceneState()).isEditing, {
 				timeoutMsg: 'Expected Q to toggle editing mode'
@@ -823,14 +826,13 @@ describe('Desktop lossless chart save', () => {
 			await saveAndAwait();
 
 			const basPath = join(songFolder, 'bas.dtx');
-			await waitForChart(
+			const savedBas = await waitForChart(
 				basPath,
 				(saved) =>
-					new TextDecoder('utf-8')
-						.decode(saved)
-						.includes('#00012: 00010000000000000000000000000000'),
+					decodeShiftJis(saved).includes('#00012: 00010000000000000000000000000000'),
 				'Expected the added note in the saved bas.dtx'
 			);
+			expect(decodeShiftJis(savedBas)).toMatch(/#TITLE:\s*ニューソングE2E/);
 
 			// Reopen: the EDITOR's loaded note comes back through the scene
 			// seam, not only the bytes on disk.
@@ -895,15 +897,18 @@ describe('Desktop lossless chart save', () => {
 		await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
 
 		await saveAndAwait();
-		// The note is still there — and only the title line changed, proving
+		// The note is still there — and both field edits landed, proving
 		// the save went through with the note intact.
 		const saved = await waitForChart(
 			fixture.losslessChartPath,
 			(bytes) => !bytes.equals(original),
 			'Expected the field edits to reach the saved chart'
 		);
-		expect(decodeShiftJis(saved)).toContain('#00012: 0001');
-		expect(linesOf(saved).filter((line) => line.startsWith('#00012'))).toHaveLength(1);
+		const savedLines = linesOf(saved);
+		expect(savedLines).toContain('#TITLE:ロストソン');
+		expect(savedLines).toContain('#DLEVEL:7');
+		expect(savedLines).toContain('#00012: 0001');
+		expect(savedLines.filter((line) => line.startsWith('#00012'))).toHaveLength(1);
 	});
 
 	it('prompts on Back and Cancel and Don’t save each obey', async () => {
@@ -1017,9 +1022,15 @@ describe('Desktop lossless chart save', () => {
 		await switchDifficulty(DAMAGED_FILE);
 		// It shows: the tolerant Shift-JIS read still opens the chart.
 		await expect($('#title-input')).toHaveValue('壊れた譜面');
+		await $('button[aria-label="Play preview"]').waitForEnabled({
+			timeout: 30_000,
+			timeoutMsg: 'Expected the editor scene to finish importing the damaged chart'
+		});
 
 		await $('[data-testid="save-button"]').click();
-		await waitForToast('Could not save the chart');
+		await waitForToast(
+			'Could not save the chart: This chart has unreadable bytes and cannot be saved without losing data. Nothing was written.'
+		);
 		expect(await readChartBytes(fixture.losslessDamagedPath)).toEqual(damagedOriginal);
 	});
 
@@ -1030,7 +1041,11 @@ describe('Desktop lossless chart save', () => {
 
 			rmSync(fixture.losslessSongFolder, { recursive: true, force: true });
 			await $('[data-testid="save-button"]').click();
-			await waitForToast('Could not save the chart');
+			await waitForToast('Could not save the chart: Song folder is missing');
+			expect(await pathExists(fixture.losslessSongFolder)).toEqual({
+				exists: false,
+				error: 'not-found'
+			});
 			// The chart stays unsaved: the orange dot stays.
 			await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
 		} finally {

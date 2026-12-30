@@ -647,16 +647,20 @@ describe('Desktop lossless chart save', () => {
 		// with no failure toast.
 		await assertSoundLoads(0, 'kick.wav', fixture.losslessKickPath);
 
+		// Playing a sound is not a draft. Dirty the chart with an unrelated
+		// title edit so saveAndAwait cannot return without a completed write.
+		await editTitle('音響保存');
 		await saveAndAwait();
-		// The save itself must not change the file: label and pan survive.
+		// The title proves the write ran; label and pan survive unchanged.
 		const saved = await readChartBytes(fixture.losslessChartPath);
 		const text = decodeShiftJis(saved);
+		expect(text).toContain('#TITLE:音響保存');
 		expect(text).toContain('#WAV01: kick.wav ; Kick Drum');
 		expect(text).toContain('#PAN01: -50');
 
 		// Reopen the file the save wrote (a fresh page load, i.e. a new
 		// provider): the dock reads the values back and the sound plays again.
-		await openLosslessEditor();
+		await openLosslessEditor('音響保存');
 		const reopened = $('[aria-label="Sound 01 settings"]');
 		await reopened.waitForDisplayed();
 		await reopened.click();
@@ -913,6 +917,7 @@ describe('Desktop lossless chart save', () => {
 
 	it('prompts on Back and Cancel and Don’t save each obey', async () => {
 		await openLosslessEditor();
+		const original = await readChartBytes(fixture.losslessChartPath);
 		await editTitle('キャンセル保存');
 
 		// Cancel: nothing changes, the editor stays open with the draft.
@@ -931,7 +936,7 @@ describe('Desktop lossless chart save', () => {
 			timeoutMsg: 'Expected Don’t save to leave to the library'
 		});
 		const untouched = await readChartBytes(fixture.losslessChartPath);
-		expect(decodeShiftJis(untouched)).not.toContain('#TITLE:キャンセル保存');
+		expect(untouched.equals(original)).toBe(true);
 	});
 
 	it('prompts on Back and Save writes before leaving', async () => {
@@ -952,6 +957,7 @@ describe('Desktop lossless chart save', () => {
 
 	it('prompts on a difficulty switch and Cancel restores the open chart', async () => {
 		await openLosslessEditor();
+		const original = await readChartBytes(fixture.losslessChartPath);
 		await editTitle('切替キャンセル');
 		await requestDifficulty(BASIC_FILE);
 		await promptFor('EXT');
@@ -960,12 +966,13 @@ describe('Desktop lossless chart save', () => {
 		await expect($('select[aria-label="Difficulty"]')).toHaveValue(CHART_FILE);
 		await expect($('#title-input')).toHaveValue('切替キャンセル');
 		await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
-		const text = decodeShiftJis(await readChartBytes(fixture.losslessChartPath));
-		expect(text).not.toContain('#TITLE:切替キャンセル');
+		const unchanged = await readChartBytes(fixture.losslessChartPath);
+		expect(unchanged.equals(original)).toBe(true);
 	});
 
 	it('prompts on a difficulty switch and Don’t save switches without writing', async () => {
 		await openLosslessEditor();
+		const original = await readChartBytes(fixture.losslessChartPath);
 		await editTitle('切替破棄');
 		await requestDifficulty(BASIC_FILE);
 		await promptFor('EXT');
@@ -975,8 +982,8 @@ describe('Desktop lossless chart save', () => {
 		await expect($('select[aria-label="Difficulty"]')).toHaveValue(BASIC_FILE);
 		await expect($('#level-input')).toHaveValue('10');
 		await expect($('#title-input')).toHaveValue(BASIC_TITLE);
-		const text = decodeShiftJis(await readChartBytes(fixture.losslessChartPath));
-		expect(text).not.toContain('#TITLE:切替破棄');
+		const unchanged = await readChartBytes(fixture.losslessChartPath);
+		expect(unchanged.equals(original)).toBe(true);
 	});
 
 	it('prompts on a difficulty switch and Save writes then switches', async () => {

@@ -220,10 +220,10 @@ const createDeferred = <T>() => {
 };
 
 // jsdom never fires the native `change` a browser sends when an edited field
-// loses focus, so a blur listener stands in for the panel field's commit.
-const focusPendingField = (): HTMLInputElement => {
+// loses focus, so a listener stands in for the panel field's commit.
+const focusPendingField = (commitEvent: 'blur' | 'change' = 'blur'): HTMLInputElement => {
 	const field = document.createElement('input');
-	field.addEventListener('blur', () => editorSession.markUnsaved(), { once: true });
+	field.addEventListener(commitEvent, () => editorSession.markUnsaved(), { once: true });
 	document.body.append(field);
 	field.focus();
 	return field;
@@ -1528,6 +1528,49 @@ describe('DesktopEditor', () => {
 
 			expect(save).toHaveBeenCalledTimes(1);
 			expect(unsavedAtSave).toBe(true);
+			expect(field).toHaveFocus();
+			save.mockRestore();
+			field.remove();
+		});
+
+		it('emits the field commit itself when the browser skips change on blur', async () => {
+			await mountOpenChart();
+			const field = focusPendingField('change');
+			const save = vi.spyOn(editorSession, 'save');
+			let unsavedAtSave = false;
+			save.mockImplementationOnce(async () => {
+				unsavedAtSave = get(editorSession.state).hasUnsavedChanges;
+			});
+
+			await fireEvent.keyDown(field, { key: 's', ctrlKey: true });
+
+			expect(save).toHaveBeenCalledTimes(1);
+			expect(unsavedAtSave).toBe(true);
+			expect(field).toHaveFocus();
+			save.mockRestore();
+			field.remove();
+		});
+
+		it('does not emit a second field commit when the browser already fired change', async () => {
+			await mountOpenChart();
+			const field = document.createElement('input');
+			let commits = 0;
+			field.addEventListener('change', () => {
+				commits++;
+				editorSession.markUnsaved();
+			});
+			field.addEventListener(
+				'blur',
+				() => field.dispatchEvent(new Event('change', { bubbles: true })),
+				{ once: true }
+			);
+			document.body.append(field);
+			field.focus();
+			const save = vi.spyOn(editorSession, 'save').mockImplementationOnce(async () => {});
+
+			await fireEvent.keyDown(field, { key: 's', ctrlKey: true });
+
+			expect(commits).toBe(1);
 			expect(field).toHaveFocus();
 			save.mockRestore();
 			field.remove();

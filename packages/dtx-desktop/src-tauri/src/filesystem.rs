@@ -328,6 +328,13 @@ async fn write_file_path(
             Ok(WriteFileResult::Written)
         }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            // Sound bytes are immutable at this boundary even when a caller
+            // wrongly asks to replace them; charts are the only replaceable writes.
+            if is_sound && allow_replace {
+                return Err(DesktopError::Message(
+                    "Replacing an existing sound is not allowed".to_string(),
+                ));
+            }
             // A taken name, symlink or not: nothing was followed, and the
             // renderer moves on to the next free name.
             if !allow_replace {

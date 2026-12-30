@@ -266,11 +266,28 @@
 	};
 
 	// Panel fields commit on blur, so an edit still being typed is not in the
-	// chart yet. Focus returns so typing goes on instead of hitting editor keys.
+	// chart yet. WebKit can skip a number input's change event on this
+	// programmatic blur path, so the boundary emits that commit itself when the
+	// browser did not. Focus returns so typing goes on instead of hitting
+	// editor keys.
 	const commitFocusedField = () => {
 		const focused = document.activeElement;
 		if (!(focused instanceof HTMLElement)) return;
+		let browserCommitted = false;
+		const noteBrowserCommit = () => {
+			browserCommitted = true;
+		};
+		focused.addEventListener('change', noteBrowserCommit, { once: true });
 		focused.blur();
+		focused.removeEventListener('change', noteBrowserCommit);
+		if (
+			!browserCommitted &&
+			(focused instanceof HTMLInputElement ||
+				focused instanceof HTMLTextAreaElement ||
+				focused instanceof HTMLSelectElement)
+		) {
+			focused.dispatchEvent(new Event('change', { bubbles: true }));
+		}
 		focused.focus({ preventScroll: true });
 	};
 

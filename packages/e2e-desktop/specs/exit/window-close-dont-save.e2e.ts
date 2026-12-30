@@ -28,6 +28,8 @@ describe('Desktop window close exit (Don’t save)', () => {
 
 	it('closes the app without writing when Don’t save is chosen', async () => {
 		await openLosslessEditor();
+		const chartPath = join(fixture.losslessSongFolder, 'ext.dtx');
+		const original = readFileSync(chartPath);
 
 		// Unsaved change: the orange dot marks it.
 		const title = await $('#title-input');
@@ -47,8 +49,8 @@ describe('Desktop window close exit (Don’t save)', () => {
 		// and the software-rendered webview can wedge the endpoint entirely.
 		// Dispatch the click in-page (same button, same handler a real press
 		// uses) and tolerate a lost response: the assertions below still
-		// require the app to have exited and the draft to be absent from
-		// disk, so a click that never landed fails the test either way.
+		// require the app to have exited and the chart bytes to be unchanged,
+		// so a click that never landed fails the test either way.
 		try {
 			await browser.execute(() => {
 				const button = document.querySelector<HTMLButtonElement>(
@@ -65,11 +67,9 @@ describe('Desktop window close exit (Don’t save)', () => {
 
 		// No browser command from here on: the app is going away. Once the
 		// session is gone nothing can write anymore, so the disk state is
-		// final and must not carry the discarded draft.
+		// final and must be byte-identical to the pre-edit chart.
 		await waitForSessionGone();
-		const chartPath = join(fixture.losslessSongFolder, 'ext.dtx');
-		const text = new TextDecoder('shift-jis').decode(readFileSync(chartPath));
-		expect(text).not.toContain('終了破棄');
+		expect(readFileSync(chartPath).equals(original)).toBe(true);
 
 		// The app (and its embedded WebDriver endpoint) is gone by design;
 		// dropping the dead session id lets WDIO's endSession skip the

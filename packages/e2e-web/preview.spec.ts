@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -156,6 +156,24 @@ test.describe('Preview page', () => {
 	});
 });
 
+// The partial-audio toast disappears after four seconds, so counting the
+// live toast after Play enables can miss a decode failure. Record toast
+// titles from before navigation; every toast in this load is a failure.
+const recordToastTitles = (page: Page) =>
+	page.addInitScript(() => {
+		const w = window as unknown as { __e2eToastTitles?: string[] };
+		w.__e2eToastTitles = [];
+		const seen = new Set<Element>();
+		new MutationObserver(() => {
+			document.querySelectorAll('[data-testid="toast-title"]').forEach((el) => {
+				if (!seen.has(el)) {
+					seen.add(el);
+					w.__e2eToastTitles?.push(el.textContent ?? '');
+				}
+			});
+		}).observe(document, { childList: true, subtree: true });
+	});
+
 // HPA-744: a chip's lookup path is the lowercase form parseSoundChips sets,
 // so a chart whose sound lines use capital letters must fetch the lowercased
 // name from the bucket — the authored spelling never hits the network — and
@@ -166,6 +184,7 @@ test.describe('Preview page sound lookup', () => {
 
 	test.beforeEach(async ({ page }) => {
 		soundRequests = [];
+		await recordToastTitles(page);
 		await page.route('https://chart.hapadona.com/**', (route) => {
 			const url = route.request().url();
 			if (url.endsWith('.dtx')) {
@@ -191,12 +210,14 @@ test.describe('Preview page sound lookup', () => {
 		// raises the partial-audio toast instead.
 		const playButton = page.getByRole('button', { name: 'Play' });
 		await expect(playButton).toBeEnabled({ timeout: 15000 });
+		const toastTitles = await page.evaluate(
+			() => (window as { __e2eToastTitles?: string[] }).__e2eToastTitles
+		);
+		expect(toastTitles).toEqual([]);
 
 		const lowercased = soundRequests.filter((url) => url.endsWith('/kickdrum.wav'));
 		const nonLowercased = soundRequests.filter((url) => !url.endsWith('/kickdrum.wav'));
 		expect(lowercased.length).toBeGreaterThan(0);
 		expect(nonLowercased).toEqual([]);
-
-		await expect(page.getByTestId('toast-title')).toHaveCount(0);
 	});
 });

@@ -18,7 +18,7 @@
 		"@wdio/mocha-framework": "^10.2.0",
 		"@wdio/native-types": "^2.6.1",
 		"@wdio/spec-reporter": "^9.33.1",
-		"@wdio/tauri-service": "^1.5.1",
+		"@wdio/tauri-service": "^2.0.0",
 		"@wdio/types": "^9.29.1",
 		"cross-env": "^10.0.0",
 		"dtx-desktop": "workspace:*",

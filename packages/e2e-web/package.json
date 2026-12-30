@@ -14,8 +14,8 @@
 	"devDependencies": {
 		"@dtx/common": "workspace:*",
 		"@playwright/test": "^1.66.1",
-		"better-auth": "1.7.31",
+		"better-auth": "1.7.32",
 		"typescript": "^5.8.3",
-		"wrangler": "^4.176.0"
+		"wrangler": "^4.177.0"
 	}
 }

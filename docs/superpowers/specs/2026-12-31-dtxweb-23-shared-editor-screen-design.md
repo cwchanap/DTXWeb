@@ -67,23 +67,27 @@ The ticket names three things: opening a chart, saving it, and the app's own men
 
 The app also passes the title, the way out (Back or Home), and one `notify` callback that shows a message in its existing toasts.
 
-`IFileProvider` does not change. It stays the way sounds are read, and `ChartSaveTarget` stays the way charts are written.
+`IFileProvider` does not change and stays the way sounds are read. `ChartSaveTarget` stays the way charts are written, with the small changes described under Export.
 
 ### One leave check
 
-Today the prompt keeps a list of desktop triggers and where each one goes. That list cannot grow to cover both apps. The screen instead offers one call: **run this action, but ask first if there are unsaved changes.** The app passes the action. Save runs it only if the newest save succeeded and nothing was edited since, as today.
+Today the prompt keeps a list of desktop triggers and where each one goes. That list cannot grow to cover both apps. The screen instead offers one call, `requestLeave(action)`: **run this action, but ask first if there are unsaved changes.** The app passes the action. Save runs it only if the newest save succeeded and nothing was edited since, as today.
+
+The call is exposed to the app around the screen, because window close, hash navigation, page links and the import dialogs all start outside it. It first commits the field being typed in. Today a title typed just before clicking Back is lost without a question, because only some of the triggers commit it.
 
 | App     | Actions that go through the check                       |
 | ------- | ------------------------------------------------------- |
 | Both    | Switching difficulty, leaving with Back or Home         |
 | Desktop | Hash navigation, closing the window                     |
-| dtx-web | New, Import File, Switch DTX, links that leave the page |
+| dtx-web | New, Import File, Switch DTX, the browser's Back button |
 
 Import Folder and choosing a workspace do not replace the open chart, so they do not ask.
 
-Import File asks after the file is chosen, just before it opens. The file dialog then always opens straight from the click, and cancelling it asks nothing.
+Import File and Switch DTX ask after the choice is made, just before the chart opens. The file dialog then always opens straight from the click, and cancelling a dialog asks nothing. The Switch DTX dialog hands its choice to the page and closes first, so two dialogs never stack.
 
-Closing or reloading a browser tab can only show the browser's own prompt. That is what dtx-web uses there.
+Moving to another dtx-web page, including with the browser's Back button, is held back, checked, and then followed. Navigation that the editor starts itself is not checked a second time.
+
+Closing or reloading a browser tab can only show the browser's own prompt. dtx-web uses that there, and it also counts a field still being typed in.
 
 ### Export as dtx-web's save
 
@@ -94,19 +98,33 @@ dtx-web supplies a save target that downloads the file. Export then uses the sam
 | New blank chart             | The session refuses to save it, because it has no file entry | New in dtx-web opens a normal one-chart session, so it can be exported. The desktop's empty folder stays unsaveable      |
 | Chart with unreadable bytes | Save refuses, Export warns and continues                     | The target says whether it replaces the original file. The desktop still refuses. dtx-web warns and downloads a new file |
 
+This changes the contract between the session and a save target:
+
+- A target declares whether it **replaces the original file**. If it does not, the chart keeps its "unreadable bytes" mark after a save, because the original is still damaged.
+- The target receives the chart's title as it was when the save started. Reading the live title could name the file after a later edit or another chart.
+- Copying added sounds becomes optional. A download has no folder to copy them to.
+- A save returns its warnings (unreadable bytes, merged notes), and the screen shows them through `notify`. The button, the shortcut and the prompt then all warn the same way.
+
+A chart without notes opens with 10 measures. Without this, a new chart would keep the measure count of the chart before it.
+
 Exported files keep today's name (the chart title), encoding and byte-for-byte result for unedited charts. The browser does not report whether a download was kept, so the marker clears once the download starts.
 
 The top bar button is the only export control for the chart, so "Export File" leaves the File menu. "Export Workspace" stays.
 
 ### Uploaded charts in dtx-web
 
-Today the File and Workspace menus disappear when an uploaded chart is open. With one layout they stay visible, and Export works for uploaded charts too, because Ctrl+S and the prompt both offer it. Uploaded charts can already be downloaded by anyone who can open them. Their sound list stays as limited as it is today: no adding and no replacing files.
+Today the File and Workspace menus disappear when an uploaded chart is open. With one layout they stay visible, and Export works for uploaded charts too, because Ctrl+S and the prompt both offer it. Uploaded charts can already be downloaded by anyone who can open them. Their sound list stays as limited as it is today: no adding, replacing or removing files. Only the old table layout enforces that for the rows, so the kept panel takes an explicit "sound files can be edited" option for both the add button and the rows.
 
-Opening a local chart from an uploaded one moves the address to `/editor`, as New already does.
+Opening a local chart from an uploaded one, by Import File or Switch DTX, moves the address to `/editor`, as New already does.
 
 ### Scenes
 
 The desktop overrides become the shared behaviour: lanes that fit the available width, measure numbers in the left margin, readable note numbers, and the desktop's colours and font. `DesktopEditorScene` and `DesktopPreview` are deleted, along with dtx-web's fixed 960×1080 canvas.
+
+Two things that the screen needs do not exist in the scenes yet:
+
+- **Current bar.** The chart reports the bar at the bottom of the view as it scrolls. The playback bar shows it in a field, and typing a number there goes to that bar. This replaces the panel's "Go to measure" field.
+- **Resizing.** Today the canvas keeps the size it had when it was created. The chart now follows its container when the window or the side panel changes, and stays at the same bar. During playback the new size applies once playback stops.
 
 Skin images already ship with both apps under `/skin`, so the shared preview loads them by address in both. The desktop's `get_skin_asset` command, its Rust helpers and the second bundled copy of the skin are removed.
 
@@ -119,7 +137,7 @@ The mockups show the editor after all six tickets. This table is the part this P
 | Top bar          | Back or Home, song title, dtx-web's two menus, shortcut list, difficulty (when there is more than one), Save or Export with the orange dot             |
 | Chart info panel | Title, artist, comment, BPM, level and measures with icons. The grid buttons stay here as one row until DTXWEB-25 moves them up                        |
 | Sounds panel     | Add button in the heading. A row has the number, play, name and an expand arrow. The open row has label, volume, pan, key, choose file and remove file |
-| Playback bar     | Play or Stop from the current bar, speed, backing track on or off, BPM, current bar and total, zoom                                                    |
+| Playback bar     | Play or Stop from the current bar, speed, backing track on or off, BPM, current bar (type to go there) and total, zoom                                 |
 | Prompt           | "Save changes to EXT?" with Don't save, Cancel and Save. dtx-web says Export                                                                           |
 | Shortcut list    | Today's shortcuts, taken from dtx-web's tips panel. DTXWEB-25 extends it                                                                               |
 

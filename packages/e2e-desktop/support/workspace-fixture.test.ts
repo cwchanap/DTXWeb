@@ -126,4 +126,15 @@ describe('run-owned fixture cleanup', () => {
 		mkdirSync(sibling, { recursive: true });
 		assert.throws(() => cleanup.track(sibling), /workspace/);
 	});
+
+	it('tracks a child whose name starts with two dots', () => {
+		const parent = mkdtempSync(join(tmpdir(), 'dtx-e2e-fixture-'));
+		tempRoots.push(parent);
+		const fixture = createWorkspaceFixture({ parentPath: parent });
+		const cleanup = createTrackedSongCleanup(fixture.workspaceRoot);
+
+		const dottedChild = join(fixture.workspaceRoot, '..song');
+		mkdirSync(dottedChild);
+		assert.doesNotThrow(() => cleanup.track(dottedChild));
+	});
 });

@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join, relative } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 
 import { encodeChartText } from '@dtx/common/encoding';
 
@@ -30,7 +30,7 @@ export const removeRunOwnedFolder = (folder: string): void => {
  * would reject legitimate children on Windows. */
 const isContained = (root: string, target: string): boolean => {
 	const rel = relative(root, target);
-	return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+	return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 };
 
 /** Tracks the song folders a test observed the app CREATE in this run; only

@@ -88,7 +88,11 @@
 		// last focusable control instead of escaping to the editor behind.
 		if (event.key === 'Tab' && dialogElement) {
 			const focusables = dialogElement.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
-			if (focusables.length === 0) return;
+			if (focusables.length === 0) {
+				event.preventDefault();
+				dialogElement.focus();
+				return;
+			}
 			const first = focusables[0]!;
 			const last = focusables[focusables.length - 1]!;
 			const active = document.activeElement;

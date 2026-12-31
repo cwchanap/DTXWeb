@@ -310,6 +310,13 @@
 		}
 	};
 
+	const handleChange = (event: Event) => {
+		if (focusedFieldState && event.target === focusedFieldState.element) {
+			focusedFieldState.initialValue = focusedFieldState.element.value;
+			focusedFieldState.edited = false;
+		}
+	};
+
 	// Panel fields commit on blur, so an edit still being typed is not in the
 	// chart yet. WebKit can skip a number input's change event on this
 	// programmatic blur path, so the boundary emits that commit itself only
@@ -766,6 +773,7 @@
 	onkeydown={handleEditorKeydown}
 	onfocusin={handleFocusIn}
 	oninput={handleInput}
+	onchange={handleChange}
 />
 
 <div class="bg-base text-base-text flex h-screen flex-col">

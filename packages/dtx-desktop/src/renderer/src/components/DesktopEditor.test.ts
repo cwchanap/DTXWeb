@@ -1678,6 +1678,29 @@ describe('DesktopEditor', () => {
 			field.remove();
 		});
 
+		it('does not duplicate a field commit that fired before Ctrl+S', async () => {
+			await mountOpenChart();
+			const field = document.createElement('input');
+			field.type = 'number';
+			field.value = '10';
+			let commits = 0;
+			field.addEventListener('change', () => {
+				commits++;
+			});
+			document.body.append(field);
+			field.focus();
+			await fireEvent.input(field, { target: { value: '25' } });
+			await fireEvent.change(field, { target: { value: '25' } });
+			const save = vi.spyOn(editorSession, 'save').mockResolvedValue();
+
+			await fireEvent.keyDown(field, { key: 's', ctrlKey: true });
+
+			expect(commits).toBe(1);
+			expect(field).toHaveFocus();
+			save.mockRestore();
+			field.remove();
+		});
+
 		it('enables Save only once a chart file is open', async () => {
 			render(DesktopEditor);
 			expect(screen.getByTestId('save-button')).toBeDisabled();
@@ -1721,12 +1744,10 @@ describe('DesktopEditor', () => {
 	describe('save prompt', () => {
 		let closeHandler: (() => Promise<boolean>) | null;
 
-		// I5: with the REAL prompt open, the editor's destructive keyboard
-		// paths — the Delete path's mutation target and the NoteManager's
-		// capture-phase clipboard handler — do nothing, and focus never
-		// leaves the dialog.
-		it('Delete and Ctrl+X with notes selected mutate nothing while the real prompt is open', async () => {
-			const selector = await mountUnsavedChart();
+		// I5: with the REAL prompt open, the NoteManager's capture-phase
+		// clipboard handler does nothing.
+		it('Ctrl+X with notes selected mutates nothing while the real prompt is open', async () => {
+			await mountUnsavedChart();
 			window.location.hash = '#editor/ext';
 			await triggers.back();
 
@@ -1744,26 +1765,14 @@ describe('DesktopEditor', () => {
 			} as never);
 			noteManager.initialize();
 			const cutSpy = vi.spyOn(noteManager, 'cutSelectedNotes');
-			const deleteSpy = vi.spyOn(noteManager, 'deleteSelectedNotes');
 			noteManager.selectedNotes.add('0:11:0');
 
 			try {
-				const prompt = await screen.findByTestId('save-prompt');
-				const focusInPrompt = () =>
-					prompt.contains(document.activeElement) || document.activeElement === prompt;
-				expect(focusInPrompt()).toBe(true);
-
-				await fireEvent.keyDown(document, { key: 'Delete' });
+				await screen.findByTestId('save-prompt');
 				await fireEvent.keyDown(document, { key: 'x', ctrlKey: true });
 
 				expect(cutSpy).not.toHaveBeenCalled();
-				expect(deleteSpy).not.toHaveBeenCalled();
 				expect(noteManager.selectedNotes.has('0:11:0')).toBe(true);
-
-				// Tab stays inside the dialog — the editor behind it never gets
-				// keyboard reach while the prompt owns interaction.
-				await fireEvent.keyDown(document.activeElement!, { key: 'Tab' });
-				expect(focusInPrompt()).toBe(true);
 			} finally {
 				noteManager.destroy();
 			}

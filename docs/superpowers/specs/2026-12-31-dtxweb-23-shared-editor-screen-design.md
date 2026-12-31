@@ -69,6 +69,8 @@ The app also passes the title, the way out (Back or Home), and one `notify` call
 
 `IFileProvider` does not change and stays the way sounds are read. `ChartSaveTarget` stays the way charts are written, with the small changes described under Export.
 
+The screen asks the app for its save target at the start of every save, and never keeps one. The desktop's target remembers the sound folder (`#PATH_WAV`) of the chart that was open when it was made, so a kept target would copy one difficulty's new sounds into another's folder.
+
 ### One leave check
 
 Today the prompt keeps a list of desktop triggers and where each one goes. That list cannot grow to cover both apps. The screen instead offers one call, `requestLeave(action)`: **run this action, but ask first if there are unsaved changes.** The app passes the action. Save runs it only if the newest save succeeded and nothing was edited since, as today.
@@ -83,7 +85,9 @@ The call is exposed to the app around the screen, because window close, hash nav
 
 Import Folder and choosing a workspace do not replace the open chart, so they do not ask.
 
-Import File and Switch DTX ask after the choice is made, just before the chart opens. The file dialog then always opens straight from the click, and cancelling a dialog asks nothing. The Switch DTX dialog hands its choice to the page and closes first, so two dialogs never stack.
+Import File and Switch DTX ask after the choice is made, just before the chart opens. The file dialog then always opens straight from the click, and cancelling a dialog asks nothing. The Switch DTX dialog hands its choice (the workspace and the file's full path) to the page and closes first, so two dialogs never stack.
+
+The page then owns the rest of the switch, because closing the dialog cancels the work it does today. The order is: read the file, drop it if a newer choice was made, ask, open the chart, and wait until the editor has accepted it. Only then do the workspace's sounds, the active file and the address change. Import File also waits for that before it changes the address. After Cancel or a failed import, the sounds, the active file and the address are what they were.
 
 Moving to another dtx-web page, including with the browser's Back button, is held back, checked, and then followed. Navigation that the editor starts itself is not checked a second time.
 
@@ -107,7 +111,7 @@ This changes the contract between the session and a save target:
 
 A chart without notes opens with 10 measures. Without this, a new chart would keep the measure count of the chart before it.
 
-Exported files keep today's name (the chart title), encoding and byte-for-byte result for unedited charts. The browser does not report whether a download was kept, so the marker clears once the download starts.
+Exported files are the same as today's exports: named after the chart title, written as Shift-JIS when the text fits and as UTF-8 with a byte-order mark otherwise. An unedited Shift-JIS chart therefore comes out byte-identical. An unedited UTF-8 chart keeps its text, but its bytes can change, because the original bytes are not stored. The browser does not report whether a download was kept, so the marker clears once the download starts.
 
 The top bar button is the only export control for the chart, so "Export File" leaves the File menu. "Export Workspace" stays.
 
@@ -115,16 +119,18 @@ The top bar button is the only export control for the chart, so "Export File" le
 
 Today the File and Workspace menus disappear when an uploaded chart is open. With one layout they stay visible, and Export works for uploaded charts too, because Ctrl+S and the prompt both offer it. Uploaded charts can already be downloaded by anyone who can open them. Their sound list stays as limited as it is today: no adding, replacing or removing files. Only the old table layout enforces that for the rows, so the kept panel takes an explicit "sound files can be edited" option for both the add button and the rows.
 
-Opening a local chart from an uploaded one, by Import File or Switch DTX, moves the address to `/editor`, as New already does.
+The same option disables "Refresh Sound Library Links" in the Workspace menu. It attaches local files by name, and playback prefers those over the uploaded sounds. Managing the sound library stays available. The option follows the chart that is open, not the address.
+
+Opening a local chart from an uploaded one, by Import File or Switch DTX, moves the address to `/editor`, as New already does. All three **replace** the uploaded chart's history entry. The editor page is reused between the two addresses and loads an uploaded chart only when it first appears, so a kept entry would let Back show the old address over the new chart. Back now leaves the editor and goes through the leave check.
 
 ### Scenes
 
 The desktop overrides become the shared behaviour: lanes that fit the available width, measure numbers in the left margin, readable note numbers, and the desktop's colours and font. `DesktopEditorScene` and `DesktopPreview` are deleted, along with dtx-web's fixed 960×1080 canvas.
 
-Two things that the screen needs do not exist in the scenes yet:
+Two things that the screen needs do not exist in the scenes yet, and both have to hold for the last bar and for a paused preview:
 
-- **Current bar.** The chart reports the bar at the bottom of the view as it scrolls. The playback bar shows it in a field, and typing a number there goes to that bar. This replaces the panel's "Go to measure" field.
-- **Resizing.** Today the canvas keeps the size it had when it was created. The chart now follows its container when the window or the side panel changes, and stays at the same bar. During playback the new size applies once playback stops.
+- **Current bar.** The chart reports the bar at the bottom of the view as it scrolls. The playback bar shows it in a field, and typing a number there goes to that bar. This replaces the panel's "Go to measure" field. Today the chart stops scrolling when its top reaches the top of the view, so the last bars can never be the current one and Play starts too early. Scrolling now ends with the last bar at the bottom. Reporting, going to a bar and Play share one calculation.
+- **Resizing.** Today the canvas keeps the size it had when it was created. The chart now follows its container when the window or the side panel changes, and stays at the same bar. During playback the new size applies once playback stops. Stop keeps the preview paused and Play resumes it without redrawing, so the paused preview must be redrawn at the new size too.
 
 Skin images already ship with both apps under `/skin`, so the shared preview loads them by address in both. The desktop's `get_skin_asset` command, its Rust helpers and the second bundled copy of the skin are removed.
 

@@ -265,14 +265,66 @@
 		return save;
 	};
 
+	const BLUR_COMMIT_INPUT_TYPES = new Set([
+		'text',
+		'number',
+		'search',
+		'url',
+		'tel',
+		'email',
+		'password'
+	]);
+
+	const isBlurCommitField = (
+		element: Element
+	): element is HTMLInputElement | HTMLTextAreaElement =>
+		element instanceof HTMLTextAreaElement ||
+		(element instanceof HTMLInputElement && BLUR_COMMIT_INPUT_TYPES.has(element.type));
+
+	// Track the value and edit state of the focused text/number field so the
+	// WebKit blur fallback only fires for an actual pending edit — never for
+	// an unchanged field, a <select>, or a file/toggle input.
+	let focusedFieldState: {
+		element: HTMLInputElement | HTMLTextAreaElement;
+		initialValue: string;
+		edited: boolean;
+	} | null = null;
+
+	const handleFocusIn = (event: FocusEvent) => {
+		const target = event.target;
+		if (target instanceof HTMLElement && isBlurCommitField(target)) {
+			focusedFieldState = {
+				element: target,
+				initialValue: target.value,
+				edited: false
+			};
+		} else {
+			focusedFieldState = null;
+		}
+	};
+
+	const handleInput = (event: Event) => {
+		const target = event.target;
+		if (focusedFieldState && target === focusedFieldState.element) {
+			focusedFieldState.edited = true;
+		}
+	};
+
 	// Panel fields commit on blur, so an edit still being typed is not in the
 	// chart yet. WebKit can skip a number input's change event on this
-	// programmatic blur path, so the boundary emits that commit itself when the
-	// browser did not. Focus returns so typing goes on instead of hitting
+	// programmatic blur path, so the boundary emits that commit itself only
+	// when the browser did not and the focused text/number field changed since
+	// it received focus. Focus returns so typing goes on instead of hitting
 	// editor keys.
 	const commitFocusedField = () => {
 		const focused = document.activeElement;
 		if (!(focused instanceof HTMLElement)) return;
+		const snapshot = focusedFieldState;
+		const hasPendingEdit =
+			snapshot !== null &&
+			snapshot.element === focused &&
+			snapshot.edited &&
+			snapshot.element.value !== snapshot.initialValue;
 		let browserCommitted = false;
 		const noteBrowserCommit = () => {
 			browserCommitted = true;
@@ -280,12 +332,7 @@
 		focused.addEventListener('change', noteBrowserCommit, { once: true });
 		focused.blur();
 		focused.removeEventListener('change', noteBrowserCommit);
-		if (
-			!browserCommitted &&
-			(focused instanceof HTMLInputElement ||
-				focused instanceof HTMLTextAreaElement ||
-				focused instanceof HTMLSelectElement)
-		) {
+		if (!browserCommitted && hasPendingEdit) {
 			focused.dispatchEvent(new Event('change', { bubbles: true }));
 		}
 		focused.focus({ preventScroll: true });
@@ -538,6 +585,7 @@
 		return () => {
 			disconnect();
 			mounted = false;
+			focusedFieldState = null;
 			setEditorLeaveGuard(null);
 			if (unlistenClose) {
 				unlistenClose();
@@ -713,7 +761,12 @@
 	};
 </script>
 
-<svelte:window bind:innerWidth={windowWidth} onkeydown={handleEditorKeydown} />
+<svelte:window
+	bind:innerWidth={windowWidth}
+	onkeydown={handleEditorKeydown}
+	onfocusin={handleFocusIn}
+	oninput={handleInput}
+/>
 
 <div class="bg-base text-base-text flex h-screen flex-col">
 	<EditorContextBar

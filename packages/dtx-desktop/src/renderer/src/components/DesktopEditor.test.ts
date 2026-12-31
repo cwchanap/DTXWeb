@@ -1536,6 +1536,7 @@ describe('DesktopEditor', () => {
 		it('emits the field commit itself when the browser skips change on blur', async () => {
 			await mountOpenChart();
 			const field = focusPendingField('change');
+			await fireEvent.input(field, { target: { value: '25' } });
 			const save = vi.spyOn(editorSession, 'save');
 			let unsavedAtSave = false;
 			save.mockImplementationOnce(async () => {
@@ -1549,6 +1550,106 @@ describe('DesktopEditor', () => {
 			expect(field).toHaveFocus();
 			save.mockRestore();
 			field.remove();
+		});
+
+		it('does not emit a synthetic change for an unchanged focused input or after it is committed', async () => {
+			await mountOpenChart();
+			const field = document.createElement('input');
+			field.type = 'number';
+			field.value = '10';
+			let changes = 0;
+			field.addEventListener('change', () => {
+				changes++;
+			});
+			document.body.append(field);
+			field.focus();
+			const save = vi.spyOn(editorSession, 'save').mockResolvedValue();
+
+			await fireEvent.keyDown(field, { key: 's', ctrlKey: true });
+			expect(changes).toBe(0);
+
+			await fireEvent.input(field, { target: { value: '25' } });
+			await fireEvent.keyDown(field, { key: 's', ctrlKey: true });
+			expect(changes).toBe(1);
+
+			// Second save without another edit (even if a handler resets the value
+			// asynchronously, as validation does on Measures) must not re-fire.
+			field.value = '10';
+			await fireEvent.keyDown(field, { key: 's', ctrlKey: true });
+			expect(changes).toBe(1);
+
+			expect(field).toHaveFocus();
+			save.mockRestore();
+			field.remove();
+		});
+
+		it('does not emit a synthetic change for a focused file input', async () => {
+			await mountOpenChart();
+			const field = document.createElement('input');
+			field.type = 'file';
+			let changes = 0;
+			field.addEventListener('change', () => {
+				changes++;
+			});
+			document.body.append(field);
+			field.focus();
+			const save = vi.spyOn(editorSession, 'save').mockResolvedValue();
+
+			await fireEvent.keyDown(field, { key: 's', ctrlKey: true });
+
+			expect(changes).toBe(0);
+			save.mockRestore();
+			field.remove();
+		});
+
+		it('does not reload the chart when Ctrl+S runs with the difficulty picker focused and no edits', async () => {
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+			render(DesktopEditor);
+			const selector = await screen.findByRole('combobox');
+			await waitFor(() => expect(selector).toHaveValue('ext.dtx'));
+			const save = vi.spyOn(editorSession, 'save').mockResolvedValue();
+
+			selector.focus();
+			await fireEvent.keyDown(selector, { key: 's', ctrlKey: true });
+
+			expect(save).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(editorSession.switchDifficulty)).not.toHaveBeenCalled();
+			save.mockRestore();
+		});
+
+		it('does not open the save prompt when Ctrl+S runs with the difficulty picker focused and unsaved edits', async () => {
+			workspaceStore.setPath('/songs');
+			mockDesktopHost.listFiles.mockResolvedValue({
+				files: [{ fileName: 'ext.dtx' }, { fileName: 'adv.dtx' }],
+				error: null
+			});
+			mockDesktopHost.readFile.mockResolvedValue({
+				kind: 'text',
+				error: null,
+				content: dtxText
+			});
+			render(DesktopEditor);
+			const selector = await screen.findByRole('combobox');
+			await waitFor(() => expect(selector).toHaveValue('ext.dtx'));
+			editorSession.markUnsaved();
+			const save = vi.spyOn(editorSession, 'save').mockResolvedValue();
+
+			selector.focus();
+			await fireEvent.keyDown(selector, { key: 's', ctrlKey: true });
+
+			expect(save).toHaveBeenCalledTimes(1);
+			expect(screen.queryByTestId('save-prompt')).not.toBeInTheDocument();
+			expect(vi.mocked(editorSession.switchDifficulty)).not.toHaveBeenCalled();
+			save.mockRestore();
 		});
 
 		it('does not emit a second field commit when the browser already fired change', async () => {
@@ -1566,6 +1667,7 @@ describe('DesktopEditor', () => {
 			);
 			document.body.append(field);
 			field.focus();
+			await fireEvent.input(field, { target: { value: '25' } });
 			const save = vi.spyOn(editorSession, 'save').mockImplementationOnce(async () => {});
 
 			await fireEvent.keyDown(field, { key: 's', ctrlKey: true });

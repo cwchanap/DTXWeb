@@ -505,6 +505,35 @@ describe('Modal', () => {
 			expect(screen.getByRole('dialog')).toBeInTheDocument();
 			expect(onClose).not.toHaveBeenCalled();
 		});
+
+		it('prevents Tab from escaping when every control is disabled', async () => {
+			const disabledFooter = createRawSnippet(() => ({
+				render: () => '<button type="button" disabled>Save</button>'
+			}));
+			render(Modal, {
+				props: {
+					open: true,
+					title: 'T',
+					children: noopSnippet,
+					footer: disabledFooter,
+					dismissible: false
+				}
+			});
+
+			const dialog = screen.getByRole('dialog');
+			await waitFor(() => expect(dialog).toHaveFocus());
+			expect(dialog.querySelector('button:not([disabled])')).toBeNull();
+			const event = new KeyboardEvent('keydown', {
+				key: 'Tab',
+				bubbles: true,
+				cancelable: true
+			});
+
+			dialog.dispatchEvent(event);
+
+			expect(event.defaultPrevented).toBe(true);
+			expect(dialog).toHaveFocus();
+		});
 	});
 
 	describe('testId prop', () => {

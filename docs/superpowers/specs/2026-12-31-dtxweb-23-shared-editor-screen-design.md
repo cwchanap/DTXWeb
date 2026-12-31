@@ -1,0 +1,141 @@
+# DTXWEB-23: One shared editor screen, design
+
+- **Ticket:** [DTXWEB-23](https://app.plane.so/cwchanap/browse/DTXWEB-23/), One shared editor screen for the desktop app and dtx-web (HPA-745)
+- **Baseline:** `main` at `87783a7`, after DTXWEB-22 (lossless save) merged
+- **Plan:** [Implementation plan](../plans/2026-12-31-dtxweb-23-shared-editor-screen.md)
+
+## Goal and scope
+
+The two apps share the chart, the scenes and the session, but each has its own screen around them. Every editor feature is therefore styled and wired twice, and dtx-web has no unsaved marker, no leave prompt and no Ctrl+S.
+
+After this PR there is one editor screen in `@dtx/common`. Both apps show it, and the next four editor tickets change one place.
+
+In scope:
+
+- The desktop editor's layout, colours, fonts, side panels, playback bar and prompt move into `@dtx/common`, restyled with icons as in the mockups.
+- The desktop's own chart and preview scenes fold into the shared ones.
+- dtx-web shows the shared screen, with its File and Workspace menus beside the title and Export where the desktop has Save.
+- dtx-web gains the unsaved marker, the leave prompt and Ctrl+S.
+- The old dtx-web layout, the duplicate panel styles and the desktop's native image lookup are deleted.
+
+### Non-goals
+
+| Left out                                                                                                                           | Where it belongs    |
+| ---------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| Select, Draw, undo and redo buttons, grid stepper in the top bar, right-click menu, new shortcuts                                  | DTXWEB-25 (HPA-748) |
+| Bar length, inserting bars, BPM changes                                                                                            | DTXWEB-26 (HPA-749) |
+| Drum pictures, a sound per lane, hearing placed notes, backing track and delete in the sound list, play from start, tempo          | DTXWEB-27 (HPA-750) |
+| The desktop editor in Chrome at localhost                                                                                          | DTXWEB-24 (HPA-746) |
+| Saving to the cloud, recovering unsaved edits after a crash, phone layout, restyling dtx-web's workspace and sound library dialogs | Not planned         |
+
+There are no compatibility layers. The old components, their exports and the `theme` and `compact` options go in the same PR.
+
+## Architecture
+
+```
+dtx-desktop                      @dtx/common/editor                 dtx-web
+DesktopEditor.svelte   ───▶      EditorScreen            ◀───       editor/+page.svelte
+ folder loading                   top bar                            remote chart, import
+ folder save target               side panels                        download save target
+ Back, window close               chart host (Phaser)                File + Workspace menus
+                                  playback bar                       Home, page leave
+                                  unsaved prompt
+                                       │
+                                  editorSession, Editor, Preview (existing)
+```
+
+### The shared screen
+
+A new subpath, `@dtx/common/editor`, exports `EditorScreen`. It follows `@dtx/common/score`: a scoped root class, its own CSS variables, and its own font imports. It must not use either app's theme classes, because the two apps define different ones. JetBrains Mono becomes a dependency of `@dtx/common`.
+
+`EditorScreen` owns everything that is the same in both apps:
+
+- The layout, the resizable and collapsible side panel, and the shared component styles.
+- The Phaser game: creation, sizing to its container, and teardown before the next mount.
+- Ctrl+S or Cmd+S, committing the field being typed in, and the save queue.
+- The unsaved marker and the prompt.
+
+### What each app supplies
+
+The ticket names three things: opening a chart, saving it, and the app's own menus. They are plain props, not a class to extend.
+
+| Input                                    | Desktop                           | dtx-web                            |
+| ---------------------------------------- | --------------------------------- | ---------------------------------- |
+| Charts to pick from, and how to open one | `.dtx` files in the song folder   | Difficulties of the uploaded chart |
+| Save target and its wording              | Writes to the song folder, "Save" | Downloads the file, "Export"       |
+| Menus (a snippet beside the title)       | None                              | File and Workspace                 |
+
+The app also passes the title, the way out (Back or Home), and one `notify` callback that shows a message in its existing toasts.
+
+`IFileProvider` does not change. It stays the way sounds are read, and `ChartSaveTarget` stays the way charts are written.
+
+### One leave check
+
+Today the prompt keeps a list of desktop triggers and where each one goes. That list cannot grow to cover both apps. The screen instead offers one call: **run this action, but ask first if there are unsaved changes.** The app passes the action. Save runs it only if the newest save succeeded and nothing was edited since, as today.
+
+| App     | Actions that go through the check                       |
+| ------- | ------------------------------------------------------- |
+| Both    | Switching difficulty, leaving with Back or Home         |
+| Desktop | Hash navigation, closing the window                     |
+| dtx-web | New, Import File, Switch DTX, links that leave the page |
+
+Import Folder and choosing a workspace do not replace the open chart, so they do not ask.
+
+Import File asks after the file is chosen, just before it opens. The file dialog then always opens straight from the click, and cancelling it asks nothing.
+
+Closing or reloading a browser tab can only show the browser's own prompt. That is what dtx-web uses there.
+
+### Export as dtx-web's save
+
+dtx-web supplies a save target that downloads the file. Export then uses the same session save as the desktop, which clears the marker and keeps edits made during the save marked as unsaved. Two rules in the session need a decision:
+
+| Case                        | Today                                                        | Decision                                                                                                                 |
+| --------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| New blank chart             | The session refuses to save it, because it has no file entry | New in dtx-web opens a normal one-chart session, so it can be exported. The desktop's empty folder stays unsaveable      |
+| Chart with unreadable bytes | Save refuses, Export warns and continues                     | The target says whether it replaces the original file. The desktop still refuses. dtx-web warns and downloads a new file |
+
+Exported files keep today's name (the chart title), encoding and byte-for-byte result for unedited charts. The browser does not report whether a download was kept, so the marker clears once the download starts.
+
+The top bar button is the only export control for the chart, so "Export File" leaves the File menu. "Export Workspace" stays.
+
+### Uploaded charts in dtx-web
+
+Today the File and Workspace menus disappear when an uploaded chart is open. With one layout they stay visible, and Export works for uploaded charts too, because Ctrl+S and the prompt both offer it. Uploaded charts can already be downloaded by anyone who can open them. Their sound list stays as limited as it is today: no adding and no replacing files.
+
+Opening a local chart from an uploaded one moves the address to `/editor`, as New already does.
+
+### Scenes
+
+The desktop overrides become the shared behaviour: lanes that fit the available width, measure numbers in the left margin, readable note numbers, and the desktop's colours and font. `DesktopEditorScene` and `DesktopPreview` are deleted, along with dtx-web's fixed 960×1080 canvas.
+
+Skin images already ship with both apps under `/skin`, so the shared preview loads them by address in both. The desktop's `get_skin_asset` command, its Rust helpers and the second bundled copy of the skin are removed.
+
+## Screen
+
+The mockups show the editor after all six tickets. This table is the part this PR delivers.
+
+| Area             | This PR                                                                                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Top bar          | Back or Home, song title, dtx-web's two menus, shortcut list, difficulty (when there is more than one), Save or Export with the orange dot             |
+| Chart info panel | Title, artist, comment, BPM, level and measures with icons. The grid buttons stay here as one row until DTXWEB-25 moves them up                        |
+| Sounds panel     | Add button in the heading. A row has the number, play, name and an expand arrow. The open row has label, volume, pan, key, choose file and remove file |
+| Playback bar     | Play or Stop from the current bar, speed, backing track on or off, BPM, current bar and total, zoom                                                    |
+| Prompt           | "Save changes to EXT?" with Don't save, Cancel and Save. dtx-web says Export                                                                           |
+| Shortcut list    | Today's shortcuts, taken from dtx-web's tips panel. DTXWEB-25 extends it                                                                               |
+
+The separate Playback panel is gone, because the playback bar now holds its controls. "Speed" keeps its present meaning (how fast the chart scrolls) and its present range.
+
+Every icon button has a tooltip with its name and shortcut, and the same accessible name. Words stay where an icon would be a guess: song and sound names, values, lane names, menu items, the shortcut list and the prompt.
+
+At the desktop's 640×560 minimum size, the side panel overlays the chart, as it does today.
+
+## Trade-offs
+
+- **Props instead of a platform interface.** Two apps and a handful of inputs do not need a class or a registry. DTXWEB-24 can reuse the desktop wrapper with a different folder reader.
+- **Own CSS variables instead of a shared Tailwind theme.** This repeats a few colours that the desktop theme also has, but the screen cannot drift when an app theme changes.
+- **One large PR.** Moving the screen without moving dtx-web would leave three versions to maintain. The deletions pay for much of the size.
+- **dtx-web's dialogs keep their look.** They work on top of the new screen, and restyling them adds nothing to the next tickets.
+
+## Mockups
+
+On the ticket: `desktop-edit.png`, `browser-edit.png` and `dialogs.png` (only the unsaved prompt and the shortcut list apply here), plus a link to `editor-mockup.html`.

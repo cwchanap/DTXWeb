@@ -11,7 +11,28 @@
 		document.body.appendChild(node);
 		node.focus();
 
+		// A focused control that becomes disabled or is replaced drops focus to
+		// body in Chromium, outside this dialog's keydown trap. Unless another
+		// focusable control inside the modal has focus, take it back.
+		const observer = new MutationObserver(() => {
+			const active = document.activeElement;
+			if (
+				!(active instanceof HTMLElement) ||
+				!node.contains(active) ||
+				!active.matches(FOCUSABLE_SELECTOR)
+			) {
+				node.focus();
+			}
+		});
+		observer.observe(node, {
+			childList: true,
+			subtree: true,
+			attributes: true,
+			attributeFilter: ['disabled', 'tabindex', 'href']
+		});
+
 		return () => {
+			observer.disconnect();
 			node.remove();
 			if (previouslyFocused?.isConnected) {
 				previouslyFocused.focus();

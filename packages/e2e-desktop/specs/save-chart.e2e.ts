@@ -1,4 +1,4 @@
-import { rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
 import { $, $$, browser, expect } from '@wdio/globals';
@@ -551,9 +551,17 @@ const promptFor = async (chartLabel: string): Promise<void> => {
 
 describe('Desktop lossless chart save', () => {
 	let fixture: WorkspaceFixture;
+	let uploadStagingRoot: string;
 
 	before(() => {
 		fixture = getPreseededWorkspaceFixture();
+		// mkdtemp proves this run created the staging directory, so recursive
+		// cleanup cannot remove pre-existing files from an external workspace.
+		uploadStagingRoot = mkdtempSync(join(fixture.workspaceRoot, '.dtx-e2e-uploads-'));
+	});
+
+	after(() => {
+		rmSync(uploadStagingRoot, { recursive: true, force: true });
 	});
 
 	beforeEach(() => {
@@ -673,7 +681,7 @@ describe('Desktop lossless chart save', () => {
 	});
 
 	it('adds a sound, saves it into the #PATH_WAV folder and reloads the song', async () => {
-		const addedPath = join(fixture.uploadsRoot, 'added.wav');
+		const addedPath = join(uploadStagingRoot, 'added.wav');
 		// Distinct in size from the fixture's labelled sound (a full second of
 		// samples): the playback proof's size link must be able to tell the
 		// two sounds apart.
@@ -704,7 +712,7 @@ describe('Desktop lossless chart save', () => {
 
 	it('moves an added sound to a free name when its name is taken by different content', async () => {
 		// A different sound that wants the taken name `kick.wav`.
-		const takenPath = join(fixture.uploadsRoot, 'kick.wav');
+		const takenPath = join(uploadStagingRoot, 'kick.wav');
 		// Distinct in size from the fixture's labelled kick.wav so the played
 		// blob's size pins WHICH sound played.
 		const takenBytes = makeWavBytes(800, 22050);
@@ -1084,18 +1092,24 @@ describe('Desktop lossless chart save', () => {
 		await openLosslessEditor();
 		const title = await $('#title-input');
 		await title.click();
-		await title.setValue('閉じテスト');
-		await expect($('[data-testid="unsaved-dot"]')).toBeDisplayed();
+		const originalTitle = await title.getValue();
+		await browser.keys('End');
+		await browser.keys('x');
+		const expectedTitle = `${originalTitle}x`;
 
-		// No blur happened: the close request must still see the unsaved
-		// chart behind the focused field.
+		// The keystroke landed in the still-focused field, but no change event
+		// committed it yet: the session is clean until the close request's
+		// focused-field commit runs.
+		await expect(title).toHaveValue(expectedTitle);
+		await expect($('[data-testid="unsaved-dot"]')).not.toBeDisplayed();
+
 		await browser.tauri.execute(({ core }) => core.invoke('trigger_quit_menu_item'));
 		await promptFor('EXT');
 		await $('[data-testid="save-prompt-cancel"]').click();
 		await expect($('[data-testid="save-prompt"]')).not.toBeDisplayed();
 		await assertAppResponsive();
 		await waitForUiDisplayed('#title-input');
-		await expect($('#title-input')).toHaveValue('閉じテスト');
+		await expect($('#title-input')).toHaveValue(expectedTitle);
 	});
 
 	it('prompts on window close and Cancel keeps the app open', async () => {

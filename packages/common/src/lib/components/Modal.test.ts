@@ -534,6 +534,38 @@ describe('Modal', () => {
 			expect(event.defaultPrevented).toBe(true);
 			expect(dialog).toHaveFocus();
 		});
+
+		it('returns focus to the dialog when the focused control becomes disabled', async () => {
+			const saveFooter = createRawSnippet(() => ({
+				render: () => '<button type="button">Save</button>'
+			}));
+			render(Modal, {
+				props: {
+					open: true,
+					title: 'T',
+					children: noopSnippet,
+					footer: saveFooter,
+					dismissible: false
+				}
+			});
+
+			const dialog = screen.getByRole('dialog');
+			const save = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+			save.focus();
+			expect(save).toHaveFocus();
+
+			save.disabled = true;
+
+			await waitFor(() => expect(dialog).toHaveFocus());
+			const event = new KeyboardEvent('keydown', {
+				key: 'Tab',
+				bubbles: true,
+				cancelable: true
+			});
+			dialog.dispatchEvent(event);
+			expect(event.defaultPrevented).toBe(true);
+			expect(dialog).toHaveFocus();
+		});
 	});
 
 	describe('testId prop', () => {

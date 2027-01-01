@@ -50,3 +50,29 @@ coverage/
 # Auto-generated Svelte type declarations
 **/*.svelte.d.ts
 **/.svelte-kit/
+
+# Verification screenshots: keep in CI artifacts or link to PR evidence, not Git.
+/docs/evidence/**/*.[pP][nN][gG]
+/docs/evidence/**/*.[jJ][pP][gG]
+/docs/evidence/**/*.[jJ][pP][eE][gG]
+/docs/evidence/**/*.[gG][iI][fF]
+/docs/evidence/**/*.[wW][eE][bB][pP]
+/docs/evidence/**/*.[bB][mM][pP]
+/docs/evidence/**/*.[tT][iI][fF]
+/docs/evidence/**/*.[tT][iI][fF][fF]
+/docs/evidence/**/*.[aA][vV][iI][fF]
+/docs/evidence/**/*.[hH][eE][iI][cC]
+/docs/evidence/**/*.[iI][cC][oO]
+/docs/evidence/**/*.[sS][vV][gG]
+/docs/superpowers/evidence/**/*.[pP][nN][gG]
+/docs/superpowers/evidence/**/*.[jJ][pP][gG]
+/docs/superpowers/evidence/**/*.[jJ][pP][eE][gG]
+/docs/superpowers/evidence/**/*.[gG][iI][fF]
+/docs/superpowers/evidence/**/*.[wW][eE][bB][pP]
+/docs/superpowers/evidence/**/*.[bB][mM][pP]
+/docs/superpowers/evidence/**/*.[tT][iI][fF]
+/docs/superpowers/evidence/**/*.[tT][iI][fF][fF]
+/docs/superpowers/evidence/**/*.[aA][vV][iI][fF]
+/docs/superpowers/evidence/**/*.[hH][eE][iI][cC]
+/docs/superpowers/evidence/**/*.[iI][cC][oO]
+/docs/superpowers/evidence/**/*.[sS][vV][gG]

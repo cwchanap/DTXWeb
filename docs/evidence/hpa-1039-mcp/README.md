@@ -25,9 +25,9 @@ Chrome DevTools MCP (`chrome-devtools`), 1440x1000:
 2. Opened `/app/chart`; the authenticated `ListSimfiles` request
    (`scope: "MINE"`, `page: 1`, `pageSize: 12`) was captured from the MCP network panel and
    its response saved as `chart-list-graphql-response.json` — four seeded D1 rows (1001–1004)
-   with the seeded user id and DTX levels. Screenshot: `chart-list.png`.
+   with the seeded user id and DTX levels. Screenshot: [chart-list.png](https://github.com/cwchanap/DTXWeb/blob/4f2caa228ecd0d72d623cfebeb6e29deb19f72df/docs/evidence/hpa-1039-mcp/chart-list.png).
 3. Opened the first card's Actions menu → Delete; the confirmation modal rendered with the
-   shared Lucide `TriangleAlert` icon. Screenshot: `delete-modal.png`. The modal was then
+   shared Lucide `TriangleAlert` icon. Screenshot: [delete-modal.png](https://github.com/cwchanap/DTXWeb/blob/4f2caa228ecd0d72d623cfebeb6e29deb19f72df/docs/evidence/hpa-1039-mcp/delete-modal.png). The modal was then
    focused and dismissed with Escape; the chart list and chart 1001 remained.
 4. Opened `/editor/1004` (the SET.def seeded chart) and `/preview/1002`.
 
@@ -58,7 +58,7 @@ The preview page builds `fileUrl` from the API's `PUBLIC_SIMFILE_BUCKET_URL`
 ## Files
 
 - `chart-list-graphql-response.json` — authenticated `ListSimfiles` response (MCP network capture).
-- `chart-list.png` — authenticated chart list with expanded sidebar (MCP).
-- `delete-modal.png` — delete confirmation modal (MCP).
-- `editor.png` — editor with seeded chart 1004 loaded.
-- `preview.png` — preview of seeded chart 1002 with real notation.
+- [chart-list.png](https://github.com/cwchanap/DTXWeb/blob/4f2caa228ecd0d72d623cfebeb6e29deb19f72df/docs/evidence/hpa-1039-mcp/chart-list.png) — authenticated chart list with expanded sidebar (MCP).
+- [delete-modal.png](https://github.com/cwchanap/DTXWeb/blob/4f2caa228ecd0d72d623cfebeb6e29deb19f72df/docs/evidence/hpa-1039-mcp/delete-modal.png) — delete confirmation modal (MCP).
+- [editor.png](https://github.com/cwchanap/DTXWeb/blob/4f2caa228ecd0d72d623cfebeb6e29deb19f72df/docs/evidence/hpa-1039-mcp/editor.png) — editor with seeded chart 1004 loaded.
+- [preview.png](https://github.com/cwchanap/DTXWeb/blob/4f2caa228ecd0d72d623cfebeb6e29deb19f72df/docs/evidence/hpa-1039-mcp/preview.png) — preview of seeded chart 1002 with real notation.

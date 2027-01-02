@@ -76,3 +76,4 @@ coverage/
 /docs/superpowers/evidence/**/*.[hH][eE][iI][cC]
 /docs/superpowers/evidence/**/*.[iI][cC][oO]
 /docs/superpowers/evidence/**/*.[sS][vV][gG]
+.codegraph/
